@@ -83,27 +83,244 @@ class AgentLoop(
         // bug this parameter exists to prevent: a Settings flip must reach this turn.
         currentAutonomyMode: suspend () -> AutonomyMode = { AutonomyMode.Ask },
         onToolLifecycle: (AgentToolLifecycle) -> Unit = {},
-    ): AgentRunResult {
-        val messages = initial.toMutableList()
-        val priorAttempts = previousToolReceipts(initial) + resumeReceipts
-        suspend fun append(message: AgentMessage) {
+    ): AgentRunResult = Turn(initial, tools, onText, onMessage, currentAutonomyMode, onToolLifecycle).run()
+
+    private inner class Turn(
+        initial: List<AgentMessage>,
+        private val tools: List<AgentToolDefinition>,
+        private val onText: (String) -> Unit,
+        private val onMessage: suspend (AgentMessage) -> Unit,
+        private val currentAutonomyMode: suspend () -> AutonomyMode,
+        private val onToolLifecycle: (AgentToolLifecycle) -> Unit,
+    ) {
+        private val messages = initial.toMutableList()
+        private val priorAttempts = previousToolReceipts(initial) + resumeReceipts
+        private val createdPaths = mutableSetOf<String>()
+        private val createdDirectories = mutableSetOf<String>()
+        private val movedExistingPaths = mutableSetOf<String>()
+        private var lastCallKey: String? = null
+        private var consecutiveCalls = 0
+        private val repeatReminders = mutableListOf<AgentMessage>()
+        private var modelIterations = 0
+        private var toolCalls = 0
+        private var mutationsAttempted = 0
+        private var mutationsCompleted = 0
+        private val memoryProposals = mutableListOf<MemoryProposal>()
+
+        suspend fun run(): AgentRunResult {
+            while (true) {
+                prepareStep()?.let { return it }
+                step()?.let { return it }
+            }
+        }
+
+        private fun result(reason: AgentStopReason) = AgentRunResult(
+            messages, reason, modelIterations, toolCalls,
+            mutationsAttempted = mutationsAttempted, mutationsCompleted = mutationsCompleted,
+        )
+
+        private suspend fun prepareStep(): AgentRunResult? {
+            currentCoroutineContext().ensureActive()
+            if (!workspaceIsCurrent()) return result(AgentStopReason.WorkspaceChanged)
+            appendContextEvents(contextUpdates(messages.toList()))?.let { return it }
+            val active = try {
+                compactContext(messages.toList(), false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (strictContextCapacity) {
+                    if (e is ProviderError) throw e
+                    val reason = if (e is ContextCapacityTooSmall) AgentStopReason.ContextTooSmall
+                        else AgentStopReason.ContextUnavailable
+                    return result(reason)
+                }
+                messages
+            }
+            if (active != messages) {
+                messages.clear()
+                messages.addAll(active)
+            }
+            return null
+        }
+
+        private suspend fun step(): AgentRunResult? {
+            val streamed = StringBuffer()
+            val response = try {
+                try { requestWithRetry(streamed) }
+                catch (overflow: ProviderError.ContextOverflow) {
+                    try {
+                        onContextLimitObserved(overflow, ContextBudget.estimateHistoryTokens(messages.toList()))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Learning is best-effort; the turn still compacts and retries.
+                    }
+                    if (streamed.isNotEmpty()) throw overflow
+                    val before = contextFootprint(messages.toList())
+                    val reduced = try { compactContext(messages.toList(), true) }
+                        catch (e: CancellationException) { throw e
+                        } catch (e: ProviderError) { throw e
+                        } catch (_: ContextCapacityTooSmall) {
+                            return result(AgentStopReason.ContextTooSmall)
+                        } catch (_: Exception) { throw overflow }
+                    if (reduced != messages) {
+                        messages.clear()
+                        messages.addAll(reduced)
+                    }
+                    if (contextFootprint(messages.toList()) >= before) throw overflow
+                    requestWithRetry(streamed)
+                }
+            } catch (_: WorkspaceChangedDuringRetry) {
+                return result(AgentStopReason.WorkspaceChanged)
+            } catch (_: ProviderError.EmptyResponse) {
+                return result(AgentStopReason.EmptyResponse)
+            } catch (limit: ProviderError.OutputLimitExceeded) {
+                try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { }
+                throw limit
+            } catch (incomplete: ProviderError.IncompleteGeneration) {
+                return recoverIncomplete(incomplete, streamed)
+            } catch (e: Throwable) {
+                val partial = streamed.toString()
+                if (partial.isNotBlank()) {
+                    // Cancellation is a user/run decision, not a broken stream; leave the
+                    // completed text untouched so the existing stop UI can explain it.
+                    val assistant = AgentMessage.assistant(
+                        if (e is CancellationException) partial else markedIncomplete(partial),
+                    )
+                    append(assistant)
+                }
+                throw e
+            }
+            return applyResponse(response)
+        }
+
+        private suspend fun recoverIncomplete(
+            incomplete: ProviderError.IncompleteGeneration,
+            streamed: StringBuffer,
+        ): AgentRunResult? {
+            if (!incomplete.isLengthCut || incomplete.truncatedToolCalls.isEmpty()) {
+                val partial = streamed.toString().ifEmpty { DsmlToolCalls.hideIncomplete(incomplete.partialText) }
+                if (partial.isNotBlank()) {
+                    append(AgentMessage.assistant(markedIncomplete(partial)))
+                }
+                throw incomplete
+            }
+            modelIterations++
+            val seenIds = mutableSetOf<String>()
+            val truncatedCalls = incomplete.truncatedToolCalls.mapIndexed { index, call ->
+                val baseId = call.id.takeIf { it.isNotBlank() } ?: "_rivet_truncated_${index + 1}"
+                var safeId = baseId
+                var suffix = 2
+                while (!seenIds.add(safeId)) {
+                    safeId = "${baseId}_${suffix++}"
+                }
+                val safeName = call.name.takeIf { it.isNotBlank() } ?: "unknown_tool"
+                val safeArgs = call.arguments.takeIf {
+                    it.isNotBlank() && jsonNestingWithinLimit(it, 32)
+                } ?: "{}"
+                AgentToolCall(safeId, safeName, safeArgs)
+            }
+            val assistant = AgentMessage.assistant(
+                text = streamed.toString().ifEmpty { DsmlToolCalls.hideIncomplete(incomplete.partialText) },
+                toolCalls = truncatedCalls,
+                transportState = incomplete.transportState,
+            )
+            val recoveryResults = AgentMessage.tools(truncatedCalls.map { call ->
+                AgentToolResult(
+                    callId = call.id,
+                    name = call.name,
+                    content = LENGTH_CUT_TOOL_RESULT_CONTENT,
+                    error = true,
+                    summary = "Limited  ${call.name}".take(256).dropLastWhile { it.isHighSurrogate() },
+                )
+            })
+            if (!canPersistToolOutput(messages + assistant + recoveryResults, 0)) {
+                return result(AgentStopReason.SessionLimit)
+            }
+            append(assistant)
+            append(recoveryResults)
+            return null
+        }
+
+        private suspend fun applyResponse(response: AgentResponse): AgentRunResult? {
+            modelIterations++
+            val invalid = mutableMapOf<String, String>()
+            val calls = normalizeCalls(response.toolCalls, invalid)
+            val assistant = AgentMessage.assistant(
+                text = response.text,
+                toolCalls = calls,
+                transportState = response.transportState,
+            )
+            if (calls.isNotEmpty()) {
+                val correlatedErrors = AgentMessage.tools(calls.map { stopped(it, "workspace_changed") })
+                if (!canPersistToolOutput(messages + assistant + correlatedErrors, 0)) {
+                    return result(AgentStopReason.SessionLimit)
+                }
+            }
+            append(assistant)
+            if (calls.isEmpty()) return result(finishMemoryProposals())
+            return ToolBatch(calls, invalid).execute()
+        }
+
+        private suspend fun requestOnce(streamed: StringBuffer): AgentResponse {
+            val dsml = DsmlToolCalls { text ->
+                if (text.isNotEmpty()) {
+                    streamed.append(text)
+                    onText(text)
+                }
+            }
+            return dsml.finish(requestModel(messages.toList(), tools, dsml::delta), tools)
+        }
+
+        private suspend fun requestWithRetry(streamed: StringBuffer): AgentResponse {
+            var retries = 0
+            while (true) {
+                try {
+                    return requestOnce(streamed).also {
+                        if (it.toolCalls.isEmpty() && it.text.isBlank()) throw ProviderError.EmptyResponse
+                    }
+                } catch (error: ProviderError) {
+                    val backoff = error.requestRetryDelay(retries++) ?: throw error
+                    streamed.setLength(0)
+                    onRequestRetry()
+                    delay(backoff)
+                    if (!workspaceIsCurrent()) throw WorkspaceChangedDuringRetry()
+                }
+            }
+        }
+
+        private suspend fun appendContextEvents(events: List<AgentMessage>): AgentRunResult? {
+            if (events.isEmpty()) return null
+            require(events.all {
+                it.role == AgentRole.Context && it.internalContext?.valid() == true &&
+                    it.text.isEmpty() && it.toolCalls.isEmpty() && it.toolResults.isEmpty() && it.transportState == null
+            })
+            if (!AgentContext.validGroups(messages)) return result(AgentStopReason.ContextUnavailable)
+            val candidate = messages + events
+            if (canPersistOptionalContext != null) {
+                if (!canPersistOptionalContext(candidate)) return null
+            } else if (!canPersistToolOutput(candidate, 0)) {
+                return result(AgentStopReason.SessionLimit)
+            }
+            for (event in events) append(event)
+            return null
+        }
+
+        private suspend fun append(message: AgentMessage) {
             // Completed protocol events must remain durable when cancellation
             // arrives during their persistence callback.
             withContext(NonCancellable) { onMessage(message) }
             messages += message
         }
-        fun lifecycle(call: AgentToolCall, stage: AgentToolLifecycleStage) {
+
+        private fun lifecycle(call: AgentToolCall, stage: AgentToolLifecycleStage) {
             try { onToolLifecycle(AgentToolLifecycle(AgentToolLifecycle.keyFor(call.id), stage)) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* Presentation telemetry never controls execution. */ }
         }
-        val createdPaths = mutableSetOf<String>()
-        val createdDirectories = mutableSetOf<String>()
-        val movedExistingPaths = mutableSetOf<String>()
-        var lastCallKey: String? = null
-        var consecutiveCalls = 0
-        val repeatReminders = mutableListOf<AgentMessage>()
-        fun observeRepeat(call: AgentToolCall) {
+
+        private fun observeRepeat(call: AgentToolCall) {
             val key = operationKey(call)
             if (key == lastCallKey) {
                 consecutiveCalls++
@@ -115,12 +332,8 @@ class AgentLoop(
                 repeatReminders += repeatReminder(call, consecutiveCalls).event()
             }
         }
-        var modelIterations = 0
-        var toolCalls = 0
-        var mutationsAttempted = 0
-        var mutationsCompleted = 0
-        val memoryProposals = mutableListOf<MemoryProposal>()
-        suspend fun finishMemoryProposals(): AgentStopReason {
+
+        private suspend fun finishMemoryProposals(): AgentStopReason {
             val write = writeMemoryBatch ?: return AgentStopReason.Completed
             val first = memoryProposals.firstOrNull()?.tool ?: return AgentStopReason.Completed
             val facts = memoryProposals.map { it.fact }.distinct()
@@ -195,457 +408,269 @@ class AgentLoop(
             }
         }
 
-        suspend fun appendContextEvents(events: List<AgentMessage>): AgentRunResult? {
-            if (events.isEmpty()) return null
-            require(events.all {
-                it.role == AgentRole.Context && it.internalContext?.valid() == true &&
-                    it.text.isEmpty() && it.toolCalls.isEmpty() && it.toolResults.isEmpty() && it.transportState == null
-            })
-            if (!AgentContext.validGroups(messages)) return AgentRunResult(
-                messages, AgentStopReason.ContextUnavailable, modelIterations, toolCalls,
-                mutationsAttempted = mutationsAttempted, mutationsCompleted = mutationsCompleted,
-            )
-            val candidate = messages + events
-            if (canPersistOptionalContext != null) {
-                if (!canPersistOptionalContext(candidate)) return null
-            } else if (!canPersistToolOutput(candidate, 0)) {
-                return AgentRunResult(messages, AgentStopReason.SessionLimit, modelIterations, toolCalls,
-                    mutationsAttempted = mutationsAttempted, mutationsCompleted = mutationsCompleted)
-            }
-            for (event in events) append(event)
-            return null
-        }
-        // dsh's agent loop is deliberately unbounded: a turn ends on completion,
-        // a workspace change, a real context/storage limit, an empty final answer,
-        // cancellation, or a thrown provider error. It never counts iterations.
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            if (!workspaceIsCurrent()) return AgentRunResult(messages, AgentStopReason.WorkspaceChanged,
-                modelIterations, toolCalls, mutationsAttempted = mutationsAttempted, mutationsCompleted = mutationsCompleted)
-            appendContextEvents(contextUpdates(messages.toList()))?.let { return it }
-            val active = try {
-                compactContext(messages.toList(), false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (strictContextCapacity) {
-                    if (e is ProviderError) throw e
-                    val reason = if (e is ContextCapacityTooSmall) AgentStopReason.ContextTooSmall
-                        else AgentStopReason.ContextUnavailable
-                    return AgentRunResult(messages, reason, modelIterations, toolCalls,
-                        mutationsAttempted = mutationsAttempted, mutationsCompleted = mutationsCompleted)
-                }
-                messages
-            }
-            if (active != messages) {
-                messages.clear()
-                messages.addAll(active)
-            }
-            val streamed = StringBuffer()
-            suspend fun requestOnce(): AgentResponse {
-                val dsml = DsmlToolCalls { text ->
-                    if (text.isNotEmpty()) {
-                        streamed.append(text)
-                        onText(text)
-                    }
-                }
-                return dsml.finish(requestModel(messages.toList(), tools, dsml::delta), tools)
-            }
-            suspend fun requestWithRetry(): AgentResponse {
-                var retries = 0
-                while (true) {
-                    try {
-                        return requestOnce().also {
-                            if (it.toolCalls.isEmpty() && it.text.isBlank()) throw ProviderError.EmptyResponse
-                        }
-                    } catch (error: ProviderError) {
-                        val backoff = error.requestRetryDelay(retries++) ?: throw error
-                        streamed.setLength(0)
-                        onRequestRetry()
-                        delay(backoff)
-                        if (!workspaceIsCurrent()) throw WorkspaceChangedDuringRetry()
-                    }
-                }
-            }
-            val response = try {
-                try { requestWithRetry() }
-                catch (overflow: ProviderError.ContextOverflow) {
-                    try {
-                        onContextLimitObserved(overflow, ContextBudget.estimateHistoryTokens(messages.toList()))
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        // Learning is best-effort; the turn still compacts and retries.
-                    }
-                    if (streamed.isNotEmpty()) throw overflow
-                    val before = contextFootprint(messages.toList())
-                    val reduced = try { compactContext(messages.toList(), true) }
-                        catch (e: CancellationException) { throw e
-                        } catch (e: ProviderError) { throw e
-                        } catch (_: ContextCapacityTooSmall) {
-                            return AgentRunResult(messages, AgentStopReason.ContextTooSmall, modelIterations, toolCalls,
-                                mutationsAttempted = mutationsAttempted, mutationsCompleted = mutationsCompleted)
-                        } catch (_: Exception) { throw overflow }
-                    if (reduced != messages) {
-                        messages.clear()
-                        messages.addAll(reduced)
-                    }
-                    if (contextFootprint(messages.toList()) >= before) throw overflow
-                    requestWithRetry()
-                }
-            } catch (_: WorkspaceChangedDuringRetry) {
-                return AgentRunResult(messages, AgentStopReason.WorkspaceChanged, modelIterations, toolCalls,
-                    mutationsAttempted = mutationsAttempted, mutationsCompleted = mutationsCompleted)
-            } catch (_: ProviderError.EmptyResponse) {
-                return AgentRunResult(messages, AgentStopReason.EmptyResponse, modelIterations, toolCalls,
-                    mutationsAttempted = mutationsAttempted, mutationsCompleted = mutationsCompleted)
-            } catch (limit: ProviderError.OutputLimitExceeded) {
-                try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { }
-                throw limit
-            } catch (incomplete: ProviderError.IncompleteGeneration) {
-                if (!incomplete.isLengthCut || incomplete.truncatedToolCalls.isEmpty()) {
-                    val partial = streamed.toString().ifEmpty { DsmlToolCalls.hideIncomplete(incomplete.partialText) }
-                    if (partial.isNotBlank()) {
-                        append(AgentMessage.assistant(markedIncomplete(partial)))
-                    }
-                    throw incomplete
-                }
-                modelIterations++
-                val seenIds = mutableSetOf<String>()
-                val truncatedCalls = incomplete.truncatedToolCalls.mapIndexed { index, call ->
-                    val baseId = call.id.takeIf { it.isNotBlank() } ?: "_rivet_truncated_${index + 1}"
-                    var safeId = baseId
-                    var suffix = 2
-                    while (!seenIds.add(safeId)) {
-                        safeId = "${baseId}_${suffix++}"
-                    }
-                    val safeName = call.name.takeIf { it.isNotBlank() } ?: "unknown_tool"
-                    val safeArgs = call.arguments.takeIf {
-                        it.isNotBlank() && jsonNestingWithinLimit(it, 32)
-                    } ?: "{}"
-                    AgentToolCall(safeId, safeName, safeArgs)
-                }
-                val assistant = AgentMessage.assistant(
-                    text = streamed.toString().ifEmpty { DsmlToolCalls.hideIncomplete(incomplete.partialText) },
-                    toolCalls = truncatedCalls,
-                    transportState = incomplete.transportState,
-                )
-                val recoveryResults = AgentMessage.tools(truncatedCalls.map { call ->
-                    AgentToolResult(
-                        callId = call.id,
-                        name = call.name,
-                        content = LENGTH_CUT_TOOL_RESULT_CONTENT,
-                        error = true,
-                        summary = "Limited  ${call.name}".take(256).dropLastWhile { it.isHighSurrogate() },
-                    )
-                })
-                if (!canPersistToolOutput(messages + assistant + recoveryResults, 0)) {
-                    return AgentRunResult(
-                        messages = messages,
-                        stopReason = AgentStopReason.SessionLimit,
-                        modelIterations = modelIterations,
-                        toolCalls = toolCalls,
-                        mutationsAttempted = mutationsAttempted,
-                        mutationsCompleted = mutationsCompleted,
-                    )
-                }
-                append(assistant)
-                append(recoveryResults)
-                continue
-            } catch (e: Throwable) {
-                val partial = streamed.toString()
-                if (partial.isNotBlank()) {
-                    // Cancellation is a user/run decision, not a broken stream; leave the
-                    // completed text untouched so the existing stop UI can explain it.
-                    val assistant = AgentMessage.assistant(
-                        if (e is CancellationException) partial else markedIncomplete(partial),
-                    )
-                    append(assistant)
-                }
-                throw e
-            }
-            modelIterations++
-            val idCounts = response.toolCalls.groupingBy { it.id }.eachCount()
-            val usedIds = idCounts.keys.toMutableSet()
-            val invalid = mutableMapOf<String, String>()
-            val calls = response.toolCalls.mapIndexed { index, call ->
-                val ambiguous = call.id.isBlank() || idCounts.getValue(call.id) > 1
-                val tooDeep = !jsonNestingWithinLimit(call.arguments, 32)
-                if (!ambiguous && !tooDeep) return@mapIndexed call
-                var id = call.id
-                if (ambiguous) {
-                    var suffix = index + 1
-                    do { id = "_rivet_invalid_${suffix++}" } while (!usedIds.add(id))
-                }
-                invalid[id] = if (ambiguous) "invalid_tool_call_id" else "invalid_arguments"
-                call.copy(id = id, arguments = if (tooDeep) "{}" else call.arguments)
-            }
-            val assistant = AgentMessage.assistant(
-                text = response.text,
-                toolCalls = calls,
-                transportState = response.transportState,
-            )
-            if (calls.isNotEmpty()) {
-                val correlatedErrors = AgentMessage.tools(calls.map { stopped(it, "workspace_changed") })
-                if (!canPersistToolOutput(messages + assistant + correlatedErrors, 0)) {
-                    return AgentRunResult(
-                        messages = messages,
-                        stopReason = AgentStopReason.SessionLimit,
-                        modelIterations = modelIterations,
-                        toolCalls = toolCalls,
-                        mutationsAttempted = mutationsAttempted,
-                        mutationsCompleted = mutationsCompleted,
-                    )
-                }
-            }
-            append(assistant)
-            if (calls.isEmpty()) {
-                val reason = finishMemoryProposals()
-                return AgentRunResult(
-                    messages = messages,
-                    stopReason = reason,
-                    modelIterations = modelIterations,
-                    toolCalls = toolCalls,
-                    mutationsAttempted = mutationsAttempted,
-                    mutationsCompleted = mutationsCompleted,
-                )
-            }
-            val results = mutableListOf<AgentToolResult>()
-            var stopReason: AgentStopReason? = null
-            fun pending(code: String) = calls.drop(results.size).map { stopped(it, code) }
-            suspend fun fits(candidate: List<AgentToolResult>, reserve: Int = 0): Boolean =
-                canPersistToolOutput(messages + AgentMessage.tools(candidate), reserve)
-            try {
-                for (call in calls) {
-                    currentCoroutineContext().ensureActive()
-                    if (!workspaceIsCurrent()) {
-                        results += pending("workspace_changed")
-                        stopReason = AgentStopReason.WorkspaceChanged
-                        break
-                    }
-                    toolCalls++
-                    lifecycle(call, AgentToolLifecycleStage.Queued)
-                    val invalidCode = invalid[call.id]
-                    if (invalidCode != null) {
-                        lifecycle(call, AgentToolLifecycleStage.Blocked)
-                        results += stopped(call, invalidCode)
-                        continue
-                    }
-                    val replayKey = operationKey(call, replay = true)
-                    val receipt = priorAttempts[replayKey]
-                    if (receipt != null) {
-                        lifecycle(call, AgentToolLifecycleStage.Blocked)
-                        results += resumedResult(call, receipt)
-                        continue
-                    }
-                    val prepared = try {
-                        prepareTool(call)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { failed(call) }
-                    }
-                    observeRepeat(call)
-                    val mode = currentAutonomyMode()
-                    val decision = ApprovalPolicy.decide(mode, prepared)
-                    if (decision is ApprovalDecision.Blocked) {
-                        val rejected = stopped(call, decision.reason)
-                        val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
-                        if (!fits(results + rejected + remaining)) {
-                            results += pending("session_limit")
-                            stopReason = AgentStopReason.SessionLimit
-                            break
-                        }
-                        lifecycle(call, AgentToolLifecycleStage.Blocked)
-                        results += rejected
-                        // A policy refusal is this call's outcome. The model gets it
-                        // like any other tool error and decides what to do next.
-                        continue
-                    }
-                    val blocked = if (prepared.effect.requiresRuntimeBlocker) {
-                        try { mutationBlocker(call) }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { "runtime_unavailable" }
-                    } else null
-                    if (blocked != null) {
-                        val rejected = stopped(call, blocked)
-                        val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
-                        if (!fits(results + rejected + remaining)) {
-                            results += pending("session_limit")
-                            stopReason = AgentStopReason.SessionLimit
-                            break
-                        }
-                        lifecycle(call, AgentToolLifecycleStage.Blocked)
-                        results += rejected
-                        // The blocker refused this call, not the turn.
-                        continue
-                    }
-                    // Reserve the bounded correlated event before any side effect, whether
-                    // or not this autonomy mode asks a person to approve it.
-                    if (prepared.effect != AgentToolEffect.ReadOnly && !fits(
-                            results + pending("workspace_changed"),
-                            // Result JSON is escaped once more inside session JSON.
-                            // 2048 also covers the bounded summary and fixed fields.
-                            prepared.resultContentLimitBytes * 2 + 2048,
-                        )) {
-                        lifecycle(call, AgentToolLifecycleStage.Blocked)
-                        results += pending("session_limit")
-                        stopReason = AgentStopReason.SessionLimit
-                        break
-                    }
-                    val asking = decision == ApprovalDecision.AskUser
-                    val memoryFact = prepared.memoryFact
-                    if (writeMemoryBatch != null && memoryFact != null) {
-                        val queued = AgentToolResult(call.id, call.name,
-                            """{"status":"proposed","note":"This memory write is proposed. The user decides whether to save it. Nothing is saved if the user declines."}""",
-                            summary = "Memory proposed")
-                        val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
-                        if (!fits(results + queued + remaining)) {
-                            results += pending("session_limit")
-                            stopReason = AgentStopReason.SessionLimit
-                            break
-                        }
-                        memoryProposals += MemoryProposal(prepared, memoryFact, asking)
-                        results += queued
-                        continue
-                    }
-                    val approval = if (asking) prepared.approval?.let { request ->
-                        val target = request.destructivePath
-                        val createdFolder = target != null && call.name == "delete_path" && target in createdDirectories
-                        val describeLive = target != null && !createdFolder &&
-                            (target !in createdPaths || movedExistingPaths.any { it == target || it.startsWith("$target/") })
-                        val described = when {
-                            createdFolder -> request.copy(
-                                title = "Delete folder?",
-                                detail = "${request.detail}\nThis folder may contain files added outside Rivet.",
-                                dangerous = true,
-                            )
-                            describeLive -> describeDestructive(request)
-                            else -> request
-                        }
-                        described.copy(reviewAtGrant = {
-                            workspaceIsCurrent() && (!describeLive ||
-                                describeDestructive(request).let { it.title == described.title && it.detail == described.detail })
-                        })
+        private inner class ToolBatch(
+            private val calls: List<AgentToolCall>,
+            private val invalid: Map<String, String>,
+        ) {
+            private val results = mutableListOf<AgentToolResult>()
 
-                    } else null
-                    val rejection = if (!asking) null else {
-                        try {
-                            lifecycle(call, AgentToolLifecycleStage.AwaitingApproval)
-                            if (requestApproval(requireNotNull(approval))) null else "denied"
-                        } catch (e: ApprovalUnavailable) {
-                            e.code
-                        }
+            private fun pending(code: String) = calls.drop(results.size).map { stopped(it, code) }
+
+            private suspend fun fits(candidate: List<AgentToolResult>, reserve: Int = 0): Boolean =
+                canPersistToolOutput(messages + AgentMessage.tools(candidate), reserve)
+
+            suspend fun execute(): AgentRunResult? {
+                var stopReason: AgentStopReason? = null
+                try {
+                    for (call in calls) {
+                        stopReason = executeCall(call)
+                        if (stopReason != null) break
                     }
-                    if (rejection != null) {
-                        lifecycle(call, AgentToolLifecycleStage.Denied)
-                        results += stopped(call, rejection)
-                        continue
-                    }
-                    currentCoroutineContext().ensureActive()
-                    if (!workspaceIsCurrent()) {
-                        results += pending("workspace_changed")
-                        stopReason = AgentStopReason.WorkspaceChanged
-                        break
-                    }
-                    val checkpointBlocker = if (prepared.effect.requiresCheckpoint) {
-                        try { beforeMutation(call) }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { "checkpoint_unavailable" }
-                    } else null
-                    // Undo is a convenience layer. If it cannot be prepared, run the
-                    // operation without an undo row instead of refusing the work.
-                    val mutationBlocker = checkpointBlocker?.takeUnless { it == "checkpoint_unavailable" }
-                    val acquiredMutation = prepared.effect.requiresCheckpoint &&
-                        checkpointBlocker == null
-                    var executedResult: AgentToolResult? = null
-                    val result = if (mutationBlocker != null) {
-                        lifecycle(call, AgentToolLifecycleStage.Blocked)
-                        stopped(call, mutationBlocker)
-                    } else {
-                        val hasEffect = prepared.effect != AgentToolEffect.ReadOnly
-                        try {
-                            if (hasEffect) {
-                                try {
-                                    journalTool(replayKey, RunToolReceipt(call.name))
-                                } catch (e: CancellationException) { throw e }
-                                catch (_: Exception) {
-                                    lifecycle(call, AgentToolLifecycleStage.Blocked)
-                                    results += pending("journal_unavailable")
-                                    stopReason = AgentStopReason.CheckpointUnavailable
-                                    break
-                                }
-                            }
-                            if (prepared.effect.changesWorkspace) mutationsAttempted++
-                            lifecycle(call, AgentToolLifecycleStage.Started)
-                            prepared.execute().also { executedResult = it }
-                        } catch (e: CancellationException) {
-                            lifecycle(call, AgentToolLifecycleStage.Cancelled)
-                            if (prepared.effect != AgentToolEffect.ReadOnly) results += stopped(call, "interrupted")
-                            throw e
-                        } catch (_: Exception) {
-                            failed(call)
-                        } finally {
-                            if (hasEffect || acquiredMutation) {
-                                withContext(NonCancellable) {
-                                    try {
-                                        val recorded = executedResult
-                                        if (hasEffect && recorded != null) {
-                                            try {
-                                                journalTool(replayKey, RunToolReceipt(call.name, recorded.error))
-                                            } catch (e: CancellationException) { throw e }
-                                            catch (_: Exception) {
-                                                // The durable start marker still prevents replay.
-                                            }
-                                        }
-                                    } catch (_: Exception) { }
-                                }
-                                if (acquiredMutation) afterMutation(call, executedResult)
-                            }
-                        }
-                    }
-                    if (mutationBlocker == null) lifecycle(call,
-                        if (result.error) AgentToolLifecycleStage.Failed else AgentToolLifecycleStage.Completed)
-                    if (prepared.effect.changesWorkspace && mutationBlocker == null && !result.error) {
-                        mutationsCompleted++
-                    }
-                    val redacted = SecretRedactor.redact(result, secretValues)
-                    val bounded = boundResult(redacted, prepared.resultContentLimitBytes)
-                    val remaining = calls.drop(results.size + 1).map { stopped(it, "workspace_changed") }
-                    if (prepared.effect == AgentToolEffect.ReadOnly && !fits(results + bounded + remaining)) {
-                        results += pending("session_limit")
-                        stopReason = AgentStopReason.SessionLimit
-                        break
-                    }
-                    results += bounded
-                    if (!bounded.error) recordProvenance(
-                        call, redacted, createdPaths, createdDirectories, movedExistingPaths,
-                    )
+                } catch (e: CancellationException) {
+                    results += pending("cancelled")
+                    append(SecretRedactor.redact(AgentMessage.tools(results), secretValues))
+                    throw e
                 }
-            } catch (e: CancellationException) {
-                results += pending("cancelled")
-                append(SecretRedactor.redact(AgentMessage.tools(results), secretValues))
-                throw e
+                val toolMessage = SecretRedactor.redact(AgentMessage.tools(results), secretValues)
+                // A SAF mutation can finish inside its non-cancellable commit section.
+                // Persist its correlated result even if cancellation arrived at that boundary.
+                append(toolMessage)
+                if (repeatReminders.isNotEmpty()) {
+                    repeatReminders.forEach { append(it) }
+                    repeatReminders.clear()
+                }
+                return stopReason?.let(::result)
             }
-            val toolMessage = SecretRedactor.redact(AgentMessage.tools(results), secretValues)
-            // A SAF mutation can finish inside its non-cancellable commit section.
-            // Persist its correlated result even if cancellation arrived at that boundary.
-            append(toolMessage)
-            if (repeatReminders.isNotEmpty()) {
-                repeatReminders.forEach { append(it) }
-                repeatReminders.clear()
+
+            private suspend fun executeCall(call: AgentToolCall): AgentStopReason? {
+                currentCoroutineContext().ensureActive()
+                if (!workspaceIsCurrent()) {
+                    results += pending("workspace_changed")
+                    return AgentStopReason.WorkspaceChanged
+                }
+                toolCalls++
+                lifecycle(call, AgentToolLifecycleStage.Queued)
+                val invalidCode = invalid[call.id]
+                if (invalidCode != null) {
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += stopped(call, invalidCode)
+                    return null
+                }
+                val replayKey = operationKey(call, replay = true)
+                val receipt = priorAttempts[replayKey]
+                if (receipt != null) {
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += resumedResult(call, receipt)
+                    return null
+                }
+                val prepared = try {
+                    prepareTool(call)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { failed(call) }
+                }
+                observeRepeat(call)
+                val mode = currentAutonomyMode()
+                val decision = ApprovalPolicy.decide(mode, prepared)
+                if (decision is ApprovalDecision.Blocked) {
+                    val rejected = stopped(call, decision.reason)
+                    val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
+                    if (!fits(results + rejected + remaining)) {
+                        results += pending("session_limit")
+                        return AgentStopReason.SessionLimit
+                    }
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += rejected
+                    // A policy refusal is this call's outcome. The model gets it
+                    // like any other tool error and decides what to do next.
+                    return null
+                }
+                val blocked = if (prepared.effect.requiresRuntimeBlocker) {
+                    try { mutationBlocker(call) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { "runtime_unavailable" }
+                } else null
+                if (blocked != null) {
+                    val rejected = stopped(call, blocked)
+                    val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
+                    if (!fits(results + rejected + remaining)) {
+                        results += pending("session_limit")
+                        return AgentStopReason.SessionLimit
+                    }
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += rejected
+                    // The blocker refused this call, not the turn.
+                    return null
+                }
+                // Reserve the bounded correlated event before any side effect, whether
+                // or not this autonomy mode asks a person to approve it.
+                if (prepared.effect != AgentToolEffect.ReadOnly && !fits(
+                        results + pending("workspace_changed"),
+                        // Result JSON is escaped once more inside session JSON.
+                        // 2048 also covers the bounded summary and fixed fields.
+                        prepared.resultContentLimitBytes * 2 + 2048,
+                    )) {
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += pending("session_limit")
+                    return AgentStopReason.SessionLimit
+                }
+                val asking = decision == ApprovalDecision.AskUser
+                val memoryFact = prepared.memoryFact
+                if (writeMemoryBatch != null && memoryFact != null) {
+                    val queued = AgentToolResult(call.id, call.name,
+                        """{"status":"proposed","note":"This memory write is proposed. The user decides whether to save it. Nothing is saved if the user declines."}""",
+                        summary = "Memory proposed")
+                    val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
+                    if (!fits(results + queued + remaining)) {
+                        results += pending("session_limit")
+                        return AgentStopReason.SessionLimit
+                    }
+                    memoryProposals += MemoryProposal(prepared, memoryFact, asking)
+                    results += queued
+                    return null
+                }
+                val approval = if (asking) approvalFor(call, prepared) else null
+                val rejection = if (!asking) null else {
+                    try {
+                        lifecycle(call, AgentToolLifecycleStage.AwaitingApproval)
+                        if (requestApproval(requireNotNull(approval))) null else "denied"
+                    } catch (e: ApprovalUnavailable) {
+                        e.code
+                    }
+                }
+                if (rejection != null) {
+                    lifecycle(call, AgentToolLifecycleStage.Denied)
+                    results += stopped(call, rejection)
+                    return null
+                }
+                currentCoroutineContext().ensureActive()
+                if (!workspaceIsCurrent()) {
+                    results += pending("workspace_changed")
+                    return AgentStopReason.WorkspaceChanged
+                }
+                return executePrepared(call, prepared, replayKey)
             }
-            if (stopReason != null) {
-                return AgentRunResult(
-                    messages = messages,
-                    stopReason = stopReason,
-                    modelIterations = modelIterations,
-                    toolCalls = toolCalls,
-                    mutationsAttempted = mutationsAttempted,
-                    mutationsCompleted = mutationsCompleted,
+
+            private suspend fun approvalFor(call: AgentToolCall, prepared: PreparedAgentTool): AgentApprovalRequest? =
+                prepared.approval?.let { request ->
+                    val target = request.destructivePath
+                    val createdFolder = target != null && call.name == "delete_path" && target in createdDirectories
+                    val describeLive = target != null && !createdFolder &&
+                        (target !in createdPaths || movedExistingPaths.any { it == target || it.startsWith("$target/") })
+                    val described = when {
+                        createdFolder -> request.copy(
+                            title = "Delete folder?",
+                            detail = "${request.detail}\nThis folder may contain files added outside Rivet.",
+                            dangerous = true,
+                        )
+                        describeLive -> describeDestructive(request)
+                        else -> request
+                    }
+                    described.copy(reviewAtGrant = {
+                        workspaceIsCurrent() && (!describeLive ||
+                            describeDestructive(request).let { it.title == described.title && it.detail == described.detail })
+                    })
+                }
+
+            private suspend fun executePrepared(
+                call: AgentToolCall,
+                prepared: PreparedAgentTool,
+                replayKey: String,
+            ): AgentStopReason? {
+                val checkpointBlocker = if (prepared.effect.requiresCheckpoint) {
+                    try { beforeMutation(call) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { "checkpoint_unavailable" }
+                } else null
+                // Undo is a convenience layer. If it cannot be prepared, run the
+                // operation without an undo row instead of refusing the work.
+                val mutationBlocker = checkpointBlocker?.takeUnless { it == "checkpoint_unavailable" }
+                val acquiredMutation = prepared.effect.requiresCheckpoint &&
+                    checkpointBlocker == null
+                var executedResult: AgentToolResult? = null
+                val result = if (mutationBlocker != null) {
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    stopped(call, mutationBlocker)
+                } else {
+                    val hasEffect = prepared.effect != AgentToolEffect.ReadOnly
+                    try {
+                        if (hasEffect) {
+                            try {
+                                journalTool(replayKey, RunToolReceipt(call.name))
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) {
+                                lifecycle(call, AgentToolLifecycleStage.Blocked)
+                                results += pending("journal_unavailable")
+                                return AgentStopReason.CheckpointUnavailable
+                            }
+                        }
+                        if (prepared.effect.changesWorkspace) mutationsAttempted++
+                        lifecycle(call, AgentToolLifecycleStage.Started)
+                        prepared.execute().also { executedResult = it }
+                    } catch (e: CancellationException) {
+                        lifecycle(call, AgentToolLifecycleStage.Cancelled)
+                        if (prepared.effect != AgentToolEffect.ReadOnly) results += stopped(call, "interrupted")
+                        throw e
+                    } catch (_: Exception) {
+                        failed(call)
+                    } finally {
+                        if (hasEffect || acquiredMutation) {
+                            withContext(NonCancellable) {
+                                try {
+                                    val recorded = executedResult
+                                    if (hasEffect && recorded != null) {
+                                        try {
+                                            journalTool(replayKey, RunToolReceipt(call.name, recorded.error))
+                                        } catch (e: CancellationException) { throw e }
+                                        catch (_: Exception) {
+                                            // The durable start marker still prevents replay.
+                                        }
+                                    }
+                                } catch (_: Exception) { }
+                            }
+                            if (acquiredMutation) afterMutation(call, executedResult)
+                        }
+                    }
+                }
+                if (mutationBlocker == null) lifecycle(call,
+                    if (result.error) AgentToolLifecycleStage.Failed else AgentToolLifecycleStage.Completed)
+                if (prepared.effect.changesWorkspace && mutationBlocker == null && !result.error) {
+                    mutationsCompleted++
+                }
+                val redacted = SecretRedactor.redact(result, secretValues)
+                val bounded = boundResult(redacted, prepared.resultContentLimitBytes)
+                val remaining = calls.drop(results.size + 1).map { stopped(it, "workspace_changed") }
+                if (prepared.effect == AgentToolEffect.ReadOnly && !fits(results + bounded + remaining)) {
+                    results += pending("session_limit")
+                    return AgentStopReason.SessionLimit
+                }
+                results += bounded
+                if (!bounded.error) recordProvenance(
+                    call, redacted, createdPaths, createdDirectories, movedExistingPaths,
                 )
+                return null
             }
+        }
+    }
+
+    private fun normalizeCalls(
+        calls: List<AgentToolCall>,
+        invalid: MutableMap<String, String>,
+    ): List<AgentToolCall> {
+        val idCounts = calls.groupingBy { it.id }.eachCount()
+        val usedIds = idCounts.keys.toMutableSet()
+        return calls.mapIndexed { index, call ->
+            val ambiguous = call.id.isBlank() || idCounts.getValue(call.id) > 1
+            val tooDeep = !jsonNestingWithinLimit(call.arguments, 32)
+            if (!ambiguous && !tooDeep) return@mapIndexed call
+            var id = call.id
+            if (ambiguous) {
+                var suffix = index + 1
+                do { id = "_rivet_invalid_${suffix++}" } while (!usedIds.add(id))
+            }
+            invalid[id] = if (ambiguous) "invalid_tool_call_id" else "invalid_arguments"
+            call.copy(id = id, arguments = if (tooDeep) "{}" else call.arguments)
         }
     }
 
