@@ -19,6 +19,44 @@
 
 The search and Compose observations used the locally compiled parent and Robolectric. The device was absent from `adb devices` when I checked.
 
+## Implementation and JiTTests
+
+| Phase | What changed | JiTTest | Parent `46096d58` / Round 6 |
+|---|---|---|---|
+| 1. Linear snapshots | The mirror follows listed document IDs for recursion, fingerprints and copies. It queries each directory once per pass. | `WorkspaceMirrorTest.wideMirrorSnapshotsUseOneChildQueryPerDirectoryPass` | 3,081 child queries / at most 6 child queries, for 512 files and three passes |
+| 1. Pre-request stall | Mirror preparation and initial checkpoint creation have a five-second timeout. Timeout cancels setup and dispatches the provider request with an advisory. The global operations mutex and project write lease are released across SAF preparation. | `ChatViewModelTest.providerDispatchContinuesWhenCheckpointPreparationIgnoresCancellation`, `WorkspaceMirrorTest.runCheckpointWalkReleasesGlobalRuntimeOperations`, `RunCheckpointGateTest.initialSnapshotDoesNotHoldTheProjectWriteLease` | All red on parent / all green. The provider ran while the fake checkpoint backend was still waiting. |
+| 2. Binding | Opening another project opens its existing chat or creates one. A new empty unbound chat can take its first binding. The explicit **Move this chat** action updates one row. An already-running turn keeps its captured folder and the next turn uses the new binding. | `ChatViewModelTest.openingAnotherFolderSelectsItsConversationAndPreservesTheFirst`, `changingFolderDuringSendKeepsTheCurrentTurnAndMovesTheNextTurn` | Opening B overwrote A on the parent. The rewritten navigation test replaces `changingTheFolderKeepsTheConversationAndItsTranscript` and verified the parent failure. The in-flight move test uses the new explicit entry point and checks the provider receives the right guidance for each turn. Both passed on the branch. |
+| 2. Starters | A card installs into the empty writable bound project and starts the brief. A picker is reserved for cases where a usable empty folder must be chosen. Equivalent SAF trees match when opening and projecting the brief. | `HomeStarterBindingTest.aStarterCardInAnEmptyBoundFolderStartsWithoutOpeningThePicker`, `ChatViewModelTest.starterUsesTheEmptyBoundProjectAndRunsTheBriefWithoutAPicker`, `StarterInstallTest.pendingBriefRecognizesEquivalentFolderGrants` | The same Compose card opened the picker on the parent and started the bundled project without it on the branch. The equivalent-URI test was red on the parent and green on the branch. The cached-archive fixture also passed on the branch. |
+| 3. Titles | Stop re-arms an unclaimed marker and preserves a pending one. A cancelled turn does not request a title. The next completed turn may claim it, with one in-flight title request per session. | `ConversationTitleLifecycleTest.cancelledTurnNeverStartsTitleRequestButTheNextCompletedTurnDoes` | Rewrites the former “never regenerates later” contract. Timed out waiting for the next title on the parent. The next completed turn requested exactly one title on the branch. |
+| 4. Grants and error copy | Settings shows the canonical path. The provider sees live IDs and can list `grants`. The full SAF path shown in Settings is an alias. Routing and external delete recovery use the same canonical target. An unavailable listing gives its path and an error. The prompt says that an external delete keeps an app-storage copy when Undo is offered and that external writes have no Undo. | `ChatViewModelTest.grantedFoldersAreDiscoverableAndTheirDisplayedPathsResolve`, `InboxRoutingTest.anUnresolvableInboxIsNotReportedAsEmpty` | The parent had no grant inventory in the request and returned an empty result for a missing inbox. Both branch tests passed. |
+| 5. Screen capture | The screenshot instruction is separate from continuous screen monitoring. The tool result retains the project path and tells a text-only model that the screenshot is visible to the user in chat. | `PhoneCaptureToolTest.attachesPngOnlyForVisionAndLabelsRivetsOwnScreen` | The parent omitted the user-visible delivery copy. The branch returned the project path and produced an inline deliverable with no model image attachment. |
+| 6. Workers | Both transcript folds only auto-collapse on a live-to-finished transition. Stored terminal workers remain reachable through Tools and transcript rows between turns and after restart. | `TranscriptWorkerFoldTest.finishedWorkerIsTappableAndExpandedStateSurvivesRestore`, `ChatViewModelTest.finishedWorkerStaysReachableAfterRestartAndTheNextSend` | The parent closed the restored fold and did not reload the completed worker. Both passed on the branch. |
+| 7. Stop and file creation | Creation with content rolls back the exact just-created SAF document when a write fails or Stop arrives before the operation returns. The checkpoint Broken advisory cannot replace the Stop notice. | `SafWorkspaceTest.cancellationAtSafCreateCommitRemovesTheFileWithoutReplay`, `failedCreateContentWriteDoesNotLeaveAnEmptyFile`, `ChatViewModelTest.stoppedTurnKeepsItsStopNoticeWhenUndoWasBroken` | The parent left one file after cancellation, retained the file after a failed write, and replaced the Stop notice. The branch rolled both unfinished creates back and preserved the Stop notice. |
+| 8. Worker model row | Worker model, context window and price details wrap within the row. | `TranscriptWorkerFoldTest.workerModelAndCostWrapWithoutClipping` | At a 180 dp viewport the parent allocated 98 pixels to the model details. The branch gave them at least 160 dp and laid out the complete line without ellipsis. |
+
+The coordinator baseline was remeasured from both compiled revisions. The system prompt grew from 2,400 to 2,591 UTF-8 bytes. The tool deck shrank from 14,616 to 14,603 bytes. The 178-byte net change moves the synthetic and device estimates from 7,319 and 7,326 to 7,378 and 7,385 tokens. The tests still derive the estimate independently from the actual request fields.
+
+## Local verification
+
+The final app JVM suite passed **1,955 tests** with zero failures and zero ignored tests. The offline JUnit and Robolectric run used the compiled branch classes with JDK 17. I reran the whole suite after correcting the request projection, cached starter checksum and mirror replacement fixtures.
+
+The terminal JVM suite passed **2 tests**. The Python script suite passed **100 tests**.
+
+D8 compiled the final send-path class files with `--release --min-api 26`. The SDK `dexdump` read the register counts.
+
+| Scope | Entry registers | Peak |
+|---|---|---|
+| AgentLoop | `run` 16 | 45, constructor |
+| ChatViewModel turn path | `send` 9, `startTurn` 18, `startTurnNow` 20, `startRun` 50, `prepareRunCheckpoint` 20 | 181, `startTurnNow` coroutine's `invokeSuspend` |
+
+The ChatViewModel class and its generated classes also peak at 181. Both peaks are below 256.
+
+## Device checks and limits
+
+- The tester phone was unavailable locally. The release-mode DEX check measures registers. The owner still needs to send from the large folder and try switching projects, moving an existing chat, tapping a starter, stopping a create, reopening a finished worker and requesting a screenshot on the phone.
+- The screenshot fixture proves user delivery from the saved path without a model image attachment. It cannot establish whether the particular live model will choose the tool or how Android's screen-capture consent flow behaves on the tester phone.
+- A provider that ignores cancellation can keep its own background I/O occupied after the setup timeout. The turn does not wait for that I/O. Rolling back file creation still depends on the SAF provider honoring document deletion. A refusal is logged.
+
 # Conversation title lifecycle follow-up
 
 ## Root cause on 1e27ce30
