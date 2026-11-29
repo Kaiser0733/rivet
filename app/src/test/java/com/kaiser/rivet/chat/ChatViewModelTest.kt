@@ -509,6 +509,7 @@ class ChatViewModelTest {
         assertTrue(result(2, "alias").content.contains("Shared file evidence"))
         assertTrue(result(3, "missing").error)
         assertTrue(result(3, "missing").content.contains("grant_missing"))
+        assertTrue(result(3, "missing").content.contains("grants/absent"))
     }
 
     @Test fun commandAvailabilityFollowsTheRunningChatWhenTheViewedChatHasNoFolder() = runBlocking {

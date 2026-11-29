@@ -14,6 +14,13 @@ import org.junit.rules.TemporaryFolder
 class InboxRoutingTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun anUnresolvableInboxIsNotReportedAsEmpty() = runBlocking {
+        val missing = temporary.root.resolve("missing")
+        val router = RoutedAgentWorkspace(null, { _, _ -> error("Unexpected grant access") }, missing)
+        val failure = runCatching { router.list("inbox") }.exceptionOrNull()
+        assertEquals("missing", (failure as? AgentWorkspaceFailure)?.code)
+    }
+
     @Test fun readsAndPagesOnlyTheCurrentSessionsInbox() = runBlocking {
         val inbox = temporary.newFolder("current")
         inbox.resolve("shared.txt").writeText("hello 🌿")

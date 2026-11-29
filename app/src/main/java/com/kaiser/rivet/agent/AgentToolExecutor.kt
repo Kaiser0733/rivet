@@ -184,7 +184,13 @@ class AgentToolExecutor(
                     val path = path(args.path, root = true)
                     require(args.offset in 0..(Int.MAX_VALUE - MAX_LIST_ENTRIES))
                     readOnly(call) {
-                        val page = workspace.listPage(path, args.offset, MAX_LIST_ENTRIES + 1)
+                        val page = try {
+                            workspace.listPage(path, args.offset, MAX_LIST_ENTRIES + 1)
+                        } catch (error: AgentWorkspaceFailure) {
+                            return@readOnly failure(call, error.code, subject = args.path)
+                        } catch (error: WorkspaceFailure) {
+                            return@readOnly failure(call, error.reason.name.lowercase(), subject = args.path)
+                        }
                         val encoded = mutableListOf<JsonObject>()
                         var remainingBytes = 20 * 1024 - path.toByteArray().size
                         for (entry in page.take(MAX_LIST_ENTRIES)) {
