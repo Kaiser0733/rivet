@@ -462,6 +462,7 @@ class ChatViewModelTest {
         val starter = com.kaiser.rivet.starter.StarterOption(com.kaiser.rivet.starter.Starter(
             "bound", "Bound Starter", "A fixture", "bound.zip", archive.length().toInt(),
             "Describe the new starter project.",
+            sha256 = com.kaiser.rivet.starter.starterSha256(archive.readBytes()),
         ), archive)
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
         val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Starter opened"))))
@@ -499,9 +500,13 @@ class ChatViewModelTest {
         )))
         val viewModel = newChatViewModel(app, CodingSessions(app),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready && !it.projectLoading }
+        awaitProject(viewModel) { it.ready && !it.projectLoading }
         assertTrue(viewModel.send("Read the shared file"))
-        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
+        val finished = kotlinx.coroutines.withTimeoutOrNull(15_000) {
+            viewModel.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
+        }
+        assertNotNull("sent ${provider.requests.size} requests, activity=${viewModel.uiState.value.activity}, " +
+            "error=${viewModel.uiState.value.error}", finished)
         fun result(index: Int, id: String) =
             provider.requests[index].messages.flatMap { it.toolResults }.single { it.callId == id }
         assertTrue(provider.requests.first().system.contains(canonical))
@@ -670,6 +675,7 @@ class ChatViewModelTest {
     }
 
     @Test fun providerDispatchContinuesWhenCheckpointPreparationIgnoresCancellation() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
         app.deleteDatabase("coding-sessions.db")
         val authority = "com.kaiser.rivet.stuck-checkpoint"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
