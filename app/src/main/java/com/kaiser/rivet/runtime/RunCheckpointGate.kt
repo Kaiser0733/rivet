@@ -10,6 +10,8 @@ import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -153,9 +155,10 @@ class RunCheckpointGate(
     private var boundaryRefreshPending: Boolean = false
 
     suspend fun startRun(workspaceId: String, runId: String, title: String, resuming: Boolean) {
-        writeLease.withLock {
+        val sequence = writeLease.withLock {
             this.workspaceId = workspaceId
             this.runId = runId
+            runCheckpointId = null
             if (!resuming) {
                 mutationCount = 0
                 runCheckpointSequence = 0
@@ -165,14 +168,15 @@ class RunCheckpointGate(
             } else {
                 runCheckpointSequence += 1
             }
-            runCheckpointId = optionalCheckpoint {
-                backend.beginRunCheckpoint(
-                    workspaceId,
-                    runId,
-                    runCheckpointSequence,
-                    if (!resuming) "Before: ${title.take(120)}" else "Resumed run",
-                )
-            }
+            runCheckpointSequence
+        }
+        val id = optionalCheckpoint {
+            backend.beginRunCheckpoint(workspaceId, runId, sequence,
+                if (!resuming) "Before: ${title.take(120)}" else "Resumed run")
+        }
+        writeLease.withLock {
+            currentCoroutineContext().ensureActive()
+            if (this.runId == runId && runCheckpointSequence == sequence) runCheckpointId = id
         }
         notifyBoundaryChanged()
     }

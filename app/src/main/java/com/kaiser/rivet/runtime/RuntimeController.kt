@@ -528,13 +528,17 @@ class RuntimeController(
     }
 
     suspend fun beginRunCheckpoint(workspaceId: String, runId: String, sequence: Int,
-                                   summary: String, allowDirty: Boolean = false): String? =
-        operations.withLock {
+                                   summary: String, allowDirty: Boolean = false): String? {
+        val (active, refresh) = operations.withLock {
             val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
-            val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
-            if (ready.dirty && !allowDirty) throw MirrorFailure("sync_required")
+            active to !hasCommandIn(workspaceId)
+        }
+        val ready = runPhase("mirror prepare") { active.prepare(refreshExternal = refresh) }
+        if (ready.dirty && !allowDirty) throw MirrorFailure("sync_required")
+        return operations.withLock {
             runPhase("checkpoint") { runCheckpoints(workspaceId).begin(ready.worktree, runId, sequence, summary) }
         }
+    }
 
     suspend fun finishRunCheckpoint(workspaceId: String, id: String) {
         operations.withLock {

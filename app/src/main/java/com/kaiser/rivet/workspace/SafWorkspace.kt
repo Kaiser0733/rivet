@@ -122,6 +122,14 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         stream(resolve(path), null)
     }
 
+    internal suspend fun listDirectory(parent: WorkspaceEntry): List<WorkspaceEntry> = io { children(parent) }
+
+    internal suspend fun fingerprint(entry: WorkspaceEntry): BinaryFingerprint = io { stream(entry, null) }
+
+    internal suspend fun copyFileTo(entry: WorkspaceEntry, output: OutputStream): BinaryFingerprint = io {
+        stream(entry, output)
+    }
+
     // The approval is allowed to promise an Undo copy only if the provider will let
     // Rivet read the document. Opening it and reading one byte catches a revoked or
     // provider-side refusal without copying the whole file twice.

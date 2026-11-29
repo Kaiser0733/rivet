@@ -106,6 +106,7 @@ import com.kaiser.rivet.provider.resolveChatGptAccessToken
 import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.runtime.TurnRunContext
+import com.kaiser.rivet.runtime.runPhase
 import com.kaiser.rivet.runtime.RuntimeController
 import com.kaiser.rivet.runtime.TurnCheckpointOutcome
 import com.kaiser.rivet.runtime.ManagedProcesses
@@ -1697,8 +1698,8 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun SessionRun.startRun(workspace: SafWorkspace, workspaceId: String, title: String,
-                                            originalPrompt: String, sessionId: String?, resuming: Boolean) {
-        if (sessionId == null) return
+                                            originalPrompt: String, sessionId: String?, resuming: Boolean): String? {
+        if (sessionId == null) return null
         val journal = turnSupport("run journal open") { workspaceRunJournal(workspaceId, ProjectStateFiles(workspace)) }
         runJournal = journal
         val priorRun = currentSessionRun()?.takeIf { it.workspaceId == workspaceId }
@@ -1735,10 +1736,27 @@ class ChatViewModel internal constructor(
             }
             spendRunId = next.id
         }
-        turnSupport("run checkpoint setup") {
-            checkpointGate.startRun(workspaceId, next.id, title, resuming = resumed != null)
+        val prepared = turnSupport("run checkpoint setup") {
+            prepareRunCheckpoint(workspaceId, next.id, title, resumed != null)
         }
         update { it.copy(run = next, runRecovery = null) }
+        return if (prepared == false) "Project preparation took too long. Continuing without a run checkpoint." else null
+    }
+
+    private suspend fun SessionRun.prepareRunCheckpoint(workspaceId: String, runId: String,
+                                                        title: String, resuming: Boolean): Boolean {
+        val gate = checkpointGate
+        val context = runtimeContext ?: kotlin.coroutines.EmptyCoroutineContext
+        // Cancelling a provider query is best effort. Await the job separately so
+        // a provider that ignores its CancellationSignal cannot delay the request.
+        val work = runRegistry.scope.async(Dispatchers.IO + context) {
+            runPhase("run checkpoint setup") { gate.startRun(workspaceId, runId, title, resuming) }
+        }
+        return try {
+            withTimeoutOrNull(5_000L) { work.await(); true } ?: false
+        } finally {
+            work.cancel()
+        }
     }
 
     private suspend fun SessionRun.persistToolReceipt(key: String, receipt: RunToolReceipt) {
@@ -2265,15 +2283,18 @@ class ChatViewModel internal constructor(
             // stays the task. Retries already carry the stripped task text.
             val gesture = if (retryingInterrupted || starterOpening) null else skillGesture(trimmed, skills)
             val prompt = gesture?.task ?: trimmed
-            turnSupport("run start") {
+            val checkpointNotice = turnSupport("run start") {
                 if (workspaceId != null && workspace != null) {
                     startRun(workspace, workspaceId, prompt, trimmed, sessionId, retryingInterrupted)
-                } else if (!retryingInterrupted) {
-                    currentRun = null
-                    runResumeContext = false
-                    spendRunId = null
-                    spendLedger.resetRun()
-                    update { it.copy(run = null, spendLabel = null, spendEstimate = null, runSpendUsd = 0.0) }
+                } else {
+                    if (!retryingInterrupted) {
+                        currentRun = null
+                        runResumeContext = false
+                        spendRunId = null
+                        spendLedger.resetRun()
+                        update { it.copy(run = null, spendLabel = null, spendEstimate = null, runSpendUsd = 0.0) }
+                    }
+                    null
                 }
             }
             turnSupport("spend estimate") { updateSpendEstimate(snapshot.config) }
@@ -2542,7 +2563,7 @@ class ChatViewModel internal constructor(
                     sessions = updatedHistory ?: it.sessions,
                     streaming = true,
                     error = null, errorAction = null,
-                    notice = projectNotice.takeIf { _ -> it.currentSessionWorkspaceId == projectId } ?: notice,
+                    notice = checkpointNotice ?: projectNotice.takeIf { _ -> it.currentSessionWorkspaceId == projectId } ?: notice,
                     unsupportedReasoning = null,
                     activity = "Working on it…",
                     lastTurnFiles = emptyList(), lastTurnFileCount = 0, undoCheckpointId = null,

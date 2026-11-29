@@ -148,6 +148,33 @@ class WorkspaceMirrorTest {
     }
 
     private fun mirror() = WorkspaceMirror(app, workspace) { true }
+
+    @Test fun wideMirrorSnapshotsUseOneChildQueryPerDirectoryPass() = runBlocking {
+        val directory = workspace.createDirectory(path("many"))
+        val bytes = File(files, "fixture.txt").apply { writeText("fixture") }
+        repeat(512) { index ->
+            provider.nodes["fixture-$index"] = TestDocumentsProvider.Node("$index.txt", directory.documentId, false, bytes)
+        }
+        provider.childQueries = 0
+        val mirror = mirror()
+        mirror.prepare()
+        mirror.prepare()
+
+        assertEquals(512, File(mirror.worktree, "many").list()?.size)
+        assertTrue("${provider.childQueries} child queries for one directory and its root", provider.childQueries <= 6)
+    }
+
+    @Test fun runCheckpointWalkReleasesGlobalRuntimeOperations() = runBlocking {
+        val runtime = RuntimeController(app)
+        var inspected = false
+        provider.afterChildQuery = {
+            inspected = true
+            assertFalse("SAF cursor must not hold the global operations mutex", runtime.isOperationsLocked())
+        }
+        runtime.beginRunCheckpoint(tree.toString(), "lock-test", 0, "Before turn")
+        assertTrue(inspected)
+    }
+
     private suspend fun source(value: String, bytes: ByteArray) {
         val entry = workspace.createFile(path(value))
         provider.nodes[entry.documentId]!!.bytes.writeBytes(bytes)

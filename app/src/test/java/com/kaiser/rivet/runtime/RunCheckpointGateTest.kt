@@ -18,6 +18,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunCheckpointGateTest {
+    @Test fun initialSnapshotDoesNotHoldTheProjectWriteLease() = runTest {
+        val lease = kotlinx.coroutines.sync.Mutex()
+        var lockedDuringSnapshot: Boolean? = null
+        val backend = object : CheckpointBackend by FakeCheckpointBackend() {
+            override suspend fun beginRunCheckpoint(
+                workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
+            ): String {
+                lockedDuringSnapshot = lease.isLocked
+                return "initial-checkpoint"
+            }
+        }
+        RunCheckpointGate(backend, writeLease = lease).startRun("ws", "run", "Test", resuming = false)
+        assertEquals(false, lockedDuringSnapshot)
+        assertFalse(lease.isLocked)
+    }
+
     private data class RunCheckpointEntry(
         val id: String,
         val sequence: Int,

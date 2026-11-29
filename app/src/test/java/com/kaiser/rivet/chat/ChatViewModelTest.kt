@@ -593,6 +593,46 @@ class ChatViewModelTest {
         assertTrue(registry.sessions.load(id).messages.any { it.text == "Answered" })
     }
 
+    @Test fun providerDispatchContinuesWhenCheckpointPreparationIgnoresCancellation() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.stuck-checkpoint"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val registry = SessionRunRegistry(app)
+        val id = requireNotNull(registry.sessions.create(tree.toString()).id)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
+            override suspend fun beginRunCheckpoint(
+                workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
+            ): String = withContext(NonCancellable) {
+                entered.complete(Unit)
+                release.await()
+                "late-checkpoint"
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Answered"), AgentResponse(text = "Title"))))
+        val vm = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
+            registry.active.value?.let { if (it.checkpoints == null) it.checkpoints = RunCheckpointGate(backend) }
+            ProviderRuntimeResult.Ready(config, "key")
+        }, { _, _ -> provider }, runRegistry = registry).also { models += it }
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertTrue(vm.send("Answer while setup stalls"))
+        try {
+            withTimeout(5_000) { entered.await() }
+            val done = kotlinx.coroutines.withTimeoutOrNull(12_000) {
+                vm.uiState.first { !it.streaming && it.messages.any { message -> message.text == "Answered" } }
+            }
+            assertNotNull("the turn must dispatch before the stuck checkpoint returns", done)
+            assertTrue(done!!.notice.orEmpty().contains("Continuing without a run checkpoint"))
+            assertTrue(provider.requests.first().messages.any { it.text == "Answer while setup stalls" })
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
     @Test fun upgradedProjectFirstSendSurvivesSafSetupMirrorAndCheckpointFailures() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         val authority = "com.kaiser.rivet.large-updated-project"

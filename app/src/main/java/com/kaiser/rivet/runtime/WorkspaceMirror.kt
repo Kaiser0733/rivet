@@ -3,6 +3,7 @@ package com.kaiser.rivet.runtime
 import android.content.Context
 import com.kaiser.rivet.workspace.SafWorkspace.BinaryFingerprint
 import com.kaiser.rivet.workspace.SafWorkspace
+import com.kaiser.rivet.workspace.WorkspaceEntry
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.io.File
@@ -562,31 +563,36 @@ class WorkspaceMirror(
 
     private suspend fun safSnapshot(target: File? = null): Map<String, MirrorEntry> {
         val entries = linkedMapOf("" to MirrorEntry(directory = true))
-        suspend fun visit(parent: WorkspacePath) {
+        val root = workspace.stat(WorkspacePath.ROOT)
+        val ancestors = mutableSetOf(root.documentId)
+        suspend fun visit(parent: WorkspaceEntry) {
             selected()
             for (entry in workspace.listDirectory(parent)) {
                 selected()
                 val path = entry.path.value
                 if (isVcsPath(path)) continue
                 if (path in entries) throw MirrorFailure("duplicate", path)
+                if (entry.documentId in ancestors) throw MirrorFailure("invalid_path", path)
                 val dest = target?.let { File(it, path) }
                 if (entry.directory) {
                     if (dest != null && !dest.mkdir()) throw MirrorFailure("materialize_failed", path)
                     entries[path] = MirrorEntry(directory = true)
-                    visit(entry.path)
+                    ancestors.add(entry.documentId)
+                    visit(entry)
+                    ancestors.remove(entry.documentId)
                 } else {
-                    val fingerprint = if (dest == null) workspace.fingerprint(entry.path)
+                    val fingerprint = if (dest == null) workspace.fingerprint(entry)
                     else {
                         if (entry.size != null && entry.size > dest.parentFile!!.usableSpace - 8L * 1024 * 1024) {
                             throw MirrorFailure("storage", path)
                         }
-                        FileOutputStream(dest).use { workspace.copyFileTo(entry.path, it) }
+                        FileOutputStream(dest).use { workspace.copyFileTo(entry, it) }
                     }
                     entries[path] = MirrorEntry(false, fingerprint.size, fingerprint.sha256)
                 }
             }
         }
-        visit(WorkspacePath.ROOT)
+        visit(root)
         return entries
     }
 
