@@ -25,14 +25,14 @@ class CoordinatorBudgetTest {
         assertTrue(tools.size >= 45)
     }
 
-    // Directory paging adds 73 bytes of description and schema. Removing the
-    // obsolete editor instruction removes 29 bytes from the system prompt.
+    // Grant, Undo and screenshot guidance adds 191 system bytes. The shorter
+    // screenshot tool description removes 13 bytes from the tool deck.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_326)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_385)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_319)
+        assertEmptyCloudProjectBaseline("test-model", 7_378)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {
