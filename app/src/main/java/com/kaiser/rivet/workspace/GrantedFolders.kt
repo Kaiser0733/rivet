@@ -3,6 +3,7 @@ package com.kaiser.rivet.workspace
 data class FolderAccess(val read: Boolean, val write: Boolean)
 data class FolderGrant(val id: String, val treeUri: String, val label: String, val read: Boolean, val write: Boolean) {
     val revoked: Boolean get() = !read
+    val toolPath: String get() = "grants/$id"
 }
 
 class GrantedFolders(

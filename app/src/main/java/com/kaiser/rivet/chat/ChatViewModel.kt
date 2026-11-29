@@ -1407,10 +1407,11 @@ class ChatViewModel internal constructor(
     private fun coordinatorRequest(
         config: ProviderConfig, workspaceId: String?, messages: List<AgentMessage>,
         tools: List<com.kaiser.rivet.agent.AgentToolDefinition>, phoneAccess: Boolean,
-        archiveAvailable: Boolean, pinnedArchive: String,
+        archiveAvailable: Boolean, pinnedArchive: String, grantPaths: List<String> = emptyList(),
     ): AgentRequest {
         val baseSystem = systemInstruction(workspaceId != null, phoneAccess = phoneAccess,
-            presentAvailable = tools.any { it.name == "present" }, archiveAvailable = archiveAvailable)
+            presentAvailable = tools.any { it.name == "present" }, archiveAvailable = archiveAvailable) +
+            if (grantPaths.isEmpty()) "" else "\nGranted folders: " + grantPaths.joinToString(", ")
         val wire = if (config.type == ProviderType.Local) {
             LocalPrompt.wire(baseSystem, tools, config.resolvedContextWindowTokens(), workspaceId != null)
         } else null
@@ -2374,9 +2375,11 @@ class ChatViewModel internal constructor(
                     customTabOpener = { url -> runBrowser?.customTabOpener?.invoke(url) == true },
                 )
             }
-            val grantTrees = if (phone == null) emptyMap() else turnSupport("folder grants") {
-                grantedFolders.list().associate { it.id to it.treeUri }
+            val folderGrants = if (phone == null) emptyList() else turnSupport("folder grants") {
+                grantedFolders.list()
             }.orEmpty()
+            val grantTrees = folderGrants.associate { it.id to it.treeUri }
+            val grantPaths = folderGrants.filter { it.read }.map { it.toolPath }.sorted()
             suspend fun liveGrant(id: String, write: Boolean = false): SafWorkspace {
                 val expected = grantTrees[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
                 return grantedFolders.resolve(id, write, expected)
@@ -2413,23 +2416,24 @@ class ChatViewModel internal constructor(
             }
             val externalTurnId = UUID.randomUUID().toString()
             val externalUndoTurnStart = System.currentTimeMillis()
+            val projectFiles = workspace?.let(::SafAgentWorkspace)
+            val coordinatorFiles = RoutedAgentWorkspace(
+                projectFiles,
+                grant = { id, write -> SafAgentWorkspace(liveGrant(id, write)) },
+                inbox = SharedFileCopy.sessionInbox(getApplication<Application>(), sessionId),
+                grants = folderGrants,
+            )
+            fun externalMutation(call: AgentToolCall) =
+                phone != null && externalFileMutation(call, coordinatorFiles::grantAlias)
             fun createExecutor(loadedSkills: Set<String>, coordinator: Boolean = false): AgentToolExecutor? {
                 val selectedWorkspace = workspace
-                val projectFiles = selectedWorkspace?.let(::SafAgentWorkspace)
-                val files = if (coordinator) RoutedAgentWorkspace(
-                    projectFiles,
-                    grant = { id, write ->
-                        if (phone == null) throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
-                        SafAgentWorkspace(liveGrant(id, write))
-                    },
-                    inbox = SharedFileCopy.sessionInbox(getApplication<Application>(), owner.value.currentSessionId),
-                ) else projectFiles ?: return null
+                val files = if (coordinator) coordinatorFiles else projectFiles ?: return null
                 if (selectedWorkspace == null) return AgentToolExecutor(
                     files, downloader = projectDownloader, preparePhoneIntent = phone?.let { it::prepare },
                     prepareTermuxCommand = prepareTermux,
                     preparePhoneShot = prepareCapture,
                     externalDeletes = externalDeletes,
-                    currentSessionId = { _uiState.value.currentSessionId },
+                    currentSessionId = { sessionId },
                     currentTurnId = externalTurnId,
                 )
                 val boundWorkspaceId = workspaceId ?: selectedWorkspace.tree.toString()
@@ -2462,7 +2466,7 @@ class ChatViewModel internal constructor(
                     } else null,
                     rememberMemory = { fact -> saveRememberedFacts(selectedWorkspace, listOf(fact)) },
                     externalDeletes = externalDeletes,
-                    currentSessionId = { _uiState.value.currentSessionId },
+                    currentSessionId = { sessionId },
                     currentTurnId = externalTurnId,
                 )
             }
@@ -2563,7 +2567,7 @@ class ChatViewModel internal constructor(
                     if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = true) }
                 }) { messages, _ ->
                 coordinatorRequest(snapshot.config, workspaceId, messages, tools, phone != null,
-                    archive != null, pinnedArchive)
+                    archive != null, pinnedArchive, grantPaths)
             }
             // A retry always re-runs the transcript that is already there. The failed
             // request left its user message in it, and a failure after partial output also
@@ -2720,7 +2724,7 @@ class ChatViewModel internal constructor(
                     }
                 },
                 prepareTool = { call ->
-                    if (call.name == "delete_path" && !(phone != null && externalFileMutation(call))) {
+                    if (call.name == "delete_path" && !externalMutation(call)) {
                         checkpoints?.beginRunBoundary("Before deleting a file")
                     }
                     val prepared = if (call.name == ArchiveRecall.TOOL && archive != null) {
@@ -2791,10 +2795,12 @@ class ChatViewModel internal constructor(
                     }
                 },
                 beforeMutation = { call ->
-                    if (phone != null && (externalFileMutation(call) || call.name == "termux_command")) null else checkpoints?.beforeMutation(RunCheckpointGate.COORDINATOR, call)
+                    if (externalMutation(call) || phone != null && call.name == "termux_command") null
+                    else checkpoints?.beforeMutation(RunCheckpointGate.COORDINATOR, call)
                 },
                 afterMutation = { call, result ->
-                    if (!(phone != null && (externalFileMutation(call) || call.name == "termux_command"))) checkpoints?.afterMutation(RunCheckpointGate.COORDINATOR, call, result)
+                    if (!externalMutation(call) && !(phone != null && call.name == "termux_command"))
+                        checkpoints?.afterMutation(RunCheckpointGate.COORDINATOR, call, result)
                 },
                 onContextLimitObserved = { error, estimate ->
                     ModelLimitLearningPolicy.observeContext(
@@ -3957,9 +3963,12 @@ class ChatViewModel internal constructor(
         private val UNBOUND_FILE_TOOLS = setOf("list_directory", "read_file", "search_files", "git_status", "git_diff",
             "write_file", "apply_patch", "create_file", "create_directory", "delete_path", "rename_path", "move_path", "download_file")
 
-        private fun externalFileMutation(call: AgentToolCall): Boolean =
+        private fun externalFileMutation(call: AgentToolCall, alias: (String) -> String): Boolean =
             call.name in UNBOUND_FILE_TOOLS && call.name in MUTATION_TOOLS &&
-                FileScopeRegistry.mutationPaths(call).any { GrantPath.isExternal(it.value) }
+                FileScopeRegistry.mutationPaths(call).any {
+                    val target = runCatching { alias(it.value) }.getOrNull()
+                    target != null && GrantPath.isExternal(target)
+                }
 
         private val MUTATION_TOOLS = setOf("write_file", "apply_patch", "create_file", "create_directory",
             "rename_path", "move_path", "delete_path", "run_command", "download_file", "remember")
@@ -3997,7 +4006,7 @@ class ChatViewModel internal constructor(
             (browserState?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "") +
             (if (phoneAccess) {
                 "\n\nPhone access\nYou can work across folders the user has shared. " +
-                    "Use grants/<label>/<path> for added folders; writes there have no Undo. " +
+                    "List the grants directory for exact folder paths. External deletes keep an app-storage copy when Undo is offered. External writes have no Undo. " +
                     "The inbox is read-only. For notification reading, continuous screen access or taps in other apps, " +
                     "say once what is missing and point to Settings → Phone access → Advanced. " +
                     "If a shared GitHub link asks whether to summarize it, wait for the user's agreement."

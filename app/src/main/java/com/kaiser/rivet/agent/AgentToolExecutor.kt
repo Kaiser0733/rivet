@@ -741,13 +741,13 @@ class AgentToolExecutor(
 
     private suspend fun externalTargets(call: AgentToolCall): Boolean {
         val router = workspace as? RoutedAgentWorkspace ?: return false
-        val targets = FileScopeRegistry.mutationPaths(call)
-        val external = targets.filter { GrantPath.isExternal(it.value) }
+        val targets = FileScopeRegistry.mutationPaths(call).map { router.grantAlias(it.value) }
+        val external = targets.filter(GrantPath::isExternal)
         if (external.isEmpty()) return false
-        if (call.name == "move_path" && targets.map { GrantPath.parse(it.value).prefix }.distinct().size > 1) {
+        if (call.name == "move_path" && targets.map { GrantPath.parse(it).prefix }.distinct().size > 1) {
             throw AgentWorkspaceFailure("cross_folder_move")
         }
-        external.forEach { router.checkWrite(it.value) }
+        external.forEach { router.checkWrite(it) }
         return true
     }
 
@@ -974,7 +974,8 @@ class AgentToolExecutor(
         if (!entry.directory) entry.size?.let { put("size", it) }
     }
 
-    private fun path(value: String, root: Boolean = false): String {
+    private fun path(raw: String, root: Boolean = false): String {
+        val value = (workspace as? RoutedAgentWorkspace)?.grantAlias(raw) ?: raw
         if (value.isEmpty()) {
             if (root) return value
             throw InvalidPath()

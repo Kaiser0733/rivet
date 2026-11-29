@@ -479,6 +479,38 @@ class ChatViewModelTest {
         assertTrue(installed.messages.any { it.text == "Starter opened" })
     }
 
+    @Test fun grantedFoldersAreDiscoverableAndTheirDisplayedPathsResolve() = runBlocking {
+        val authority = "com.kaiser.rivet.grant-inventory"
+        val documents = projectDocuments(authority)
+        val root = "primary:Documents/Shared"
+        documents.nodes[root] = requireNotNull(documents.nodes.remove("root")).copy(name = "Shared")
+        val file = java.io.File.createTempFile("grant-inventory", ".txt", app.cacheDir)
+        file.writeText("Shared file evidence")
+        documents.nodes["notes"] = TestDocumentsProvider.Node("notes.txt", root, false, file)
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, root)
+        val grant = com.kaiser.rivet.workspace.AndroidGrantedFolders(app).add(tree, projectGrantFlags)
+        val canonical = "grants/${grant.id}"
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("inventory", "list_directory", """{"path":"grants"}"""))),
+            AgentResponse(toolCalls = listOf(AgentToolCall("alias", "read_file", """{"path":"Documents/Shared/notes.txt"}"""))),
+            AgentResponse(toolCalls = listOf(AgentToolCall("missing", "list_directory", """{"path":"grants/absent"}"""))),
+            AgentResponse(text = "Done"),
+        )))
+        val viewModel = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+        assertTrue(viewModel.send("Read the shared file"))
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
+        fun result(index: Int, id: String) =
+            provider.requests[index].messages.flatMap { it.toolResults }.single { it.callId == id }
+        assertTrue(provider.requests.first().system.contains(canonical))
+        assertTrue(result(1, "inventory").content.contains(canonical))
+        assertTrue(result(2, "alias").content.contains("Shared file evidence"))
+        assertTrue(result(3, "missing").error)
+        assertTrue(result(3, "missing").content.contains("grant_missing"))
+    }
+
     @Test fun commandAvailabilityFollowsTheRunningChatWhenTheViewedChatHasNoFolder() = runBlocking {
         val authority = "com.kaiser.rivet.background-chat-folder"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")

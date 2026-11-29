@@ -1,6 +1,8 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.workspace.GrantPath
+import com.kaiser.rivet.workspace.FolderGrant
+import com.kaiser.rivet.workspace.grantDisplayPath
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
 import com.kaiser.rivet.workspace.WorkspaceStructuralStamp
@@ -16,7 +18,19 @@ internal class RoutedAgentWorkspace(
     private val project: AgentWorkspace?,
     private val grant: suspend (id: String, write: Boolean) -> AgentWorkspace,
     private val inbox: File?,
+    private val grants: List<FolderGrant> = emptyList(),
 ) : AgentWorkspace {
+    private val aliases = grants.groupBy { grantDisplayPath(it.treeUri, it.label) }
+
+    fun grantAlias(raw: String): String {
+        if (GrantPath.isExternal(raw) || raw.isEmpty()) return raw
+        val alias = aliases.keys.filter { raw == it || raw.startsWith("$it/") }
+            .maxByOrNull { it.length } ?: return raw
+        val grant = aliases.getValue(alias).singleOrNull()
+            ?: throw AgentWorkspaceFailure("grant_alias_ambiguous")
+        return grant.toolPath + raw.removePrefix(alias)
+    }
+
     suspend fun checkWrite(raw: String) {
         val path = GrantPath.parse(raw)
         if (path.prefix != null) target(path, write = true)
@@ -29,7 +43,7 @@ internal class RoutedAgentWorkspace(
     }
 
     private suspend fun <T> route(raw: String, write: Boolean = false, operation: suspend (AgentWorkspace, GrantPath) -> T): T {
-        val path = GrantPath.parse(raw)
+        val path = GrantPath.parse(grantAlias(raw))
         val workspace = target(path, write)
         return try { operation(workspace, path) }
         catch (e: AgentWorkspaceFailure) {
@@ -43,30 +57,37 @@ internal class RoutedAgentWorkspace(
 
     private fun inboxFile(path: WorkspacePath): File {
         val directory = inbox?.canonicalFile ?: throw AgentWorkspaceFailure("missing")
-        if (path.isRoot) return directory
+        if (path.isRoot) {
+            if (!directory.exists()) throw AgentWorkspaceFailure("missing")
+            return directory
+        }
         val file = File(directory, path.value).canonicalFile
         if (file.parentFile != directory || !file.isFile) throw AgentWorkspaceFailure("missing")
         return file
     }
 
     override suspend fun stat(path: String): AgentWorkspaceEntry =
-        if (GrantPath.parse(path).readOnly) withContext(Dispatchers.IO) {
+        if (path == "grants") AgentWorkspaceEntry(path, true, null)
+        else if (GrantPath.parse(path).readOnly) withContext(Dispatchers.IO) {
             val file = inboxFile(GrantPath.parse(path).path)
             AgentWorkspaceEntry(path, file == inbox?.canonicalFile, file.length())
         } else route(path) { ws, route -> ws.stat(route.path.value).let { it.copy(path = route.qualify(it.path)) } }
 
     override suspend fun list(path: String): List<AgentWorkspaceEntry> =
-        if (GrantPath.parse(path).readOnly) withContext(Dispatchers.IO) {
+        if (path == "grants") grants.filter { it.read }.sortedBy { it.id }
+            .map { AgentWorkspaceEntry(it.toolPath, true, null) }
+        else if (GrantPath.parse(path).readOnly) withContext(Dispatchers.IO) {
             val folder = inboxFile(GrantPath.parse(path).path)
             if (folder.isFile) throw AgentWorkspaceFailure("not_directory")
-            folder.listFiles().orEmpty().filter { it.isFile && it.canonicalFile.parentFile == folder }
+            val files = folder.listFiles() ?: throw AgentWorkspaceFailure("listing_unavailable")
+            files.filter { it.isFile && it.canonicalFile.parentFile == folder }
                 .sortedBy { it.name }.map { AgentWorkspaceEntry("inbox/${it.name}", false, it.length()) }
         } else route(path) { ws, route ->
             ws.list(route.path.value).map { it.copy(path = route.qualify(it.path)) }
         }
 
     override suspend fun listPage(path: String, offset: Int, limit: Int): List<AgentWorkspaceEntry> =
-        if (GrantPath.parse(path).readOnly) super.listPage(path, offset, limit)
+        if (path == "grants" || GrantPath.parse(path).readOnly) super.listPage(path, offset, limit)
         else route(path) { ws, route ->
             ws.listPage(route.path.value, offset, limit).map { it.copy(path = route.qualify(it.path)) }
         }
@@ -135,7 +156,7 @@ internal class RoutedAgentWorkspace(
     override suspend fun move(path: String, destination: String, approvedSource: WorkspaceStructuralStamp,
                               approvedDestination: WorkspaceStructuralStamp) =
         route(path, write = true) { ws, source ->
-            val target = GrantPath.parse(destination)
+            val target = GrantPath.parse(grantAlias(destination))
             if (source.prefix != target.prefix) throw AgentWorkspaceFailure("cross_folder_move")
             ws.move(source.path.value, target.path.value, approvedSource, approvedDestination)
                 .let { it.copy(path = source.qualify(it.path)) }

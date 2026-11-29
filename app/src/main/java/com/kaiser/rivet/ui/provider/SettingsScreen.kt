@@ -654,6 +654,7 @@ private fun GrantedFoldersSettings() {
                 Column(Modifier.weight(1f)) {
                     Text(grantDisplayPath(grant.treeUri, grant.label),
                         style = MaterialTheme.typography.bodyMedium)
+                    Text(grant.toolPath, style = MaterialTheme.typography.bodySmall)
                     Text(when {
                         grant.revoked -> "Revoked — add the folder again to restore access"
                         grant.write -> "Read and write"

@@ -75,6 +75,8 @@ internal object AgentToolError {
         "termux_output_missing" to "Check workspace access and read the saved Termux output at output_path.",
         "termux_command_failed" to "Termux reported an error. Check the returned details before retrying.",
         "grant_missing" to "Choose a folder in Settings → Phone access, then use its exact grants/ path.",
+        "grant_alias_ambiguous" to "More than one granted folder has that displayed path. Use the exact grants/ path.",
+        "listing_unavailable" to "Rivet could not list this folder. Its contents are unknown.",
         "grant_revoked" to "Grant revoked — re-grant in Settings → Phone access.",
         "grant_read_only" to "This grant is read-only. Choose a folder that allows write access in Settings → Phone access.",
         "inbox_read_only" to "The inbox is read-only. Create a separate copy if you need to edit the contents.",
