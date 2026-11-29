@@ -1,3 +1,15 @@
+# Gate audit fixes
+
+Base `f2814f89` (the run-budget fix). Scope is the 15 DELETE and DOWNGRADE rows in hb’s audit.
+
+## Baseline findings
+
+- **#2–4.** `ChatViewModel.send` refuses a busy or loading chat at delegate entry and even reports false when it schedules a send after cleanup. The composer independently disables Send. `canStartRun` counts all active sessions and also sits on retry and Resume paths. Local inference has its own queue. Unknown slash input is acknowledged without appending it to the transcript.
+- **#5–6.** SQLite writes individual messages and has no 512 KiB check on an ordinary save. The legacy codec rejects oversized values, SQLite compaction rejects oversized projections, and the coordinator preflights tool batches using the same threshold. The context preflight is strict for local models, while a cloud model can still turn an actual provider overflow into a Rivet-only stop on the forced path.
+- **#9, #12–13.** The connectivity callback cancels a running coordinator or its cloud workers. The approval queue enforces expiry both while waiting and while granting. Battery optimisation already leaves the provider running, but a modal interrupts the owner.
+- **#25, #27.** New worker spawns already return a retryable capacity error. The supervisor retains queue machinery for previously queued work. The coordinator separately holds a complete answer for up to ten minutes and may run the provider again after worker results arrive.
+- **#33, #37.** A browser action currently releases its driving lease after the action, although the lease comment describes run-long ownership. SQLite evaluates the size threshold after every database operation and deletes eligible chats automatically.
+
 # Run-budget interruption and request cost
 
 ## Root cause on be895b8c
