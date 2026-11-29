@@ -2,11 +2,25 @@
 
 ## Root cause on 1e27ce30
 
-The JUnit XML from gate run `46226168539` identifies the assertions behind the method-entry line numbers in the job log. `ConversationTitleLifecycleTest.kt:106` expected three requests and observed two. The first reply and its title request had both succeeded. Line 259 expected two requests and observed one. That one was the cancelled turn’s coding request. Neither failure reports a bad title, a missing initial title request, or an extra title request after Stop. Both read the call count before the follow-up reached the provider.
+The JUnit XML identifies the assertions behind the method-entry line numbers in the job log. `ConversationTitleLifecycleTest.kt:106` expected three requests and observed two in runs `46223331741` and `46226168539`. The first reply and its title request had both succeeded. Line 259 expected two requests and observed one in the second run. That one was the cancelled turn’s coding request. Both assertions read the count before the follow-up reached the provider.
 
 Both tests wait for `!streaming && acceptedMessageCount == 2` (`ConversationTitleLifecycleTest.kt:105,258`). Row #3 moved the counter increment onto the durable inbox write (`ChatViewModel.kt:1088–1094,1132–1149`). The inbox can acknowledge after Stop or during successful-turn cleanup while the next turn is still waiting to start. `stopRun` publishes non-streaming state before cancelling and joining the old job (`3393–3415`). Successful completion publishes the reply (`3189–3201`), schedules the title (`2875–2888`), then releases the reservation at the end of cleanup (`2097–2103`, `SessionRun.kt:134–138`). The inbox drains on its own coroutine, waits for readiness and any finishing job, and only then appends the user bubble and starts its provider request (`1156–1189`). The state used by the tests can therefore become true in the handoff. On `f2814f89`, a send during cleanup joined the old job before re-entering Send, where the counter and streaming state advanced with the user bubble.
 
-The failing assertion is downstream of the initial title decision. Title eligibility still comes from the durable marker (`ChatViewModel.kt:2475–2478`, `CodingSessions.kt:424–439`). Cancellation during the provider call clears that marker in non-cancellable cleanup (`ChatViewModel.kt:2898–2917`). The context preflight and worker completion changes can affect scheduling, but cannot explain a request count that is short by exactly the coding follow-up in both cases. The transcript counter also drives message animation and scrolling (`ChatScreen.kt:611–614,708–714`), so counting a queued acknowledgement there affects the UI as well as the tests.
+The failing assertion comes after the initial title decision. Title eligibility comes from the durable marker (`ChatViewModel.kt:2475–2478`, `CodingSessions.kt:424–439`). Cancellation during the provider call clears that marker in non-cancellable cleanup (`ChatViewModel.kt:2898–2917`). The request counts place both failures in the inbox handoff, before the follow-up can exercise its context preflight or worker completion. The transcript counter also drives message animation and scrolling (`ChatScreen.kt:611–614,708–714`), so counting a queued acknowledgement there affects the UI as well as the tests.
+
+## Fix
+
+`composerAckCount` advances when the inbox write commits or when an immediate send adds its bubble. The composer uses it to clear the draft. `acceptedMessageCount` advances with the transcript bubble and the streaming flag in one state update. A queued send shows its queue status immediately and joins the owning turn's cleanup before dispatch. The title tests observe that handoff directly and check the provider counts, saved transcript and title. The cancellation test submits the follow-up as soon as Stop publishes its state, while the cancelled job still owns the slot.
+
+## Before and after
+
+| Regression | `1e27ce30` | Fixed branch |
+|---|---|---|
+| `firstSuccessfulTurnTitlesNewConversationWithoutChangingEvents` | Both CI runs observed 2 requests at the follow-up assertion, which expected 3. | The first reply and title take 2 requests. The follow-up brings the total to 3 and the transcript to 4 events. |
+| `cancelledTurnNeverStartsTitleRequestOrRegeneratesLater` | CI and the hardened local test observed 1 request where 2 were expected. | Two coding requests, zero title requests, the title stays `New session`, and the pending title marker is clear. |
+| `queuedFollowUpAcknowledgesTheDraftBeforeItEntersTheTranscript` | The held-provider fixture waits for the original combined acknowledgement. The inbox contains the follow-up and the transcript counter reads 2 while one prompt is visible. | The same inbox write acknowledges the draft while the transcript counter stays at 1. The counter reaches 2 when the follow-up starts. |
+
+All 13 title lifecycle tests passed locally. The full app JVM suite passed **1,941 tests** with zero failures and zero ignored tests. Both terminal JVM tests passed. The release-mode D8 check reported **16 registers** for `AgentLoop.run` and a **45-register peak**, within the requested ceiling of 49. The CI evidence above covers the parent SHA. Verification of this fix is local.
 
 # Gate audit fixes
 
