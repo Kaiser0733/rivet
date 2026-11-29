@@ -3192,7 +3192,7 @@ class ChatViewModelTest {
             { _, _ -> QueueProvider(ArrayDeque()) })
         val project = ChatViewModel::class.java.getDeclaredMethod("coordinatorRequest", ProviderConfig::class.java,
             String::class.java, List::class.java, List::class.java, Boolean::class.javaPrimitiveType,
-            Boolean::class.javaPrimitiveType, String::class.java).apply { isAccessible = true }
+            Boolean::class.javaPrimitiveType, String::class.java, List::class.java).apply { isAccessible = true }
         fun goal(text: String) = com.kaiser.rivet.agent.InternalContext(
             kind = com.kaiser.rivet.agent.GoalMemoryContext.KIND, content = text,
             digest = com.kaiser.rivet.agent.InternalContext.digest(text),
@@ -3205,7 +3205,7 @@ class ChatViewModelTest {
         val newGoal = goal("Latest progress at 08:05. Work on the next task.")
         val user = AgentMessage.user("Continue the analysis")
         fun request(history: List<AgentMessage>) = project.invoke(vm, config, null, history, emptyList<Any>(),
-            true, true, "") as AgentRequest
+            true, true, "", listOf("grants/reference")) as AgentRequest
         val first = request(listOf(oldGoal) + completed + user)
         val second = request(listOf(oldGoal) + completed + user + AgentMessage.assistant("Completed this request.") +
             newGoal + AgentMessage.user("Continue from there"))
