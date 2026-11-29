@@ -1165,7 +1165,8 @@ class ChatViewModelTest {
         assertTrue(viewModel.send("first"))
         withTimeout(5_000) { providerLoadStarted.await() }
         assertTrue(viewModel.send("second"))
-        awaitProject(viewModel) { it.queuedMessageCount == 1 && it.acceptedMessageCount == 2L }
+        val queued = awaitProject(viewModel) { it.queuedMessageCount == 1 && it.composerAckCount == 2L }
+        assertEquals(1L, queued.acceptedMessageCount)
         viewModel.cancel()
 
         val completed = awaitProject(viewModel) {
@@ -3387,7 +3388,8 @@ class ChatViewModelTest {
         try {
             assertTrue(vm.send("Second"))
             assertTrue(vm.send("Third"))
-            await(vm) { it.acceptedMessageCount == 3L }
+            val queued = await(vm) { it.composerAckCount == 3L }
+            assertEquals(1L, queued.acceptedMessageCount)
             assertEquals(listOf("First"), store.recent(id).filter { it.role == AgentRole.User }.map { it.text })
         } finally {
             release.complete(Unit)

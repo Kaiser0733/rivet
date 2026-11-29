@@ -13,12 +13,14 @@ import com.kaiser.rivet.workspace.WorkspaceSelection
 import org.robolectric.Robolectric
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
+import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.provider.*
 import com.kaiser.rivet.storage.AgentSessionPersistence
 import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
@@ -92,7 +94,7 @@ class ConversationTitleLifecycleTest {
         val oldId = vm.uiState.value.currentSessionId
         vm.newSession()
         val id = withTimeout(5000) { vm.uiState.first { it.currentSessionId != oldId } }.currentSessionId!!
-        vm.send("Fix the login crash")
+        assertTrue(vm.send("Fix the login crash"))
         withTimeout(5000) { vm.uiState.first { it.currentSessionTitle == "Fix Login Crash" } }
         assertEquals(2, requests.size)
         assertTrue(requests[1].tools.isEmpty())
@@ -101,7 +103,7 @@ class ConversationTitleLifecycleTest {
         assertEquals(listOf(AgentMessage.user("Fix the login crash"), AgentMessage.assistant("Here is the fix.")),
             store.load().messages)
         assertEquals(2, store.fullEventCount(id))
-        vm.send("Thanks")
+        assertTrue(vm.send("Thanks"))
         withTimeout(5000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 2L } }
         assertEquals(3, requests.size)
         assertEquals(AgentMessage.assistant("You're welcome."), store.load().messages.last())
@@ -123,25 +125,38 @@ class ConversationTitleLifecycleTest {
         val id = vm.uiState.value.currentSessionId!!
         vm.send("Fix the login crash")
         val first = requireNotNull(vm.runRegistry.active.value)
+        val earlyAcknowledgement = watchEarlyTranscriptAcknowledgement(first)
         launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             withTimeout(5_000) {
                 first.projection.first { it.turnStartedWallClock == null }
             }
             assertSame("the first turn still owns the slot during cleanup", first, vm.runRegistry.active.value)
-            vm.send("Thanks")
+            assertTrue(vm.send("Thanks"))
         }
         finishFirst.complete(Unit)
 
-        withTimeout(5_000) {
-            vm.uiState.first {
-                !it.streaming && it.currentSessionTitle == "Fix Login Crash" &&
-                    it.messages.lastOrNull()?.text == "You're welcome."
+        try {
+            withTimeout(5_000) {
+                vm.uiState.first {
+                    !it.streaming && it.currentSessionTitle == "Fix Login Crash" &&
+                        it.messages.lastOrNull()?.text == "You're welcome."
+                }
             }
+            assertTrue("inbox-only prompts never advance the transcript counter", earlyAcknowledgement.isActive)
+        } finally {
+            earlyAcknowledgement.cancelAndJoin()
         }
         assertEquals(listOf("Fix the login crash", "Here is the fix.", "Thanks", "You're welcome."),
             store.load().messages.map { it.text })
         assertEquals(4, store.fullEventCount(id))
     }
+
+    private fun CoroutineScope.watchEarlyTranscriptAcknowledgement(owner: SessionRun): Job =
+        launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            owner.projection.first { state ->
+                state.acceptedMessageCount > state.messages.count { it.role == AgentRole.User }.toLong()
+            }
+        }
 
     private suspend fun conversation(stream: suspend (AgentRequest) -> AgentResponse): Pair<ChatViewModel, CodingSessions> {
         val store = CodingSessions(app)
@@ -245,19 +260,35 @@ class ConversationTitleLifecycleTest {
     @Test fun cancelledTurnNeverStartsTitleRequestOrRegeneratesLater() = runBlocking {
         val started = CompletableDeferred<Unit>()
         var calls = 0
-        val (vm, store) = conversation {
+        var titleCalls = 0
+        val (vm, store) = conversation { request ->
+            if (request.tools.isEmpty()) titleCalls++
             if (++calls == 1) { started.complete(Unit); awaitCancellation() }
             AgentResponse("Done")
         }
         vm.send("Fix it")
         withTimeout(5000) { started.await() }
-        vm.cancel()
-        withTimeout(5000) { vm.uiState.first { !it.streaming } }
         assertEquals(1, calls)
-        vm.send("Try again")
-        withTimeout(5000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 2L } }
-        assertEquals(2, calls)
-        assertEquals("New session", store.load().title)
+        val first = requireNotNull(vm.runRegistry.active.value)
+        val earlyAcknowledgement = watchEarlyTranscriptAcknowledgement(first)
+        launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(5_000) { first.projection.first { !it.streaming } }
+            assertSame("Stop has published, but cleanup still owns the turn", first, vm.runRegistry.active.value)
+            assertTrue(vm.send("Try again"))
+        }
+        try {
+            vm.cancel()
+            withTimeout(5_000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 2L } }
+            assertEquals(2, calls)
+            assertEquals(0, titleCalls)
+            assertTrue("inbox-only prompts never advance the transcript counter", earlyAcknowledgement.isActive)
+        } finally {
+            earlyAcknowledgement.cancelAndJoin()
+        }
+        val persisted = store.load()
+        assertEquals("New session", persisted.title)
+        assertEquals(listOf("Fix it", "Try again", "Done"), persisted.messages.map { it.text })
+        assertFalse(store.hasPendingAutoTitle(requireNotNull(persisted.id)))
     }
 
     @Test fun failedIncompleteOrBlockedToolTurnNeverRequestsTitle() = runBlocking {

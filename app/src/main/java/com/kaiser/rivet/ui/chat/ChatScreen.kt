@@ -460,7 +460,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     onDropAttachment = { name -> chatViewModel.removeComposerAttachment(state.currentSessionId, name) },
                     onPickerUnavailable = chatViewModel::attachmentPickerUnavailable,
                     ready = state.ready && !state.undoing && !state.recoveringProjectChanges,
-                    acceptedMessageCount = state.acceptedMessageCount,
+                    composerAckCount = state.composerAckCount,
                     commandAckCount = state.commandAckCount,
                     error = state.error, notice = state.notice, sessionId = state.currentSessionId,
                     skills = skillCatalog?.skills.orEmpty(),
@@ -1868,7 +1868,7 @@ internal fun isGoalCommand(text: String): Boolean = SlashCommands.builtIn(text) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun InputBar(streaming: Boolean, ready: Boolean, acceptedMessageCount: Long,
+private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      commandAckCount: Long = 0,
                      error: String?, notice: String?, sessionId: String?,
                      sharedDraft: SharedDraft? = null,
@@ -1909,7 +1909,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, acceptedMessageCount: L
     }
     var pendingText by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
     var submittedAt by rememberSaveable(sessionId) { mutableStateOf(0L) }
-    val ackCount = acceptedMessageCount + commandAckCount
+    val ackCount = composerAckCount + commandAckCount
     LaunchedEffect(ackCount, streaming, error, notice, sessionId) {
         if (pendingText != null && ackCount > submittedAt) {
             if (draft == pendingText) drafts = withDraft(drafts, sessionId, "")

@@ -233,6 +233,7 @@ data class ChatUiState(
     val undoing: Boolean = false,
     val notice: String? = null,
     val acceptedMessageCount: Long = 0,
+    val composerAckCount: Long = 0,
     val queuedMessageCount: Int = 0,
     val commandAckCount: Long = 0,
     // When the running turn started, on the monotonic clock. The turn owns this, not the row
@@ -1137,7 +1138,7 @@ class ChatViewModel internal constructor(
                         volatileInbox.getOrPut(owner) { ArrayDeque() }.addLast(ComposerInboxItem(0, message))
                     }
                     clearComposerAttachmentDraft(draftId)
-                    owner.update { it.copy(acceptedMessageCount = it.acceptedMessageCount + 1) }
+                    owner.update { it.copy(composerAckCount = it.composerAckCount + 1) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1220,7 +1221,8 @@ class ChatViewModel internal constructor(
             }.toMap()
             state.copy(
                 messages = nextMessages,
-                acceptedMessageCount = state.acceptedMessageCount + if (acknowledge) 1 else 0,
+                acceptedMessageCount = state.acceptedMessageCount + 1,
+                composerAckCount = state.composerAckCount + if (acknowledge) 1 else 0,
                 streaming = true,
                 turnStartedAt = SystemClock.elapsedRealtime(),
                 turnStartedWallClock = System.currentTimeMillis(),
