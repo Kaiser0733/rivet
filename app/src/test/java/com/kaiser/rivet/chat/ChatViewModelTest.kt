@@ -708,6 +708,49 @@ class ChatViewModelTest {
         }
     }
 
+    @Test fun stoppedTurnKeepsItsStopNoticeWhenUndoWasBroken() = runBlocking {
+        val authority = "com.kaiser.rivet.cancel-broken-undo"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val registry = SessionRunRegistry(app)
+        val id = requireNotNull(registry.sessions.create(tree.toString()).id)
+        val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
+            override suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String {
+                throw java.io.IOException("Fixture cannot prepare Undo")
+            }
+        }
+        val secondRequest = CompletableDeferred<Unit>()
+        var requests = 0
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest, onReasoning: (String) -> Unit, onDelta: (String) -> Unit,
+            ): AgentResponse {
+                if (++requests == 1) return AgentResponse(toolCalls = listOf(
+                    AgentToolCall("create", "create_file", """{"path":"created.txt","content":"Created"}"""),
+                ))
+                secondRequest.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        val vm = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
+            registry.active.value?.let { if (it.checkpoints == null) it.checkpoints = RunCheckpointGate(backend) }
+            ProviderRuntimeResult.Ready(config, "key")
+        }, { _, _ -> provider }, runRegistry = registry).also { models += it }
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertTrue(vm.send("Create a file"))
+        val approval = await(vm) { it.pendingApproval != null }.pendingApproval!!
+        vm.approve(approval.approvalToken)
+        withTimeout(5_000) { secondRequest.await() }
+        val job = requireNotNull(registry.active.value?.job)
+        vm.stop()
+        withTimeout(5_000) { job.join() }
+        assertTrue(vm.uiState.value.notice.orEmpty().startsWith("Stopped."))
+    }
+
     @Test fun upgradedProjectFirstSendSurvivesSafSetupMirrorAndCheckpointFailures() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         val authority = "com.kaiser.rivet.large-updated-project"

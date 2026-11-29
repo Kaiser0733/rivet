@@ -144,6 +144,10 @@ internal class RoutedAgentWorkspace(
         ws.createFileWithParents(route.path.value).let { it.copy(path = route.qualify(it.path)) }
     }
 
+    override suspend fun createFileWithParents(path: String, content: String?) = route(path, write = true) { ws, route ->
+        ws.createFileWithParents(route.path.value, content).let { it.copy(path = route.qualify(it.path)) }
+    }
+
     override suspend fun createDirectory(path: String) = route(path, write = true) { ws, route ->
         ws.createDirectory(route.path.value).let { it.copy(path = route.qualify(it.path)) }
     }

@@ -3058,8 +3058,8 @@ class ChatViewModel internal constructor(
                                 }
                             }
                             TurnCheckpointOutcome.Broken -> {
-                                if (runRegistry.isActive(owner)) owner.update {
-                                    if (it.error == null) it.copy(notice = "Rivet couldn't prepare Undo for these changes. Check the project before continuing.") else it
+                                if (runRegistry.isActive(owner) && !userCancelled) owner.update {
+                                    if (it.error == null) it.copy(notice = "Undo is unavailable for this turn.") else it
                                 }
                             }
                             TurnCheckpointOutcome.None, null -> Unit
@@ -3068,7 +3068,7 @@ class ChatViewModel internal constructor(
                     throw e
                 } catch (_: Throwable) {
                     if (runRegistry.isActive(owner) && !userCancelled) owner.update {
-                        if (it.error == null) it.copy(notice = "Rivet couldn't prepare Undo for these changes. Check the project before continuing.") else it
+                        if (it.error == null) it.copy(notice = "Undo is unavailable for this turn.") else it
                     }
                     if (runRegistry.isActive(owner)) {
                         try { rehydrateExternalUndo(externalUndoTurnStart) }

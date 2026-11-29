@@ -342,36 +342,87 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
     suspend fun createFileWithParents(path: WorkspacePath): WorkspaceEntry = create(path, "application/octet-stream", createParents = true)
     suspend fun createDirectory(path: WorkspacePath): WorkspaceEntry = create(path, Document.MIME_TYPE_DIR)
 
+    internal data class ToolFileCreation(
+        val entry: WorkspaceEntry,
+        val snapshot: TextSnapshot?,
+        val inspectionError: WorkspaceFailure.Reason? = null,
+    )
+
+    internal suspend fun createToolFile(path: WorkspacePath, content: String?): ToolFileCreation {
+        val bytes = content?.let(WorkspaceText::encode)
+        var created: Uri? = null
+        try {
+            return io {
+                mutations.withLock {
+                    requireNonRoot(path)
+                    createParentsLocked(path)
+                    val entry = createLocked(path, "application/octet-stream") { created = it }
+                    currentCoroutineContext().ensureActive()
+                    if (bytes == null) {
+                        return@withLock try {
+                            ToolFileCreation(entry, readCreatedFile(entry.path))
+                        } catch (failure: WorkspaceFailure) {
+                            ToolFileCreation(entry, null, failure.reason)
+                        }
+                    }
+                    if (!entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
+                    val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "rwt")
+                        ?: fail(WorkspaceFailure.Reason.WRITE)
+                    ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output -> output.write(bytes) }
+                    val actual = read(entry, WorkspaceText.MAX_BYTES, checkMime = false)
+                    if (!actual.contentEquals(bytes)) fail(WorkspaceFailure.Reason.WRITE)
+                    ToolFileCreation(entry, WorkspaceText.snapshot(entry.path, actual, entry.modifiedTime))
+                }
+            }
+        } catch (failure: Exception) {
+            created?.let { document ->
+                withContext(NonCancellable + providerIo) {
+                    mutations.withLock {
+                        try {
+                            if (!DocumentsContract.deleteDocument(resolver, document)) fail(WorkspaceFailure.Reason.PROVIDER)
+                        } catch (cleanup: Exception) {
+                            failure.addSuppressed(cleanup)
+                            android.util.Log.w("RivetWorkspace", "Could not roll back an unfinished file creation", cleanup)
+                        }
+                    }
+                }
+            }
+            throw failure
+        }
+    }
+
     private suspend fun create(path: WorkspacePath, mime: String,
                                createParents: Boolean = false): WorkspaceEntry = io {
         mutations.withLock {
             requireNonRoot(path)
-            if (createParents) {
-                // resolve() is suspend, but CreateParents.missing takes a plain
-                // predicate — probe existence first, then hand it a set lookup.
-                val existing = mutableSetOf<WorkspacePath>()
-                var probe = WorkspacePath.ROOT
-                for (segment in path.segments.dropLast(1)) {
-                    probe = probe.child(segment)
-                    val entry = try {
-                        resolve(probe)
-                    } catch (e: WorkspaceFailure) {
-                        if (e.reason != WorkspaceFailure.Reason.MISSING) throw e
-                        null
-                    }
-                    if (entry != null) {
-                        if (!entry.directory) fail(WorkspaceFailure.Reason.NOT_DIRECTORY)
-                        existing += probe
-                    }
-                }
-                val missing = CreateParents.missing(path) { it in existing }
-                for (parent in missing) createLocked(parent, Document.MIME_TYPE_DIR)
-            }
+            if (createParents) createParentsLocked(path)
             createLocked(path, mime)
         }
     }
 
-    private suspend fun createLocked(path: WorkspacePath, mime: String): WorkspaceEntry {
+    private suspend fun createParentsLocked(path: WorkspacePath) {
+        // resolve() is suspend, but CreateParents.missing takes a plain
+        // predicate — probe existence first, then hand it a set lookup.
+        val existing = mutableSetOf<WorkspacePath>()
+        var probe = WorkspacePath.ROOT
+        for (segment in path.segments.dropLast(1)) {
+            probe = probe.child(segment)
+            val entry = try {
+                resolve(probe)
+            } catch (e: WorkspaceFailure) {
+                if (e.reason != WorkspaceFailure.Reason.MISSING) throw e
+                null
+            }
+            if (entry != null) {
+                if (!entry.directory) fail(WorkspaceFailure.Reason.NOT_DIRECTORY)
+                existing += probe
+            }
+        }
+        val missing = CreateParents.missing(path) { it in existing }
+        for (parent in missing) createLocked(parent, Document.MIME_TYPE_DIR)
+    }
+
+    private suspend fun createLocked(path: WorkspacePath, mime: String, onCreated: (Uri) -> Unit = {}): WorkspaceEntry {
         val parent = resolve(path.parent())
         if (!parent.directory) fail(WorkspaceFailure.Reason.NOT_DIRECTORY)
         if (!parent.capabilities.create) fail(WorkspaceFailure.Reason.UNSUPPORTED)
@@ -380,6 +431,7 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         return withContext(NonCancellable) {
             val created = DocumentsContract.createDocument(resolver, uri(parent.documentId), mime, path.name)
                 ?: fail(WorkspaceFailure.Reason.PROVIDER)
+            onCreated(created)
             val confirmed = returnedChild(parent, created)
             if (mime != Document.MIME_TYPE_DIR && confirmed.path.name != path.name &&
                 confirmed.capabilities.rename && childQuery(parent, 1) { it.path.name == path.name }.isEmpty()) {
@@ -392,6 +444,7 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                 } catch (_: Exception) {
                     null
                 }
+                if (renamed != null) onCreated(renamed)
                 returnedChild(parent, renamed ?: uri(confirmed.documentId))
             } else confirmed
         }

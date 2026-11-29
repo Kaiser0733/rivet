@@ -100,6 +100,13 @@ interface AgentWorkspace {
     // Creates missing parent directories first. The default keeps the old
     // single-file behaviour for implementations that do not model parents.
     suspend fun createFileWithParents(path: String): AgentCreatedFile = createFile(path)
+    suspend fun createFileWithParents(path: String, content: String?): AgentCreatedFile {
+        val created = createFileWithParents(path)
+        if (content == null) return created
+        val hash = created.sha256 ?: read(created.path).sha256
+        val written = write(created.path, content, hash)
+        return created.copy(path = written.path, sha256 = written.sha256, size = written.size)
+    }
     suspend fun createDirectory(path: String): AgentWorkspaceEntry
     suspend fun rename(path: String, newName: String, approved: WorkspaceStructuralStamp): AgentWorkspaceEntry
     suspend fun move(path: String, destination: String, approvedSource: WorkspaceStructuralStamp,
@@ -319,23 +326,15 @@ class AgentToolExecutor(
                     val args = json.decodeFromString<CreateArgs>(call.arguments); val path = path(args.path)
                     mutation(call, "Create file", path, path.length * 2 + 255,
                         modelRequestsApproval = args.askUser) {
-                        val created = workspace.createFileWithParents(path)
-                        val content = args.content
-                        val written = if (content != null) {
-                            // create_file can be called with content by a model that does not
-                            // want a two-step create/write. If the provider omitted the hash,
-                            // read the new file once rather than silently dropping content.
-                            val hash = created.sha256 ?: workspace.read(created.path).sha256
-                            workspace.write(created.path, content, hash)
-                        } else null
+                        val created = workspace.createFileWithParents(path, args.content)
                         success(call, buildJsonObject {
-                            put("path", written?.path ?: created.path)
+                            put("path", created.path)
                             if (created.path != path) put("requested_path", path)
-                            (written?.sha256 ?: created.sha256)?.let { put("sha256", it) }
-                            (written?.size ?: created.size)?.let { put("size", it) }
-                            warnLargeEdit(written?.size)
+                            created.sha256?.let { put("sha256", it) }
+                            created.size?.let { put("size", it) }
+                            if (args.content != null) warnLargeEdit(created.size)
                             created.inspectionError?.let { put("inspection_error", it) }
-                        }, "Created  ${written?.path ?: created.path}")
+                        }, "Created  ${created.path}")
                     }
                 }
                 "create_directory" -> {

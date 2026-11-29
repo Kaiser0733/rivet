@@ -70,7 +70,7 @@ class SafWorkspaceTest {
         assertEquals("project", workspace.displayName())
     }
 
-    @Test fun cancellationAtSafCreateCommitPersistsUnknownOutcomeWithoutReplay() = runBlocking {
+    @Test fun cancellationAtSafCreateCommitRemovesTheFileWithoutReplay() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         app.deleteDatabase("coding-sessions.db")
         val sessions = CodingSessions(app)
@@ -103,7 +103,7 @@ class SafWorkspaceTest {
         assertEquals(1, modelRequests)
         assertEquals(1, approvals)
         assertEquals(1, provider.createCalls)
-        assertEquals(1, workspace.listDirectory(WorkspacePath.ROOT).count { it.path.value == "disposable.kt" })
+        assertEquals(0, workspace.listDirectory(WorkspacePath.ROOT).count { it.path.value == "disposable.kt" })
         val restored = CodingSessions(app).load()
         val results = restored.messages.last().toolResults
         assertEquals(calls.map { it.id }, results.map { it.callId })
@@ -111,6 +111,15 @@ class SafWorkspaceTest {
         assertTrue(results[1].content.contains("cancelled"))
         assertEquals(restored.messages, CodingSessions(app).load().messages)
         assertEquals(1, provider.createCalls)
+    }
+
+    @Test fun failedCreateContentWriteDoesNotLeaveAnEmptyFile() = runBlocking {
+        provider.rejectWriteOnceFor = "failed.txt"
+        val call = AgentToolCall("create", "create_file", """{"path":"failed.txt","content":"Required contents"}""")
+        val result = AgentToolExecutor(SafAgentWorkspace(workspace)).prepare(call).execute()
+        assertTrue(result.error)
+        assertEquals(1, provider.createCalls)
+        assertTrue(workspace.listDirectory(WorkspacePath.ROOT).none { it.path.value == "failed.txt" })
     }
 
     @Test fun providerContractSupportsFrameworkQueryAndCreation() {
