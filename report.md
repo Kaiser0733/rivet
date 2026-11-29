@@ -25,8 +25,53 @@ Two outbound coordinator projections on the parent used identical system text an
 | Area | Rivet at be895b8c | Installed dsh |
 | --- | --- | --- |
 | Blocking budget | Coordinator and worker preflight can pause from monthly usage before step 1. Response accounting can also pause. | `dsh-agent-loop/lib/index.js:737,846,999` advances the turn, prepares the request and streams it without a local spend-cap decision. |
-| Usage and cost | Post-response telemetry combines provider usage or an estimate with the cap ledger. Provider-shaped counts reach a single price formula. | The adapter keeps input, output, cache read and cache write counters distinct and emits usage (`dsh-llm-deepseek/lib/index.js:1889–1890,2064–2072`). The loop exposes reported usage with the assistant stream (`dsh-agent-loop/lib/index.js:466–468,916`). These measurements do not participate in request admission. |
+| Usage and cost | Post-response telemetry combines provider usage or an estimate with the cap ledger. Provider-shaped counts reach a single price formula. | The adapter keeps input, output, cache read and cache write counters distinct and emits usage (`dsh-llm-deepseek/lib/index.js:1889–1890,2064–2072`). The loop exposes reported usage with the assistant stream (`dsh-agent-loop/lib/index.js:466–468,916`). The token meter folds durable turn usage in those separate buckets and projects context occupancy separately (`dsh-token-meter/lib/index.js:317–338`). These measurements do not participate in request admission. |
 | Prefix and reuse | System text can be stable, but replacing a snapshot can remove early messages from the provider projection. | The runtime projection emits nothing for equal sections and emits a new snapshot when they change (`dsh-agent-loop/lib/index.js:338–353,860`). System projection keeps matching content and request headers record changes or a new series (`268–286,1040–1054`). Stable history does not have to be rewritten for an ordinary runtime-context update. |
+
+## What changed
+
+- Removed the coordinator, archive-query and worker spend preflights, the response-time pause, cap settings and overrides, the Raise cap row action, and the spend notification action. The network pause still uses the original notification ID and cancels it on resume. Ordinary user, timeout, network and approval paths retain their run-control behavior.
+- The gate's callers were in `ChatViewModel` and `WorkerRunner` through `ChatSupervisorServices`. Its state readers were the session projection, the interrupted row, Agent settings and the notification raise channel in `PersistentProcessService`, `AgentRunControl` and `SessionRunRegistry`. Those paths no longer read caps or a spend-pause flag. The worker, command, journal and checkpoint lifecycle paths still run.
+- Kept run and monthly accounting and the optional price input. The live amount is labeled as an estimate. The ledger uses separate cold input, cache reads, cache writes and output, respecting provider counter boundaries. A provider's reported total wins over a fallback sum. The Responses adapter now retains its cache and reasoning breakdown. Accounting errors do not interrupt the reply. Per-run accounting IDs follow their owning session.
+- Kept the historical journal spelling `Budget` readable. An obsolete zero-step pause without tool receipts does not surface a cap-related recovery row. A previously paused run with recorded work retains ordinary recovery and its receipts. The current build cannot create a spend pause.
+- Moved the current live snapshots next to the current user message. Completed conversation and immutable context stay in wire order. The newest snapshot still wins for each scope, so stale facts do not pile up. Archive evidence remains at the current user boundary. Compaction and meaningful tool or system changes can still establish a new prefix.
+
+### Budget test changes
+
+| Previous coverage | Replacement or reason |
+| --- | --- |
+| `ChatViewModelTest.aProviderThatOmitsUsageStillPausesAtTheSpendCap` | Keeps the missing-usage estimate and verifies that a reply completes with a legacy low cap in preferences. The two new full-send tests separately exercise an exhausted default month in fresh and existing chats. |
+| `RunSpendLedgerTest.unpricedModelWarnsAndAnEnabledUsdCapFallsBackToTokens` | An unpriced response still records its token count and gives an honest price status. The fallback cap is gone. |
+| `RunSpendLedgerTest.coordinatorAndWorkersSumIntoRunTotalAndSingleFirePause` | Keeps the concurrent aggregation assertion and records a subsequent request above the former default. Pause and raise assertions belonged to the removed gate. |
+| `RunSpendLedgerTest.localModelsRecordNoSpendAndPreserveCloudLabelWhenMixed`, `localEndpointTokensAreRecordedAndFireTokenCaps` | Keeps mixed dollar and local-token accounting. The latter now verifies that totals continue beyond the old token gate. |
+| `SpendGuardTest.knownAndUnknownPricingDegradeHonestly`, `omittedUsageFallsBackToALabelledTextEstimate` | Preserved as accounting tests. The estimator still provides a labeled fallback. |
+| `SpendGuardTest.capsPauseAtTheCapAndAreRaiseable`, `localRunsNeverSpendAndTokenCapsWorkWithoutPrices` | Removed the cap evaluator and latch assertions with the mechanism. Local accounting remains in `RunSpendLedgerTest`. Added cost tests for OpenAI, Anthropic and Gemini counter conventions. |
+| `SpendStoreTest.freshCapsAreOnAndAnExplicitOptOutSurvives`, `capsAndMonthlyLedgerPersist` | Cap round trips are obsolete. Retains optional price, monthly totals, endpoint classification and precision tests. |
+| `RunJournalTest.stateMachineOnlyMovesForwardLegally` and transcript-scroll fixtures | The state machine uses a user pause. A separate test loads the old serialized spend pause with its receipts. Scroll fixtures no longer pass the deleted Raise cap callback. |
+
+## Before and after
+
+The same two projections produced 7,275 and 7,386 bytes with estimated request sizes of 2,756 and 2,833 tokens on either revision. The matching prefix grew from **1,101 to 7,119 bytes**. The second request's suffix after that exact prefix fell from 6,285 to 267 bytes. All six completed exchanges stayed byte-identical. The current goal changed only after the frozen part. These are wire bytes and local estimates. Providers report actual cached tokens independently.
+
+The inclusive OpenAI fixture with 1,200 total tokens now estimates **$0.00252** at the test rates, compared with **$0.00436** on the parent formula. The difference is the previously duplicated cached-input and reasoning buckets. Anthropic cache reads and writes are counted separately. Gemini's separate thought tokens are included in output. Existing model and fallback rate assumptions are still estimates.
+
+| JiTTest | be895b8c | Branch |
+| --- | --- | --- |
+| `exhaustedMonthDoesNotInterruptFirstSend` | Red. Zero requests and the spend pause at step zero. | Green. One request, saved reply, no interruption or recovery notice. |
+| `exhaustedMonthDoesNotInterruptAnExistingConversation` | Red. Zero requests and the same pause with saved history. | Green. One request, saved reply in that conversation, no interruption or recovery notice. |
+| `changingLiveGoalKeepsTheCompletedHistoryAtTheSameWirePrefix` | Red. The old goal snapshot breaks the prefix before the completed history. | Green. The system and completed exchanges match byte for byte. |
+
+The missing-usage send also completes and records an estimate. The release-mode AgentLoop DEX check passed again with 16 registers at the entry point and a peak of 49.
+
+## Local verification
+
+- `ec0416d1` records the parent reproduction. `3882872b` removes the gate and changes the run accounting and prompt projection. `f11d1f44` updates the journal fixture to expect the retained user-pause wording. `62e9dd3e` gives the existing folder restoration test the project readiness wait used by the other SAF tests.
+- The three JiTTests and the missing-usage send passed in isolation. All 19 targeted accounting and journal tests, both terminal JVM tests, and all 100 Python checks passed.
+- The final full app JVM run passed all 1,942 tests. It ran in a single JUnit/Robolectric process. Earlier runs exposed a stale journal assertion and two timing-sensitive tests. The journal wording and folder readiness fixtures were corrected. The title-cleanup test passed in the final run with its original assertions.
+
+### Honest gaps
+
+The phone's original month totals and configured thresholds were unavailable. The test reproduces the exact behavior with the default monthly token ceiling. Prefix and price tests use local fixtures. Live cache-hit rates and invoices depend on the provider, endpoint and account. **The owner's phone is the acceptance check.** A new-chat send and an old-chat send must complete without the spend interruption.
 
 # AgentLoop verification on Android
 
