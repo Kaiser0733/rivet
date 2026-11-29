@@ -10,6 +10,53 @@ Base `f2814f89` (the run-budget fix). Scope is the 15 DELETE and DOWNGRADE rows 
 - **#25, #27.** New worker spawns already return a retryable capacity error. The supervisor retains queue machinery for previously queued work. The coordinator separately holds a complete answer for up to ten minutes and may run the provider again after worker results arrive.
 - **#33, #37.** A browser action currently releases its driving lease after the action, although the lease comment describes run-long ownership. SQLite evaluates the size threshold after every database operation and deletes eligible chats automatically.
 
+## Changes and JiT coverage
+
+| Audit row | Behavior on this branch | JiT regression or device check |
+|---|---|---|
+| #2 DELETE | Removed the cross-chat count check from Send, retry, Resume and turn startup. Local inference keeps its separate serialization. | `aThirdCloudConversationStartsWhileTheFirstTwoAreStillRunning` |
+| #3 DOWNGRADE | Busy and preparing chats accept ordinary sends into a FIFO SQLite inbox. The composer acknowledges only after the write, shows the queued count, and wakes the originating chat when it is ready. The transcript and inbox removal commit in one transaction. A recorded interruption still requires Resume or Dismiss before queued work starts. | `busyChatAcknowledgesAndSendsItsDurableInboxInOrder`, `queuedPromptsSurviveReopenAndConsumeWithTheTranscript` |
+| #4 DELETE | Unknown commands and slash paths go through the same send path as any user text. Recognized built-ins and installed skill gestures still dispatch at token boundaries. | `unknownSlashAndAbsolutePathsAreOrdinaryPrompts` |
+| #5 DELETE | Legacy UTF-8 history and SQLite projections can exceed 512 KiB. Removed aggregate and reservation vetoes from the run loop. The byte threshold still triggers proactive compaction and bounds damaged-projection reconstruction. Per-tool result caps and journal receipts still apply. | `largeSerializedSessionRoundTrips`, `storedOversizedSessionStillDecodes`, `oversizedLegacySessionMigratesToSqlite`, `mutationNearFormerSessionCapStillRunsAndKeepsItsReceipt` |
+| #6 DELETE | The turn attempts stubbing and compaction. Without a usable summary, the fallback can retain the latest user request and recent correlated group. A still-oversized request reaches the provider, whose overflow remains the error if no smaller request can be retried. | `oversizedProjectionStillReachesProvider`, `latestUserTooLargeForEstimateRemainsIntact` |
+| #7 DOWNGRADE | Larger text edits can use the 16 MiB whole-document memory bound, up from 1 MiB. Successful writes above 1 MiB include a warning. Terminal edits and paged reads serve larger files under their existing rules. Hash conflicts and verified SAF rollback still apply. | `editsOverOneMiBSucceedAndReturnALargeFileWarning` |
+| #8 DOWNGRADE | The tool returns up to 50 entries and a next offset, subject to its existing result-size limit. SAF identity checks scan the cursor for matches. Recursive approval stamps stream file content and SAF performs the recursive delete. Restrictions on Undo coverage still apply. | `largeDirectoriesListInPagesAndCanBeDeleted` |
+| #9 DELETE | Removed the connectivity callback, resume trigger and pause notification. Legacy journal reasons still decode. Provider retry and system-timeout recovery keep their existing paths. | `connectivityLossDoesNotCancelOrRestartTheProvider`, `systemTimeoutPausesWithoutLosingTheRun` |
+| #12 DELETE | A pending approval waits for grant, deny or cancellation. Grant still revalidates the reviewed target. | `approvalStillExecutesAfterTwoMinutes`, `approvalChecksLiveDetailsBeforeGranting` |
+| #13 DOWNGRADE | Moved the one-time battery suggestion into a dismissal row with a system Settings link. The battery exemption preference and the thermal/low-battery runtime checks keep their existing roles. | Phone check on a fresh install with optimisation enabled. Send while the advisory is shown, confirm the reply arrives and the Settings link opens without a modal. |
+| #14 DOWNGRADE | At 200 facts the notebook consolidates equivalent lines, keeps every distinct fact, and suggests review. Above 400 facts a remember still saves. The bounded model view prioritises recent notes and the full notebook stays available to the owner. | `rememberingBeyond400FactsSavesAndCompactsDuplicates` |
+| #25 DOWNGRADE | Two running workers became a recommendation. The third can start with a capacity notice, and the running count and existing Stop control are visible to the owner. File overlap, one local worker, depth and per-run spawn rules still apply. | `thirdWorkerStartsWithAnOwnerVisibleCapacityNotice`, `thirdCloudWorkerCanStart` |
+| #27 DOWNGRADE | The coordinator saves its answer immediately. Live workers remain visible. Each late terminal result becomes a durable transcript notice and the owner can stop a worker from its detail sheet. | `coordinatorFinishesBeforeWorkerAndPostsTheLateResult` |
+| #33 DOWNGRADE | Driving actions wait in a cancellable per-run renderer queue instead of returning `browser_busy`. Reader-only tool calls bypass the driving queue. Sensitive-field and SSO checks still apply. | `secondDrivingActionWaitsAndRunsInsteadOfReturningBusy` |
+| #37 DOWNGRADE | 512 MiB of occupied SQLite pages triggers an advisory linked by copy to History. SQLite can reuse pages after owner-initiated deletion. There is no background deletion or last-resort export-and-delete policy. | `storageThresholdWarnsWithoutDeletingAnyConversation` |
+
+### Tests retired or rewritten
+
+- Slash tests now verify ordinary messages through the provider and retain known-command and skill-gesture coverage. Removed assertions against the unknown-command detector.
+- Removed AgentLoop tests that exercised only injected aggregate-cap vetoes. The project-backed mutation test now verifies that the old byte threshold cannot stop a real tool call, with its receipt persisted. Per-result size, Basic YOLO, checkpoint and genuine storage failure tests still cover their own paths.
+- The stop-during-preparation test now verifies that Stop preserves the accepted message and wakes the queued send. The former 5,001-entry mirror-failure fixture injects a real SAF read error because large directories now list successfully. The paged-read fixture uses a file beyond the new memory bound.
+- Rewrote the codec, DataStore and migration cap tests as large-session round trips. Removed the simulated session-limit exceptions and copy pins. Kept tests for real persistence failure and lost execution receipts.
+- Context tests now verify preservation of the latest input and propagation of the provider's overflow. The summariser failure case verifies that a still-sendable transcript survives.
+- Replaced network-pause expectations with a connectivity callback test while a provider request is active. The journal test still covers system timeout. Replaced approval-expiry expectations with a grant after the former deadline.
+- Replaced two-worker rejection and idle-hold assertions with tests for admission, retained read-only and overlap behavior, independent coordinator completion, and one-time delivery of worker results.
+- Replaced browser lease ownership and rejection tests with concurrent queue execution. Replaced automatic SQLite eviction expectations with retained data and an advisory.
+
+## Verification
+
+Release-mode D8 8.9.35 with min API 26 and the Android 35 library passed `scripts/verify_agent_loop_dex.py`. Public `AgentLoop.run` uses **16 registers** and the peak is **45** at `AgentLoop.<init>`, under the ceiling of 49. The check used the compiled AgentLoop class family directly.
+
+The terminal JVM tests passed 2/2. The Python checks passed 100/100.
+
+Directory pagination adds 73 bytes to the list tool definition and the obsolete editor rule removes 29 bytes from the system prompt. The 44-byte net change moves the pinned empty-request estimates from 7,304 to 7,319 and from 7,311 to 7,326. The request still has 50 tools and the meter stays at 46% for the pinned 16,000-token model.
+
+All 18 primary JiT regressions failed on `f2814f89` and passed in the branch suite. They cover all 14 JVM-reachable rows. The parent refused the third cloud chat and a busy send, dropped unknown slash text, and stopped the near-cap tool call. It exhausted the oversized context locally, rejected the new directory page offset, paused after a radio loss, lost the two-minute approval, rejected the extra memory fact and third worker, held the coordinator answer, returned the browser busy error, and reduced three saved chats to one. The parent fixtures used its existing persistence interface. The separate inbox transaction regression uses the new schema and passed on the branch.
+
+The final full app JVM run passed **1,940 tests across 324 test classes**, with zero failures and zero ignored tests. The net two-test decrease from 1,942 reflects the obsolete gate assertions retired above and the new tests added here. The failed-summary case now uses one summary attempt, then sends a smaller projection while retaining the canonical transcript. A completion test also verifies that worker cleanup preserves the final SQLite notice write.
+
+## Phone acceptance and gaps
+
+Phone acceptance is pending. The local DEX check measures register allocation. Actual ART loading, browser timing, radio recovery and the battery advisory still need the owner’s phone. For the inbox check, queue a prompt with an attachment, wait for the acknowledgement, restart Rivet and reopen that chat. If Android interrupted its active turn, use the existing Resume or Dismiss action and verify the queued message runs once. During a worker run, switch chats, confirm the coordinator answer is available, then return for the late result or stop the remaining worker. SAF directory pages follow the provider's enumeration order and can change if external files are inserted or removed while paging. An Android process death can interrupt a live worker. Its journal recovery remains a separate action from receiving a background notice while Rivet is open.
+
 # Run-budget interruption and request cost
 
 ## Root cause on be895b8c
