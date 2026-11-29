@@ -1282,27 +1282,47 @@ internal fun ActivityOperationRow(operation: AgentActivityOperation) {
     val openWorker = if (open != null && workerId != null) {
         Modifier.clickable(onClickLabel = "Open worker") { open(workerId) }
     } else Modifier
-    Row(Modifier.fillMaxWidth().then(openWorker), verticalAlignment = Alignment.Top) {
-        Text(operation.title, Modifier.widthIn(min = 64.dp),
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onBackground)
+    val row = Modifier.fillMaxWidth().then(openWorker)
+    val isWorker = operation.toolName == "spawn_subagent" || operation.toolName == "await_subagents"
+    if (isWorker) {
+        Column(row) {
+            Row {
+                Text(operation.title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onBackground)
+                ActivityOutcomeLabel(operation.outcome)
+            }
+            operation.detail.lineSequence().filter(String::isNotBlank).forEach { line ->
+                Text(displaySafeText(line), style = MaterialTheme.typography.bodySmall)
+            }
+            operation.outcomeDetail?.let {
+                Text(displaySafeText(it), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        return
+    }
+    Row(row, verticalAlignment = Alignment.Top) {
+        Text(operation.title, Modifier.widthIn(min = 64.dp), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onBackground)
         Column(Modifier.weight(1f)) {
-            if (operation.toolName == "spawn_subagent" || operation.toolName == "await_subagents") {
-                operation.detail.lineSequence().filter(String::isNotBlank).forEach { line ->
-                    Text(displaySafeText(line), style = MaterialTheme.typography.bodySmall)
-                }
-            } else if (operation.detail.isNotBlank()) Text(displaySafeText(operation.detail),
+            if (operation.detail.isNotBlank()) Text(displaySafeText(operation.detail),
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
             operation.outcomeDetail?.let { Text(displaySafeText(it),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Text(activityOutcomeText(operation.outcome), Modifier.padding(start = 8.dp),
-            style = MaterialTheme.typography.labelSmall, color = when (operation.outcome) {
-                ActivityOutcome.Failed, ActivityOutcome.Denied, ActivityOutcome.Blocked -> MaterialTheme.colorScheme.error
-                ActivityOutcome.Running, ActivityOutcome.WaitingApproval -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            })
+        ActivityOutcomeLabel(operation.outcome)
     }
+}
+
+@Composable
+private fun ActivityOutcomeLabel(outcome: ActivityOutcome) {
+    Text(activityOutcomeText(outcome), Modifier.padding(start = 8.dp),
+        style = MaterialTheme.typography.labelSmall, color = when (outcome) {
+            ActivityOutcome.Failed, ActivityOutcome.Denied, ActivityOutcome.Blocked -> MaterialTheme.colorScheme.error
+            ActivityOutcome.Running, ActivityOutcome.WaitingApproval -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        })
 }
 
 private fun activityOutcomeText(outcome: ActivityOutcome): String = when (outcome) {
