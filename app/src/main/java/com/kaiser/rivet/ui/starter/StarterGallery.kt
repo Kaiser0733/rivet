@@ -83,6 +83,7 @@ private val homeStarterGlyphs = linkedMapOf(
 @Composable
 internal fun HomeStarters(viewModel: ChatViewModel, enabled: Boolean, error: String?, modifier: Modifier = Modifier) {
     val listing = rememberStarterListing()
+    val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val starter = viewModel.takePendingStarter()
         val uri = result.data?.data
@@ -99,13 +100,16 @@ internal fun HomeStarters(viewModel: ChatViewModel, enabled: Boolean, error: Str
             val row = rows[id] ?: return@forEach
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).utilityClick(enabled = enabled) {
-                    viewModel.setPendingStarter(row)
-                    try {
-                        picker.launch(projectFolderPickerIntent())
-                    } catch (failure: RuntimeException) {
-                        if (failure !is ActivityNotFoundException && failure !is SecurityException) throw failure
-                        viewModel.takePendingStarter()
-                        viewModel.starterPickerInterrupted()
+                    viewModel.startStarter(row) { reason ->
+                        viewModel.setPendingStarter(row)
+                        android.widget.Toast.makeText(context, reason, android.widget.Toast.LENGTH_LONG).show()
+                        try {
+                            picker.launch(projectFolderPickerIntent())
+                        } catch (failure: RuntimeException) {
+                            if (failure !is ActivityNotFoundException && failure !is SecurityException) throw failure
+                            viewModel.takePendingStarter()
+                            viewModel.starterPickerInterrupted()
+                        }
                     }
                 }.padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

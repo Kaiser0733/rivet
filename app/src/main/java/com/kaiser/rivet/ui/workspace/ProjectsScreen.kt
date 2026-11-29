@@ -60,22 +60,31 @@ internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
     val enabled = state.ready && !state.projectLoading &&
         !state.undoing && !state.recoveringProjectChanges
     var opening by rememberSaveable { mutableStateOf(false) }
+    var moveSessionId by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun openFolder(uri: Uri, flags: Int) {
         opening = true
         viewModel.selectProject(uri, flags)
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val moving = moveSessionId
+        moveSessionId = null
         val uri = result.data?.data
         if (result.resultCode == Activity.RESULT_OK && uri != null) {
-            openFolder(uri, result.data?.flags ?: 0)
+            if (moving == null) openFolder(uri, result.data?.flags ?: 0)
+            else {
+                opening = true
+                viewModel.moveConversationProject(uri, result.data?.flags ?: 0, moving)
+            }
         }
     }
-    fun chooseProject(initial: Uri? = null) {
+    fun chooseProject(initial: Uri? = null, move: String? = null) {
         if (!enabled) return
+        moveSessionId = move
         try {
             picker.launch(projectFolderPickerIntent(initial))
         } catch (failure: RuntimeException) {
+            moveSessionId = null
             if (failure !is ActivityNotFoundException && failure !is SecurityException) throw failure
             viewModel.projectPickerUnavailable()
         }
@@ -116,6 +125,13 @@ internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                                 chooseProject(state.currentSessionWorkspaceId?.let(Uri::parse))
                             }, enabled = enabled) {
                                 Text("Open another folder")
+                            }
+                            state.currentSessionId?.let { sessionId ->
+                                RivetOutlinedButton(onClick = {
+                                    chooseProject(state.currentSessionWorkspaceId?.let(Uri::parse), move = sessionId)
+                                }, enabled = enabled) {
+                                    Text("Move this chat")
+                                }
                             }
                         }
                     },

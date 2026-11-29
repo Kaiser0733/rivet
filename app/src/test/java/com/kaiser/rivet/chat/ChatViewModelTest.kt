@@ -410,7 +410,7 @@ class ChatViewModelTest {
             saved.messages.filter { it.internalContext == null }.map { it.text })
     }
 
-    @Test fun changingTheFolderKeepsTheConversationAndItsTranscript() = runBlocking {
+    @Test fun openingAnotherFolderSelectsItsConversationAndPreservesTheFirst() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         val firstAuthority = "com.kaiser.rivet.original-folder"
         val secondAuthority = "com.kaiser.rivet.replacement-folder"
@@ -431,9 +431,52 @@ class ChatViewModelTest {
 
         viewModel.selectProject(second, projectGrantFlags)
         val ready = await(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
-        assertEquals(id, ready.currentSessionId)
-        assertEquals(transcript, ready.messages)
-        assertEquals(second.toString(), store.load(id).workspaceId)
+        assertTrue(id != ready.currentSessionId)
+        assertTrue(ready.messages.isEmpty())
+        assertEquals(first.toString(), store.load(id).workspaceId)
+        assertEquals(transcript, store.recent(id))
+        val secondId = ready.currentSessionId
+        viewModel.selectProject(first, projectGrantFlags)
+        assertEquals(transcript, await(viewModel) { it.currentSessionId == id && !it.projectLoading }.messages)
+        viewModel.selectProject(second, projectGrantFlags)
+        assertEquals(secondId, await(viewModel) {
+            it.projectIdentity == second.toString() && !it.projectLoading
+        }.currentSessionId)
+    }
+
+    @Test fun starterUsesTheEmptyBoundProjectAndRunsTheBriefWithoutAPicker() = runBlocking {
+        val authority = "com.kaiser.rivet.bound-starter"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = store.create(tree.toString()).id
+        val archive = java.io.File.createTempFile("bound-starter", ".zip", app.cacheDir)
+        java.util.zip.ZipOutputStream(archive.outputStream()).use { zip ->
+            for (name in listOf("README.md", "index.html")) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                zip.write("Starter content".encodeToByteArray())
+                zip.closeEntry()
+            }
+        }
+        val starter = com.kaiser.rivet.starter.StarterOption(com.kaiser.rivet.starter.Starter(
+            "bound", "Bound Starter", "A fixture", "bound.zip", archive.length().toInt(),
+            "Describe the new starter project.",
+        ), archive)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Starter opened"))))
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        var pickerReason: String? = null
+        viewModel.startStarter(starter) { pickerReason = it }
+        val installed = await(viewModel) { !it.projectLoading && !it.streaming &&
+            (it.messages.any { it.text == "Starter opened" } || it.starterError != null || pickerReason != null) }
+        assertNull(installed.starterError)
+        assertNull(pickerReason)
+        assertEquals(tree.toString(), installed.currentSessionWorkspaceId)
+        assertTrue(installed.messages.any { it.text == "Starter opened" })
     }
 
     @Test fun commandAvailabilityFollowsTheRunningChatWhenTheViewedChatHasNoFolder() = runBlocking {
@@ -488,7 +531,7 @@ class ChatViewModelTest {
         val firstMessages = withTimeout(5_000) { firstRequest.await() }.messages
         assertTrue(firstMessages.any { it.text.contains("First folder instructions") })
 
-        viewModel.selectProject(second, projectGrantFlags)
+        viewModel.moveConversationProject(second, projectGrantFlags, id)
         val rebound = await(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
         assertEquals(id, rebound.currentSessionId)
         assertTrue(rebound.streaming)

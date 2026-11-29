@@ -930,18 +930,34 @@ class ChatViewModel internal constructor(
         selectedState.update { it.copy(starterError = "Choose the starter again to install it.") }
     }
 
-    fun selectProject(uri: Uri, flags: Int) = openProject(uri, flags, starter = null)
+    fun selectProject(uri: Uri, flags: Int) = openProject(uri, flags)
+
+    fun moveConversationProject(uri: Uri, flags: Int, sessionId: String?) {
+        if (sessionId != null) openProject(uri, flags, moveSessionId = sessionId)
+    }
 
     internal fun installStarter(uri: Uri, flags: Int, starter: StarterOption) =
         openProject(uri, flags, starter)
 
-    private fun openProject(uri: Uri, flags: Int, starter: StarterOption?) {
+    internal fun startStarter(starter: StarterOption, chooseFolder: (String) -> Unit) =
+        openProject(null, 0, starter, chooseFolder = chooseFolder)
+
+    private fun openProject(
+        uri: Uri?, flags: Int, starter: StarterOption? = null,
+        moveSessionId: String? = null, chooseFolder: ((String) -> Unit)? = null,
+    ) {
         val owner = selectedState
         val state = owner.value
         if (!state.ready || state.projectLoading || state.undoing || state.recoveringProjectChanges) return
         owner.update { it.copy(projectLoading = true, projectError = null, starterError = null) }
         viewModelScope.launch {
             try {
+                val bound = if (uri == null) accessibleProject(state.currentSessionWorkspaceId) else null
+                if (uri == null && (bound == null || !bound.isRootEmpty())) {
+                    chooseFolder?.invoke(if (bound == null) "Choose a project folder for this starter."
+                        else "Choose an empty folder for this starter.")
+                    return@launch
+                }
                 val files = starter?.let { option ->
                     checkNotNull(sessions)
                     withContext(Dispatchers.IO) {
@@ -960,28 +976,52 @@ class ChatViewModel internal constructor(
                         }
                     }
                 }
-                val workspace = workspaceSelection.select(uri, flags, prepare)
+                val workspace = if (uri != null) workspaceSelection.select(uri, flags, prepare)
+                    else requireNotNull(bound).also { prepare?.invoke(it) }
                 val identity = workspace.tree.toString()
                 if (starter != null) {
                     changeSession { store -> store.create(identity, starter.starter.name,
                         StarterBrief.event(identity, starter.starter.brief)) }?.join()
+                    openPendingStarter()
+                    return@launch
+                }
+                if (moveSessionId == null && sessions != null) {
+                    changeSession { store ->
+                        val existing = store.list().firstOrNull { sameWorkspaceTree(it.workspaceId, identity) }
+                        when {
+                            existing != null -> {
+                                if (existing.workspaceId != identity) store.setWorkspace(existing.id, identity)
+                                store.select(existing.id, recover = existing.id !in runRegistry.activeRuns.value)
+                            }
+                            state.currentSessionWorkspaceId == null && state.currentSessionId != null &&
+                                state.messages.isEmpty() && !state.streaming && state.queuedMessageCount == 0 -> {
+                                store.setWorkspace(state.currentSessionId, identity)
+                                store.select(state.currentSessionId, recover = false)
+                            }
+                            else -> store.create(identity)
+                        }
+                    }?.join()
                     return@launch
                 }
                 val name = projectName(workspace)
-                val id = state.currentSessionId
+                val id = moveSessionId ?: state.currentSessionId
                 val store = sessions
                 val saved = if (id != null && store != null) {
                     turnSupport("conversation folder save") { store.setWorkspace(id, identity) } != null
                 } else true
                 val visible = selectedState
-                val target = if (visible.value.currentSessionId == id) visible else owner
-                val changed = !sameWorkspaceTree(state.currentSessionWorkspaceId, identity)
+                val target = visible.takeIf { it.value.currentSessionId == id }
+                    ?: runRegistry.activeRuns.value[id]
+                    ?: owner.takeIf { it.value.currentSessionId == id }
+                turnSupport("conversation list") { store?.list() }?.let(::publishHistory)
+                if (target == null) return@launch
+                val changed = !sameWorkspaceTree(target.value.currentSessionWorkspaceId, identity)
                 target.update {
                     val updated = it.copy(currentSessionWorkspaceId = identity, projectName = name,
                         projectIdentity = identity, projectLoading = false, projectError = null,
                         notice = if (!saved) "Rivet couldn't save this folder. Choose it again after reopening the conversation."
                         else it.notice?.takeUnless { notice -> notice == PROJECT_ACCESS_LOST_MESSAGE })
-                    if (!changed) updated else updated.copy(
+                    if (!changed || it.streaming) updated else updated.copy(
                         lastTurnFiles = emptyList(), lastTurnFileCount = 0, undoCheckpointId = null,
                         run = null, runRecovery = null, runCheckpoints = emptyList(), runCheckpointNotice = null)
                 }
@@ -990,7 +1030,6 @@ class ChatViewModel internal constructor(
                     _userSkills.value = emptyList()
                     _skillCatalog.value = null
                 }
-                turnSupport("conversation list") { store?.list() }?.let(::publishHistory)
                 target.job?.join()
                 if (selectedState === target && target.value.projectIdentity == identity && !target.value.streaming) {
                     turnSupport("conversation project state") { refreshGoalMemory(workspace, id) }
@@ -2034,7 +2073,7 @@ class ChatViewModel internal constructor(
     internal fun openPendingStarter() {
         val state = selectedState.value
         val workspace = state.currentSessionWorkspaceId ?: return
-        if (!state.ready || state.streaming || state.projectLoading || state.projectIdentity != workspace ||
+        if (!state.ready || state.streaming || state.projectLoading || !sameWorkspaceTree(state.projectIdentity, workspace) ||
             state.messages.any { it.role != AgentRole.Context }) return
         val brief = StarterBrief.pending(activeMessages, workspace) ?: return
         selectedState.startTurn(brief.content, retryingInterrupted = false, starterOpening = true)

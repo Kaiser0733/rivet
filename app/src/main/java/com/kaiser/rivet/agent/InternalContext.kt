@@ -182,7 +182,9 @@ internal object StarterBrief {
     fun pending(messages: List<AgentMessage>, workspace: String): InternalContext? {
         if (messages.any { it.role != AgentRole.Context }) return null
         return messages.firstNotNullOfOrNull { message ->
-            message.validatedContext()?.takeIf { it.workspaceId == workspace && it.kind == KIND }
+            message.validatedContext()?.takeIf {
+                com.kaiser.rivet.workspace.sameWorkspaceTree(it.workspaceId, workspace) && it.kind == KIND
+            }
         }
     }
 }
