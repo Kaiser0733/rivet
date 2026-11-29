@@ -146,28 +146,28 @@ class ChatViewModelTest {
         val viewModel = newChatViewModel(app, store,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
             { _, _ -> QueueProvider(ArrayDeque()) })
-        await(viewModel) { it.ready && !it.projectLoading }
+        awaitProject(viewModel) { it.ready && !it.projectLoading }
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         val runtime = RuntimeController(app)
 
         viewModel.selectProject(tree, flags)
-        val first = await(viewModel) { it.projectName == "project" && !it.projectLoading &&
+        val first = awaitProject(viewModel) { it.projectName == "project" && !it.projectLoading &&
             it.currentSessionWorkspaceId == tree.toString() }
         val firstId = first.currentSessionId
         assertEquals(tree.toString(), first.projectIdentity)
         assertNull(runtime.currentIdentity())
 
         viewModel.newSession()
-        await(viewModel) { it.currentSessionId != firstId }
+        awaitProject(viewModel) { it.currentSessionId != firstId }
         viewModel.selectProject(other, flags)
-        val second = await(viewModel) { it.projectName == "Another project" && !it.projectLoading &&
+        val second = awaitProject(viewModel) { it.projectName == "Another project" && !it.projectLoading &&
             it.currentSessionWorkspaceId == other.toString() }
         assertFalse(firstId == second.currentSessionId)
         assertNull(runtime.currentIdentity())
 
         viewModel.resumeSession(firstId!!)
-        val resumed = await(viewModel) { it.currentSessionId == firstId }
+        val resumed = awaitProject(viewModel) { it.currentSessionId == firstId }
         assertEquals("project", resumed.projectName)
         assertEquals(tree.toString(), resumed.currentSessionWorkspaceId)
         assertEquals(tree.toString(), resumed.projectIdentity)
