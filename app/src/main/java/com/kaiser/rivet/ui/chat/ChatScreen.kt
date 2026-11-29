@@ -1017,8 +1017,10 @@ private fun TurnBlockView(
     var turnOpen by rememberSaveable(turn.turnIndex) {
         mutableStateOf(initialFoldOpen(turn.spec.canFold))
     }
+    var wasLive by remember(turn.turnIndex) { mutableStateOf(turn.spec.isLive) }
     LaunchedEffect(turn.spec.canFold, turn.spec.isLive) {
-        turnOpen = nextFoldOpenAfterState(turnOpen, turn.spec.canFold, turn.spec.isLive)
+        turnOpen = nextFoldOpenAfterState(turnOpen, turn.spec.canFold, wasLive, turn.spec.isLive)
+        wasLive = turn.spec.isLive
     }
     val isOpen = !turn.spec.canFold || turnOpen
 
@@ -1224,8 +1226,10 @@ private fun ActivityRow(
     var expanded by rememberSaveable(groupKey) {
         mutableStateOf(initialFoldOpen(canFold = !isLive))
     }
+    var wasLive by remember(groupKey) { mutableStateOf(isLive) }
     LaunchedEffect(isLive) {
-        expanded = nextFoldOpenAfterState(expanded, canFold = !isLive, isLive = isLive)
+        expanded = nextFoldOpenAfterState(expanded, canFold = !isLive, wasLive = wasLive, isLive = isLive)
+        wasLive = isLive
     }
 
     val operations = remember(groups) { groups.flatMap { it.operations } }

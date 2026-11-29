@@ -3550,6 +3550,32 @@ class ChatViewModelTest {
         awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
     }
 
+    @Test fun finishedWorkerStaysReachableAfterRestartAndTheNextSend() = runBlocking {
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(null).id)
+        store.save(listOf(AgentMessage.user("Inspect"), AgentMessage.assistant("Done")), interrupted = false)
+        val worker = com.kaiser.rivet.subagent.WorkerRecord(
+            id = "finished-worker", runId = "finished-run", parentSessionId = id, workspaceId = "tree",
+            job = "Inspect docs", brief = "Read the docs", configId = "test", model = "test-model",
+            state = com.kaiser.rivet.agent.RunPhase.Done,
+        )
+        com.kaiser.rivet.subagent.WorkerSessionStore(app).saveWorker(worker)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque(listOf(AgentResponse(text = "All done")))) })
+        await(viewModel) { it.ready && it.currentSessionId == id }
+        withTimeout(5_000) { viewModel.subagents.first { records -> records.any { it.id == worker.id } } }
+
+        assertTrue(viewModel.send("Thanks"))
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "All done" }
+        assertTrue(viewModel.subagents.value.any { it.id == worker.id })
+        viewModel.openWorker(worker.id)
+        assertEquals(worker.id, withTimeout(5_000) { viewModel.workerSheet.first {
+            !it.loading && it.worker != null
+        } }.worker?.id)
+    }
+
     @Test fun coordinatorFinishesBeforeWorkerAndPostsTheLateResult() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()

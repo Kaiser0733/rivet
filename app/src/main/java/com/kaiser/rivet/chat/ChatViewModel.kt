@@ -766,10 +766,12 @@ class ChatViewModel internal constructor(
                     val owner = cached ?: selectedState
                     val workspace = if (cached == null) accessibleProject(restored.workspaceId) else null
                     val name = projectName(workspace)
+                    val workers = if (cached == null) storedWorkers(restored.id) else emptyList()
                     if (ticket != generation) return@launch
                     if (cached == null) {
                         owner.activeMessages = restored.messages
                         owner.activeSummary = restored.summary
+                        owner.workers.value = workers
                     }
                     val visible = restored.id?.let { sessions?.recent(it) } ?: restored.messages
                     val queued = restored.id?.let { id ->
@@ -851,6 +853,10 @@ class ChatViewModel internal constructor(
             }
         }
 
+    private suspend fun storedWorkers(sessionId: String?): List<WorkerRecord> = sessionId?.let { id ->
+        turnSupport("conversation workers") { workerStore.workersForSession(id).filter { it.isTerminal } }
+    }.orEmpty()
+
     private suspend fun projectName(workspace: SafWorkspace?): String? = workspace?.let {
         turnSupport("project name") { it.displayName() } ?: "Selected project"
     }
@@ -900,8 +906,10 @@ class ChatViewModel internal constructor(
             currentRun = run.takeUnless { obsoletePause }
             selectedState.runResumeContext = currentRun?.resumable == true
             if (recoveredWorkers != null) {
-                selectedState.workers.value = recoveredWorkers
-                _subagents.value = recoveredWorkers
+                val recoveredIds = recoveredWorkers.mapTo(hashSetOf()) { it.id }
+                val workers = selectedState.workers.value.filterNot { it.id in recoveredIds } + recoveredWorkers
+                selectedState.workers.value = workers
+                _subagents.value = workers
             }
         }
         val visibleRun = currentSessionRun()
@@ -1277,8 +1285,6 @@ class ChatViewModel internal constructor(
                 externalUndo = null,
             )
         }
-        _subagents.value = emptyList()
-        owner.workers.value = owner.workers.value.filterNot { it.isTerminal }
         owner.startTurn(accepted.text.trim(), retryingInterrupted = false, acceptedUser = accepted)
     }
 
@@ -3886,6 +3892,7 @@ class ChatViewModel internal constructor(
                     turnSupport("queued messages") { store.composerInboxCount(id) }
                 } ?: 0 else 0
                 val name = projectName(workspace)
+                val workers = if (liveAtLoad == null) storedWorkers(selected.id) else emptyList()
                 if (ticket != generation) return@launch
                 // A turn can have been accepted while any of the database or SAF reads suspended.
                 val cached = liveOwner() ?: liveAtLoad
@@ -3893,6 +3900,7 @@ class ChatViewModel internal constructor(
                 if (cached == null) {
                     next.activeMessages = selected.messages
                     next.activeSummary = selected.summary
+                    next.workers.value = workers
                 }
                 next.update {
                     val project = previous.value

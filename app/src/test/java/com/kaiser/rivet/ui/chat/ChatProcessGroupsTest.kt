@@ -414,9 +414,9 @@ class ChatProcessGroupsTest {
     fun aCompletedGroupReturnsToTheFoldedDefaultAfterLiveStreaming() {
         assertFalse(initialFoldOpen(canFold = true))
         assertTrue(initialFoldOpen(canFold = false))
-        assertFalse(nextFoldOpenAfterState(open = true, canFold = true, isLive = false))
-        assertTrue(nextFoldOpenAfterState(open = true, canFold = false, isLive = true))
-        assertTrue(nextFoldOpenAfterState(open = true, canFold = false, isLive = false))
+        assertFalse(nextFoldOpenAfterState(open = true, canFold = true, wasLive = true, isLive = false))
+        assertTrue(nextFoldOpenAfterState(open = true, canFold = true, wasLive = false, isLive = false))
+        assertTrue(nextFoldOpenAfterState(open = true, canFold = false, wasLive = true, isLive = true))
     }
 
     @Test
