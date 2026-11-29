@@ -3503,9 +3503,9 @@ class ChatViewModel internal constructor(
     ) {
         backgroundWorkers[supervisor] = owner
         viewModelScope.launch {
-            suspend fun publishResults() {
+            suspend fun publishResults() = withContext(NonCancellable) {
                 val ownerState = owner.value
-                val sessionId = ownerState.currentSessionId ?: return
+                val sessionId = ownerState.currentSessionId ?: return@withContext
                 for (worker in supervisor.drainUndeliveredWorkers()) {
                     val detail = worker.summary.ifBlank { worker.error ?: worker.state.name }
                     val notice = InternalContext.commandReply("Subagent · ${worker.job}", detail,

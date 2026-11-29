@@ -35,14 +35,8 @@ internal fun externalUndoFailureMessage(error: Throwable?): String = when {
         "Rivet's copy of that delete is no longer available."
     else -> "Rivet couldn't finish restoring the deleted file. Its copy is still kept in Rivet's storage."
 }
-// Kaiser's ruling on the device, 2026-11-02: the old refusal was incomprehensible to a
-// non-technical user, quoted a number nothing compared against, and told someone who had worked
-// for hours to start over. No numbers, no "budget", no "token", no "context window", and no
-// "start a new conversation" anywhere in this family. What is left is what happened, that nothing
-// was lost, and one thing to try.
 internal fun contextUnavailableMessage(): String =
-    "This chat is too long for the model to read all at once, even after Rivet shortened it. " +
-        "Your messages are safe. Try again, and if it keeps stopping here, remove the longest message."
+    "Rivet couldn't read the saved conversation context. Your messages are safe. Try again."
 
 internal sealed interface ProviderRuntimeResult {
     data class Ready(val config: ProviderConfig, val apiKey: String) : ProviderRuntimeResult

@@ -13,8 +13,7 @@ class ContextRefusalCopyTest {
 
     @Test fun aRefusalSaysWhatHappenedThatNothingWasLostAndOneThingToTry() {
         assertEquals(
-            "This chat is too long for the model to read all at once, even after Rivet shortened it. " +
-                "Your messages are safe. Try again, and if it keeps stopping here, remove the longest message.",
+            "Rivet couldn't read the saved conversation context. Your messages are safe. Try again.",
             contextUnavailableMessage())
     }
 

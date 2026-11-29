@@ -197,7 +197,7 @@ internal class ContextPreparation(
                 if (attempt.reason == "manual") throw e
                 recordFailure(durableStore, id, attempt, e.message?.takeIf { it.startsWith("context_") }
                     ?: e.javaClass.simpleName)
-                null
+                break
             } ?: continue
             val after = ContextBudget.estimateRequestTokens(projectedRequest(messages, plan.retained, state))
             if (projectionCanBeSent(after, baseline, acceptableTokens + 1)) {

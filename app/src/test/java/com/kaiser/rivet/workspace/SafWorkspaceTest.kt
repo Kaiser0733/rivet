@@ -594,18 +594,19 @@ class SafWorkspaceTest {
     // loading it whole. Editing stays bounded.
     @Test fun regionReadPagesFilesPastTheEditingLimit() = runBlocking {
         val entry = workspace.createFile(path("big.txt"))
-        provider.nodes[entry.documentId]!!.bytes.writeBytes(ByteArray(1_500_000) { 'a'.code.toByte() })
+        val size = WorkspaceText.MAX_BYTES.toLong() + 512
+        provider.nodes[entry.documentId]!!.bytes.writeBytes(ByteArray(size.toInt()) { 'a'.code.toByte() })
         failure(WorkspaceFailure.Reason.TOO_LARGE) { workspace.readTextFile(path("big.txt")) }
 
         val head = workspace.readTextRegion(path("big.txt"), 0, 8192)
-        assertEquals(1_500_000L, head.size)
+        assertEquals(size, head.size)
         assertEquals(0L, head.start)
         assertEquals(8192L, head.end)
         assertEquals(8192, head.text.length)
 
-        val tail = workspace.readTextRegion(path("big.txt"), 1_499_990, 8192)
-        assertEquals(1_499_990L, tail.start)
-        assertEquals(1_500_000L, tail.end)
+        val tail = workspace.readTextRegion(path("big.txt"), size - 10, 8192)
+        assertEquals(size - 10, tail.start)
+        assertEquals(size, tail.end)
         assertEquals(10, tail.text.length)
     }
 

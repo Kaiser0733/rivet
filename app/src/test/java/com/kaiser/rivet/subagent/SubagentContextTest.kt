@@ -63,7 +63,7 @@ class SubagentContextTest {
         )
         assertTrue(activeText.contains("claude-sonnet-4-6"))
         assertTrue(activeText.contains("qwen-3b.gguf"))
-        assertTrue(activeText.contains("max 2 running, at most 1 local"))
+        assertTrue(activeText.contains("2 recommended at once, at most 1 local"))
         assertTrue(activeText.contains("time-shares one slot with this local coordinator"))
         assertTrue(activeText.contains("1. Do simple or 1–2 file work yourself."))
         assertTrue(activeText.contains("5. Never re-run a worker's commands"))

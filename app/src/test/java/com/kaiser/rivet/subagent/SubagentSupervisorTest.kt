@@ -559,71 +559,42 @@ class SubagentSupervisorTest {
     }
 
     @Test
-    fun pauseKeepsAdmittedWorkersWithoutAddingABacklog() = runBlocking {
+    fun pauseAndResumeKeepsAllThreeAdmittedWorkers() = runBlocking {
         val config = cloudConfig("c1")
         val store = WorkerSessionStore.inMemory()
-        val gate1 = CompletableDeferred<Unit>()
-        val gate2 = CompletableDeferred<Unit>()
-        val gate3 = CompletableDeferred<Unit>()
-        val resumedGate1 = CompletableDeferred<Unit>()
-        val resumedGate2 = CompletableDeferred<Unit>()
-        val resumedGate3 = CompletableDeferred<Unit>()
-        var clientCount = 0
-
+        val gate = CompletableDeferred<Unit>()
+        val admitted = CompletableDeferred<Unit>()
+        val clientCount = AtomicInteger()
         val services = testServices(
             workerStore = store,
             configs = listOf(config),
             clientFactory = { _, _ ->
-                clientCount++
-                when (clientCount) {
-                    1 -> ControllableClient(gate1)
-                    2 -> ControllableClient(gate2)
-                    3 -> ControllableClient(resumedGate1)
-                    4 -> ControllableClient(resumedGate2)
-                    else -> ControllableClient(resumedGate3)
-                }
+                ControllableClient(gate, onRequest = {
+                    if (clientCount.incrementAndGet() == 3) admitted.complete(Unit)
+                })
             },
         )
         val supervisor = SubagentSupervisor(services, CoroutineScope(SupervisorJob()))
 
-        val v1 = supervisor.validateSpawn("{\"job\": \"worker 1\", \"brief\": \"do 1\", \"model\": \"m1\"}") as SpawnValidation.Valid
-        val v2 = supervisor.validateSpawn("{\"job\": \"worker 2\", \"brief\": \"do 2\", \"model\": \"m1\"}") as SpawnValidation.Valid
-        val v3 = supervisor.validateSpawn("{\"job\": \"worker 3\", \"brief\": \"do 3\", \"model\": \"m1\"}") as SpawnValidation.Valid
-
-        supervisor.executeSpawn(v1.brief, v1.entry, v1.skill)
-        supervisor.executeSpawn(v2.brief, v2.entry, v2.skill)
-        assertTrue(supervisor.executeSpawn(v3.brief, v3.entry, v3.skill).error)
-
-        withTimeout(3_000) {
-            supervisor.state.first { list ->
-                list.size == 2 && list.all { it.state == RunPhase.Running }
+        repeat(3) { index ->
+            val validated = supervisor.validateSpawn(
+                """{"job":"worker $index","brief":"Inspect the project","model":"m1"}"""
+            ) as SpawnValidation.Valid
+            assertFalse(supervisor.executeSpawn(validated.brief, validated.entry, validated.skill).error)
+        }
+        withTimeout(5_000) { admitted.await() }
+        supervisor.pauseAll(RunPauseReason.SystemTimeout)
+        withTimeout(5_000) {
+            supervisor.state.first { records ->
+                records.size == 3 && records.all { it.state == RunPhase.Paused }
             }
         }
 
-        supervisor.pauseAll(RunPauseReason.NetworkLost)
-
-        withTimeout(3_000) {
-            supervisor.state.first { list ->
-                list.size == 2 && list.all { it.state == RunPhase.Paused }
-            }
-        }
-
-        assertEquals(2, clientCount)
-
-        gate1.complete(Unit)
-        gate2.complete(Unit)
-        gate3.complete(Unit)
-        resumedGate1.complete(Unit)
-        resumedGate2.complete(Unit)
-        resumedGate3.complete(Unit)
-
+        gate.complete(Unit)
         supervisor.relaunchPaused("test-run")
         supervisor.joinAll()
 
-        withTimeout(3_000) {
-            supervisor.state.first { list -> list.size == 3 && list.all { it.state == RunPhase.Done } }
-        }
-        Unit
+        assertEquals(3, supervisor.state.value.count { it.state == RunPhase.Done })
     }
 
     @Test
@@ -718,7 +689,7 @@ class SubagentSupervisorTest {
         supervisor.joinAll()
 
         withTimeout(3_000) {
-            supervisor.state.first { list -> list.size == 2 && list.all { it.state == RunPhase.Done } }
+            supervisor.state.first { list -> list.size == 3 && list.all { it.state == RunPhase.Done } }
         }
         assertTrue(maxConcurrent.get() >= 2)
     }

@@ -25,12 +25,12 @@ class WorkerRunTest {
         assertEquals(RunPauseReason.Interrupted, worker.record.pause)
     }
 
-    @Test fun networkPauseKeepsItsReason() {
+    @Test fun legacyNetworkPauseKeepsItsReason() {
         var worker = WorkerRun.queued("w1", "Review", "ws", "waiting", now = 1)
         worker = worker.start(now = 2)
         worker = worker.pause(RunPauseReason.NetworkLost, now = 3)
         assertEquals(WorkerDisplayState.Paused, worker.state)
         assertEquals(RunPauseReason.NetworkLost, worker.record.pause)
-        assertEquals("network lost — resumes when connected", worker.waitingReason)
+        assertEquals("network lost", worker.waitingReason)
     }
 }
