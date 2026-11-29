@@ -25,6 +25,7 @@ import com.kaiser.rivet.chat.ChatUiState
 import com.kaiser.rivet.subagent.WorkerRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,7 +49,13 @@ class TranscriptWorkerFoldTest {
         }
         val layout = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(detail).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
-        assertFalse(layout.single().hasVisualOverflow)
+        val text = layout.single()
+        val lastLine = text.lineCount - 1
+        val minimumDetailWidth = with(compose.density) { 160.dp.roundToPx() }
+        assertTrue("model details have only ${text.layoutInput.constraints.maxWidth}px in a 180dp row",
+            text.layoutInput.constraints.maxWidth >= minimumDetailWidth)
+        assertFalse("the model line was ellipsized", text.isLineEllipsized(lastLine))
+        assertEquals("part of the model line was clipped", detail.length, text.getLineEnd(lastLine, visibleEnd = true))
     }
 
     @Test fun finishedWorkerIsTappableAndExpandedStateSurvivesRestore() {
