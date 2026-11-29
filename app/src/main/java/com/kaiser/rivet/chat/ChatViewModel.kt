@@ -4007,7 +4007,8 @@ class ChatViewModel internal constructor(
             (if (phoneAccess) {
                 "\n\nPhone access\nYou can work across folders the user has shared. " +
                     "List the grants directory for exact folder paths. External deletes keep an app-storage copy when Undo is offered. External writes have no Undo. " +
-                    "The inbox is read-only. For notification reading, continuous screen access or taps in other apps, " +
+                    "The inbox is read-only. Use phone_shot for a requested screenshot. It is saved in the project and shown in chat even without model vision. " +
+                    "For notification reading, continuous screen monitoring or taps in other apps, " +
                     "say once what is missing and point to Settings → Phone access → Advanced. " +
                     "If a shared GitHub link asks whether to summarize it, wait for the user's agreement."
             } else "")

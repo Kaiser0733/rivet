@@ -28,7 +28,8 @@ internal object PhoneCaptureTool {
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return@PreparedAgentTool failure(call, "phone_shot_save_failed") }
         val attachment = VisionCapability.shotAttachment(vision(), path)
-        val label = if (result.rivetVisible) "Captured Rivet's own screen." else "Captured the phone screen."
+        val screen = if (result.rivetVisible) "Rivet's own screen" else "the phone screen"
+        val label = "Captured $screen. The screenshot is saved in the project and shown to the user in chat."
         val content = buildJsonObject {
             put("path", savedPath)
             put("mime", "image/png")
@@ -36,7 +37,7 @@ internal object PhoneCaptureTool {
             put("height", result.height)
             put("description", label)
             put("vision_attached", attachment.attached)
-            if (!attachment.attached) put("vision_note", "This model has no confirmed image support. The screenshot is saved but the model can't view it.")
+            if (!attachment.attached) put("vision_note", "The model can't view it, but the user can see it in chat.")
         }
         AgentToolResult(call.id, call.name, content.toString(), summary = label,
             imagePath = attachment.imagePath, imageMime = if (attachment.attached) "image/png" else null)
@@ -48,7 +49,7 @@ internal object PhoneCaptureTool {
 
     val definition = AgentToolDefinition(
         "phone_shot",
-        "Request one phone screenshot. Rivet must be open; a background request fails instead of bringing Rivet forward. Android asks for consent every time. When armed, wait for the user to tap Capture now in Rivet's notification or cancel. Only a model with vision sees the image.",
+        "Request one phone screenshot. Rivet must be open. Android asks for consent every time. When armed, wait for the user to tap Capture now in Rivet's notification or cancel. The screenshot is saved in the project and shown in chat even if the model can't view it.",
         buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {})

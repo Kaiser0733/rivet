@@ -20,7 +20,14 @@ class PhoneCaptureToolTest {
         val textOnly = PhoneCaptureTool.prepare(call, { VisionSupport.Unsupported("Text only") }, { "shot.png" }) { capture }.execute()
         assertNull(textOnly.imagePath)
         assertTrue(textOnly.content.contains("\"vision_attached\":false"))
-        assertTrue(textOnly.content.contains("the model can't view it"))
+        assertTrue(textOnly.content.contains("The model can't view it"))
+        assertTrue(textOnly.content.contains("saved in the project and shown to the user in chat"))
+        val turn = com.kaiser.rivet.agent.AgentMessage(
+            role = com.kaiser.rivet.agent.AgentRole.Tool, text = "", toolResults = listOf(textOnly),
+        )
+        val deliverable = com.kaiser.rivet.ui.chat.presentedFilesForTurns(listOf(turn)).values.single().single()
+        assertEquals("shot.png", deliverable.path)
+        assertTrue(deliverable.inlineImage)
     }
 
     @Test fun anUnboundCaptureCannotReturnAnUnshareableCachePath() = runBlocking {
