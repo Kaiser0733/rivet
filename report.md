@@ -1,3 +1,13 @@
+# Conversation title lifecycle follow-up
+
+## Root cause on 1e27ce30
+
+The JUnit XML from gate run `46226168539` identifies the assertions behind the method-entry line numbers in the job log. `ConversationTitleLifecycleTest.kt:106` expected three requests and observed two. The first reply and its title request had both succeeded. Line 259 expected two requests and observed one. That one was the cancelled turn’s coding request. Neither failure reports a bad title, a missing initial title request, or an extra title request after Stop. Both read the call count before the follow-up reached the provider.
+
+Both tests wait for `!streaming && acceptedMessageCount == 2` (`ConversationTitleLifecycleTest.kt:105,258`). Row #3 moved the counter increment onto the durable inbox write (`ChatViewModel.kt:1088–1094,1132–1149`). The inbox can acknowledge after Stop or during successful-turn cleanup while the next turn is still waiting to start. `stopRun` publishes non-streaming state before cancelling and joining the old job (`3393–3415`). Successful completion publishes the reply (`3189–3201`), schedules the title (`2875–2888`), then releases the reservation at the end of cleanup (`2097–2103`, `SessionRun.kt:134–138`). The inbox drains on its own coroutine, waits for readiness and any finishing job, and only then appends the user bubble and starts its provider request (`1156–1189`). The state used by the tests can therefore become true in the handoff. On `f2814f89`, a send during cleanup joined the old job before re-entering Send, where the counter and streaming state advanced with the user bubble.
+
+The failing assertion is downstream of the initial title decision. Title eligibility still comes from the durable marker (`ChatViewModel.kt:2475–2478`, `CodingSessions.kt:424–439`). Cancellation during the provider call clears that marker in non-cancellable cleanup (`ChatViewModel.kt:2898–2917`). The context preflight and worker completion changes can affect scheduling, but cannot explain a request count that is short by exactly the coding follow-up in both cases. The transcript counter also drives message animation and scrolling (`ChatScreen.kt:611–614,708–714`), so counting a queued acknowledgement there affects the UI as well as the tests.
+
 # Gate audit fixes
 
 Base `f2814f89` (the run-budget fix). Scope is the 15 DELETE and DOWNGRADE rows in hb’s audit.
