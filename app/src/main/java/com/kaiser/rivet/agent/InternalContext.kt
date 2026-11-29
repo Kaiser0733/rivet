@@ -232,7 +232,10 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
     val live = mutableListOf<AgentMessage>()
     val history = messages.mapNotNull { message ->
         if (message.role != AgentRole.Context) message.takeIf { it.internalContext == null }
-        else message.validatedContext()?.takeIf { !enforceWorkspace || it.workspaceId == workspace }
+        else message.validatedContext()?.takeIf {
+            !enforceWorkspace || it.workspaceId == workspace ||
+                it.kind == StarterBrief.KIND && com.kaiser.rivet.workspace.sameWorkspaceTree(it.workspaceId, workspace)
+        }
             ?.takeIf { !CompactionNotice.isNotice(it.kind) && it.kind != MemoryProposalDeclined.KIND &&
                 (it.kind != SKILL_CATALOG_KIND || message === lastCatalog) &&
                 (it.kind != ToolchainContext.KIND || message === lastToolchain) &&
@@ -309,7 +312,8 @@ internal object ProjectContext {
         for (kind in listOf(StarterBrief.KIND, SKILL_CATALOG_KIND, GoalMemoryContext.KIND,
             RunContext.KIND, "rollback", ToolchainContext.KIND, SubagentContext.POOL_KIND)) {
             source.lastOrNull { it.validatedContext()?.let { data ->
-                data.workspaceId == workspace && data.kind == kind } == true }
+                data.kind == kind && (data.workspaceId == workspace || kind == StarterBrief.KIND &&
+                    com.kaiser.rivet.workspace.sameWorkspaceTree(data.workspaceId, workspace)) } == true }
                 ?.let { prefix += it }
         }
         val state = summary ?: priorSummary?.content.orEmpty()

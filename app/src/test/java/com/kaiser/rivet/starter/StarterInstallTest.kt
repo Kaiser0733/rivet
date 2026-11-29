@@ -75,8 +75,9 @@ class StarterInstallTest {
 
     @Test fun pendingBriefRecognizesEquivalentFolderGrants() {
         val brief = StarterBrief.event("content://example/tree/primary%3AProject", "Begin the brief.")
-        assertEquals("Begin the brief.", StarterBrief.pending(listOf(brief),
-            "content://example/tree/primary%3aProject")?.content)
+        val workspace = "content://example/tree/primary%3aProject"
+        assertEquals("Begin the brief.", StarterBrief.pending(listOf(brief), workspace)?.content)
+        assertTrue(modelMessages(listOf(brief), workspace, enforceWorkspace = true).single().text.contains("Begin the brief."))
     }
 
     private fun archive(path: String, includeRoot: Boolean = true, data: ByteArray = "file".encodeToByteArray()): ByteArray =

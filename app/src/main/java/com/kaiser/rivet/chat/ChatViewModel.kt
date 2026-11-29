@@ -961,10 +961,18 @@ class ChatViewModel internal constructor(
         viewModelScope.launch {
             try {
                 val bound = if (uri == null) accessibleProject(state.currentSessionWorkspaceId) else null
-                if (uri == null && (bound == null || !bound.isRootEmpty())) {
-                    chooseFolder?.invoke(if (bound == null) "Choose a project folder for this starter."
-                        else "Choose an empty folder for this starter.")
-                    return@launch
+                if (uri == null) {
+                    val reason = when {
+                        bound == null -> "Choose a project folder for this starter."
+                        !bound.stat(WorkspacePath.ROOT).capabilities.create ->
+                            "Choose a writable folder for this starter."
+                        !bound.isRootEmpty() -> "Choose an empty folder for this starter."
+                        else -> null
+                    }
+                    if (reason != null) {
+                        chooseFolder?.invoke(reason)
+                        return@launch
+                    }
                 }
                 val files = starter?.let { option ->
                     checkNotNull(sessions)
@@ -987,6 +995,7 @@ class ChatViewModel internal constructor(
                 val workspace = if (uri != null) workspaceSelection.select(uri, flags, prepare)
                     else requireNotNull(bound).also { prepare?.invoke(it) }
                 val identity = workspace.tree.toString()
+                if (moveSessionId == null && selectedState !== owner) return@launch
                 if (starter != null) {
                     changeSession { store -> store.create(identity, starter.starter.name,
                         StarterBrief.event(identity, starter.starter.brief)) }?.join()
