@@ -8,6 +8,7 @@ import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -20,7 +21,7 @@ enum class RunPauseReason(val plain: String) {
     Approval("waiting for approval"),
     ScreenCaptureDeclined("screen capture was declined"),
     ScreenCaptureCancelled("screen capture was cancelled"),
-    Budget("budget reached — raise or stop"),
+    @SerialName("Budget") FormerSpendLimit("paused"),
     Thermal("device too hot"),
     Battery("battery low"),
     SystemTimeout("paused by the system — tap to continue"),
@@ -62,7 +63,7 @@ data class RunRecord(
     val interrupted: Boolean
         get() = phase == RunPhase.Running || (phase == RunPhase.Paused && pause == RunPauseReason.Interrupted)
 
-    /** Any non-terminal run that can accept Resume, including a user or budget pause. */
+    /** Any non-terminal run that can accept Resume, including an explicit pause. */
     val resumable: Boolean
         get() = phase == RunPhase.Queued || phase == RunPhase.Paused
 

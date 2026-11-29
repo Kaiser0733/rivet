@@ -1,7 +1,6 @@
 package com.kaiser.rivet.storage
 
 import android.content.Context
-import com.kaiser.rivet.agent.SpendCaps
 import java.time.YearMonth
 
 /**
@@ -13,28 +12,11 @@ class SpendStore(context: Context) {
         .getSharedPreferences("spend_guard", Context.MODE_PRIVATE)
 
     @Synchronized
-    fun caps(): SpendCaps {
-        if (CAP_KEYS.none(preferences::contains)) return SpendCaps.DEFAULT
-        return SpendCaps(
-            perRunUsd = decimal(PER_RUN_USD),
-            monthlyUsd = decimal(MONTHLY_USD),
-            perRunTokens = long(PER_RUN_TOKENS),
-            monthlyTokens = long(MONTHLY_TOKENS),
-        )
-    }
-
-    @Synchronized
     fun userPricePerMillionUsd(): Double? = decimal(USER_PRICE)
 
     @Synchronized
-    fun save(caps: SpendCaps, userPricePerMillionUsd: Double?) {
-        preferences.edit()
-            .putString(PER_RUN_USD, caps.perRunUsd?.takeIf { it.isFinite() }?.toString() ?: OFF)
-            .putString(MONTHLY_USD, caps.monthlyUsd?.takeIf { it.isFinite() }?.toString() ?: OFF)
-            .putString(PER_RUN_TOKENS, caps.perRunTokens?.toString() ?: OFF)
-            .putString(MONTHLY_TOKENS, caps.monthlyTokens?.toString() ?: OFF)
-            .putString(USER_PRICE, userPricePerMillionUsd?.takeIf { it.isFinite() }?.toString())
-            .apply()
+    fun saveUserPricePerMillionUsd(price: Double?) {
+        preferences.edit().putString(USER_PRICE, price?.takeIf { it.isFinite() && it >= 0.0 }?.toString()).apply()
     }
 
     /** Returns (cost, tokens) for the current calendar month, resetting a stale month. */
@@ -84,23 +66,14 @@ class SpendStore(context: Context) {
     private fun decimal(key: String): Double? =
         preferences.getString(key, null)?.toDoubleOrNull()?.takeIf { it >= 0 && it.isFinite() }
 
-    private fun long(key: String): Long? =
-        preferences.getString(key, null)?.toLongOrNull()?.takeIf { it > 0 }
-
     private fun nonNegativeLong(key: String): Long? =
         preferences.getString(key, null)?.toLongOrNull()?.takeIf { it >= 0 }
 
     companion object {
-        private const val PER_RUN_USD = "per_run_usd"
-        private const val MONTHLY_USD = "monthly_usd"
-        private const val PER_RUN_TOKENS = "per_run_tokens"
-        private const val MONTHLY_TOKENS = "monthly_tokens"
         private const val USER_PRICE = "user_price_per_million"
         private const val MONTH_KEY = "month_key"
         private const val MONTH_USD = "month_usd"
         private const val MONTH_TOKENS = "month_tokens"
-        private const val OFF = "off"
-        private val CAP_KEYS = listOf(PER_RUN_USD, MONTHLY_USD, PER_RUN_TOKENS, MONTHLY_TOKENS)
 
         fun isLocal(baseUrl: String): Boolean = LocalEndpointPolicy.isLocal(baseUrl)
     }

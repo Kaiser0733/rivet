@@ -194,7 +194,7 @@ internal fun AgentMessage.validatedContext(): InternalContext? = internalContext
 
 /** Adapters see only native messages. Persistent metadata is never sent as wire fields. */
 fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
-                  enforceWorkspace: Boolean = false): List<AgentMessage> {
+                  enforceWorkspace: Boolean = false, deferLiveSnapshots: Boolean = false): List<AgentMessage> {
     // Snapshots, not deltas: only the newest catalog and availability line may reach
     // the model, so a carried-over chat cannot stack or trust an old claim.
     val lastCatalog = messages.lastOrNull { message ->
@@ -227,7 +227,8 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
             it.kind == SubagentContext.POOL_KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
-    return messages.mapNotNull { message ->
+    val live = mutableListOf<AgentMessage>()
+    val history = messages.mapNotNull { message ->
         if (message.role != AgentRole.Context) message.takeIf { it.internalContext == null }
         else message.validatedContext()?.takeIf { !enforceWorkspace || it.workspaceId == workspace }
             ?.takeIf { !CompactionNotice.isNotice(it.kind) && it.kind != MemoryProposalDeclined.KIND &&
@@ -237,8 +238,21 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
                 (it.kind != RunContext.KIND || message === lastRun) &&
                 (it.kind != "rollback" || message === lastRollback) &&
                 (it.kind != SubagentContext.POOL_KIND || message === lastSubagentPool) }
-            ?.let { AgentMessage.user(it.modelText()) }
+            ?.let { context ->
+                val projected = AgentMessage.user(context.modelText())
+                if (deferLiveSnapshots && (message === lastCatalog || message === lastToolchain ||
+                        message === lastGoalMemory || message === lastRun || message === lastRollback ||
+                        message === lastSubagentPool)) {
+                    live += projected
+                    null
+                } else projected
+            }
     }
+    if (live.isEmpty()) return history
+    // Mutable snapshots stay near the current request so refreshing one cannot rewrite old turns.
+    val user = messages.lastOrNull { it.role == AgentRole.User && it.internalContext == null }
+    val boundary = history.indexOfLast { it === user }.takeIf { it >= 0 } ?: history.size
+    return history.take(boundary) + live + history.drop(boundary)
 }
 
 internal object MemoryProposalDeclined {

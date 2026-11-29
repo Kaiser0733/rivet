@@ -46,9 +46,6 @@ internal class SessionRunRegistry(app: Application) {
         scope.launch {
             AgentRunControl.pauses.collect { reason -> active.value?.pauseAction?.invoke(reason) }
         }
-        scope.launch {
-            AgentRunControl.raises.collect { lastRun?.raiseBudgetAction?.invoke() }
-        }
     }
 
     fun begin(owner: SessionRun) {
@@ -64,7 +61,6 @@ internal class SessionRunRegistry(app: Application) {
         owner.pauseAction = null
         owner.checkpoints = null
         clearQueued(id)
-        if (!owner.value.budgetPaused) owner.raiseBudgetAction = null
         if (id != null && id !in visible.values) unseen.value += id
         if (active.value === owner) active.value = activeRuns.value.values.lastOrNull()
     }

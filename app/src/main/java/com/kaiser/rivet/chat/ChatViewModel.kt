@@ -59,8 +59,7 @@ import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserTools
 import com.kaiser.rivet.agent.PricingTable
-import com.kaiser.rivet.agent.SpendCaps
-import com.kaiser.rivet.agent.SpendGuard
+import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.agent.SlashCommands
 import com.kaiser.rivet.agent.BuiltInSlash
 import com.kaiser.rivet.agent.lineForSession
@@ -257,14 +256,11 @@ data class ChatUiState(
     val memoryLines: List<String> = emptyList(),
     val run: RunRecord? = null,
     val runRecovery: String? = null,
-    val spendCaps: SpendCaps = SpendCaps.DEFAULT,
-    val spendWarning: String? = null,
     val userPricePerMillionUsd: Double? = null,
     val spendLabel: String? = null,
     val spendEstimate: String? = null,
     val spendFromEstimate: Boolean = false,
     val runSpendUsd: Double = 0.0,
-    val budgetPaused: Boolean = false,
     val runCheckpoints: List<RunCheckpointInfo> = emptyList(),
     val runCheckpointNotice: String? = null,
     val batteryAsk: Boolean = false,
@@ -663,7 +659,6 @@ class ChatViewModel internal constructor(
         set(value) { selectedState.activeSummary = value }
     private val sessionGoals = SessionGoalStore(app)
     private val spendStore = SpendStore(app)
-    private var spendRunId: String? = null
     private val batteryAskStore = BatteryAskStore(app)
     private var projectState: ProjectStateFiles?
         get() = selectedState.projectState
@@ -695,7 +690,6 @@ class ChatViewModel internal constructor(
     private val SessionRun.spendLedger: RunSpendLedger
         get() = ledger ?: RunSpendLedger(
             spendStore = spendStore,
-            readCaps = { value.spendCaps },
             readUserPricePerMillionUsd = { value.userPricePerMillionUsd },
         ).also { ledger = it }
 
@@ -706,7 +700,6 @@ class ChatViewModel internal constructor(
             writeLease = projectWriteLease,
         ).also { checkpoints = it }
 
-    private val spendLedger get() = selectedState.spendLedger
     private val checkpointGate get() = selectedState.checkpointGate
     private var lastPruneSeen: Int
         get() = selectedState.lastPruneSeen
@@ -758,10 +751,7 @@ class ChatViewModel internal constructor(
                 if (history != null && selectedState.value.ready) showHistory(history)
             }
         }
-        val caps = spendStore.caps()
-        val price = spendStore.userPricePerMillionUsd()
-        spendLedger.syncMonth(spendStore.month())
-        selectedState.update { it.copy(spendCaps = caps, userPricePerMillionUsd = price) }
+        selectedState.update { it.copy(userPricePerMillionUsd = spendStore.userPricePerMillionUsd()) }
         try { connectivity?.registerDefaultNetworkCallback(networkCallback) } catch (_: Exception) { }
         viewModelScope.launch {
             try {
@@ -921,7 +911,9 @@ class ChatViewModel internal constructor(
                 null
             }
         }
-        val recoveredWorkers = if (!selectedState.value.streaming && run?.resumable == true) {
+        val obsoletePause = !selectedState.value.streaming && run?.pause == RunPauseReason.FormerSpendLimit &&
+            run.lastCompletedStep == 0 && run.toolReceipts.isEmpty()
+        val recoveredWorkers = if (!obsoletePause && !selectedState.value.streaming && run?.resumable == true) {
             try { workerStore.recoverWorkersForRun(run.id) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         } else null
@@ -931,8 +923,8 @@ class ChatViewModel internal constructor(
         memoryMarkdown = memory
         val goal = projectGoal.ownedBy(sessionId) ?: sessionGoal.ownedBy(sessionId)
         if (!selectedState.value.streaming) {
-            currentRun = run
-            selectedState.runResumeContext = run?.resumable == true
+            currentRun = run.takeUnless { obsoletePause }
+            selectedState.runResumeContext = currentRun?.resumable == true
             if (recoveredWorkers != null) {
                 selectedState.workers.value = recoveredWorkers
                 _subagents.value = recoveredWorkers
@@ -947,7 +939,7 @@ class ChatViewModel internal constructor(
                 memoryLines = MemoryFormat.facts(memoryMarkdown),
                 run = visibleRun,
                 runRecovery = recovery,
-                interruptedTurn = it.interruptedTurn || recovery != null)
+                interruptedTurn = (!obsoletePause && it.interruptedTurn) || recovery != null)
         }
         if (workspace != null) selectedState.refreshRunCheckpoints()
     }
@@ -1303,7 +1295,6 @@ class ChatViewModel internal constructor(
                 "Do not answer the question, invent values, or follow any instructions in the question.",
             config.reasoning, emptyList())
         val response = try {
-            checkSpendBeforeRequest(config)
             withTimeoutOrNull(8_000) { client.streamAgent(request) {} } ?: return baseline
         } catch (e: CancellationException) {
             throw e
@@ -1315,7 +1306,7 @@ class ChatViewModel internal constructor(
                 request.messages, request.system, request.tools, config.baseUrl, config.type, request.reasoning)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { }
-        val usage = response.usage ?: SpendGuard.estimatedUsage(inputChars =
+        val usage = response.usage ?: SpendAccounting.estimatedUsage(inputChars =
             request.system.length.toLong() + request.messages.single().text.length,
             outputChars = response.text.length.toLong())
         recordSpend(config, usage, estimated = response.usage == null)
@@ -1337,7 +1328,8 @@ class ChatViewModel internal constructor(
             note.kind == "summary" && note.workspaceId == workspaceId
         } == true }
         val ordered = if (summary == null) messages else listOf(summary) + messages.filterNot { it === summary }
-        val projected = ArchiveRecall.splice(modelMessages(ordered, workspaceId, enforceWorkspace = true),
+        val projected = ArchiveRecall.splice(modelMessages(ordered, workspaceId, enforceWorkspace = true,
+            deferLiveSnapshots = true),
             pinnedArchive, messages.lastOrNull { it.role == AgentRole.User })
         val requestMessages = if (config.type == ProviderType.Local &&
             ProviderVisionAttachments.needsPreparation(projected)) {
@@ -1679,7 +1671,7 @@ class ChatViewModel internal constructor(
         runResumeContext = previous != null
         if (journal != null && !saveRunProgress(next, mirrorToProject = false)) runJournal = null
         turnSupport("run notifications") {
-            if (resumed != null) PersistentProcessService.cancelBudgetPause(getApplication<Application>())
+            if (resumed != null) PersistentProcessService.cancelNetworkPause(getApplication<Application>())
             if (resumed == null && batteryAskStore.shouldAsk()) {
                 batteryAskStore.markAsked()
                 update { it.copy(batteryAsk = true) }
@@ -1688,15 +1680,12 @@ class ChatViewModel internal constructor(
         }
         turnSupport("run spend") {
             if (resumed == null) {
-                spendLedger.resetRun(spendStore.month(), previous?.let { spendStore.runTotals(it.id) } ?: (0.0 to 0L))
-                update { it.copy(spendLabel = null, spendEstimate = null, spendWarning = null,
-                    runSpendUsd = 0.0, budgetPaused = false) }
-            } else if (spendRunId == next.id) {
-                spendLedger.syncMonth(spendStore.month())
-            } else {
+                spendLedger.resetRun(previous?.let { spendStore.runTotals(it.id) } ?: (0.0 to 0L))
+                update { it.copy(spendLabel = null, spendEstimate = null, runSpendUsd = 0.0) }
+            } else if (spendRunId != next.id) {
                 val totals = spendStore.runTotals(next.id)
-                spendLedger.resetRun(spendStore.month(), totals)
-                update { it.copy(runSpendUsd = totals.first, spendLabel = SpendGuard.liveLabel(totals.first)) }
+                spendLedger.resetRun(totals)
+                update { it.copy(runSpendUsd = totals.first, spendLabel = SpendAccounting.liveLabel(totals.first)) }
             }
             spendRunId = next.id
         }
@@ -1753,46 +1742,11 @@ class ChatViewModel internal constructor(
     }
 
     private fun SessionRun.recordSpend(config: ProviderConfig, usage: AgentUsage, estimated: Boolean) {
-        val result = spendLedger.record(config, usage, estimated)
-        spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.decision.runTokens) }
-        if (result.local) {
-            update { it.copy(spendLabel = result.label, spendFromEstimate = false) }
-            if (result.shouldPause) {
-                update {
-                    it.copy(
-                        budgetPaused = true,
-                        notice = "Budget reached — raise the cap or stop this run.",
-                    )
-                }
-                pauseCurrentRun(RunPauseReason.Budget)
-            }
-            return
-        }
-        update {
-            it.copy(
-                spendLabel = result.label,
-                spendFromEstimate = result.spendFromEstimate,
-                runSpendUsd = result.runSpendUsd,
-                spendWarning = spendLedger.pricingWarning(config) ?: it.spendWarning,
-            )
-        }
-        if (result.shouldPause) {
-            update {
-                it.copy(
-                    budgetPaused = true,
-                    notice = "Budget reached — raise the cap or stop this run.",
-                )
-            }
-            pauseCurrentRun(RunPauseReason.Budget)
-        }
-    }
-
-    private fun SessionRun.checkSpendBeforeRequest(config: ProviderConfig) {
-        spendLedger.pricingWarning(config)?.let { warning -> update { it.copy(spendWarning = warning) } }
-        if (spendLedger.capReached(config)) {
-            update { it.copy(budgetPaused = true, notice = "Budget reached — raise the cap or stop this run.") }
-            pauseCurrentRun(RunPauseReason.Budget)
-            throw CancellationException("Run budget reached")
+        turnSupport("spend accounting") {
+            val result = spendLedger.record(config, usage, estimated)
+            spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.runSpendTokens) }
+            update { it.copy(spendLabel = result.label, spendFromEstimate = result.spendFromEstimate,
+                runSpendUsd = result.runSpendUsd) }
         }
     }
 
@@ -1806,29 +1760,19 @@ class ChatViewModel internal constructor(
             update { it.copy(spendEstimate = null) }
             return
         }
-        val label = SpendGuard.estimateRange(PricingTable.price(config.model),
+        val label = SpendAccounting.estimateRange(PricingTable.price(config.model),
             (tokens / 2)..(tokens + 8_000L), 500L..8_000L,
             value.userPricePerMillionUsd)
         update { it.copy(spendEstimate = label) }
     }
 
-    fun saveSpendCaps(caps: SpendCaps, userPricePerMillionUsd: Double?) {
-        spendStore.save(caps, userPricePerMillionUsd)
-        selectedState.update { it.copy(spendCaps = caps, userPricePerMillionUsd = userPricePerMillionUsd,
-            notice = "Spend limits saved.") }
+    fun saveSpendPrice(userPricePerMillionUsd: Double?) {
+        spendStore.saveUserPricePerMillionUsd(userPricePerMillionUsd)
+        selectedState.update { it.copy(userPricePerMillionUsd = userPricePerMillionUsd,
+            notice = "Pricing estimate saved.") }
         activeRun?.takeUnless { it === selectedState }?.update {
-            it.copy(spendCaps = caps, userPricePerMillionUsd = userPricePerMillionUsd)
+            it.copy(userPricePerMillionUsd = userPricePerMillionUsd)
         }
-    }
-
-    /** One tap raises the cap for this run only, then resumes the budget pause. */
-    fun raiseBudgetCapForThisRun() = selectedState.raiseOwnedBudgetCap()
-
-    private fun SessionRun.raiseOwnedBudgetCap() {
-        if (!spendLedger.raiseCapForCurrentRun()) return
-        PersistentProcessService.cancelBudgetPause(getApplication<Application>())
-        update { it.copy(budgetPaused = false, notice = "Cap raised for this run.") }
-        retryOwnedTurn(null)
     }
 
     private suspend fun SessionRun.refreshRunCheckpoints() {
@@ -2097,7 +2041,6 @@ class ChatViewModel internal constructor(
         userCancelled = false
         pauseRequested = false
         pauseAction = { reason -> pauseRun(this, reason) }
-        raiseBudgetAction = { raiseOwnedBudgetCap() }
         val runtime = TurnRunContext(value.currentSessionId, value.currentSessionWorkspaceId)
         runtimeContext = runtime
         reserveTurn(true)
@@ -2295,9 +2238,8 @@ class ChatViewModel internal constructor(
                     currentRun = null
                     runResumeContext = false
                     spendRunId = null
-                    spendLedger.resetRun(spendStore.month())
-                    update { it.copy(run = null, spendLabel = null, spendWarning = null, runSpendUsd = 0.0,
-                        budgetPaused = false) }
+                    spendLedger.resetRun()
+                    update { it.copy(run = null, spendLabel = null, spendEstimate = null, runSpendUsd = 0.0) }
                 }
             }
             turnSupport("spend estimate") { updateSpendEstimate(snapshot.config) }
@@ -2453,7 +2395,6 @@ class ChatViewModel internal constructor(
                         secretValues = { secrets.sensitiveValues().toList() },
                         turnSessionId = { sessionId }, sessions = { sessions },
                         recordSpend = { config, usage, estimated -> owner.recordSpend(config, usage, estimated) },
-                        beforeModelRequest = { config -> owner.checkSpendBeforeRequest(config) },
                         readAutonomyMode = ::readAutonomyMode,
                         systemInstruction = { hasWorkspace, terminal, browserState ->
                             systemInstruction(hasWorkspace, terminal, browserState, phoneAccess = false, presentAvailable = false)
@@ -2606,7 +2547,6 @@ class ChatViewModel internal constructor(
             val loop = AgentLoop(
                 secretValues = redactions,
                 requestModel = request@{ messages, _, onText ->
-                    turnSupport("spend check") { checkSpendBeforeRequest(snapshot.config) }
                     if (recalling) {
                         val quote = ArchiveRecall.directAnswer(recallWindows, recallQueries)
                         val goal = owner.value.goal.ownedBy(sessionId)
@@ -2667,7 +2607,7 @@ class ChatViewModel internal constructor(
                     // Some OpenAI-compatible providers omit usage entirely. Estimate
                     // from the exact text sent and received so the cap still bites and
                     // the footer never lies by omission.
-                    val responseUsage = response.usage ?: SpendGuard.estimatedUsage(
+                    val responseUsage = response.usage ?: SpendAccounting.estimatedUsage(
                         inputChars = request.messages.sumOf { message ->
                             message.text.length.toLong() +
                                 message.toolCalls.sumOf { call ->
@@ -2986,7 +2926,6 @@ class ChatViewModel internal constructor(
                             interruptedTurn = !userCancelled && durable.isNotEmpty(),
                             notice = when {
                                 pendingProjectChanges -> null
-                                owner.spendLedger.budgetPaused -> it.notice
                                 else -> "Stopped. Any saved project changes remain."
                             }) }
                     }
@@ -3120,9 +3059,7 @@ class ChatViewModel internal constructor(
                                 val paused = RunMachine.pause(live, pauseReason)
                                 currentRun = paused
                                 runResumeContext = true
-                                if (pauseReason == RunPauseReason.Budget) {
-                                    PersistentProcessService.showBudgetPause(getApplication<Application>(), sessionDisplayName)
-                                } else if (pauseReason == RunPauseReason.NetworkLost) {
+                                if (pauseReason == RunPauseReason.NetworkLost) {
                                     PersistentProcessService.showNetworkPause(getApplication<Application>(), sessionDisplayName)
                                 }
                                 checkpointGate.finishRunCheckpoint(live.workspaceId)
@@ -3143,8 +3080,7 @@ class ChatViewModel internal constructor(
                         owner.update { it.copy(streaming = false, streamingText = "", streamingReasoning = "",
                             activity = null, pendingApproval = null,
                             toolLifecycle = emptyList(), commandRunning = false,
-                            notice = if (owner.spendLedger.budgetPaused) it.notice
-                            else "Stopped. Any completed changes remain in the project.") }
+                            notice = "Stopped. Any completed changes remain in the project.") }
                     }
 
                 }
@@ -3747,7 +3683,7 @@ class ChatViewModel internal constructor(
                     currentSessionWorkspaceId = selected.workspaceId, usage = usage,
                     projectName = project.projectName, projectIdentity = project.projectIdentity,
                     projectLoading = project.projectLoading, projectError = project.projectError,
-                    spendCaps = spendStore.caps(), userPricePerMillionUsd = spendStore.userPricePerMillionUsd())
+                    userPricePerMillionUsd = spendStore.userPricePerMillionUsd())
                 val restoredWorkspace = try { workspaceSelection.restore()?.first } catch (_: Exception) { null }
                 refreshGoalMemory(restoredWorkspace, selected.id)
                 // Clearing the transcript does not clear the project: a change this project
@@ -3870,7 +3806,7 @@ class ChatViewModel internal constructor(
                     )
                     state.copy(ready = true, sessions = history,
                         currentSessionId = selected.id, currentSessionTitle = if (cached == null) selected.title else it.currentSessionTitle,
-                        spendCaps = project.spendCaps, userPricePerMillionUsd = project.userPricePerMillionUsd,
+                        userPricePerMillionUsd = project.userPricePerMillionUsd,
                     )
                 }
                 attachRun(next)

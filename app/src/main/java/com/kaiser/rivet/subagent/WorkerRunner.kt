@@ -41,7 +41,7 @@ import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.VisionCapability
-import com.kaiser.rivet.agent.SpendGuard
+import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.runtime.RunCheckpointGate
@@ -101,7 +101,6 @@ internal class RunServices(
         { _, _, _, _ -> },
     val recordSpend: suspend (config: ProviderConfig, usage: AgentUsage?, estimated: Boolean) -> Unit =
         { _, _, _ -> },
-    val beforeModelRequest: (ProviderConfig) -> Unit = {},
 )
 
 /**
@@ -247,7 +246,6 @@ internal class WorkerRunner(
             val loop = AgentLoop(
                 secretValues = services.secretValues(),
                 requestModel = { messages, _, onText ->
-                    services.beforeModelRequest(config)
                     val request = context.requestFor(messages)
                     val response = client.streamAgent(
                         request = request,
@@ -283,7 +281,7 @@ internal class WorkerRunner(
                         throw e
                     } catch (_: Exception) {
                     }
-                    val responseUsage = response.usage ?: SpendGuard.estimatedUsage(
+                    val responseUsage = response.usage ?: SpendAccounting.estimatedUsage(
                         inputChars = request.messages.sumOf { message ->
                             message.text.length.toLong() +
                                 message.toolCalls.sumOf { call ->

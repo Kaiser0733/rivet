@@ -62,12 +62,22 @@ class RunJournalTest {
         run = RunMachine.step(run, "read the failing test", now = 3)
         run = RunMachine.step(run, "edited the fixture", now = 4)
         assertEquals(2, run.lastCompletedStep)
-        run = RunMachine.pause(run, RunPauseReason.Budget, now = 5)
+        run = RunMachine.pause(run, RunPauseReason.User, now = 5)
         assertEquals("budget reached — raise or stop", run.plainState())
         run = RunMachine.resume(run, now = 6)
         run = RunMachine.finish(run, RunPhase.Done, now = 7)
         assertEquals(RunPhase.Done, run.phase)
         assertTrue(run.steps.map { it.index } == listOf(1, 2))
+    }
+
+    @Test fun historicalSpendPauseStillDecodesWithItsReceipts() {
+        val paused = RunMachine.pause(RunMachine.start(RunMachine.begin("legacy", "project", "Saved run")),
+            RunPauseReason.User).copy(toolReceipts = mapOf("action" to RunToolReceipt("write_file", failed = false)))
+        val json = kotlinx.serialization.json.Json
+        val old = json.encodeToString(RunRecord.serializer(), paused).replace("\"User\"", "\"Budget\"")
+        val restored = json.decodeFromString(RunRecord.serializer(), old)
+        assertEquals(RunPauseReason.FormerSpendLimit, restored.pause)
+        assertEquals(paused.toolReceipts, RunMachine.resume(restored).toolReceipts)
     }
 
     @Test fun processDeathRecoversTheLastCompletedStepAndResumeContext() = runBlocking {

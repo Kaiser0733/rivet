@@ -365,8 +365,10 @@ private fun responsesUsage(usage: JsonObject): AgentUsage? {
     val input = usage.count("input_tokens")
     val output = usage.count("output_tokens")
     val total = usage.count("total_tokens")
-    if (input == null && output == null && total == null) return null
-    return AgentUsage(input, output, totalTokens = total)
+    val cached = (usage["input_tokens_details"] as? JsonObject)?.count("cached_tokens")
+    val reasoning = (usage["output_tokens_details"] as? JsonObject)?.count("reasoning_tokens")
+    if (input == null && output == null && total == null && cached == null && reasoning == null) return null
+    return AgentUsage(input, output, cacheReadTokens = cached, reasoningTokens = reasoning, totalTokens = total)
 }
 
 // SSE reader for the Responses API: same structure, bounds, and cancellation

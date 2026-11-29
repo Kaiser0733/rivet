@@ -394,7 +394,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                 onRetryInterruptedTurn = chatViewModel::retryInterruptedTurn,
                                 onDismissInterruptedTurn = chatViewModel::dismissInterruptedTurn,
                                 onAttachGoal = chatViewModel::attachGoalToProject,
-                                onRaiseBudget = chatViewModel::raiseBudgetCapForThisRun,
                                 onRetryTurn = chatViewModel::retryFailedTurn,
                                 onChooseReasoning = chatViewModel::chooseReasoningLevel,
                                 onOpenPreview = preview::open,
@@ -426,7 +425,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 val composerImports by chatViewModel.composerImports.collectAsState()
                 if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
                     modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
-                state.spendWarning?.let {
+                val cost = state.spendLabel?.takeIf { it.startsWith("$") }
+                (cost?.let { "Estimated run cost $it" } ?: state.spendEstimate)?.let {
                     Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -524,7 +524,6 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         onRetryInterruptedTurn: () -> Unit,
                         onDismissInterruptedTurn: () -> Unit,
                         onAttachGoal: () -> Unit,
-                        onRaiseBudget: () -> Unit,
                         onRetryTurn: () -> Unit,
                         onChooseReasoning: (ReasoningLevel) -> Unit,
                         onOpenPreview: (String) -> Unit,
@@ -751,8 +750,6 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         InterruptedTurnRow(
                             recovery = state.runRecovery,
                             spendLabel = state.spendLabel,
-                            budgetPaused = state.budgetPaused,
-                            onRaiseBudget = onRaiseBudget,
                             onRetry = onRetryInterruptedTurn,
                             onDismiss = onDismissInterruptedTurn,
                         )
@@ -1738,8 +1735,7 @@ private fun ChangeSummary(state: ChatUiState, onUndo: () -> Unit,
 }
 
 @Composable
-private fun InterruptedTurnRow(recovery: String?, spendLabel: String?, budgetPaused: Boolean,
-                              onRaiseBudget: () -> Unit,
+private fun InterruptedTurnRow(recovery: String?, spendLabel: String?,
                               onRetry: () -> Unit, onDismiss: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(6.dp)) {
         Row(
@@ -1764,7 +1760,6 @@ private fun InterruptedTurnRow(recovery: String?, spendLabel: String?, budgetPau
                 }
             }
             Row {
-                if (budgetPaused) TextButton(onClick = onRaiseBudget) { Text("Raise cap") }
                 TextButton(onClick = onRetry) { Text(if (recovery == null) "Retry" else "Resume") }
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.chat_error_dismiss)) }
             }

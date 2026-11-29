@@ -84,7 +84,6 @@ import com.kaiser.rivet.R
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
-import com.kaiser.rivet.agent.SpendCaps
 import com.kaiser.rivet.browser.BrowserMemoryLimit
 import com.kaiser.rivet.browser.BrowserMemorySettings
 import com.kaiser.rivet.provider.ProviderConfig
@@ -131,9 +130,8 @@ fun SettingsScreen(
     hasProject: Boolean = false,
     onUpdateMemory: (String) -> Unit = {},
     onForgetMemoryLine: (Int) -> Unit = {},
-    spendCaps: SpendCaps = SpendCaps.DEFAULT,
     userPricePerMillionUsd: Double? = null,
-    onSaveSpend: (SpendCaps, Double?) -> Unit = { _, _ -> },
+    onSaveSpendPrice: (Double?) -> Unit = {},
     onOpenModels: () -> Unit = {},
     onSendFeedback: () -> Unit = {},
 ) {
@@ -252,9 +250,8 @@ fun SettingsScreen(
                         autonomySaving = autonomySaving,
                         autonomyError = autonomyError,
                         onAutonomyChange = onAutonomyChange,
-                        spendCaps = spendCaps,
                         userPricePerMillionUsd = userPricePerMillionUsd,
-                        onSaveSpend = onSaveSpend,
+                        onSaveSpendPrice = onSaveSpendPrice,
                         subagentSummary = subagentSummary(subagentState, state.configs),
                         onOpenSubagents = { section = SettingsSection.Subagents },
                     )
@@ -839,16 +836,11 @@ private fun AgentDetail(
     autonomySaving: Boolean,
     autonomyError: String?,
     onAutonomyChange: (AutonomyMode) -> Unit,
-    spendCaps: SpendCaps,
     userPricePerMillionUsd: Double?,
-    onSaveSpend: (SpendCaps, Double?) -> Unit,
+    onSaveSpendPrice: (Double?) -> Unit,
     subagentSummary: String,
     onOpenSubagents: () -> Unit,
 ) {
-    var perRunUsd by remember(spendCaps) { mutableStateOf(spendCaps.perRunUsd?.toString().orEmpty()) }
-    var monthlyUsd by remember(spendCaps) { mutableStateOf(spendCaps.monthlyUsd?.toString().orEmpty()) }
-    var perRunTokens by remember(spendCaps) { mutableStateOf(spendCaps.perRunTokens?.toString().orEmpty()) }
-    var monthlyTokens by remember(spendCaps) { mutableStateOf(spendCaps.monthlyTokens?.toString().orEmpty()) }
     var price by remember(userPricePerMillionUsd) {
         mutableStateOf(userPricePerMillionUsd?.toString().orEmpty())
     }
@@ -902,39 +894,14 @@ private fun AgentDetail(
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) }
 
         Spacer(Modifier.height(22.dp))
-        UtilityFold(R.drawable.ic_memory, "Spend guard") {
-            Text("Limits pause a run. Local models use token limits. If a model is unpriced, an enabled USD limit uses the default token limit when its token field is blank.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(value = perRunUsd, onValueChange = { perRunUsd = it },
-                label = { Text("Per-run cap (USD)") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = monthlyUsd, onValueChange = { monthlyUsd = it },
-                label = { Text("Monthly cap (USD)") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-            OutlinedTextField(value = perRunTokens, onValueChange = { perRunTokens = it },
-                label = { Text("Per-run token cap") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-            OutlinedTextField(value = monthlyTokens, onValueChange = { monthlyTokens = it },
-                label = { Text("Monthly token cap") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        UtilityFold(R.drawable.ic_memory, "Pricing estimate") {
             OutlinedTextField(value = price, onValueChange = { price = it },
                 label = { Text("Unknown model price / million tokens (USD)") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-            val validPrices = listOf(perRunUsd, monthlyUsd, price).all { value ->
-                value.isBlank() || value.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true
+                modifier = Modifier.fillMaxWidth())
+            val validPrice = price.isBlank() || price.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true
+            TextButton(enabled = validPrice, onClick = { onSaveSpendPrice(price.toDoubleOrNull()) }) {
+                Text("Save price")
             }
-            val validTokens = listOf(perRunTokens, monthlyTokens).all { value ->
-                value.isBlank() || value.toLongOrNull()?.let { it > 0 } == true
-            }
-            TextButton(
-                enabled = validPrices && validTokens,
-                onClick = {
-                    onSaveSpend(SpendCaps(perRunUsd.toDoubleOrNull(), monthlyUsd.toDoubleOrNull(),
-                        perRunTokens.toLongOrNull(), monthlyTokens.toLongOrNull()), price.toDoubleOrNull())
-                },
-            ) { Text("Save spend limits") }
         }
     }
 }

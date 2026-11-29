@@ -6,7 +6,6 @@ import com.kaiser.rivet.agent.AgentToolLifecycle
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.RunRecord
 import com.kaiser.rivet.agent.RunSpendLedger
-import com.kaiser.rivet.agent.SpendCaps
 import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.runtime.RunCheckpointInfo
 import com.kaiser.rivet.runtime.TurnRunContext
@@ -67,7 +66,6 @@ internal data class SessionRunUi(
     val spendEstimate: String? = null,
     val spendFromEstimate: Boolean = false,
     val runSpendUsd: Double = 0.0,
-    val budgetPaused: Boolean = false,
     val runCheckpoints: List<RunCheckpointInfo> = emptyList(),
     val runCheckpointNotice: String? = null,
 )
@@ -80,7 +78,6 @@ internal data class ChatScreenUi(
     val projectLoading: Boolean = true,
     val projectError: String? = null,
     val starterError: String? = null,
-    val spendCaps: SpendCaps = SpendCaps(),
     val userPricePerMillionUsd: Double? = null,
     val batteryAsk: Boolean = false,
 )
@@ -110,7 +107,7 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     var pauseRequested = false
     var pauseReason = RunPauseReason.User
     var pauseAction: ((RunPauseReason) -> Unit)? = null
-    var raiseBudgetAction: (() -> Unit)? = null
+    var spendRunId: String? = null
     var ledger: RunSpendLedger? = null
     var checkpoints: RunCheckpointGate? = null
     val workers = MutableStateFlow<List<WorkerRecord>>(emptyList())
@@ -185,13 +182,11 @@ private data class SessionRunSnapshot(
         memoryLines = run.memoryLines,
         run = run.run,
         runRecovery = run.runRecovery,
-        spendCaps = screen.spendCaps,
         userPricePerMillionUsd = screen.userPricePerMillionUsd,
         spendLabel = run.spendLabel,
         spendEstimate = run.spendEstimate,
         spendFromEstimate = run.spendFromEstimate,
         runSpendUsd = run.runSpendUsd,
-        budgetPaused = run.budgetPaused,
         runCheckpoints = run.runCheckpoints,
         runCheckpointNotice = run.runCheckpointNotice,
         batteryAsk = screen.batteryAsk,
@@ -244,7 +239,6 @@ private data class SessionRunSnapshot(
                 spendEstimate = state.spendEstimate,
                 spendFromEstimate = state.spendFromEstimate,
                 runSpendUsd = state.runSpendUsd,
-                budgetPaused = state.budgetPaused,
                 runCheckpoints = state.runCheckpoints,
                 runCheckpointNotice = state.runCheckpointNotice,
             ),
@@ -256,7 +250,6 @@ private data class SessionRunSnapshot(
                 projectLoading = state.projectLoading,
                 projectError = state.projectError,
                 starterError = state.starterError,
-                spendCaps = state.spendCaps,
                 userPricePerMillionUsd = state.userPricePerMillionUsd,
                 batteryAsk = state.batteryAsk,
             ),

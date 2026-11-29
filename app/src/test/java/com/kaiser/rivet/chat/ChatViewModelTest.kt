@@ -37,7 +37,6 @@ import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
-import com.kaiser.rivet.agent.SpendCaps
 import com.kaiser.rivet.storage.SpendStore
 import com.kaiser.rivet.runtime.CheckpointFailure
 import com.kaiser.rivet.runtime.CheckpointBackend
@@ -3040,6 +3039,83 @@ class ChatViewModelTest {
         assertTrue(run.job?.isCompleted == true)
     }
 
+    @Test fun exhaustedMonthDoesNotInterruptFirstSend() = runBlocking {
+        sendAfterExhaustedMonth(existing = false)
+    }
+
+    @Test fun exhaustedMonthDoesNotInterruptAnExistingConversation() = runBlocking {
+        sendAfterExhaustedMonth(existing = true)
+    }
+
+    private suspend fun sendAfterExhaustedMonth(existing: Boolean) {
+        app.deleteDatabase("coding-sessions.db")
+        app.getSharedPreferences("spend_guard", Context.MODE_PRIVATE).edit().clear().commit()
+        SpendStore(app).add(0.0, 5_000_000)
+        val authority = "com.kaiser.rivet.exhausted-month"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(tree.toString()).id)
+        store.rename(id, "Budget regression")
+        if (existing) store.save(listOf(AgentMessage.user("Earlier prompt"), AgentMessage.assistant("Earlier reply")),
+            interrupted = false)
+        val model = if (existing) "gpt-6-luna" else "minimax-m3.1-flash"
+        val config = ProviderConfig("test", ProviderType.OpenAiCompatible, "Test", "https://example.invalid/v1", model)
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Provider reply"))))
+        val vm = newChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "") },
+            { _, _ -> provider })
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertTrue(vm.send("hello"))
+        val done = awaitProject(vm) { !it.streaming &&
+            (it.interruptedTurn || it.messages.lastOrNull()?.text == "Provider reply") }
+        println("existing=$existing requests=${provider.requests.size} run=${done.run?.lastCompletedStep} notice=${done.notice} recovery=${done.runRecovery}")
+        assertEquals("A turn must reach the provider after an exhausted month", 1, provider.requests.size)
+        assertFalse(done.interruptedTurn)
+        assertEquals("Provider reply", store.load(id).messages.last().text)
+    }
+
+    @Test fun changingLiveGoalKeepsTheCompletedHistoryAtTheSameWirePrefix() = runBlocking {
+        val config = ProviderConfig("test", ProviderType.OpenAiCompatible, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, RejectingPersistence(), ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        val project = ChatViewModel::class.java.getDeclaredMethod("coordinatorRequest", ProviderConfig::class.java,
+            String::class.java, List::class.java, List::class.java, Boolean::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType, String::class.java).apply { isAccessible = true }
+        fun goal(text: String) = com.kaiser.rivet.agent.InternalContext(
+            kind = com.kaiser.rivet.agent.GoalMemoryContext.KIND, content = text,
+            digest = com.kaiser.rivet.agent.InternalContext.digest(text),
+        ).event()
+        val completed = (1..6).flatMap { n ->
+            listOf(AgentMessage.user("Question $n " + "Review the register allocation and explain the relevant branch. ".repeat(8)),
+                AgentMessage.assistant("Answer $n " + "The preceding branch preserves the original continuation reference. ".repeat(6)))
+        }
+        val oldGoal = goal("Goal set at 08:00. Work on the first task.")
+        val newGoal = goal("Latest progress at 08:05. Work on the next task.")
+        val user = AgentMessage.user("Continue the analysis")
+        fun request(history: List<AgentMessage>) = project.invoke(vm, config, null, history, emptyList<Any>(),
+            true, true, "") as AgentRequest
+        val first = request(listOf(oldGoal) + completed + user)
+        val second = request(listOf(oldGoal) + completed + user + AgentMessage.assistant("Completed this request.") +
+            newGoal + AgentMessage.user("Continue from there"))
+        fun wire(request: AgentRequest): ByteArray =
+            (request.system + "\n" + request.messages.flatMap { com.kaiser.rivet.provider.openAiMessages(it) }
+                .joinToString(",", "[", "]")).toByteArray(Charsets.UTF_8)
+        val a = wire(first)
+        val b = wire(second)
+        val common = (0 until minOf(a.size, b.size)).firstOrNull { a[it] != b[it] } ?: minOf(a.size, b.size)
+        val completedWire = wire(first.copy(messages = completed))
+        println("cache first=${a.size} B second=${b.size} B shared=${common} B systemsEqual=${first.system == second.system} " +
+            "estimates=${com.kaiser.rivet.agent.ContextBudget.estimateRequestTokens(first)}/${com.kaiser.rivet.agent.ContextBudget.estimateRequestTokens(second)}")
+        assertEquals(first.system, second.system)
+        assertTrue("The system and completed turns must be byte-identical, up to the message-array close",
+            common >= completedWire.size - 1)
+        assertTrue("First request must start with the completed turns", first.messages.take(completed.size) == completed)
+        assertTrue("Second request must keep that same prefix", second.messages.take(completed.size) == completed)
+        assertEquals(user, first.messages.last())
+        assertTrue(second.messages.none { it.text.contains("first task") })
+    }
+
     private suspend fun await(viewModel: ChatViewModel, predicate: (ChatUiState) -> Boolean): ChatUiState =
         withTimeout(5_000) { viewModel.uiState.first(predicate) }
 
@@ -3131,9 +3207,9 @@ class ChatViewModelTest {
         assertFalse(withGoal.goalAttachOffer)
     }
 
-    @Test fun aProviderThatOmitsUsageStillPausesAtTheSpendCap() = runBlocking {
+    @Test fun omittedUsageStillRecordsAnEstimatedCostAndCompletes() = runBlocking {
         try {
-            SpendStore(app).save(SpendCaps(perRunUsd = 0.000001), null)
+            app.getSharedPreferences("spend_guard", Context.MODE_PRIVATE).edit().putString("per_run_usd", "0.000001").commit()
             val provider = object : ProviderClient {
                 override suspend fun listModels(): List<ModelInfo> = emptyList()
                 override suspend fun testConnection() = TestResult(true, "ok")
@@ -3156,14 +3232,15 @@ class ChatViewModelTest {
             await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
             viewModel.send("Write a long answer")
-            val paused = await(viewModel) { it.budgetPaused }
+            val completed = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text?.length == 8_000 }
 
-            assertTrue(paused.spendFromEstimate)
-            assertNotNull(paused.spendLabel)
-            assertTrue(paused.spendLabel!!.contains("\$"))
-            assertTrue(paused.notice!!.contains("Budget reached"))
+            assertTrue(completed.spendFromEstimate)
+            assertNotNull(completed.spendLabel)
+            assertTrue(completed.spendLabel!!.contains("\$"))
+            assertFalse(completed.interruptedTurn)
+            assertTrue(SpendStore(app).month().second > 0)
         } finally {
-            SpendStore(app).save(SpendCaps(), null)
+            app.getSharedPreferences("spend_guard", Context.MODE_PRIVATE).edit().remove("per_run_usd").commit()
         }
     }
 
