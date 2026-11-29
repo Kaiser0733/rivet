@@ -2940,7 +2940,7 @@ class ChatViewModel internal constructor(
                     owner.runtimeContext?.finishStart()
                     finish(result, durable, snapshot.config)
                     acceptedPersisted = true
-                    if (!starterOpening && titleEligible && result.stopReason == AgentStopReason.Completed &&
+                    if (!userCancelled && !starterOpening && titleEligible && result.stopReason == AgentStopReason.Completed &&
                         owner.value.error == null) {
                         val firstUser = durable.firstOrNull {
                             it.role == AgentRole.User && it.text.isNotBlank()
@@ -2960,9 +2960,6 @@ class ChatViewModel internal constructor(
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
                     if (runRegistry.isActive(owner)) {
-                        if (userCancelled && sessionId != null) {
-                            try { sessions?.clearAutoTitle(sessionId) } catch (_: Exception) { }
-                        }
                         persistTurn(durable, interrupted = !userCancelled)
                         val pendingProjectChanges = owner.runtimeContext?.commandChangesPending?.get() == true
                         releaseTurn()
@@ -3093,6 +3090,9 @@ class ChatViewModel internal constructor(
                 releaseTurn()
                 owner.runtimeContext?.finishStart()
                 val cancelled = !currentCoroutineContext().isActive || userCancelled || pauseRequested
+                if (userCancelled && sessionId != null) withContext(NonCancellable) {
+                    turnSupport("title eligibility") { sessions?.rearmAutoTitleAfterStop(sessionId) }
+                }
                 val accepted = acceptedUser
                 if (accepted != null && !acceptedPersisted) {
                     withContext(NonCancellable) { persistAcceptedTail(accepted) }
@@ -3136,9 +3136,11 @@ class ChatViewModel internal constructor(
 
     private fun generateTitle(sessionId: String, turnId: String, firstUser: String, answer: String) {
         val store = sessions ?: return
+        if (!runRegistry.titleRequests.add(sessionId)) return
         val renameRevision = titleRenameRevision
         runRegistry.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
+                if (!store.hasPendingAutoTitle(sessionId)) return@launch
                 val snapshot = providerSource.load() as? ProviderRuntimeResult.Ready ?: return@launch
                 // The coding request's reasoning and context never enter this call.
                 val config = snapshot.config.copy(reasoning = com.kaiser.rivet.provider.ReasoningLevel.Default)
@@ -3181,7 +3183,7 @@ class ChatViewModel internal constructor(
                 // completed turn, so a failing turn still never spends a title call; a
                 // response that arrives but is unusable ends the marker in the branch above.
             }
-        }
+        }.invokeOnCompletion { runRegistry.titleRequests.remove(sessionId) }
     }
 
     private suspend fun SessionRun.finish(

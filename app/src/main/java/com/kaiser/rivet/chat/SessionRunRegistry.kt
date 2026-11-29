@@ -16,6 +16,7 @@ enum class ConversationActivity { Running, NeedsApproval, FinishedUnseen }
 
 internal class SessionRunRegistry(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val titleRequests = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val sessions = CodingSessions(app)
     val active = MutableStateFlow<SessionRun?>(null)
     // Single-transcript persistence can run without a stored conversation ID.

@@ -439,6 +439,11 @@ internal class CodingSessions(
         header(db, id).title == "New session" && meta(db, "auto_title-$id") == "pending"
     }
 
+    suspend fun rearmAutoTitleAfterStop(id: String) = onDatabase { db ->
+        db.update("metadata", ContentValues().apply { put("value", "pending") },
+            "key=? AND value='eligible'", arrayOf("auto_title-$id"))
+    }
+
     suspend fun clearAutoTitle(id: String) = onDatabase { db ->
         db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
     }

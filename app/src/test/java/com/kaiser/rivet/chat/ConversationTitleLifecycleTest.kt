@@ -274,14 +274,19 @@ class ConversationTitleLifecycleTest {
         }
     }
 
-    @Test fun cancelledTurnNeverStartsTitleRequestOrRegeneratesLater() = runBlocking {
+    @Test fun cancelledTurnNeverStartsTitleRequestButTheNextCompletedTurnDoes() = runBlocking {
         val started = CompletableDeferred<Unit>()
         var calls = 0
         var titleCalls = 0
         val (vm, store) = conversation { request ->
-            if (request.tools.isEmpty()) titleCalls++
-            if (++calls == 1) { started.complete(Unit); awaitCancellation() }
-            AgentResponse("Done")
+            val number = ++calls
+            if (request.tools.isEmpty()) {
+                titleCalls++
+                AgentResponse("Fix It")
+            } else {
+                if (number == 1) { started.complete(Unit); awaitCancellation() }
+                AgentResponse("Done")
+            }
         }
         vm.send("Fix it")
         withTimeout(5000) { started.await() }
@@ -290,14 +295,17 @@ class ConversationTitleLifecycleTest {
         launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             withTimeout(5_000) { first.projection.first { !it.streaming } }
             assertSame("Stop has published, but cleanup still owns the turn", first, vm.runRegistry.active.value)
+            assertEquals(0, titleCalls)
             assertTrue(vm.send("Try again"))
         }
         vm.cancel()
-        withTimeout(5_000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 2L } }
-        assertEquals(2, calls)
-        assertEquals(0, titleCalls)
+        withTimeout(5_000) { vm.uiState.first {
+            !it.streaming && it.acceptedMessageCount == 2L && it.currentSessionTitle == "Fix It"
+        } }
+        assertEquals(3, calls)
+        assertEquals(1, titleCalls)
         val persisted = store.load()
-        assertEquals("New session", persisted.title)
+        assertEquals("Fix It", persisted.title)
         assertEquals(listOf("Fix it", "Try again", "Done"), persisted.messages.map { it.text })
         assertFalse(store.hasPendingAutoTitle(requireNotNull(persisted.id)))
     }
