@@ -517,6 +517,38 @@ class SafWorkspaceTest {
         provider.nodes[entry.documentId]!!.bytes.writeBytes(ByteArray(WorkspaceText.MAX_BYTES + 1))
         failure(WorkspaceFailure.Reason.TOO_LARGE) { workspace.readTextFile(entry.path) }
     }
+    @Test fun editsOverOneMiBSucceedAndReturnALargeFileWarning() = runBlocking {
+        val entry = workspace.createFile(path("generated.txt"))
+        val original = "prefix " + "x".repeat(1024 * 1024)
+        provider.nodes.getValue(entry.documentId).bytes.writeText(original)
+        val hash = WorkspaceText.sha256(original.toByteArray())
+        val executor = AgentToolExecutor(SafAgentWorkspace(workspace))
+        val call = AgentToolCall("patch", "apply_patch", """
+            {"path":"generated.txt","expected_sha256":"$hash","edits":[{"old_text":"prefix","new_text":"edited"}]}
+        """.trimIndent())
+        val result = executor.prepare(call).execute()
+        assertFalse(result.content, result.error)
+        assertTrue(result.content.contains("Large text file saved"))
+        assertEquals("edited" + original.removePrefix("prefix"), workspace.readTextFile(entry.path).text)
+    }
+
+    @Test fun largeDirectoriesListInPagesAndCanBeDeleted() = runBlocking {
+        val folder = workspace.createDirectory(path("generated"))
+        val file = java.io.File.createTempFile("large-dir", ".txt", RuntimeEnvironment.getApplication().cacheDir)
+        file.writeText("content")
+        repeat(5_003) { index ->
+            provider.nodes["child-$index"] = TestDocumentsProvider.Node("entry-$index", folder.documentId, false, file)
+        }
+        val executor = AgentToolExecutor(SafAgentWorkspace(workspace))
+        val result = executor.prepare(AgentToolCall("list", "list_directory",
+            """{"path":"generated","offset":5000}""")).execute()
+        assertFalse(result.content, result.error)
+        assertTrue(result.content.contains("entry-5002"))
+        val approved = workspace.observeStructural(folder.path, recursive = true)
+        workspace.delete(folder.path, approved)
+        assertTrue(workspace.listDirectory(path("")).none { it.path == folder.path })
+    }
+
     @Test fun directoryAndBinaryReadErrorsRemainDistinct() = runBlocking {
         workspace.createDirectory(path("src"))
         val binary = workspace.createFile(path("image.bin"))

@@ -160,7 +160,7 @@ class SubagentSupervisorTest {
         assertEquals(RunPhase.Failed, failed.state)
         assertTrue(failed.error.orEmpty().contains("before this worker returned a result"))
         assertEquals(failed.state, store.loadWorker(failed.id)?.state)
-        val results = withTimeout(1_000) { supervisor.awaitIdleResults("test-workspace") }
+        val results = withTimeout(1_000) { supervisor.drainUndeliveredResults("test-workspace") }
         assertTrue(results.single().internalContext?.content.orEmpty().contains("worker_lost"))
     }
 
@@ -174,7 +174,10 @@ class SubagentSupervisorTest {
         val spawn = supervisor.validateSpawn("""{"job":"build","brief":"build it"}""") as SpawnValidation.Valid
         supervisor.executeSpawn(spawn.brief, spawn.entry, spawn.skill)
 
-        val results = withTimeout(4_000) { supervisor.awaitIdleResults("test-workspace") }
+        val results = withTimeout(4_000) {
+            supervisor.joinAll()
+            supervisor.drainUndeliveredResults("test-workspace")
+        }
 
         assertEquals(RunPhase.Failed, supervisor.state.value.single().state)
         assertTrue(results.single().internalContext?.content.orEmpty().contains("no activity for 1 seconds"))
@@ -254,7 +257,7 @@ class SubagentSupervisorTest {
     }
 
     @Test
-    fun executeSpawnRefusesCapacityUntilTheCallerRetries() = runBlocking {
+    fun thirdWorkerStartsWithAnOwnerVisibleCapacityNotice() = runBlocking {
         val config = cloudConfig("c1")
         val store = WorkerSessionStore.inMemory()
         val gate1 = CompletableDeferred<Unit>()
@@ -286,24 +289,14 @@ class SubagentSupervisorTest {
 
         assertFalse(r1.error)
         assertFalse(r2.error)
-        assertTrue(r3.error)
-
-        assertEquals("running", json.parseToJsonElement(r1.json).jsonObject["state"]?.jsonPrimitive?.content)
-        assertEquals("running", json.parseToJsonElement(r2.json).jsonObject["state"]?.jsonPrimitive?.content)
-        assertEquals("activation_limit_reached", json.parseToJsonElement(r3.json)
-            .jsonObject["error"]?.jsonPrimitive?.content)
-        assertEquals(2, supervisor.state.value.size)
-        assertEquals(2, store.workersForRun("test-run").size)
-
-        val firstId = json.parseToJsonElement(r1.json).jsonObject["worker_id"]!!.jsonPrimitive.content
+        assertFalse(r3.error)
+        val result = json.parseToJsonElement(r3.json).jsonObject
+        assertEquals("3", result["running_workers"]?.jsonPrimitive?.content)
+        assertTrue(result["capacity_notice"]!!.jsonPrimitive.content.contains("owner can stop"))
+        assertEquals(3, store.workersForRun("test-run").size)
+        val workerId = requireNotNull(result["worker_id"]).jsonPrimitive.content
+        supervisor.stop(workerId)
         gate1.complete(Unit)
-        withTimeout(3_000) {
-            supervisor.state.first { records -> records.any { it.id == firstId && it.isTerminal } }
-        }
-        val retried = supervisor.executeSpawn(v3.brief, v3.entry, v3.skill)
-        assertFalse(retried.error)
-        assertEquals("running", json.parseToJsonElement(retried.json).jsonObject["state"]?.jsonPrimitive?.content)
-
         gate2.complete(Unit)
         gate3.complete(Unit)
         supervisor.joinAll()
@@ -411,7 +404,7 @@ class SubagentSupervisorTest {
     }
 
     @Test
-    fun idleWaitDeliversWorkerResultsOnce() = runBlocking {
+    fun completedWorkerResultCanBeDeliveredOnce() = runBlocking {
         val config = cloudConfig("c1")
         val store = WorkerSessionStore.inMemory()
         val services = testServices(store, listOf(config))
@@ -421,13 +414,14 @@ class SubagentSupervisorTest {
         val r1 = supervisor.executeSpawn(v1.brief, v1.entry, v1.skill)
         val id1 = json.parseToJsonElement(r1.json).jsonObject["worker_id"]?.jsonPrimitive?.content!!
 
-        val events1 = supervisor.awaitIdleResults("test-workspace")
+        supervisor.joinAll()
+        val events1 = supervisor.drainUndeliveredResults("test-workspace")
         assertEquals(1, events1.size)
         assertEquals(SubagentContext.RESULT_KIND, events1.first().internalContext?.kind)
         assertTrue(events1.first().internalContext?.content?.contains(id1) == true)
 
-        // Second hold call has no new undelivered results
-        val events2 = supervisor.awaitIdleResults("test-workspace")
+        // A subsequent delivery sees only new results.
+        val events2 = supervisor.drainUndeliveredResults("test-workspace")
         assertTrue(events2.isEmpty())
     }
 
@@ -627,13 +621,13 @@ class SubagentSupervisorTest {
         supervisor.joinAll()
 
         withTimeout(3_000) {
-            supervisor.state.first { list -> list.size == 2 && list.all { it.state == RunPhase.Done } }
+            supervisor.state.first { list -> list.size == 3 && list.all { it.state == RunPhase.Done } }
         }
         Unit
     }
 
     @Test
-    fun concurrentExecuteSpawnUnderQueueLockNeverExceedsMaxRunningSlots() = runBlocking {
+    fun concurrentSpawnsRegisterAllWorkers() = runBlocking {
         val cloud = cloudConfig("c1")
         val store = WorkerSessionStore.inMemory()
         val gate1 = CompletableDeferred<Unit>()
@@ -714,7 +708,7 @@ class SubagentSupervisorTest {
         barrierArmed.set(true)
         val d2 = async(Dispatchers.Default) { supervisor.executeSpawn(v2.brief, v2.entry, v2.skill) }
         val d3 = async(Dispatchers.Default) { supervisor.executeSpawn(v3.brief, v3.entry, v3.skill) }
-        assertEquals(1, listOf(d2.await(), d3.await()).count { it.error })
+        assertEquals(0, listOf(d2.await(), d3.await()).count { it.error })
         withTimeout(3_000) { twoActive.await() }
         barrierArmed.set(false)
 
@@ -726,7 +720,7 @@ class SubagentSupervisorTest {
         withTimeout(3_000) {
             supervisor.state.first { list -> list.size == 2 && list.all { it.state == RunPhase.Done } }
         }
-        assertEquals(SubagentScheduler.MAX_RUNNING, maxConcurrent.get())
+        assertTrue(maxConcurrent.get() >= 2)
     }
 
     @Test
@@ -765,7 +759,7 @@ class SubagentSupervisorTest {
     }
 
     @Test
-    fun relaunchPausedRespectsMaxRunningBeginsBoundariesAndJoinAllAwaitsQueued() = runBlocking {
+    fun relaunchPausedBeginsBoundariesAndJoinAllAwaitsAllWorkers() = runBlocking {
         val cloud = cloudConfig("c1")
         val store = WorkerSessionStore.inMemory()
         val boundaryCalls = AtomicInteger(0)
@@ -860,13 +854,12 @@ class SubagentSupervisorTest {
 
         withTimeout(3_000) {
             supervisor.state.first { list ->
-                list.count { it.state == RunPhase.Running } == 2 &&
-                    list.count { it.state == RunPhase.Queued } == 1
+                list.count { it.state == RunPhase.Running } == 3
             }
             twoRunning.await()
         }
-        assertEquals(SubagentScheduler.MAX_RUNNING, maxConcurrent.get())
-        assertEquals(2, boundaryCalls.get())
+        assertTrue(maxConcurrent.get() >= 2)
+        assertEquals(3, boundaryCalls.get())
 
         val joinJob = launch { supervisor.joinAll() }
         gate1.complete(Unit)
@@ -879,7 +872,7 @@ class SubagentSupervisorTest {
         gate3.complete(Unit)
         joinJob.join()
 
-        assertEquals(SubagentScheduler.MAX_RUNNING, maxConcurrent.get())
+        assertTrue(maxConcurrent.get() >= 2)
         assertEquals(3, boundaryCalls.get())
         assertTrue(supervisor.state.value.all { it.state == RunPhase.Done })
     }

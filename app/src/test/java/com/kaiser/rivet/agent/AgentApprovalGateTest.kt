@@ -4,7 +4,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,7 +13,7 @@ import org.junit.Test
 
 class AgentApprovalGateTest {
     @Test
-    fun expiredApprovalReachesTheModelAndCannotExecute() = runTest {
+    fun approvalStillExecutesAfterTwoMinutes() = runTest {
         val gate = AgentApprovalGate()
         val call = AgentToolCall("shell", "run_command", """{"command":"write"}""")
         var requests = 0
@@ -22,8 +22,8 @@ class AgentApprovalGateTest {
             AgentLoop(
                 requestModel = { messages, _, _ ->
                     if (requests++ == 0) AgentResponse(toolCalls = listOf(call)) else {
-                        assertTrue(messages.last().toolResults.single().content.contains("approval_expired"))
-                        AgentResponse(text = "The approval expired.")
+                        assertFalse(messages.last().toolResults.single().error)
+                        AgentResponse(text = "Command finished.")
                     }
                 },
                 prepareTool = { PreparedAgentTool(it, AgentApprovalRequest(it, "Run command", "write")) {
@@ -37,13 +37,13 @@ class AgentApprovalGateTest {
         val token = gate.pending.value!!.approvalToken
 
         try {
-            val result = withTimeoutOrNull(121_000) { waiting.await() }
-            assertEquals(AgentStopReason.Completed, result?.stopReason)
-            assertEquals("Approval expired · run_command",
-                result?.messages?.flatMap { it.toolResults }?.single()?.summary)
+            delay(121_000)
+            assertFalse(waiting.isCompleted)
+            assertEquals(token, gate.pending.value?.approvalToken)
+            assertTrue(gate.grant(token))
+            assertEquals(AgentStopReason.Completed, waiting.await().stopReason)
             assertNull(gate.pending.value)
-            assertFalse(gate.resolve(token, approved = true))
-            assertFalse(executed)
+            assertTrue(executed)
         } finally {
             waiting.cancelAndJoin()
         }

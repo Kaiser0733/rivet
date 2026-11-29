@@ -343,7 +343,30 @@ class CodingSessionsTest {
         assertEquals(projected, CodingSessions(app).load().messages)
     }
 
-    @Test fun storageGuardRemovesOldestUnpinnedSessionsAndNotifies() = runBlocking {
+    @Test fun queuedPromptsSurviveReopenAndConsumeWithTheTranscript() = runBlocking {
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.load().id)
+        val original = listOf(AgentMessage.user("First"), AgentMessage.assistant("First answer"))
+        store.save(original, interrupted = false, expectedSessionId = id)
+        val queued = AgentMessage.user("Next")
+        val inboxId = store.enqueueComposerMessage(id, queued)
+
+        val reopened = CodingSessions(app)
+        assertEquals(listOf(ComposerInboxItem(inboxId, queued)), reopened.composerInbox(id))
+        assertEquals(original, reopened.recent(id))
+        try {
+            reopened.save(listOf(queued), interrupted = true, expectedSessionId = id, inboxItemId = inboxId)
+            throw AssertionError("Changed transcript prefix must fail")
+        } catch (_: IllegalStateException) { }
+        assertEquals(listOf(ComposerInboxItem(inboxId, queued)), reopened.composerInbox(id))
+
+        reopened.save(original + queued, interrupted = true, expectedSessionId = id, inboxItemId = inboxId)
+        assertEquals(original + queued, reopened.recent(id))
+        assertTrue(reopened.composerInbox(id).isEmpty())
+        assertTrue(CodingSessions(app).load(id).interrupted)
+    }
+
+    @Test fun storageThresholdWarnsWithoutDeletingAnyConversation() = runBlocking {
         var notice: String? = null
         val sessions = CodingSessions(app) { notice = it }
         sessions.load()
@@ -353,8 +376,8 @@ class CodingSessionsTest {
 
         sessions.list()
 
-        assertEquals(1, sessions.list().size)
-        assertTrue(notice.orEmpty(), notice.orEmpty().contains("Storage is full"))
+        assertEquals(3, sessions.list().size)
+        assertTrue(notice.orEmpty(), notice.orEmpty().contains("History"))
     }
 
     @Test fun reportedZeroAndUnavailableUsageStayDistinguishable() = runBlocking {
@@ -637,7 +660,6 @@ class CodingSessionsTest {
         val call = AgentToolCall("pending", "write_file", "{}")
         val pending = history + AgentMessage.assistant("", listOf(call))
 
-        assertTrue(sessions.canSaveWithReserve(pending, 0))
         sessions.save(pending, interrupted = true)
 
         val reopened = CodingSessions(app).load()
@@ -647,16 +669,12 @@ class CodingSessionsTest {
         assertTrue(receipt.error)
     }
 
-    @Test fun failedMigrationLeavesOriginalAndCanRetry() = runBlocking {
-        val oversized = "[\"" + "x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES) + "\"]"
-        app.chatData.edit { it[stringPreferencesKey("agent_messages")] = oversized }
+    @Test fun oversizedLegacySessionMigratesToSqlite() = runBlocking {
+        val text = "x".repeat(512 * 1024)
+        val original = Json.encodeToString(AgentMessage.serializer(), AgentMessage.user(text))
+        app.chatData.edit { it[stringPreferencesKey("agent_messages")] = "[$original]" }
         val sessions = CodingSessions(app)
-        try { sessions.load(); throw AssertionError("Expected limit") }
-        catch (_: AgentSessionLimitException) { Unit }
-        assertEquals(oversized, app.chatData.data.first()[stringPreferencesKey("agent_messages")])
-
-        AgentSessionStore(app).save(listOf(AgentMessage.user("safe")), interrupted = false)
-        assertEquals("safe", sessions.load().messages.single().text)
+        assertEquals(text, sessions.load().messages.single().text)
         assertEquals(1, sessions.list().size)
     }
 

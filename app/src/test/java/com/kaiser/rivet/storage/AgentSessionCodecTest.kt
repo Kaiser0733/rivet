@@ -17,25 +17,17 @@ class AgentSessionCodecTest {
         assertEquals(messages, AgentSessionCodec.decode(encoded.value))
     }
 
-    @Test
-    fun encodedUtf8RepresentationAboveLimitIsRejected() {
-        val messages = listOf(AgentMessage.user("🙂".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES)))
-
-        val failure = org.junit.Assert.assertThrows(AgentSessionLimitException::class.java) {
-            AgentSessionCodec.encode(messages)
-        }
-
-        assertTrue(failure.actualBytes > AgentSessionCodec.MAX_SERIALIZED_BYTES)
+    @Test fun largeSerializedSessionRoundTrips() {
+        val messages = listOf(AgentMessage.user("🙂".repeat(140_000)))
+        val encoded = AgentSessionCodec.encode(messages)
+        assertTrue(encoded.byteSize > 512 * 1024)
+        assertEquals(messages, AgentSessionCodec.decode(encoded.value))
     }
 
-    @Test
-    fun previouslyPersistedOversizedEncodingIsRejectedOnDecode() {
-        val raw = "[\"" + "x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES) + "\"]"
-
-        val failure = org.junit.Assert.assertThrows(AgentSessionLimitException::class.java) {
-            AgentSessionCodec.decode(raw)
-        }
-
-        assertTrue(failure.actualBytes > AgentSessionCodec.MAX_SERIALIZED_BYTES)
+    @Test fun storedOversizedSessionStillDecodes() {
+        val text = "x".repeat(512 * 1024)
+        val raw = """[{"role":"user","text":"$text"}]"""
+        assertEquals(listOf(AgentMessage.user(text)), AgentSessionCodec.decode(raw))
     }
+
 }

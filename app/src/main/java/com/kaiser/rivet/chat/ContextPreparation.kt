@@ -6,7 +6,6 @@ import com.kaiser.rivet.agent.ArchiveRecall
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
-import com.kaiser.rivet.agent.ContextCapacityTooSmall
 import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.ContextPlan
 import com.kaiser.rivet.agent.InternalContext
@@ -94,8 +93,7 @@ internal class ContextPreparation(
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             recordFailure(durableStore, id, attempt, e.message?.takeIf {
-                it in setOf("context_summary_invalid", "context_summary_limit", "context_headroom_unavailable",
-                    "context_capacity_too_small")
+                it in setOf("context_summary_invalid", "context_summary_limit", "context_headroom_unavailable")
             } ?: e.javaClass.simpleName)
             throw e
         }
@@ -116,13 +114,7 @@ internal class ContextPreparation(
         val minimum = (AgentContext.minimumProjection(messages, keepNewest = !idleManual)
             ?: throw IllegalStateException("context_headroom_unavailable")).filterNot { it.internalContext?.kind == "summary" }
         val minimumTokens = ContextBudget.estimateRequestTokens(request(minimum, ""))
-        if (minimumTokens >= budget.allowedInputTokens) {
-            throw ContextCapacityTooSmall()
-        }
-        // The stored projection has its own 512 KB cap, which is reached long before a big
-        // window's token trigger: a 524,288-byte projection cannot estimate above ~175 k
-        // tokens, so a 256 k window's trigger would never fire and the save would throw
-        // instead. Compact on whichever comes first.
+        // Also compact for byte pressure on models with a large token window.
         val projectionTriggerBytes = AgentSessionCodec.MAX_SERIALIZED_BYTES * 7 / 8
         if (!force && !budget.shouldCompact && AgentContext.serializedBytes(messages) < projectionTriggerBytes) {
             return messages
@@ -197,8 +189,16 @@ internal class ContextPreparation(
         }
         for ((plan, budget) in listOf(targetPlan to summaryBudgetTokens, ceilingPlan to summaryBudgetCeiling).distinct()) {
             if (plan == null || plan.retained == messages) continue
-            val state = mergeCheckpoint(previous, goal, plan.removed, id, inputLimitBytes, (budget * 3).toInt())
-                ?: continue
+            val state = try {
+                mergeCheckpoint(previous, goal, plan.removed, id, inputLimitBytes, (budget * 3).toInt())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempt.reason == "manual") throw e
+                recordFailure(durableStore, id, attempt, e.message?.takeIf { it.startsWith("context_") }
+                    ?: e.javaClass.simpleName)
+                null
+            } ?: continue
             val after = ContextBudget.estimateRequestTokens(projectedRequest(messages, plan.retained, state))
             if (projectionCanBeSent(after, baseline, acceptableTokens + 1)) {
                 return commit(durableStore, messages, plan.retained, state, attempt.copy(afterTokens = after))
@@ -212,7 +212,18 @@ internal class ContextPreparation(
             commitStub(durableStore, messages, fallbackStubbed, stubCheckpoint, attempt, baseline, acceptableTokens + 1)
                 ?.let { return it }
         }
-        return noHeadroom(durableStore, id, attempt, messages, force, ceilingTokens)
+        if (attempt.reason != "manual" && (force || baseline >= ceilingTokens)) {
+            val projected = projectedRequest(messages, minimum, summary)
+            val after = ContextBudget.estimateRequestTokens(projected)
+            if (after < baseline) {
+                return commit(durableStore, messages, minimum.filter { it.role != AgentRole.Context },
+                    summary, attempt.copy(afterTokens = after))
+            }
+        }
+        if (force || baseline >= ceilingTokens) {
+            recordFailure(durableStore, id, attempt, "context_headroom_unavailable")
+        }
+        return messages
     }
 
     private suspend fun commitStub(store: ContextStore, source: List<AgentMessage>, candidate: List<AgentMessage>,
@@ -220,18 +231,6 @@ internal class ContextPreparation(
         val after = ContextBudget.estimateRequestTokens(projectedRequest(source, candidate, checkpoint))
         if (!projectionCanBeSent(after, baseline, target)) return null
         return commit(store, source, candidate, checkpoint, attempt.copy(afterTokens = after))
-    }
-
-    private suspend fun noHeadroom(store: ContextStore, id: String, attempt: ContextAttempt,
-                                   messages: List<AgentMessage>, force: Boolean,
-                                   ceilingTokens: Long): List<AgentMessage> {
-        // Nothing worth compacting was found. If the request still fits the ceiling, send
-        // it: refusing a request that fits turns a working turn into a dead stop, and the
-        // provider's own overflow error brings us back here on the forced path.
-        if (!force && attempt.beforeTokens < ceilingTokens) return messages
-        if (!force) throw IllegalStateException("context_headroom_unavailable")
-        recordFailure(store, id, attempt, "context_headroom_unavailable")
-        return messages
     }
 
     private suspend fun recordFailure(store: ContextStore, id: String,

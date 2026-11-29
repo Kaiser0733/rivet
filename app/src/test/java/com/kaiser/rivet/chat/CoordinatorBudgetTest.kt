@@ -25,15 +25,14 @@ class CoordinatorBudgetTest {
         assertTrue(tools.size >= 45)
     }
 
-    // `run_command` gained byte_offset/output_stream for cached-output byte paging
-    // (row 32). The serialized schema adds 26 estimated tokens to the empty
-    // coordinator request; the baseline stays pinned so future prompt growth is deliberate.
+    // Directory paging adds 73 bytes of description and schema. Removing the
+    // obsolete editor instruction removes 29 bytes from the system prompt.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_311)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_326)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_304)
+        assertEmptyCloudProjectBaseline("test-model", 7_319)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {

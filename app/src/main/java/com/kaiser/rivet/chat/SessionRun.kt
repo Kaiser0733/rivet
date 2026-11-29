@@ -49,6 +49,7 @@ internal data class SessionRunUi(
     val undoing: Boolean = false,
     val notice: String? = null,
     val acceptedMessageCount: Long = 0,
+    val queuedMessageCount: Int = 0,
     val commandAckCount: Long = 0,
     val turnStartedAt: Long? = null,
     val turnStartedWallClock: Long? = null,
@@ -87,6 +88,7 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     val projection = snapshot.map { it.projectVisible() }
     val visibleValue: ChatUiState get() = snapshot.value.projectVisible()
 
+    var inboxAccepted: com.kaiser.rivet.storage.ComposerInboxItem? = null
     var activeMessages: List<AgentMessage> = emptyList()
     var activeSummary: String = ""
     var projectState: ProjectStateFiles? = null
@@ -169,6 +171,7 @@ private data class SessionRunSnapshot(
         undoing = run.undoing,
         notice = run.notice,
         acceptedMessageCount = run.acceptedMessageCount,
+        queuedMessageCount = run.queuedMessageCount,
         commandAckCount = run.commandAckCount,
         turnStartedAt = run.turnStartedAt,
         turnStartedWallClock = run.turnStartedWallClock,
@@ -222,6 +225,7 @@ private data class SessionRunSnapshot(
                 undoing = state.undoing,
                 notice = state.notice,
                 acceptedMessageCount = state.acceptedMessageCount,
+                queuedMessageCount = state.queuedMessageCount,
                 commandAckCount = state.commandAckCount,
                 turnStartedAt = state.turnStartedAt,
                 turnStartedWallClock = state.turnStartedWallClock,

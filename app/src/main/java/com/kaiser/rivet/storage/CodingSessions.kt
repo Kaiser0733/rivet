@@ -7,7 +7,6 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import java.util.concurrent.ConcurrentHashMap
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.ArchiveRecall
 import com.kaiser.rivet.agent.ArchiveWindow
@@ -32,6 +31,7 @@ import com.kaiser.rivet.provider.contextInputTokens
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,20 +88,22 @@ data class ContextAttempt(
 )
 
 /** Provider-neutral event rows. The old DataStore value is retained after migration. */
+internal data class ComposerInboxItem(val id: Long, val message: AgentMessage)
+
 internal class CodingSessions(
     private val context: Context,
     onNotice: (String) -> Unit = {},
 ) : AgentSessionPersistence, ContextStore {
-    internal var onNotice: (String) -> Unit = onNotice
+    private val onNotice: (String) -> Unit = onNotice
     private val database = SessionDatabase(context)
     private val databaseFile = context.getDatabasePath("coding-sessions.db")
     internal var maxEventsPerSession = 2_000
     internal var maxDatabaseBytes = 512L * 1024 * 1024
+    private val mutableStorageAdvisory = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    internal val storageAdvisory = mutableStorageAdvisory.asStateFlow()
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private var initialized = false
-    private val summaryBytes = ConcurrentHashMap<String, Int>()
-    @Volatile private var selectedId: String? = null
 
     override suspend fun load(): AgentSession = loadSelected(null)
 
@@ -117,8 +119,6 @@ internal class CodingSessions(
         trimCompactedHistory(db, id)
         validateProjection(db, id)
         val summary = summary(db, id)
-        val bytes = summary.toByteArray(Charsets.UTF_8).size
-        summaryBytes[id] = bytes
         val active = activeMessages(db, id)
         val interrupted = hasPendingToolCall(active.lastOrNull()) ||
             (header.interrupted && hasUnfinishedTurn(active))
@@ -136,6 +136,7 @@ internal class CodingSessions(
 
     suspend fun save(
         messages: List<AgentMessage>, interrupted: Boolean, expectedSessionId: String?,
+        inboxItemId: Long? = null,
     ) =
         onDatabase { db ->
         val id = expectedSessionId ?: activeId(db)
@@ -180,8 +181,34 @@ internal class CodingSessions(
             db.execSQL("UPDATE sessions SET interrupted=?, updated_at=? WHERE id=?",
                 arrayOf(if (interrupted || hasPendingToolCall(messages.lastOrNull())) 1 else 0,
                     System.currentTimeMillis(), id))
+            if (inboxItemId != null) {
+                check(db.delete("composer_inbox", "session_id=? AND id=?",
+                    arrayOf(id, inboxItemId.toString())) == 1) { "Queued message changed" }
+            }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+    }
+
+    internal suspend fun enqueueComposerMessage(sessionId: String, message: AgentMessage) = onDatabase { db ->
+        require(message.role == AgentRole.User)
+        db.insertOrThrow("composer_inbox", null, ContentValues().apply {
+            put("session_id", sessionId)
+            put("payload", json.encodeToString(AgentMessage.serializer(), message))
+        })
+    }
+
+    internal suspend fun composerInboxCount(sessionId: String): Int = onDatabase { db ->
+        db.rawQuery("SELECT COUNT(*) FROM composer_inbox WHERE session_id=?", arrayOf(sessionId)).use {
+            it.moveToFirst()
+            it.getInt(0)
+        }
+    }
+
+    internal suspend fun composerInbox(sessionId: String): List<ComposerInboxItem> = onDatabase { db ->
+        db.rawQuery("SELECT id,payload FROM composer_inbox WHERE session_id=? ORDER BY id",
+            arrayOf(sessionId)).use {
+            buildList { while (it.moveToNext()) add(ComposerInboxItem(it.getLong(0), decode(it.getString(1)))) }
+        }
     }
 
     internal suspend fun appendCommandReply(id: String, message: AgentMessage) = onDatabase { db ->
@@ -197,14 +224,6 @@ internal class CodingSessions(
             put("created_at", System.currentTimeMillis())
         })
     }
-
-    override fun canSaveWithReserve(messages: List<AgentMessage>, reservedEncodedBytes: Int): Boolean {
-        val id = selectedId ?: return true
-        return canSaveWithReserve(messages, reservedEncodedBytes, id)
-    }
-
-    fun canSaveWithReserve(messages: List<AgentMessage>, reservedEncodedBytes: Int, sessionId: String?): Boolean =
-        AgentSessionCodec.fits(messages, reservedEncodedBytes + (sessionId?.let(summaryBytes::get) ?: 0))
 
     /** Stop already knows this turn is ending, so clear the durable marker immediately. */
     internal fun clearInterruptedNow(sessionId: String?) {
@@ -251,7 +270,6 @@ internal class CodingSessions(
                 arrayOf(System.currentTimeMillis(), id))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        summaryBytes[id] = 0
     }
 
     /**
@@ -314,12 +332,12 @@ internal class CodingSessions(
             val empty = db.rawQuery(
                 "SELECT id FROM sessions WHERE $binding AND title='New session' " +
                     "AND NOT EXISTS(SELECT 1 FROM events WHERE session_id=sessions.id) " +
+                    "AND NOT EXISTS(SELECT 1 FROM composer_inbox WHERE session_id=sessions.id) " +
                     "ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                 workspaceId?.let { arrayOf(it) },
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
             if (empty != null) {
                 setActive(db, empty)
-                summaryBytes[empty] = 0
                 return@onDatabase AgentSession(emptyList(), id = empty, title = title, workspaceId = workspaceId)
             }
         }
@@ -340,7 +358,6 @@ internal class CodingSessions(
             setActive(db, id)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        summaryBytes[id] = 0
         AgentSession(messages = listOfNotNull(starterBrief), id = id, title = title, workspaceId = workspaceId)
     }
 
@@ -462,7 +479,6 @@ internal class CodingSessions(
             if (activeId(db) == id) setActive(db, next)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        summaryBytes.remove(id)
         val active = activeId(db)
         load(db, active, recover = active != liveSessionId)
     }
@@ -610,9 +626,6 @@ internal class CodingSessions(
         require(validProjection(expected, retained))
         val projected = ProjectContext.projection(expected, retained, summary, target.workspaceId)
         require(AgentContext.validGroups(projected))
-        if (!AgentSessionCodec.fits(projected, bytes)) {
-            throw AgentSessionLimitException(AgentSessionCodec.MAX_SERIALIZED_BYTES + 1)
-        }
         val activeHash = hashMessages(projected)
         val summaryHash = hash(summary)
         db.beginTransaction()
@@ -646,7 +659,6 @@ internal class CodingSessions(
                 summary.toByteArray(Charsets.UTF_8).size)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        summaryBytes[id] = bytes
         projected
     }
 
@@ -831,7 +843,7 @@ internal class CodingSessions(
                 initialized = true
             }
             val result = block(db)
-            pruneForSize(db)
+            runCatching { warnAboutStorage(db) }
             result
         }
     }
@@ -863,9 +875,7 @@ internal class CodingSessions(
     }
 
     private fun activeId(db: SQLiteDatabase): String =
-        (meta(db, "active_session") ?: throw IllegalStateException("No active session")).also {
-            selectedId = it
-        }
+        meta(db, "active_session") ?: throw IllegalStateException("No active session")
 
     private fun activeMessages(db: SQLiteDatabase, id: String): List<AgentMessage> =
         db.rawQuery("SELECT payload FROM active_events WHERE session_id=? ORDER BY id", arrayOf(id)).use { cursor ->
@@ -981,28 +991,22 @@ internal class CodingSessions(
         return deleted > 0
     }
 
-    /**
-     * Last-resort storage guard. Pinned and active conversations are never deleted;
-     * otherwise the oldest conversations go first and their rows are vacuumed away.
-     */
-    private fun pruneForSize(db: SQLiteDatabase) {
-        if (maxDatabaseBytes <= 0L || databaseFile.length() <= maxDatabaseBytes) return
-        val active = activeId(db)
-        val candidates = db.rawQuery(
-            "SELECT id FROM sessions WHERE id<>? AND pinned=0 ORDER BY updated_at ASC, created_at ASC",
-            arrayOf(active),
-        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
-        var removed = 0
-        for (id in candidates) {
-            if (databaseFile.length() <= maxDatabaseBytes) break
-            if (db.delete("sessions", "id=?", arrayOf(id)) > 0) {
-                removed++
-                runCatching { db.execSQL("VACUUM") }
-            }
+    private fun warnAboutStorage(db: SQLiteDatabase) {
+        if (maxDatabaseBytes <= 0L || databaseFile.length() <= maxDatabaseBytes) {
+            mutableStorageAdvisory.value = null
+            return
         }
-        if (removed > 0) {
-            onNotice("Storage is full — removed $removed oldest conversation(s) to free space.")
+        fun pages(pragma: String) = db.rawQuery(pragma, null).use {
+            it.moveToFirst()
+            it.getLong(0)
         }
+        val usedBytes = (pages("PRAGMA page_count") - pages("PRAGMA freelist_count")) *
+            pages("PRAGMA page_size")
+        val warning = if (usedBytes > maxDatabaseBytes)
+            "Conversation storage is large. Delete conversations you no longer need in History." else null
+        val previous = mutableStorageAdvisory.value
+        mutableStorageAdvisory.value = warning
+        if (warning != null && warning != previous) onNotice(warning)
     }
 
     private fun validateProjection(db: SQLiteDatabase, id: String) {
@@ -1129,7 +1133,6 @@ internal class CodingSessions(
             })
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        summaryBytes[id] = 0
     }
 
     private fun canonicalProjectState(db: SQLiteDatabase, id: String): List<AgentMessage> {
@@ -1208,7 +1211,6 @@ internal class CodingSessions(
 
     private fun setActive(db: SQLiteDatabase, id: String) {
         putMeta(db, "active_session", id)
-        selectedId = id
     }
 
     private fun meta(db: SQLiteDatabase, key: String): String? =
@@ -1309,7 +1311,7 @@ internal object InterruptedTurnRecovery {
     }
 }
 
-private class SessionDatabase(context: Context) : SQLiteOpenHelper(context, "coding-sessions.db", null, 8) {
+private class SessionDatabase(context: Context) : SQLiteOpenHelper(context, "coding-sessions.db", null, 9) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, interrupted INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '', active_generation INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, payload TEXT NOT NULL)")
@@ -1322,6 +1324,7 @@ private class SessionDatabase(context: Context) : SQLiteOpenHelper(context, "cod
         addProjectionHashes(db)
         createContextAttempts(db)
         createArchive(db)
+        createComposerInbox(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -1330,7 +1333,7 @@ private class SessionDatabase(context: Context) : SQLiteOpenHelper(context, "cod
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 1 || newVersion != 8) throw IllegalStateException("Unsupported session database upgrade $oldVersion to $newVersion")
+        if (oldVersion < 1 || newVersion != 9) throw IllegalStateException("Unsupported session database upgrade $oldVersion to $newVersion")
         if (oldVersion == 1) createUsage(db)
         if (oldVersion <= 2) {
             db.execSQL("ALTER TABLE sessions ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
@@ -1354,6 +1357,13 @@ private class SessionDatabase(context: Context) : SQLiteOpenHelper(context, "cod
         if (oldVersion <= 5) db.execSQL("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         if (oldVersion <= 6) addMeterUsageColumn(db)
         if (oldVersion <= 7) createArchive(db)
+        if (oldVersion <= 8) createComposerInbox(db)
+    }
+
+    private fun createComposerInbox(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE composer_inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+            "session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, payload TEXT NOT NULL)")
+        db.execSQL("CREATE INDEX composer_inbox_session ON composer_inbox(session_id,id)")
     }
 
     private fun createArchive(db: SQLiteDatabase) {

@@ -188,36 +188,6 @@ class PersistentProcessService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "rivet_local_processes"
-        private const val NETWORK_PAUSE_NOTIFICATION_ID = 120
-
-        fun showNetworkPause(context: android.content.Context, title: String?) {
-            showPaused(context, title, "network lost — resumes when connected")
-        }
-
-        private fun showPaused(context: android.content.Context, title: String?, text: String) {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Rivet processes",
-                    NotificationManager.IMPORTANCE_LOW))
-            }
-            val open = PendingIntent.getActivity(context, REQUEST_OPEN,
-                Intent(context, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val notification = Notification.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_processes)
-                .setContentTitle(title?.let { "Rivet · $it" } ?: "Rivet")
-                .setContentText(text)
-                .setCategory(Notification.CATEGORY_STATUS)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setContentIntent(open)
-                .build()
-            manager.notify(NETWORK_PAUSE_NOTIFICATION_ID, notification)
-        }
-
-        fun cancelNetworkPause(context: android.content.Context) {
-            context.getSystemService(NotificationManager::class.java).cancel(NETWORK_PAUSE_NOTIFICATION_ID)
-        }
         internal const val NOTIFICATION_ID = 110
         private const val REQUEST_OPEN = 111
         private const val REQUEST_STOP = 112

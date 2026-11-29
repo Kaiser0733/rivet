@@ -37,7 +37,7 @@ object SubagentContext {
             for (entry in activeEntries) {
                 appendLine("- ${entry.alias}: ${entry.label}")
             }
-            appendLine("Caps: max ${SubagentScheduler.MAX_RUNNING} running, at most ${SubagentScheduler.MAX_LOCAL} local")
+            appendLine("Capacity: ${SubagentScheduler.RECOMMENDED_RUNNING} recommended at once, at most ${SubagentScheduler.MAX_LOCAL} local")
             if (activeEntries.any { it.local }) {
                 if (coordinatorConfig?.type == ProviderType.Local) {
                     appendLine("Local note: local inference time-shares one slot with this local coordinator.")

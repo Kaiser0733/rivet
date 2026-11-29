@@ -25,7 +25,7 @@ enum class RunPauseReason(val plain: String) {
     Thermal("device too hot"),
     Battery("battery low"),
     SystemTimeout("paused by the system — tap to continue"),
-    NetworkLost("network lost — resumes when connected"),
+    NetworkLost("network lost"),
     AppUpdate("app updated mid-run — resume when ready"),
     Interrupted("interrupted — resume from the last completed step"),
 }
@@ -113,14 +113,6 @@ object RunMachine {
     /** Android's dataSync timeout is a pause, never a lost run. */
     fun timeout(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord =
         if (run.phase == RunPhase.Running) pause(run, RunPauseReason.SystemTimeout, now) else run
-
-    /** Losing the network pauses cloud work; returning connectivity resumes only that pause. */
-    fun networkLost(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord =
-        if (run.phase == RunPhase.Running) pause(run, RunPauseReason.NetworkLost, now) else run
-
-    fun networkBack(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord =
-        if (run.phase == RunPhase.Paused && run.pause == RunPauseReason.NetworkLost) resume(run, now)
-        else run
 
     fun resume(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord {
         if (run.phase != RunPhase.Paused) throw IllegalStateException("run is not paused")

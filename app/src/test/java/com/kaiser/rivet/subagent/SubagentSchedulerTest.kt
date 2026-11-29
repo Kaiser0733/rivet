@@ -37,17 +37,14 @@ class SubagentSchedulerTest {
         running: Boolean = true,
     ) = SubagentLive(job, model, scope, running)
 
-    @Test fun thirdCloudWorkerQueuesForASlot() {
+    @Test fun thirdCloudWorkerCanStart() {
         val config = cloud("c1")
         val admission = SubagentScheduler.admit(
             request("third", config),
             listOf(live("one", config), live("two", config)),
             config,
         )
-        assertTrue(admission is Admission.Queue)
-        admission as Admission.Queue
-        assertEquals(QueueReason.Slot, admission.reason)
-        assertEquals("2 workers are already running", admission.detail)
+        assertEquals(Admission.Start, admission)
     }
 
     @Test fun secondLocalWorkerIsRefusedWithTheRamLine() {
@@ -113,7 +110,7 @@ class SubagentSchedulerTest {
         assertEquals(Admission.Start, admission)
     }
 
-    @Test fun localWorkerAtTheTotalCapQueuesForASlot() {
+    @Test fun firstLocalWorkerCanStartWhileTwoCloudWorkersRun() {
         val local = local("l1")
         val cloud = cloud("c1")
         val admission = SubagentScheduler.admit(
@@ -121,8 +118,7 @@ class SubagentSchedulerTest {
             listOf(live("one", cloud), live("two", cloud)),
             cloud,
         )
-        assertTrue(admission is Admission.Queue)
-        assertEquals(QueueReason.Slot, (admission as Admission.Queue).reason)
+        assertEquals(Admission.Start, admission)
     }
 
     @Test fun nonOverlappingScopesWithFreeSlotStart() {

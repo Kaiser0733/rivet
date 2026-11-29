@@ -59,16 +59,6 @@ class BrowserToolsTest {
         assertTrue(shot.description.contains("vision_attached=false"))
     }
 
-    @Test fun autoPreviewCannotClaimARendererAnotherAgentIsDriving() {
-        val lease = BrowserDrivingLease()
-        val open = AgentToolCall("open", "browser_open", """{"url":"https://example.org"}""")
-        assertTrue(lease.tryAcquireRenderer("coordinator"))
-        assertTrue(lease.tryAcquire("worker", open))
-        assertFalse(lease.tryAcquireRenderer("worker"))
-        lease.release("coordinator")
-        assertTrue(lease.tryAcquireRenderer("worker"))
-    }
-
     @Test fun everyDefinitionHasAnObjectSchema() {
         assertTrue(BrowserTools.definitions.all { it.parameters["type"]?.jsonPrimitive?.content == "object" })
     }

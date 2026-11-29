@@ -29,10 +29,8 @@ enum class AgentStopReason {
     Completed,
     EmptyResponse,
     WorkspaceChanged,
-    SessionLimit,
     CheckpointUnavailable,
     ContextUnavailable,
-    ContextTooSmall,
 }
 
 data class AgentRunResult(
@@ -55,11 +53,9 @@ class AgentLoop(
     private val requestApproval: suspend (AgentApprovalRequest) -> Boolean,
     private val describeDestructive: suspend (AgentApprovalRequest) -> AgentApprovalRequest = { it },
     private val workspaceIsCurrent: suspend () -> Boolean = { true },
-    private val canPersistToolOutput: suspend (List<AgentMessage>, Int) -> Boolean = { _, _ -> true },
     private val mutationBlocker: suspend (AgentToolCall) -> String? = { null },
     private val beforeMutation: suspend (AgentToolCall) -> String? = { null },
     private val compactContext: suspend (List<AgentMessage>, Boolean) -> List<AgentMessage> = { messages, _ -> messages },
-    private val strictContextCapacity: Boolean = false,
     private val contextFootprint: (List<AgentMessage>) -> Long = { AgentContext.serializedBytes(it).toLong() },
     private val contextUpdates: suspend (List<AgentMessage>) -> List<AgentMessage> = { emptyList() },
     private val secretValues: List<String> = emptyList(),
@@ -128,12 +124,6 @@ class AgentLoop(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (strictContextCapacity) {
-                    if (e is ProviderError) throw e
-                    val reason = if (e is ContextCapacityTooSmall) AgentStopReason.ContextTooSmall
-                        else AgentStopReason.ContextUnavailable
-                    return result(reason)
-                }
                 messages
             }
             if (active != messages) {
@@ -160,8 +150,6 @@ class AgentLoop(
                     val reduced = try { compactContext(messages.toList(), true) }
                         catch (e: CancellationException) { throw e
                         } catch (e: ProviderError) { throw e
-                        } catch (_: ContextCapacityTooSmall) {
-                            return result(AgentStopReason.ContextTooSmall)
                         } catch (_: Exception) { throw overflow }
                     if (reduced != messages) {
                         messages.clear()
@@ -235,9 +223,6 @@ class AgentLoop(
                     summary = "Limited  ${call.name}".take(256).dropLastWhile { it.isHighSurrogate() },
                 )
             })
-            if (!canPersistToolOutput(messages + assistant + recoveryResults, 0)) {
-                return result(AgentStopReason.SessionLimit)
-            }
             append(assistant)
             append(recoveryResults)
             return null
@@ -252,12 +237,6 @@ class AgentLoop(
                 toolCalls = calls,
                 transportState = response.transportState,
             )
-            if (calls.isNotEmpty()) {
-                val correlatedErrors = AgentMessage.tools(calls.map { stopped(it, "workspace_changed") })
-                if (!canPersistToolOutput(messages + assistant + correlatedErrors, 0)) {
-                    return result(AgentStopReason.SessionLimit)
-                }
-            }
             append(assistant)
             if (calls.isEmpty()) return result(finishMemoryProposals())
             return ToolBatch(calls, invalid).execute()
@@ -300,8 +279,6 @@ class AgentLoop(
             val candidate = messages + events
             if (canPersistOptionalContext != null) {
                 if (!canPersistOptionalContext(candidate)) return null
-            } else if (!canPersistToolOutput(candidate, 0)) {
-                return result(AgentStopReason.SessionLimit)
             }
             for (event in events) append(event)
             return null
@@ -416,9 +393,6 @@ class AgentLoop(
 
             private fun pending(code: String) = calls.drop(results.size).map { stopped(it, code) }
 
-            private suspend fun fits(candidate: List<AgentToolResult>, reserve: Int = 0): Boolean =
-                canPersistToolOutput(messages + AgentMessage.tools(candidate), reserve)
-
             suspend fun execute(): AgentRunResult? {
                 var stopReason: AgentStopReason? = null
                 try {
@@ -475,11 +449,6 @@ class AgentLoop(
                 val decision = ApprovalPolicy.decide(mode, prepared)
                 if (decision is ApprovalDecision.Blocked) {
                     val rejected = stopped(call, decision.reason)
-                    val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
-                    if (!fits(results + rejected + remaining)) {
-                        results += pending("session_limit")
-                        return AgentStopReason.SessionLimit
-                    }
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     results += rejected
                     // A policy refusal is this call's outcome. The model gets it
@@ -493,27 +462,10 @@ class AgentLoop(
                 } else null
                 if (blocked != null) {
                     val rejected = stopped(call, blocked)
-                    val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
-                    if (!fits(results + rejected + remaining)) {
-                        results += pending("session_limit")
-                        return AgentStopReason.SessionLimit
-                    }
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     results += rejected
                     // The blocker refused this call, not the turn.
                     return null
-                }
-                // Reserve the bounded correlated event before any side effect, whether
-                // or not this autonomy mode asks a person to approve it.
-                if (prepared.effect != AgentToolEffect.ReadOnly && !fits(
-                        results + pending("workspace_changed"),
-                        // Result JSON is escaped once more inside session JSON.
-                        // 2048 also covers the bounded summary and fixed fields.
-                        prepared.resultContentLimitBytes * 2 + 2048,
-                    )) {
-                    lifecycle(call, AgentToolLifecycleStage.Blocked)
-                    results += pending("session_limit")
-                    return AgentStopReason.SessionLimit
                 }
                 val asking = decision == ApprovalDecision.AskUser
                 val memoryFact = prepared.memoryFact
@@ -521,11 +473,6 @@ class AgentLoop(
                     val queued = AgentToolResult(call.id, call.name,
                         """{"status":"proposed","note":"This memory write is proposed. The user decides whether to save it. Nothing is saved if the user declines."}""",
                         summary = "Memory proposed")
-                    val remaining = calls.drop(results.size + 1).map { stopped(it, "not_executed") }
-                    if (!fits(results + queued + remaining)) {
-                        results += pending("session_limit")
-                        return AgentStopReason.SessionLimit
-                    }
                     memoryProposals += MemoryProposal(prepared, memoryFact, asking)
                     results += queued
                     return null
@@ -640,11 +587,6 @@ class AgentLoop(
                 }
                 val redacted = SecretRedactor.redact(result, secretValues)
                 val bounded = boundResult(redacted, prepared.resultContentLimitBytes)
-                val remaining = calls.drop(results.size + 1).map { stopped(it, "workspace_changed") }
-                if (prepared.effect == AgentToolEffect.ReadOnly && !fits(results + bounded + remaining)) {
-                    results += pending("session_limit")
-                    return AgentStopReason.SessionLimit
-                }
                 results += bounded
                 if (!bounded.error) recordProvenance(
                     call, redacted, createdPaths, createdDirectories, movedExistingPaths,
@@ -770,7 +712,6 @@ class AgentLoop(
         call.id, call.name, AgentToolError.content(code), error = true,
         summary = when (code) {
             "denied" -> "Denied  ${call.name}"
-            "approval_expired" -> "Approval expired · ${call.name}"
             "approval_changed" -> "Approval changed · ${call.name}"
             "tool_failed" -> "Failed  ${call.name}"
             else -> "Stopped  ${call.name}"

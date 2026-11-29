@@ -206,12 +206,11 @@ class AgentLoopTest {
         assertFalse(executed)
     }
 
-    @Test fun basicYoloMutationStillReservesDurabilityAndUsesCheckpoint() = runTest {
+    @Test fun basicYoloMutationStillUsesCheckpoint() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
         var approvals = 0
         var checkpoints = 0
         var executions = 0
-        var largestReserve = 0
         var requests = 0
         val result = AgentLoop(
             requestModel = { _, _, _ ->
@@ -226,7 +225,6 @@ class AgentLoopTest {
                 AgentToolResult(call.id, call.name, "{}")
             } },
             requestApproval = { approvals++; true },
-            canPersistToolOutput = { _, reserve -> largestReserve = maxOf(largestReserve, reserve); true },
             beforeMutation = { checkpoints++; null },
         ).run(listOf(AgentMessage.user("Edit it")), emptyList(), currentAutonomyMode = { AutonomyMode.BasicYolo })
 
@@ -234,7 +232,6 @@ class AgentLoopTest {
         assertEquals(0, approvals)
         assertEquals(1, checkpoints)
         assertEquals(1, executions)
-        assertTrue(largestReserve > 0)
         assertEquals(1, result.mutationsAttempted)
         assertEquals(1, result.mutationsCompleted)
     }
@@ -306,26 +303,7 @@ class AgentLoopTest {
         assertEquals(2, executions)
     }
 
-    @Test fun yoloMutationCannotRunWithoutSessionResultHeadroom() = runTest {
-        val call = AgentToolCall("edit", "write_file", "{}")
-        var executions = 0
-        var checkpoints = 0
-        val result = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = listOf(call)) },
-            prepareTool = { PreparedAgentTool(call, AgentApprovalRequest(call, "Edit", "A.kt"),
-                effect = AgentToolEffect.WorkspaceMutation) {
-                executions++
-                AgentToolResult(call.id, call.name, "{}")
-            } },
-            requestApproval = { error("YOLO does not request approval") },
-            canPersistToolOutput = { _, reserve -> reserve == 0 },
-            beforeMutation = { checkpoints++; null },
-        ).run(listOf(AgentMessage.user("Edit it")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
 
-        assertEquals(AgentStopReason.SessionLimit, result.stopReason)
-        assertEquals(0, executions)
-        assertEquals(0, checkpoints)
-    }
 
     @Test fun undoUnavailableDoesNotBlockMutation() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
@@ -344,7 +322,6 @@ class AgentLoopTest {
                 AgentToolResult(call.id, call.name, "{}")
             } },
             requestApproval = { error("YOLO does not request approval") },
-            canPersistToolOutput = { _, _ -> true },
             beforeMutation = { checkpoints++; "checkpoint_unavailable" },
         ).run(listOf(AgentMessage.user("Edit it")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
 
@@ -1423,7 +1400,6 @@ class AgentLoopTest {
                 }
             },
             requestApproval = { approvals++; true },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
         )
 
         val result = loop.run(listOf(AgentMessage.user("Inspect and edit")), emptyList())
@@ -1453,7 +1429,6 @@ class AgentLoopTest {
                 AgentToolResult(call.id, call.name, "{}")
             } },
             requestApproval = { error("No approval") },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
         )
         val result = loop.run(listOf(AgentMessage.user("Inspect")), emptyList())
         assertEquals(60, executions)
@@ -1491,37 +1466,7 @@ class AgentLoopTest {
         assertEquals("{}", result.messages.flatMap { it.toolResults }.last().content)
     }
 
-    @Test
-    fun mutationReserveFailureKeepsDurableHistoryAndRejectsRemainingCalls() = runTest {
-        val calls = listOf(AgentToolCall("edit", "write_file", "{}"), AgentToolCall("next", "read_file", "{}"))
-        val initial = listOf(AgentMessage.user("x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES - 2000)))
-        var durable = initial
-        var approvals = 0
-        var executions = 0
-        val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = calls) },
-            prepareTool = { call -> PreparedAgentTool(call, AgentApprovalRequest(call, "Edit", "A.kt"),
-                resultContentLimitBytes = 1024,
-            ) {
-                executions++
-                AgentToolResult(call.id, call.name, "{}")
-            } },
-            requestApproval = { approvals++; true },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
-        )
-        val result = loop.run(initial, emptyList(), onMessage = { message ->
-            val candidate = durable + message
-            AgentSessionCodec.encode(candidate)
-            durable = candidate
-        })
-        assertEquals(AgentStopReason.SessionLimit, result.stopReason)
-        assertEquals(0, approvals)
-        assertEquals(0, executions)
-        assertEquals(initial.single(), durable.first())
-        assertEquals(result.messages, durable)
-        assertEquals(calls.map { it.id }, durable.last().toolResults.map { it.callId })
-        assertTrue(durable.last().toolResults.all { it.error && "session_limit" in it.content })
-    }
+
 
     @Test
     fun smallMutationFitsNearSessionCapWithoutMaximumReadReserve() = runTest {
@@ -1535,7 +1480,6 @@ class AgentLoopTest {
             requestModel = { _, _, _ -> responses.removeFirst() },
             prepareTool = executor::prepare,
             requestApproval = { approvals++; true },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
         )
         val result = loop.run(initial, emptyList(), onMessage = { message ->
             val candidate = durable + message
@@ -1548,61 +1492,9 @@ class AgentLoopTest {
         assertEquals(result.messages, durable)
     }
 
-    @Test
-    fun readOnlySessionExhaustionPreservesEarlierMutationResult() = runTest {
-        val calls = listOf(AgentToolCall("edit", "write_file", "{}"), AgentToolCall("read", "read_file", "{}"))
-        val initial = listOf(AgentMessage.user("x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES - 8000)))
-        var durable = initial
-        val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = calls) },
-            prepareTool = { call -> PreparedAgentTool(call,
-                if (call.id == "edit") AgentApprovalRequest(call, "Edit", "A.kt") else null,
-                resultContentLimitBytes = if (call.id == "edit") 1024 else AgentLoop.MAX_TOOL_RESULT_BYTES,
-            ) {
-                AgentToolResult(call.id, call.name,
-                    if (call.id == "edit") "{\"sha256\":\"${"a".repeat(64)}\"}" else "x".repeat(20_000))
-            } },
-            requestApproval = { true },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
-        )
-        val result = loop.run(initial, emptyList(), onMessage = { message ->
-            val candidate = durable + message
-            AgentSessionCodec.encode(candidate)
-            durable = candidate
-        })
-        assertEquals(AgentStopReason.SessionLimit, result.stopReason)
-        val results = durable.last().toolResults
-        assertEquals("edit", results[0].callId)
-        assertTrue(!results[0].error && "sha256" in results[0].content)
-        assertTrue(results[1].error && "session_limit" in results[1].content)
-        assertEquals(result.messages, durable)
-    }
 
-    @Test
-    fun sessionReserveFailureStopsBeforePersistingCallOrPreparingMutation() = runTest {
-        val call = AgentToolCall("edit", "write_file", "{}")
-        var prepared = 0
-        var approvals = 0
-        val initial = listOf(AgentMessage.user("Edit"))
-        val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = listOf(call)) },
-            prepareTool = {
-                prepared++
-                PreparedAgentTool(it, AgentApprovalRequest(it, "Edit", "A.kt")) {
-                    error("Mutation must not execute")
-                }
-            },
-            requestApproval = { approvals++; true },
-            canPersistToolOutput = { _, _ -> false },
-        )
 
-        val result = loop.run(initial, emptyList())
 
-        assertEquals(AgentStopReason.SessionLimit, result.stopReason)
-        assertEquals(initial, result.messages)
-        assertEquals(0, prepared)
-        assertEquals(0, approvals)
-    }
 
     @Test
     fun executionFailureBecomesCorrelatedToolError() = runTest {

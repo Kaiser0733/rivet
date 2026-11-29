@@ -34,12 +34,11 @@ sealed interface Admission {
 }
 
 /**
- * Admits one spawn against the live workers. File ownership is checked before
- * the slot cap because overlapping work must wait even when a slot is free.
- * Releasing a slot is simply passing a terminal worker as not-running.
+ * Admits one spawn against the live workers. Local inference and overlapping
+ * write claims still need exclusive access.
  */
 object SubagentScheduler {
-    const val MAX_RUNNING = 2
+    const val RECOMMENDED_RUNNING = 2
     const val MAX_LOCAL = 1
     // A worker can spend up to a full model/tool loop. Twenty is enough for a
     // broad fan-out and small enough that a spawn loop cannot quietly become a bill.
@@ -79,9 +78,6 @@ object SubagentScheduler {
             return Admission.Queue(QueueReason.Files, "same files as ${overlapping.job}")
         }
 
-        if (running.size >= MAX_RUNNING) {
-            return Admission.Queue(QueueReason.Slot, "$MAX_RUNNING workers are already running")
-        }
         return Admission.Start
     }
 }

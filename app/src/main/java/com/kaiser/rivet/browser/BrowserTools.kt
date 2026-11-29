@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -32,20 +33,8 @@ class BrowserTools(private val session: BrowserSession) {
         visionSupport: () -> VisionSupport = { VisionSupport.Unknown },
     ): PreparedAgentTool? {
         if (call.name !in NAMES) return null
-        if (lease?.blockedFor(owner, call) == true) return busy(call)
-        val prepared = prepare(call, visionSupport) { lease?.tryAcquireRenderer(owner) != false }
-            ?: return null
+        val prepared = prepare(call, visionSupport) { true } ?: return null
         return lease?.wrap(owner, prepared) ?: prepared
-    }
-
-    private fun busy(call: AgentToolCall) = PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
-        AgentToolResult(
-            call.id,
-            call.name,
-            AgentToolError.content("browser_busy"),
-            error = true,
-            summary = "Failed  ${call.name}",
-        )
     }
 
     suspend fun prepare(call: AgentToolCall): PreparedAgentTool? =
@@ -690,82 +679,18 @@ class BrowserTools(private val session: BrowserSession) {
     }
 }
 
-/**
- * Run-level browser driving lease. The browser has one visual renderer, so the first
- * agent to invoke a driving action holds the lease until its loop ends; other agents
- * receive `browser_busy`. Reader-mode reads (`browser_read`, `browser_find`, and text
- * `browser_open`) share without acquiring the driving lease.
- */
+/** The renderer processes one tool action at a time. Waiting is cancellable. */
 class BrowserDrivingLease {
-    private val lock = Any()
-    private var holder: String? = null
+    private val driving = kotlinx.coroutines.sync.Mutex()
 
-    fun holder(): String? = synchronized(lock) { holder }
-
-    fun isDrivingCall(call: AgentToolCall): Boolean {
-        if (call.name in DRIVING_TOOLS) return true
-        if (call.name == "browser_open") {
-            val args = runCatching { Json.parseToJsonElement(call.arguments).jsonObject }.getOrNull()
-                ?: return false
-            val previewEntry = (args["preview_entry"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
-            val url = (args["url"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
-            return previewEntry.isNotBlank() || BrowserAuthGuard.isLoopback(url)
-        }
-        return false
-    }
-
-    fun tryAcquire(owner: String, call: AgentToolCall): Boolean =
-        !isDrivingCall(call) || tryAcquireRenderer(owner)
-
-    internal fun tryAcquireRenderer(owner: String): Boolean = synchronized(lock) {
-        if (holder != null && holder != owner) return@synchronized false
-        holder = owner
-        true
-    }
-
-    internal fun blockedFor(owner: String, call: AgentToolCall): Boolean =
-        isDrivingCall(call) && synchronized(lock) { holder != null && holder != owner }
-
-    /**
-     * A driving action holds the renderer only for its own execution. The urgent
-     * text/reader actions stay unleased; browser_open may claim a renderer for a
-     * visual fallback, so it is released here too.
-     */
-    internal fun wrap(owner: String, prepared: PreparedAgentTool): PreparedAgentTool {
-        val driving = isDrivingCall(prepared.call)
-        return prepared.withExecute {
-            if (driving && !tryAcquireRenderer(owner)) {
-                AgentToolResult(
-                    prepared.call.id,
-                    prepared.call.name,
-                    AgentToolError.content("browser_busy"),
-                    error = true,
-                    summary = "Failed  ${prepared.call.name}",
-                )
-            } else {
-                try {
-                    prepared.execute()
-                } finally {
-                    release(owner)
-                }
-            }
-        }
-    }
-
-    fun release(owner: String) {
-        synchronized(lock) {
-            if (holder == owner) holder = null
-        }
-    }
-
-    fun clear() {
-        synchronized(lock) {
-            holder = null
-        }
+    internal fun wrap(@Suppress("UNUSED_PARAMETER") owner: String, prepared: PreparedAgentTool): PreparedAgentTool {
+        if (prepared.call.name !in DRIVING_TOOLS) return prepared
+        return prepared.withExecute { driving.withLock { prepared.execute() } }
     }
 
     companion object {
         private val DRIVING_TOOLS = setOf(
+            "browser_open",
             "browser_eval",
             "browser_key",
             "browser_wait_for",

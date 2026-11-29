@@ -233,10 +233,10 @@ class SubagentEngineTest {
 
         assertTrue(supervisor.hasLiveWorkers())
 
-        // Launch hold in background; release gate after a slight delay
         gate.complete(Unit)
 
-        val events = supervisor.awaitIdleResults("test-workspace")
+        supervisor.joinAll()
+        val events = supervisor.drainUndeliveredResults("test-workspace")
         assertEquals(1, events.size)
         assertEquals(SubagentContext.RESULT_KIND, events[0].internalContext?.kind)
         assertTrue(events[0].internalContext?.content?.contains(id1) == true)

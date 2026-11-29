@@ -437,7 +437,6 @@ internal class WorkerRunner(
                     }
                     compacted
                 },
-                strictContextCapacity = config.type == ProviderType.Local,
                 contextFootprint = { candidate -> context.footprint(candidate) },
                 contextUpdates = { candidate ->
                     if (services.projectInstructions != null) {
@@ -513,7 +512,6 @@ internal class WorkerRunner(
                 )
             }
         } finally {
-            services.browserLease.release(initialWorker.id)
             services.approvals.cancel(initialWorker.id)
         }
     }

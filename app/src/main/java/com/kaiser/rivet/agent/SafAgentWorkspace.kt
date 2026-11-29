@@ -22,6 +22,12 @@ class SafAgentWorkspace(private val workspace: SafWorkspace) : AgentWorkspace {
         }
     }
 
+    override suspend fun listPage(path: String, offset: Int, limit: Int): List<AgentWorkspaceEntry> = call {
+        workspace.listDirectoryPage(WorkspacePath.parse(path), offset, limit).map {
+            AgentWorkspaceEntry(it.path.value, it.directory, it.size)
+        }
+    }
+
     override suspend fun read(path: String): AgentFileSnapshot = call {
         workspace.readTextFile(WorkspacePath.parse(path)).let {
             AgentFileSnapshot(it.path.value, it.text, it.sha256, it.size)

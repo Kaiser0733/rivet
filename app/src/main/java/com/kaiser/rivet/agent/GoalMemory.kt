@@ -166,7 +166,6 @@ fun parseGoalCommand(input: String): GoalCommand? {
 object MemoryFormat {
     const val HEADER = "# Project memory"
     const val SOFT_LINES = 200
-    const val HARD_LINES = 400
     const val PATH = ".rivet/memory.md"
     const val MAX_FACT_CHARS = 500
 
@@ -233,16 +232,21 @@ object MemoryFormat {
         if (clean.any { it.length > MAX_FACT_CHARS }) return Append.Refused("too_long")
         if (clean.any(::hasSecret)) return Append.Refused("secret")
         val current = facts(markdown)
-        val next = current + clean
-        if (next.size > HARD_LINES) return Append.Refused("garden_first")
-        return Append.Saved(render(next), next.size, next.size > SOFT_LINES)
+        return saveFacts(current + clean)
     }
 
     fun replaceAll(markdown: String, edited: String): Append {
         val facts = facts(edited)
-        if (facts.size > HARD_LINES) return Append.Refused("garden_first")
         if (hasSecret(edited)) return Append.Refused("secret")
-        return Append.Saved(render(facts), facts.size, facts.size > SOFT_LINES)
+        return saveFacts(facts)
+    }
+
+    private fun saveFacts(facts: List<String>): Append.Saved {
+        // Consolidate equivalent lines while retaining all distinct user-owned facts.
+        val compacted = if (facts.size >= SOFT_LINES) facts.distinctBy {
+            it.replace(Regex("""\s+"""), " ").trim()
+        } else facts
+        return Append.Saved(render(compacted), compacted.size, facts.size >= SOFT_LINES)
     }
 
     fun forget(markdown: String, index: Int): String {
@@ -275,11 +279,11 @@ internal object GoalMemoryContext {
             }
             if (facts.isNotEmpty()) {
                 append("Project memory (durable facts; correct stale lines instead of repeating them):\n")
-                facts.take(200).forEach { append("- ").append(it.take(300)).append('\n') }
+                facts.takeLast(200).asReversed().forEach { append("- ").append(it.take(300)).append('\n') }
                 if (facts.size >= MemoryFormat.SOFT_LINES) {
                     append("Memory is above ").append(MemoryFormat.SOFT_LINES)
                         .append(" lines. Garden it soon: merge related facts and cut stale lines; ")
-                        .append("it is never truncated silently.\n")
+                        .append("The full notebook is available in project memory.\n")
                 }
             }
         }

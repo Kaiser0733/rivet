@@ -39,7 +39,6 @@ data class ContextAssessment(
     val shouldCompact: Boolean get() = inputTokens != null && inputTokens >= compactAtTokens
 }
 
-internal class ContextCapacityTooSmall : Exception("context_capacity_too_small")
 
 /** Estimates request occupancy, while keeping unverified capacity explicitly unknown. */
 internal object ContextBudget {

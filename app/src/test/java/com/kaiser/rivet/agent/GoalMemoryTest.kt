@@ -50,8 +50,15 @@ class GoalMemoryTest {
         assertTrue(MemoryFormat.needsGardening(overSoft))
         val softAppend = MemoryFormat.append(overSoft, "new fact") as MemoryFormat.Append.Saved
         assertTrue(softAppend.garden)
-        assertTrue(MemoryFormat.append(MemoryFormat.render((1..MemoryFormat.HARD_LINES).map { "f$it" }),
-            "new fact") is MemoryFormat.Append.Refused)
+
+    }
+
+    @Test fun rememberingBeyond400FactsSavesAndCompactsDuplicates() {
+        val facts = (1..400).map { "fact $it" }
+        val saved = MemoryFormat.append(MemoryFormat.render(facts + "fact 1"), "new fact")
+            as MemoryFormat.Append.Saved
+        assertTrue(saved.garden)
+        assertEquals(facts + "new fact", MemoryFormat.facts(saved.markdown))
     }
 
     @Test fun forgetAndEditStayLineBased() {

@@ -154,14 +154,11 @@ class RunJournalTest {
         assertNull(journal.recoverLatest(null))
     }
 
-    @Test fun systemTimeoutAndNetworkLossPauseWithoutLosingTheRun() {
-        var run = RunMachine.start(RunMachine.begin("r4", "ws", "Cloud job", now = 1))
+    @Test fun systemTimeoutPausesWithoutLosingTheRun() {
+        val run = RunMachine.start(RunMachine.begin("r4", "ws", "Cloud job", now = 1))
         val timedOut = RunMachine.timeout(run, now = 2)
         assertEquals(RunPauseReason.SystemTimeout, timedOut.pause)
         assertEquals("paused by the system — tap to continue", timedOut.plainState())
-        run = RunMachine.networkLost(RunMachine.resume(timedOut, now = 3), now = 4)
-        assertEquals(RunPauseReason.NetworkLost, run.pause)
-        assertEquals(RunPhase.Running, RunMachine.networkBack(run, now = 5).phase)
         assertFalse(RunMachine.recover(timedOut).interrupted)
     }
 

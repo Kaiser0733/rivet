@@ -71,6 +71,8 @@ interface AgentWorkspace {
     suspend fun stat(path: String): AgentWorkspaceEntry
     suspend fun observeStructural(path: String, recursive: Boolean): WorkspaceStructuralStamp
     suspend fun list(path: String): List<AgentWorkspaceEntry>
+    suspend fun listPage(path: String, offset: Int, limit: Int): List<AgentWorkspaceEntry> =
+        list(path).asSequence().drop(offset).take(limit).toList()
     suspend fun read(path: String): AgentFileSnapshot
     // Bounded region read so a document larger than Rivet's in-memory edit bound can
     // still be paged by offset. Implementations that can stream override this; the
@@ -173,20 +175,27 @@ class AgentToolExecutor(
                 "list_directory" -> {
                     val args = json.decodeFromString<ListArgs>(call.arguments)
                     val path = path(args.path, root = true)
+                    require(args.offset in 0..(Int.MAX_VALUE - MAX_LIST_ENTRIES))
                     readOnly(call) {
-                        val all = workspace.list(path)
-                        val entries = all.take(MAX_LIST_ENTRIES)
+                        val page = workspace.listPage(path, args.offset, MAX_LIST_ENTRIES + 1)
+                        val encoded = mutableListOf<JsonObject>()
+                        var remainingBytes = 20 * 1024 - path.toByteArray().size
+                        for (entry in page.take(MAX_LIST_ENTRIES)) {
+                            val row = buildJsonObject {
+                                put("name", entry.path.substringAfterLast('/'))
+                                put("path", entry.path)
+                                put("type", if (entry.directory) "directory" else "file")
+                                if (!entry.directory) entry.size?.let { put("size", it) }
+                            }
+                            remainingBytes -= row.toString().toByteArray().size + 1
+                            if (remainingBytes < 0 && encoded.isNotEmpty()) break
+                            encoded += row
+                        }
                         success(call, buildJsonObject {
                             put("path", path)
-                            put("entries", buildJsonArray {
-                                entries.forEach { entry -> add(buildJsonObject {
-                                    put("name", entry.path.substringAfterLast('/'))
-                                    put("path", entry.path)
-                                    put("type", if (entry.directory) "directory" else "file")
-                                    if (!entry.directory) entry.size?.let { put("size", it) }
-                                }) }
-                            })
-                            put("limited", all.size > entries.size)
+                            put("entries", JsonArray(encoded))
+                            put("limited", page.size > encoded.size)
+                            if (page.size > encoded.size) put("next_offset", args.offset + encoded.size)
                         }, "Listed  ${path.ifEmpty { "." }}")
                     }
                 }
@@ -324,6 +333,7 @@ class AgentToolExecutor(
                             if (created.path != path) put("requested_path", path)
                             (written?.sha256 ?: created.sha256)?.let { put("sha256", it) }
                             (written?.size ?: created.size)?.let { put("size", it) }
+                            warnLargeEdit(written?.size)
                             created.inspectionError?.let { put("inspection_error", it) }
                         }, "Created  ${written?.path ?: created.path}")
                     }
@@ -806,8 +816,15 @@ class AgentToolExecutor(
     private fun success(call: AgentToolCall, value: JsonObject, summary: String) =
         AgentToolResult(call.id, call.name, value.toString(), summary = summary)
 
+    private fun kotlinx.serialization.json.JsonObjectBuilder.warnLargeEdit(size: Long?) {
+        if (size != null && size > com.kaiser.rivet.workspace.WorkspaceText.LARGE_FILE_BYTES) {
+            put("warning", "Large text file saved. Read it in pages to keep the reply small.")
+        }
+    }
+
     private fun snapshot(call: AgentToolCall, file: AgentFileSnapshot, summary: String) = success(call, buildJsonObject {
         put("path", file.path); put("sha256", file.sha256); put("size", file.size)
+        warnLargeEdit(file.size)
     }, summary)
 
     private fun commandPage(
@@ -1010,7 +1027,7 @@ class AgentToolExecutor(
 
     private class InvalidPath : Exception()
 
-    @Serializable private data class ListArgs(val path: String = "")
+    @Serializable private data class ListArgs(val path: String = "", val offset: Int = 0)
     @Serializable private data class PathArgs(val path: String, @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false)
     @Serializable private data class CreateArgs(
         val path: String,
@@ -1115,7 +1132,7 @@ class AgentToolExecutor(
         private val CONTENT_SHA = Regex("[0-9a-fA-F]{64}")
         private val PROCESS_ID = Regex("[0-9a-fA-F-]{36}")
         private const val MAX_ARGUMENT_BYTES = 1_200_000
-        private const val MAX_LIST_ENTRIES = 200
+        private const val MAX_LIST_ENTRIES = 50
         private const val MAX_READ_CHUNK_BYTES = 8 * 1024
         private const val MAX_COMMAND_TIMEOUT_MS = 30 * 60 * 1000
         // One confirmed path (up to WorkspacePath's 4096 UTF-16 units), hash, size, and JSON framing.
@@ -1148,7 +1165,8 @@ class AgentToolExecutor(
         val definitions = listOf(
             AgentToolDefinition("git_status", "Inspect Git status and conflicts. External folders return repository=false.", schema(emptyList(), path)),
             AgentToolDefinition("git_diff", "Read staged and unstaged Git diffs for tracked files; empty path covers the repo.", schema(emptyList(), path)),
-            AgentToolDefinition("list_directory", "List a workspace directory. Empty path means workspace root.", schema(emptyList(), path)),
+            AgentToolDefinition("list_directory", "List a workspace directory. Empty path means workspace root. Request next_offset to continue.",
+                schema(emptyList(), path, "offset" to buildJsonObject { put("type", "integer"); put("minimum", 0) })),
             AgentToolDefinition(
                 "read_file",
                 "Read a UTF-8 page. Continue at next_offset (bytes). The hash covers the whole file.",

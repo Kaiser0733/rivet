@@ -5,7 +5,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal class ApprovalUnavailable(val code: String) : Exception(code)
 
@@ -16,7 +15,6 @@ class AgentApprovalGate(
         val owner: Any?,
         val request: AgentApprovalRequest,
         val decision: CompletableDeferred<Boolean>,
-        val expiresAt: Long,
     )
 
     private val lock = Any()
@@ -32,12 +30,11 @@ class AgentApprovalGate(
         synchronized(lock) {
             check(nextToken < Long.MAX_VALUE) { "Approval token space exhausted." }
             val identified = identify(request).copy(approvalToken = ++nextToken)
-            queue.addLast(Pending(owner, identified, decision, System.currentTimeMillis() + TIMEOUT_MS))
+            queue.addLast(Pending(owner, identified, decision))
             mutablePending.value = queue.firstOrNull()?.request
         }
         return try {
-            withTimeoutOrNull(TIMEOUT_MS) { decision.await() }
-                ?: throw ApprovalUnavailable("approval_expired")
+            decision.await()
         } finally {
             synchronized(lock) {
                 if (queue.removeAll { it.decision === decision }) {
@@ -67,9 +64,8 @@ class AgentApprovalGate(
             mutablePending.value = queue.firstOrNull()?.request
             current
         }
-        val reason = if (System.currentTimeMillis() >= head.expiresAt) "approval_expired" else rejection
-        if (reason != null) {
-            head.decision.completeExceptionally(ApprovalUnavailable(reason))
+        if (rejection != null) {
+            head.decision.completeExceptionally(ApprovalUnavailable(rejection))
             return false
         }
         return head.decision.complete(approved)
@@ -101,5 +97,4 @@ class AgentApprovalGate(
         all.forEach { it.decision.cancel() }
     }
 
-    companion object { const val TIMEOUT_MS = 120_000L }
 }

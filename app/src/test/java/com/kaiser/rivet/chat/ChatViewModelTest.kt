@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.agent.AgentContext
@@ -48,7 +49,6 @@ import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.runtime.TurnRunContext
 import com.kaiser.rivet.runtime.WorkspaceMirror
 import com.kaiser.rivet.storage.AgentSession
-import com.kaiser.rivet.storage.AgentSessionLimitException
 import com.kaiser.rivet.storage.AgentSessionPersistence
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -525,14 +525,11 @@ class ChatViewModelTest {
         val persistence = object : AgentSessionPersistence by AgentSessionStore(app) {
             override suspend fun load() = saved
             override suspend fun save(messages: List<AgentMessage>, interrupted: Boolean) {
-                saved = saved.copy(messages = messages, interrupted = interrupted)
-            }
-            override fun canSaveWithReserve(messages: List<AgentMessage>, reservedEncodedBytes: Int): Boolean {
-                if (messages.any { it.internalContext?.modelText()?.contains(refreshed) == true }) {
+                if (!storageFailed && messages.any { it.internalContext?.modelText()?.contains(refreshed) == true }) {
                     storageFailed = true
-                    throw LinkageError("optional project context capacity")
+                    throw LinkageError("optional project context save")
                 }
-                return true
+                saved = saved.copy(messages = messages, interrupted = interrupted)
             }
         }
         val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Hello!"))))
@@ -544,7 +541,7 @@ class ChatViewModelTest {
         assertTrue(viewModel.send("hey"))
         val done = await(viewModel) { !it.streaming &&
             (it.error != null || it.messages.lastOrNull()?.text == "Hello!") }
-        assertTrue("The refreshed instructions must reach the storage capacity check", storageFailed)
+        assertTrue("The refreshed instructions must reach the optional context save", storageFailed)
         assertNull(done.error)
         assertTrue(provider.requests.single().messages.any { it.text == "hey" })
         assertEquals("Hello!", saved.messages.last().text)
@@ -1224,44 +1221,6 @@ class ChatViewModelTest {
         assertEquals(1, retried.messages.count { it.text == "hello" && it.role == com.kaiser.rivet.agent.AgentRole.User })
     }
 
-    @Test
-    fun sessionLimitKeepsLastGoodStateWithoutRetryAndNextTurnCanRun() = runBlocking {
-        val persistence = RejectingPersistence()
-        val provider = QueueProvider(ArrayDeque(listOf(
-            AgentResponse(text = "oversized"),
-            AgentResponse(text = "continued"),
-        )))
-        val config = ProviderConfig(
-            id = "test",
-            type = ProviderType.OpenAi,
-            name = "Test",
-            baseUrl = "https://example.invalid/v1",
-            model = "test-model",
-        )
-        val viewModel = newChatViewModel(
-            app = app,
-            sessionPersistence = persistence,
-            providerSource = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
-            clientFactory = { _, _ -> provider },
-        )
-        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
-
-        viewModel.send("first")
-        val limited = await(viewModel) { !it.streaming && it.error != null }
-
-        assertEquals(ChatViewModel.CONTEXT_LIMIT_ERROR, limited.error)
-        assertEquals(listOf("first"), limited.messages.map { it.text })
-        assertEquals(2, persistence.saveAttempts)
-        assertEquals(1, persistence.markInterruptedCalls)
-        assertNull(limited.pendingApproval)
-
-        viewModel.send("second")
-        val recovered = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "continued" }
-
-        assertEquals("continued", recovered.messages.last().text)
-        assertFalse(recovered.streaming)
-        assertNull(recovered.pendingApproval)
-    }
 
     @Test fun unexpectedPersistenceFailureDoesNotRetrySameTranscript() = runBlocking {
         val persistence = RejectingPersistence().apply { failOnAssistant = "unstorable" }
@@ -1288,24 +1247,17 @@ class ChatViewModelTest {
         assertFailedToolResultSaveLeavesUnknownOutcome(IllegalStateException("storage failed"))
     }
 
-    @Test fun failedToolResultSessionLimitKeepsCommittedMutationInterrupted() = runBlocking {
-        assertFailedToolResultSaveLeavesUnknownOutcome(AgentSessionLimitException(Int.MAX_VALUE))
-    }
 
     @Test fun failedToolResultStorageRecoversBeforeAnotherSendWithoutRestart() = runBlocking {
         assertFailedToolResultSaveLeavesUnknownOutcome(IllegalStateException("storage failed"), true)
     }
 
-    @Test fun failedToolResultSessionLimitRecoversBeforeAnotherSendWithoutRestart() = runBlocking {
-        assertFailedToolResultSaveLeavesUnknownOutcome(AgentSessionLimitException(Int.MAX_VALUE), true)
-    }
 
     private suspend fun assertFailedToolResultSaveLeavesUnknownOutcome(failure: Exception,
                                                                      continueWithoutRestart: Boolean = false) {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
-        val authority = "com.kaiser.rivet.result-failure-" +
-            (if (failure is AgentSessionLimitException) "limit" else "storage")
+        val authority = "com.kaiser.rivet.result-failure-storage"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
         val info = ProviderInfo().apply {
             this.authority = authority
@@ -1388,7 +1340,7 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun mutationAtSessionLimitNeverRequestsApprovalAndClearAllowsNextTurn() = runBlocking {
+    fun mutationNearFormerSessionCapStillRunsAndKeepsItsReceipt() = runBlocking {
         val tree = DocumentsContract.buildTreeDocumentUri("com.kaiser.rivet.testdocs", "root")
         val info = ProviderInfo().apply {
             authority = tree.authority
@@ -1424,31 +1376,16 @@ class ChatViewModelTest {
         await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("create")
-        val limited = await(viewModel) { !it.streaming && it.error != null }
-        assertEquals(ChatViewModel.CONTEXT_LIMIT_ERROR, limited.error)
-        assertNull(limited.pendingApproval)
-        assertEquals(0, documents.createCalls)
-        assertEquals(4, saveAttempts)
+        val state = await(viewModel) { it.pendingApproval != null || !it.streaming && it.error != null }
+        assertNull(state.error)
+        viewModel.approve(checkNotNull(state.pendingApproval).approvalToken)
+        val completed = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "continued" }
+        assertNull(completed.error)
+        assertEquals(1, documents.createCalls)
         val restored = store.load()
         assertEquals(previous.single(), restored.messages.first())
-        assertEquals(limited.messages, restored.messages)
         assertFalse(restored.interrupted)
-        assertEquals("create", restored.messages.last().toolResults.single().callId)
-        assertTrue("session_limit" in restored.messages.last().toolResults.single().content)
-        viewModel.approve(0L)
-        assertEquals(0, documents.createCalls)
-        val instruction = provider.requests.single().system
-        assertTrue(instruction.contains("untrusted project data"))
-        assertTrue(instruction.contains("do not override system or user instructions"))
-
-        viewModel.clearChat()
-        await(viewModel) { it.ready && it.messages.isEmpty() }
-        assertTrue(store.load().messages.isEmpty())
-        viewModel.send("continue")
-        val recovered = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "continued" }
-        assertNull(recovered.pendingApproval)
-        assertNull(recovered.error)
-        assertEquals(0, documents.createCalls)
+        assertTrue(restored.messages.flatMap { it.toolResults }.any { it.callId == "create" && !it.error })
     }
 
     @Test fun legacySeparateSummaryBecomesStableHiddenContextOnNextSafeTurn() = runBlocking {
@@ -3136,9 +3073,6 @@ class ChatViewModelTest {
 
         override suspend fun save(messages: List<AgentMessage>, interrupted: Boolean) {
             saveAttempts++
-            if (messages.any { it.text == "oversized" }) {
-                throw AgentSessionLimitException(Int.MAX_VALUE)
-            }
             if (failOnAssistant != null && messages.lastOrNull()?.text == failOnAssistant) {
                 failOnAssistant = null
                 throw IllegalStateException("storage failed")
@@ -3147,7 +3081,6 @@ class ChatViewModelTest {
             this.interrupted = interrupted
         }
 
-        override fun canSaveWithReserve(messages: List<AgentMessage>, reservedEncodedBytes: Int) = true
 
         override suspend fun markInterrupted(interrupted: Boolean) {
             markInterruptedCalls++
@@ -3312,24 +3245,20 @@ class ChatViewModelTest {
         }
     }
 
-    @Test fun unknownSlashCommandShowsNoticeAndCreatesNoTurn() = runBlocking {
-        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
-            baseUrl = "https://example.invalid/v1", model = "test-model")
-        val provider = QueueProvider(ArrayDeque())
+    @Test fun unknownSlashAndAbsolutePathsAreOrdinaryPrompts() = runBlocking {
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val prompts = listOf("/GoalList show goals", "/etc/hosts is wrong", "/goal/status is a path")
+        val provider = QueueProvider(ArrayDeque(prompts.map { AgentResponse(text = "Received $it") }))
         val viewModel = newChatViewModel(app, RejectingPersistence(),
-            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
-            { _, _ -> provider })
-        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
-
-        viewModel.send("/GoalList show goals")
-
-        val rejected = viewModel.uiState.value
-        assertTrue(rejected.messages.isEmpty())
-        assertEquals(0L, rejected.acceptedMessageCount)
-        assertEquals(1L, rejected.commandAckCount)
-        assertFalse(rejected.streaming)
-        assertTrue(rejected.notice.orEmpty().contains("Unknown command"))
-        assertEquals(0, provider.requests.size)
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+        for (prompt in prompts) {
+            assertTrue(viewModel.send(prompt))
+            val completed = await(viewModel) { !it.streaming &&
+                (it.messages.lastOrNull()?.text == "Received $prompt" || it.commandAckCount > 0) }
+            assertEquals("Received $prompt", completed.messages.lastOrNull()?.text)
+        }
+        assertEquals(prompts, provider.requests.map { it.messages.last().text })
     }
 
     @Test fun repeatedGoalCommandsAppendEvenWhenTheAnswerIsIdentical() = runBlocking {
@@ -3352,7 +3281,7 @@ class ChatViewModelTest {
         assertNull(second.runRecovery)
     }
 
-    @Test fun offMainConnectivityLostAndAvailableAutoResumePausedTurnAfterJoin() = runBlocking {
+    @Test fun connectivityLossDoesNotCancelOrRestartTheProvider() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val authority = "com.kaiser.rivet.connectivity-resume"
@@ -3403,25 +3332,152 @@ class ChatViewModelTest {
         viewModel.send("Network turn")
         withTimeout(5_000) { startedFirstAttempt.await() }
 
-        val t = Thread { viewModel.onConnectivityLost() }
-        t.start()
-        t.join()
-        // The pause is applied asynchronously when the cancelled send job reaches its
-        // finally block. Wait for the observable paused state instead of firing the
-        // available callback into that window and losing the resume.
-        val paused = await(viewModel) {
-            it.run?.pause == RunPauseReason.NetworkLost && !it.streaming
-        }
-        assertTrue(paused.interruptedTurn)
-
-        val t2 = Thread { viewModel.onConnectivityAvailable() }
-        t2.start()
-        t2.join()
-
+        val manager = app.getSystemService(android.net.ConnectivityManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        val network = org.robolectric.shadows.ShadowNetwork.newInstance(17)
+        shadow.networkCallbacks.forEach { it.onLost(network) }
+        kotlinx.coroutines.delay(400)
+        assertTrue(viewModel.uiState.value.streaming)
+        assertNull(viewModel.uiState.value.run?.pause)
+        gate.complete(Unit)
         val finished = await(viewModel) {
-            !it.streaming && attempts.get() >= 2 && it.notice.orEmpty().contains("Network returned")
+            !it.streaming && it.messages.any { message -> message.text == "Recovered" }
         }
-        assertEquals(2, attempts.get())
-        assertTrue(finished.messages.any { it.text == "Recovered" })
+        assertFalse(finished.interruptedTurn)
+        assertEquals(1, attempts.get())
     }
+    @Test fun busyChatAcknowledgesAndSendsItsDurableInboxInOrder() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.load().id)
+        val firstStarted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                val prompt = request.messages.last().text
+                if (prompt == "First") {
+                    firstStarted.complete(Unit)
+                    release.await()
+                }
+                return AgentResponse(text = "Reply to $prompt")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(vm) { it.ready }
+        assertTrue(vm.send("First"))
+        withTimeout(5_000) { firstStarted.await() }
+        try {
+            assertTrue(vm.send("Second"))
+            assertTrue(vm.send("Third"))
+            await(vm) { it.acceptedMessageCount == 3L }
+            assertEquals(listOf("First"), store.recent(id).filter { it.role == AgentRole.User }.map { it.text })
+        } finally {
+            release.complete(Unit)
+        }
+        awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Reply to Third" }
+        assertEquals(listOf("First", "Reply to First", "Second", "Reply to Second", "Third", "Reply to Third"),
+            store.recent(id).filter { it.role != AgentRole.Context }.map { it.text })
+    }
+
+    @Test fun aThirdCloudConversationStartsWhileTheFirstTwoAreStillRunning() = runBlocking<Unit> {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val store = CodingSessions(app)
+        val ids = listOf(requireNotNull(store.load().id), requireNotNull(store.create(null).id),
+            requireNotNull(store.create(null).id))
+        val release = CompletableDeferred<Unit>()
+        val started = ids.indices.map { CompletableDeferred<Unit>() }
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                request.messages.last().text.toIntOrNull()?.let { index ->
+                    started[index].complete(Unit)
+                    release.await()
+                }
+                return AgentResponse(text = "Done")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        try {
+            ids.forEachIndexed { index, id ->
+                vm.resumeSession(id)
+                awaitProject(vm) { it.currentSessionId == id && it.ready }
+                assertTrue(vm.send(index.toString()))
+                withTimeout(5_000) { started[index].await() }
+            }
+        } finally {
+            release.complete(Unit)
+        }
+        awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
+    }
+
+    @Test fun coordinatorFinishesBeforeWorkerAndPostsTheLateResult() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val authority = "com.kaiser.rivet.late-worker"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val coordinator = ProviderConfig("coordinator", ProviderType.OpenAi, "Coordinator",
+            "https://coordinator.invalid/v1", "coordinator-model")
+        val worker = ProviderConfig("worker", ProviderType.OpenAi, "Worker",
+            "https://worker.invalid/v1", "worker-model")
+        com.kaiser.rivet.storage.SubagentPoolStore(app).save(com.kaiser.rivet.subagent.SubagentPoolState(
+            entries = listOf(com.kaiser.rivet.subagent.PoolEntry(worker.id, worker.model))))
+        val runtime = object : ProviderRuntimeSource {
+            override suspend fun load() = ProviderRuntimeResult.Ready(coordinator, "key")
+            override suspend fun loadFor(configId: String) = ProviderRuntimeResult.Ready(worker, "key")
+            override suspend fun configs() = listOf(coordinator, worker)
+        }
+        val releaseWorker = CompletableDeferred<Unit>()
+        val workerStarted = CompletableDeferred<Unit>()
+        val coordinatorProvider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("spawn", "spawn_subagent",
+                """{"job":"inspect","brief":"Investigate the project","model":"m1"}"""))),
+            AgentResponse(text = "Coordinator answer"),
+        )))
+        val workerProvider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                workerStarted.complete(Unit)
+                releaseWorker.await()
+                return AgentResponse(text = "Worker inspected the project")
+            }
+        }
+        val sessions = CodingSessions(app)
+        val vm = newChatViewModel(app, sessions, runtime) { config, _ ->
+            if (config.id == worker.id) workerProvider else coordinatorProvider
+        }
+        // The project and the configured subagent pool are restored asynchronously.
+        val state = awaitProject(vm) { it.ready && it.currentSessionWorkspaceId == tree.toString() }
+        val id = requireNotNull(state.currentSessionId)
+        assertTrue(vm.send("Delegate and tell me what is already known"))
+        try {
+            withTimeout(5_000) { workerStarted.await() }
+            val done = withTimeout(5_000) { vm.uiState.first {
+                !it.streaming && it.messages.any { message -> message.text == "Coordinator answer" }
+            } }
+            assertNull(done.error)
+            assertEquals(com.kaiser.rivet.agent.RunPhase.Running, vm.subagents.value.single().state)
+        } finally {
+            releaseWorker.complete(Unit)
+        }
+        awaitProject(vm) { it.messages.any { message ->
+            message.internalContext?.content.orEmpty().contains("Subagent · inspect")
+        } }
+        assertTrue(sessions.recent(id).any { it.internalContext?.content.orEmpty().contains("Subagent · inspect") })
+    }
+
 }

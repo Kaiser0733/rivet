@@ -10,8 +10,8 @@ class WorkspaceLimitInstructionTest {
     private val briefing = ChatViewModel.systemInstruction(workspace = true)
 
     @Test fun keepsWorkspaceLimitsOutOfTransportDetails() {
-        listOf("1 MiB", "50,000", "500 MB").forEach { assertTrue(it, briefing.contains(it)) }
-        listOf("16 MiB", "128 KiB", "120 seconds", "2000").forEach { assertFalse(it, briefing.contains(it)) }
+        listOf("50,000", "500 MB").forEach { assertTrue(it, briefing.contains(it)) }
+        listOf("1 MiB", "16 MiB", "128 KiB", "120 seconds", "2000").forEach { assertFalse(it, briefing.contains(it)) }
     }
 
     @Test fun availabilityIsNotFrozenIntoTheStaticPrompt() {

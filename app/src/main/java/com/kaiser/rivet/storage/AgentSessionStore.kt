@@ -28,7 +28,6 @@ data class AgentSession(
 internal interface AgentSessionPersistence {
     suspend fun load(): AgentSession
     suspend fun save(messages: List<AgentMessage>, interrupted: Boolean)
-    fun canSaveWithReserve(messages: List<AgentMessage>, reservedEncodedBytes: Int): Boolean
     suspend fun markInterrupted(interrupted: Boolean)
     suspend fun clear()
 }
@@ -72,9 +71,6 @@ internal class AgentSessionStore(private val context: Context) : AgentSessionPer
             prefs[migratedKey] = true
         }
     }
-
-    override fun canSaveWithReserve(messages: List<AgentMessage>, reservedEncodedBytes: Int): Boolean =
-        AgentSessionCodec.fits(messages, reservedEncodedBytes)
 
     override suspend fun markInterrupted(interrupted: Boolean) {
         context.chatData.edit { it[interruptedKey] = interrupted }

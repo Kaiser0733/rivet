@@ -44,10 +44,6 @@ internal fun contextUnavailableMessage(): String =
     "This chat is too long for the model to read all at once, even after Rivet shortened it. " +
         "Your messages are safe. Try again, and if it keeps stopping here, remove the longest message."
 
-internal fun contextTooSmallMessage(): String =
-    "The newest message is too big for this model to read. Your earlier messages are safe. " +
-        "Shorten it and send it again."
-
 internal sealed interface ProviderRuntimeResult {
     data class Ready(val config: ProviderConfig, val apiKey: String) : ProviderRuntimeResult
     data class Failure(val message: String) : ProviderRuntimeResult

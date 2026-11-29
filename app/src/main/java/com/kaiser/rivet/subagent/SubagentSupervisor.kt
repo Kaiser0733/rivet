@@ -247,6 +247,11 @@ internal class SubagentSupervisor(
                             put("worker_id", workerId)
                             put("state", "running")
                             put("model_label", entry.label)
+                            val runningCount = live.count { it.running } + 1
+                            put("running_workers", runningCount)
+                            if (runningCount > SubagentScheduler.RECOMMENDED_RUNNING) {
+                                put("capacity_notice", "$runningCount workers running. The owner can stop unneeded workers.")
+                            }
                         }.toString(),
                         error = false,
                     )
@@ -504,27 +509,14 @@ internal class SubagentSupervisor(
         )
     }
 
-    fun drainUndeliveredResults(workspaceId: String): List<AgentMessage> {
-        val results = mutableListOf<AgentMessage>()
-        for (worker in workers.values) {
-            if (worker.isTerminal && worker.envelope != null) {
-                if (deliveredWorkerResults.add(worker.id)) {
-                    results += SubagentContext.resultEvent(
-                        workspace = workspaceId,
-                        workerId = worker.id,
-                        job = worker.job,
-                        envelopeJson = worker.envelope,
-                    )
-                }
-            }
-        }
-        return results
+    fun drainUndeliveredWorkers(): List<WorkerRecord> = workers.values.filter {
+        it.isTerminal && it.envelope != null && deliveredWorkerResults.add(it.id)
     }
 
-    suspend fun awaitIdleResults(workspaceId: String): List<AgentMessage> {
-        if (hasLiveWorkers()) awaitTerminal(workerIds = emptyList(), timeoutMs = 600_000L)
-        return drainUndeliveredResults(workspaceId)
-    }
+    fun drainUndeliveredResults(workspaceId: String): List<AgentMessage> =
+        drainUndeliveredWorkers().map { worker ->
+            SubagentContext.resultEvent(workspaceId, worker.id, worker.job, requireNotNull(worker.envelope))
+        }
 
     fun cancel() {
         activeJobs.values.forEach { it.cancel() }

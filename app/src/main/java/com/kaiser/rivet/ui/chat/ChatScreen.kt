@@ -140,6 +140,7 @@ import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
 import com.kaiser.rivet.workspace.ExternalDeleteUndo
 import com.kaiser.rivet.workspace.FilePreviewResult
+import com.kaiser.rivet.subagent.SubagentScheduler
 import com.kaiser.rivet.subagent.WorkerRecord
 import com.kaiser.rivet.chat.UnsupportedReasoningNotice
 import com.kaiser.rivet.chat.commandBusyReason
@@ -196,6 +197,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                onOpenWorker: ((String) -> Unit)? = null) {
     val state by chatViewModel.uiState.collectAsState()
     val workers by chatViewModel.subagents.collectAsState()
+    val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
     val skillCatalog by chatViewModel.skillCatalog.collectAsState()
     val providers by providersViewModel.listState.collectAsState()
     val projectBinding = projectBindingState(state.currentSessionId, state.currentSessionWorkspaceId,
@@ -229,19 +231,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 confirmUndo = false; chatViewModel.undoLastTurn()
             }) { Text("Undo changes") } },
             dismissButton = { TextButton(onClick = { confirmUndo = false }) { Text("Cancel") } })
-    }
-    if (state.batteryAsk) {
-        AlertDialog(
-            onDismissRequest = chatViewModel::dismissBatteryAsk,
-            title = { Text("Keep Rivet working when the screen is off?") },
-            text = { Text("Android may stop long background runs unless Rivet is exempt from battery optimisation. This is asked once; you can change it later in system settings.") },
-            confirmButton = { RivetOutlinedButton(onClick = {
-                try { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                catch (_: Exception) { }
-                chatViewModel.dismissBatteryAsk()
-            }) { Text("Open settings") } },
-            dismissButton = { TextButton(onClick = chatViewModel::dismissBatteryAsk) { Text("Not now") } },
-        )
     }
     confirmDiscard?.let { identity ->
         AlertDialog(onDismissRequest = { confirmDiscard = null },
@@ -308,7 +297,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
         }
     }
 
-    val canStartChat = state.ready && !state.projectLoading && !state.streaming &&
+    val canStartChat = state.ready && !state.projectLoading &&
         !state.undoing && !state.recoveringProjectChanges
 
     val preview = remember(state.currentSessionId, state.currentSessionWorkspaceId, state.projectIdentity) { PreviewTabs() }
@@ -430,6 +419,38 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val runningWorkers = workers.count { it.state == RunPhase.Running }
+                if (runningWorkers > SubagentScheduler.RECOMMENDED_RUNNING ||
+                    (!state.streaming && runningWorkers > 0)) {
+                    Text("$runningWorkers workers still running. Open a worker to see its progress or stop it.",
+                        Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (state.batteryAsk) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Android may pause background work.", Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            try { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                            catch (_: Exception) { }
+                            chatViewModel.dismissBatteryAsk()
+                        }) { Text("Battery settings") }
+                        TextButton(onClick = chatViewModel::dismissBatteryAsk) { Text("Dismiss") }
+                    }
+                }
+                storageAdvisory?.let {
+                    Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (state.queuedMessageCount > 0) {
+                    Surface(Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Text("Queued · ${state.queuedMessageCount}",
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 InputBar(streaming = state.streaming,
                     sharedDraft = sharedContent[state.currentSessionId],
@@ -1666,7 +1687,6 @@ internal fun ApprovalDialog(request: AgentApprovalRequest, onApprove: (Long) -> 
             if (command) Text(COMMAND_APPROVAL_WARNING,
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Default),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Requests expire after two minutes.", style = MaterialTheme.typography.bodySmall)
         } },
         confirmButton = { RivetOutlinedButton(onClick = { onApprove(request.approvalToken) }) {
             Text(if (delete) "Delete" else "Allow")
@@ -1887,32 +1907,25 @@ private fun InputBar(streaming: Boolean, ready: Boolean, acceptedMessageCount: L
             appliedShares = withDraft(appliedShares, sessionId, sharedDraft.id)
         }
     }
-    var pendingText by rememberSaveable { mutableStateOf<String?>(null) }
-    var submittedAt by rememberSaveable { mutableStateOf(0L) }
+    var pendingText by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
+    var submittedAt by rememberSaveable(sessionId) { mutableStateOf(0L) }
     val ackCount = acceptedMessageCount + commandAckCount
     LaunchedEffect(ackCount, streaming, error, notice, sessionId) {
         if (pendingText != null && ackCount > submittedAt) {
             if (draft == pendingText) drafts = withDraft(drafts, sessionId, "")
             pendingText = null
-        } else if (!streaming && (error != null || notice != null)) {
+        } else if (notice == "Rivet couldn't save the queued message. Send it again." ||
+            notice == "No attachment finished importing." || !streaming && (error != null || notice != null)) {
             pendingText = null
         }
     }
-    // While a reply runs the view model refuses a send, so the composer must not offer
-    // one: the keyboard's Send action goes through `submit`, and a refused send used to
-    // leave `pendingText` latched with no accepted message to clear it.
-    // /goal is a session command and must work before a project (or even a model)
-    // exists. Plain text still needs a project and a provider; without a provider the
-    // send is allowed so the view model can explain what to choose instead of the
-    // button silently refusing the tap.
     fun canSubmit(text: String): Boolean =
-        ready && !streaming && !importingAttachments && (text.isNotBlank() || attachments.isNotEmpty()) &&
-            pendingText == null
+        (text.isNotBlank() || attachments.isNotEmpty() || importingAttachments) && pendingText == null
     val canSend = canSubmit(draft)
     val submit = {
         val latest = draftFor(drafts, sessionId)
         val allowed = canSubmit(latest)
-        val text = if (allowed && attachments.isNotEmpty() && latest.isBlank()) "" else draftToSend(latest, allowed)
+        val text = if (allowed && (attachments.isNotEmpty() || importingAttachments) && latest.isBlank()) "" else draftToSend(latest, allowed)
         if (text != null) {
             pendingText = latest
             submittedAt = ackCount
@@ -2054,17 +2067,24 @@ private fun InputBar(streaming: Boolean, ready: Boolean, acceptedMessageCount: L
                         }
                         if (compactControls) WorkingFolder(folderName, onOpenProjects, compact = true)
                         else WorkingFolder(folderName, onOpenProjects)
-                        IconButton(onClick = { if (streaming) onCancel() else submit() },
-                            enabled = streaming || canSend, interactionSource = sendInteraction,
+                        val showStop = streaming && draft.isBlank() && pendingText == null &&
+                            attachments.isEmpty() && !importingAttachments
+                        if (streaming && !showStop) {
+                            IconButton(onClick = onCancel) {
+                                Icon(painterResource(R.drawable.ic_stop), stringResource(R.string.chat_stop))
+                            }
+                        }
+                        IconButton(onClick = { if (showStop) onCancel() else submit() },
+                            enabled = showStop || canSend, interactionSource = sendInteraction,
                             modifier = Modifier.size(48.dp).graphicsLayer {
                                 scaleX = sendScale
                                 scaleY = sendScale
                             }.clip(CircleShape)
-                            .background(if (streaming || canSend) MaterialTheme.colorScheme.primary
+                            .background(if (showStop || canSend) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surfaceVariant)) {
-                            Icon(painterResource(if (streaming) R.drawable.ic_stop else R.drawable.ic_send),
-                                stringResource(if (streaming) R.string.chat_stop else R.string.chat_send),
-                                tint = if (streaming || canSend) MaterialTheme.colorScheme.onPrimary
+                            Icon(painterResource(if (showStop) R.drawable.ic_stop else R.drawable.ic_send),
+                                stringResource(if (showStop) R.string.chat_stop else R.string.chat_send),
+                                tint = if (showStop || canSend) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
