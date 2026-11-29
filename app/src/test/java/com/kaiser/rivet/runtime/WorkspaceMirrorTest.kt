@@ -391,15 +391,19 @@ class WorkspaceMirrorTest {
         File(mirror.prepare().worktree, "new.txt").writeText("target")
         provider.rejectWriteOnceFor = "new.txt"
         assertEquals(MirrorSync.Failed, mirror.sync().state)
-        val startQueries = provider.childQueries
+        val previous = provider.nodes.entries.single { it.value.name == "new.txt" }
         var replaced = false
-        provider.afterChildQuery = { count ->
-            if (count == startQueries + 3) {
-                provider.afterChildQuery = null
-                val old = provider.nodes.entries.first { it.value.name == "new.txt" }
-                provider.nodes.remove(old.key)?.bytes?.delete()
-                provider.createDocument("root", "application/octet-stream", "new.txt")
-                replaced = true
+        provider.beforeOpenDocument = { documentId, _ ->
+            if (documentId == previous.key) {
+                provider.beforeOpenDocument = null
+                // After the snapshot reads the original, the receipt check sees
+                // its ID in the cursor. Replace it before the write resolves again.
+                provider.afterChildQuery = {
+                    provider.afterChildQuery = null
+                    provider.nodes.remove(previous.key)?.bytes?.delete()
+                    provider.createDocument("root", "application/octet-stream", "new.txt")
+                    replaced = true
+                }
             }
         }
 
