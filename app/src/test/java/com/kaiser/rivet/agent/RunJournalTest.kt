@@ -63,7 +63,7 @@ class RunJournalTest {
         run = RunMachine.step(run, "edited the fixture", now = 4)
         assertEquals(2, run.lastCompletedStep)
         run = RunMachine.pause(run, RunPauseReason.User, now = 5)
-        assertEquals("budget reached — raise or stop", run.plainState())
+        assertEquals("paused by you", run.plainState())
         run = RunMachine.resume(run, now = 6)
         run = RunMachine.finish(run, RunPhase.Done, now = 7)
         assertEquals(RunPhase.Done, run.phase)
