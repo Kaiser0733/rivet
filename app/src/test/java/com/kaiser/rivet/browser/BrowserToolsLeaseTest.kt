@@ -20,7 +20,7 @@ class BrowserToolsLeaseTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
 
     @Test
-    fun drivingActionReleasesTheBrowserLeaseAtTheEndOfItsOwnAction() = runBlocking {
+    fun drivingActionReleasesTheBrowserLeaseAtTheEndOfItsOwnAction() = runBlocking<Unit> {
         val session = BrowserSession(app, models = null)
         val tools = BrowserTools(session)
         val lease = BrowserDrivingLease()

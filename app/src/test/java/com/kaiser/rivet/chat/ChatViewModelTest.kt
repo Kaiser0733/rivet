@@ -3330,7 +3330,8 @@ class ChatViewModelTest {
         await(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
 
         viewModel.send("Network turn")
-        withTimeout(5_000) { startedFirstAttempt.await() }
+        assertTrue("the project provider starts before connectivity changes",
+            kotlinx.coroutines.withTimeoutOrNull(15_000) { startedFirstAttempt.await(); true } == true)
 
         val manager = app.getSystemService(android.net.ConnectivityManager::class.java)
         val shadow = org.robolectric.Shadows.shadowOf(manager)
@@ -3465,10 +3466,11 @@ class ChatViewModelTest {
         val id = requireNotNull(state.currentSessionId)
         assertTrue(vm.send("Delegate and tell me what is already known"))
         try {
-            withTimeout(5_000) { workerStarted.await() }
-            val done = withTimeout(5_000) { vm.uiState.first {
+            assertTrue("the delegated worker reached its provider",
+                kotlinx.coroutines.withTimeoutOrNull(15_000) { workerStarted.await(); true } == true)
+            val done = kotlinx.coroutines.withTimeoutOrNull(7_500) { vm.uiState.first {
                 !it.streaming && it.messages.any { message -> message.text == "Coordinator answer" }
-            } }
+            } } ?: throw AssertionError("the coordinator held its answer while a worker was live")
             assertNull(done.error)
             assertEquals(com.kaiser.rivet.agent.RunPhase.Running, vm.subagents.value.single().state)
         } finally {

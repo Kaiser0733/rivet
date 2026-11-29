@@ -371,6 +371,7 @@ class ChatViewModel internal constructor(
 
     private val inboxWrites = mutableMapOf<SessionRun, Job>()
     private val inboxDrains = mutableMapOf<SessionRun, Job>()
+    private val inboxWakeRequests = mutableSetOf<SessionRun>()
     private val volatileInbox = mutableMapOf<SessionRun, ArrayDeque<ComposerInboxItem>>()
 
     internal fun removeComposerAttachment(sessionId: String?, name: String) {
@@ -1153,7 +1154,11 @@ class ChatViewModel internal constructor(
     }
 
     private fun wakeInbox(owner: SessionRun) {
-        if (!owner.value.ready || inboxDrains[owner]?.isActive == true) return
+        if (!owner.value.ready) return
+        if (inboxDrains[owner]?.isActive == true) {
+            inboxWakeRequests += owner
+            return
+        }
         val drain = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 while (true) {
@@ -1189,6 +1194,7 @@ class ChatViewModel internal constructor(
                 owner.update { it.copy(notice = "Rivet couldn't open the queued messages.") }
             } finally {
                 inboxDrains.remove(owner)
+                if (inboxWakeRequests.remove(owner) && coroutineContext[Job]?.isActive == true) wakeInbox(owner)
             }
         }
         inboxDrains[owner] = drain
