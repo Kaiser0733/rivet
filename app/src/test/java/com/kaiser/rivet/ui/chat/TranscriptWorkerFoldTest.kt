@@ -1,15 +1,22 @@
 package com.kaiser.rivet.ui.chat
 
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.ActivityOutcome
+import com.kaiser.rivet.agent.AgentActivityOperation
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.RunPhase
@@ -17,6 +24,7 @@ import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.chat.ChatUiState
 import com.kaiser.rivet.subagent.WorkerRecord
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,6 +36,20 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28])
 class TranscriptWorkerFoldTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun workerModelAndCostWrapWithoutClipping() {
+        val detail = "DeepSeek Reasoning Model · 16k · unknown price"
+        compose.setContent {
+            Box(Modifier.width(180.dp)) {
+                ActivityOperationRow(AgentActivityOperation(
+                    "work", "Worker", detail, ActivityOutcome.Completed, toolName = "spawn_subagent",
+                ))
+            }
+        }
+        val layout = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(detail).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+        assertFalse(layout.single().hasVisualOverflow)
+    }
 
     @Test fun finishedWorkerIsTappableAndExpandedStateSurvivesRestore() {
         val app = RuntimeEnvironment.getApplication()

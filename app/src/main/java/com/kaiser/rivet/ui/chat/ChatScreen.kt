@@ -1288,8 +1288,7 @@ internal fun ActivityOperationRow(operation: AgentActivityOperation) {
         Column(Modifier.weight(1f)) {
             if (operation.toolName == "spawn_subagent" || operation.toolName == "await_subagents") {
                 operation.detail.lineSequence().filter(String::isNotBlank).forEach { line ->
-                    Text(displaySafeText(line), style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(displaySafeText(line), style = MaterialTheme.typography.bodySmall)
                 }
             } else if (operation.detail.isNotBlank()) Text(displaySafeText(operation.detail),
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
