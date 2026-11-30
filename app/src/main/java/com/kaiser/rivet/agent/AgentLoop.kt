@@ -1,6 +1,7 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
+import java.util.concurrent.atomic.AtomicReference
 
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.jsonNestingWithinLimit
@@ -543,7 +544,7 @@ class AgentLoop(
                 val mutationBlocker = checkpointBlocker?.takeUnless { it == "checkpoint_unavailable" }
                 val acquiredMutation = prepared.effect.requiresCheckpoint &&
                     checkpointBlocker == null
-                var executedResult: AgentToolResult? = null
+                val executedResult = AtomicReference<AgentToolResult?>()
                 val result = if (mutationBlocker != null) {
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     stopped(call, mutationBlocker)
@@ -562,7 +563,9 @@ class AgentLoop(
                         }
                         if (prepared.effect.changesWorkspace) mutationsAttempted++
                         lifecycle(call, AgentToolLifecycleStage.Started)
-                        call.withProjectDeadline(execution = true) { prepared.execute() }.also { executedResult = it }
+                        call.withProjectDeadline(execution = true) {
+                            prepared.execute().also(executedResult::set)
+                        }
                     } catch (_: ProjectDeadlineExceeded) {
                         stopped(call, "project_timeout")
                     } catch (e: CancellationException) {
@@ -575,7 +578,7 @@ class AgentLoop(
                         if (hasEffect || acquiredMutation) {
                             withContext(NonCancellable) {
                                 try {
-                                    val recorded = executedResult
+                                    val recorded = executedResult.get()
                                     if (hasEffect && recorded != null) {
                                         try {
                                             journalTool(replayKey, RunToolReceipt(call.name, recorded.error))
@@ -587,7 +590,7 @@ class AgentLoop(
                                 } catch (_: Exception) { }
                             }
                             if (acquiredMutation) {
-                                try { call.withProjectDeadline { afterMutation(call, executedResult) } }
+                                try { call.withProjectDeadline { afterMutation(call, executedResult.get()) } }
                                 catch (_: ProjectDeadlineExceeded) { }
                             }
                         }

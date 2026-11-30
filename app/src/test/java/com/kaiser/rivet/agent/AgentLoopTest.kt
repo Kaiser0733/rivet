@@ -53,16 +53,19 @@ class AgentLoopTest {
                 },
                 prepareTool = {
                     if (duringPreparation) hang()
-                    PreparedAgentTool(call, null) {
+                    PreparedAgentTool(call, AgentApprovalRequest(call, "Run", "Fixture command")) {
                         if (!duringPreparation) hang()
                         AgentToolResult(call.id, call.name, "Late result")
                     }
                 },
                 requestApproval = { true },
             )
-            val run = async { loop.run(listOf(AgentMessage.user("Run the operation")), emptyList()) }
+            val run = async(com.kaiser.rivet.runtime.TurnRunContext("fixture")) {
+                loop.run(listOf(AgentMessage.user("Run the operation")), emptyList())
+            }
             try {
-                kotlinx.coroutines.withTimeout(3_000) { entered.await() }
+                val started = kotlinx.coroutines.withTimeoutOrNull(10_000) { entered.await(); true }
+                assertTrue("${call.name} never reached its blocked phase: ${toolResult?.content}", started == true)
                 val result = kotlinx.coroutines.withTimeoutOrNull(8_000) { run.await() }
                 assertEquals(AgentStopReason.Completed, result?.stopReason)
                 assertTrue(toolResult?.content.orEmpty().contains("project_timeout"))

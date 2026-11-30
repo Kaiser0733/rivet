@@ -447,35 +447,37 @@ internal class WorkerRunner(
                 },
             )
 
-            val runResult = loop.run(
-                initial = durable.toList(),
-                tools = tools,
-                currentAutonomyMode = services.readAutonomyMode,
-                onToolLifecycle = { event ->
-                    if (event.stage == AgentToolLifecycleStage.AwaitingApproval) {
-                        // Activity is already updated inside requestApproval.
-                    }
-                },
-                onMessage = { message ->
-                    val candidate = durable + message
-                    services.workerStore.saveMessages(currentWorker.id, candidate, interrupted = true)
-                    durable += message
-                    val nextActivity = message.toolCalls.firstOrNull()?.let { call ->
-                        services.activityFor(call.name)
-                    } ?: if (message.role == AgentRole.Tool) "Working on it…" else currentWorker.activity
-
-                    var updatedRun = currentWorker.toWorkerRun().record
-                    if (message.role == AgentRole.Tool && message.toolResults.any { !it.error }) {
-                        val stepSummary = message.toolResults.filterNot { it.error }
-                            .joinToString("; ") { "${it.name}: ${it.summary.ifBlank { "done" }}" }
-                        updatedRun = RunMachine.step(updatedRun, stepSummary)
-                    }
-                    publishUpdate {
-                        it.withWorkerRun(WorkerRun(updatedRun, it.waitingReason))
-                            .copy(activity = nextActivity, updatedAt = System.currentTimeMillis())
-                    }
-                },
-            )
+            val runResult = withContext(com.kaiser.rivet.runtime.TurnRunContext(currentWorker.parentSessionId, currentWorker.workspaceId)) {
+                loop.run(
+                    initial = durable.toList(),
+                    tools = tools,
+                    currentAutonomyMode = services.readAutonomyMode,
+                    onToolLifecycle = { event ->
+                        if (event.stage == AgentToolLifecycleStage.AwaitingApproval) {
+                            // Activity is already updated inside requestApproval.
+                        }
+                    },
+                    onMessage = { message ->
+                        val candidate = durable + message
+                        services.workerStore.saveMessages(currentWorker.id, candidate, interrupted = true)
+                        durable += message
+                        val nextActivity = message.toolCalls.firstOrNull()?.let { call ->
+                            services.activityFor(call.name)
+                        } ?: if (message.role == AgentRole.Tool) "Working on it…" else currentWorker.activity
+    
+                        var updatedRun = currentWorker.toWorkerRun().record
+                        if (message.role == AgentRole.Tool && message.toolResults.any { !it.error }) {
+                            val stepSummary = message.toolResults.filterNot { it.error }
+                                .joinToString("; ") { "${it.name}: ${it.summary.ifBlank { "done" }}" }
+                            updatedRun = RunMachine.step(updatedRun, stepSummary)
+                        }
+                        publishUpdate {
+                            it.withWorkerRun(WorkerRun(updatedRun, it.waitingReason))
+                                .copy(activity = nextActivity, updatedAt = System.currentTimeMillis())
+                        }
+                    },
+                )
+            }
 
             services.workerStore.saveMessages(
                 currentWorker.id,
