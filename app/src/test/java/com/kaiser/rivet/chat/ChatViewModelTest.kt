@@ -561,6 +561,7 @@ class ChatViewModelTest {
     }
 
     @Test fun successfulGrantDeleteShowsUndoWithoutReopeningTheChat() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
         val authority = "com.kaiser.rivet.grant-delete"
         val documents = projectDocuments(authority)
         val bytes = File.createTempFile("grant-delete", ".txt", app.cacheDir).apply { writeText("Restore me") }
@@ -574,15 +575,30 @@ class ChatViewModelTest {
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
         val vm = newChatViewModel(app, CodingSessions(app),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        awaitProject(vm) { it.ready && !it.projectLoading }
+        suspend fun waitFor(step: String, done: (ChatUiState) -> Boolean): ChatUiState {
+            val state = kotlinx.coroutines.withTimeoutOrNull(15_000) { vm.uiState.first(done) }
+            assertNotNull("$step, requests=${provider.requests.size}, error=${vm.uiState.value.errorDetails}", state)
+            return requireNotNull(state)
+        }
+        waitFor("ready") { it.ready && !it.projectLoading }
         assertTrue(vm.send("Delete the shared note"))
-        val pending = awaitProject(vm) { it.pendingApproval != null }.pendingApproval!!
+        val pending = waitFor("approval") { it.pendingApproval != null }.pendingApproval!!
         vm.approve(pending.approvalToken)
-        val finished = awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
-        assertNotNull("the chat should offer Undo as soon as the turn completes", finished.externalUndo)
+        waitFor("reply") { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
         val result = provider.requests[1].messages.flatMap { it.toolResults }.single()
-        assertTrue(result.content.contains("\"undo_available\":true"))
+        assertTrue("the delete result should confirm its saved copy: ${result.content}",
+            result.content.contains("\"undo_available\":true"))
+        val backups = com.kaiser.rivet.workspace.ExternalDeleteStore(File(app.filesDir, "external-deletes"),
+            { error("This lookup does not read the grant") })
+        assertNotNull("the copy should be indexed for this conversation", backups.latest(vm.uiState.value.currentSessionId))
+        val undo = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+            vm.uiState.first { it.externalUndo != null }
+        }
+        assertNotNull("the chat should offer Undo without reopening", undo)
         assertFalse(documents.nodes.containsKey("file"))
+        vm.undoExternalDelete()
+        waitFor("restore") { !it.undoing && it.externalUndo == null }
+        assertEquals("Restore me", documents.nodes.values.single { it.name == "notes.txt" }.bytes.readText())
     }
 
     @Test fun commandAvailabilityFollowsTheRunningChatWhenTheViewedChatHasNoFolder() = runBlocking {
@@ -2430,6 +2446,7 @@ class ChatViewModelTest {
         await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
         assertFalse(viewModel.managedProcesses.hasForegroundWork())
         assertEquals(0, viewModel.managedProcesses.activeTurnCount())
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertTrue(shadowService.isStoppedBySelf)
         controller.destroy()
     }
@@ -2865,14 +2882,25 @@ class ChatViewModelTest {
 
         fixture.viewModel.send("Create A")
         val approval = await(fixture.viewModel) { it.pendingApproval?.call?.id == "create-a" }
-        fixture.viewModel.resumeSession(other)
-        val switched = await(fixture.viewModel) { it.currentSessionId == other }
-        assertFalse(switched.streaming)
-        assertNull(switched.pendingApproval)
-        assertNull(switched.undoCheckpointId)
-        assertTrue(switched.lastTurnFiles.isEmpty())
-
-        fixture.viewModel.approve(approval.pendingApproval!!.approvalToken)
+        val entered = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        fixture.documents.afterCreate = {
+            entered.complete(Unit)
+            release.await()
+        }
+        try {
+            fixture.viewModel.approve(approval.pendingApproval!!.approvalToken)
+            withTimeout(5_000) { entered.await() }
+            fixture.viewModel.resumeSession(other)
+            val switched = await(fixture.viewModel) { it.currentSessionId == other }
+            assertFalse(switched.streaming)
+            assertNull(switched.pendingApproval)
+            assertNull(switched.undoCheckpointId)
+            assertTrue(switched.lastTurnFiles.isEmpty())
+        } finally {
+            fixture.documents.afterCreate = null
+            release.countDown()
+        }
         withTimeout(5_000) {
             while (fixture.sessions.recent(first).none { it.text == "Done" }) delay(10)
         }

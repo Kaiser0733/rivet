@@ -186,10 +186,17 @@ class ExternalDeleteStore(
     }
 
     suspend fun latest(sessionId: String?, since: Long = 0L): ExternalDeleteUndo? = withContext(Dispatchers.IO) {
-        val entries = entries().filter { !it.dismissed && it.sessionId == sessionId && it.createdAt >= since }
-        val newest = entries.maxByOrNull { it.createdAt } ?: return@withContext null
+        latestUndo(entries().filter { !it.dismissed && it.sessionId == sessionId && it.createdAt >= since })
+    }
+
+    suspend fun latestForTurn(sessionId: String?, turnId: String): ExternalDeleteUndo? = withContext(Dispatchers.IO) {
+        latestUndo(entries().filter { !it.dismissed && it.sessionId == sessionId && it.turnId == turnId })
+    }
+
+    private fun latestUndo(entries: List<ExternalDeleteEntry>): ExternalDeleteUndo? {
+        val newest = entries.maxByOrNull { it.createdAt } ?: return null
         val group = entries.filter { it.groupKey == newest.groupKey }
-        ExternalDeleteUndo(
+        return ExternalDeleteUndo(
             id = newest.groupKey,
             createdAt = group.maxOf { it.createdAt },
             paths = group.map { it.displayPath }.distinct(),

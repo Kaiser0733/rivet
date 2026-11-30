@@ -1,5 +1,7 @@
 package com.kaiser.rivet.chat
 
+import com.kaiser.rivet.workspace.ExternalDeleteUndo
+
 import com.kaiser.rivet.agent.AgentApprovalRequest
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentToolLifecycle
@@ -46,6 +48,7 @@ internal data class SessionRunUi(
     val lastTurnFiles: List<String> = emptyList(),
     val lastTurnFileCount: Int = 0,
     val undoCheckpointId: String? = null,
+    val externalUndo: ExternalDeleteUndo? = null,
     val undoing: Boolean = false,
     val notice: String? = null,
     val acceptedMessageCount: Long = 0,
@@ -169,6 +172,7 @@ private data class SessionRunSnapshot(
         lastTurnFiles = run.lastTurnFiles,
         lastTurnFileCount = run.lastTurnFileCount,
         undoCheckpointId = run.undoCheckpointId,
+        externalUndo = run.externalUndo,
         undoing = run.undoing,
         notice = run.notice,
         acceptedMessageCount = run.acceptedMessageCount,
@@ -224,6 +228,7 @@ private data class SessionRunSnapshot(
                 lastTurnFiles = state.lastTurnFiles,
                 lastTurnFileCount = state.lastTurnFileCount,
                 undoCheckpointId = state.undoCheckpointId,
+                externalUndo = state.externalUndo,
                 undoing = state.undoing,
                 notice = state.notice,
                 acceptedMessageCount = state.acceptedMessageCount,

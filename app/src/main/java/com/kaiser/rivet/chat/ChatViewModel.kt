@@ -2469,7 +2469,6 @@ class ChatViewModel internal constructor(
                 }
             }
             val externalTurnId = UUID.randomUUID().toString()
-            val externalUndoTurnStart = System.currentTimeMillis()
             val projectFiles = workspace?.let(::SafAgentWorkspace)
             val coordinatorFiles = RoutedAgentWorkspace(
                 projectFiles,
@@ -2926,6 +2925,11 @@ class ChatViewModel internal constructor(
                             }
                         },
                         onMessage = { message ->
+                            if (message.toolResults.any {
+                                    it.name == "delete_path" && !it.error && it.content.contains("\"undo_available\":true")
+                                }) {
+                                rehydrateExternalUndo(owner, externalTurnId)
+                            }
                             if (runRegistry.isActive(owner)) {
                                 val candidate = durable + message
                                 val startsToolCall = message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty()
@@ -3091,7 +3095,7 @@ class ChatViewModel internal constructor(
                 activeSupervisor = null
                 turnSupport("browser cleanup") { runBrowser?.endAgentRun() }
                 sealTurnUndo(owner, checkpoints, workspaceId)
-                rehydrateExternalUndo(externalUndoTurnStart, owner)
+                rehydrateExternalUndo(owner, externalTurnId)
             }
             } catch (e: CancellationException) {
                 if (wasInterrupted && runRegistry.isActive(owner)) {
@@ -3681,9 +3685,12 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private suspend fun rehydrateExternalUndo(since: Long = 0L, owner: SessionRun = selectedState) {
+    private suspend fun rehydrateExternalUndo(owner: SessionRun = selectedState, turnId: String? = null) {
         val session = owner.value.currentSessionId
-        val undo = try { externalDeletes.latest(session, since) }
+        val undo = try {
+            if (turnId == null) externalDeletes.latest(session)
+            else externalDeletes.latestForTurn(session, turnId)
+        }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }
         owner.update { state ->
@@ -3747,8 +3754,9 @@ class ChatViewModel internal constructor(
     }
 
     fun dismissExternalUndo() {
-        val undo = _uiState.value.externalUndo ?: return
-        _uiState.update { it.copy(externalUndo = null) }
+        val owner = selectedState
+        val undo = owner.value.externalUndo ?: return
+        owner.update { it.copy(externalUndo = null) }
         viewModelScope.launch {
             try { externalDeletes.dismiss(undo.id) }
             catch (e: CancellationException) { throw e }
@@ -3757,22 +3765,23 @@ class ChatViewModel internal constructor(
     }
 
     fun undoExternalDelete() {
-        val undo = _uiState.value.externalUndo ?: return
-        if (_uiState.value.streaming || _uiState.value.undoing ||
-            _uiState.value.recoveringProjectChanges || hasLiveSubagents()) {
-            _uiState.update { it.copy(error = "Cannot undo while a run or subagent is active.") }
+        val owner = selectedState
+        val state = owner.visibleValue
+        val undo = state.externalUndo ?: return
+        if (state.streaming || state.undoing || state.recoveringProjectChanges || hasLiveSubagents()) {
+            owner.update { it.copy(error = "Cannot undo while a run or subagent is active.") }
             return
         }
-        _uiState.update { it.copy(undoing = true, error = null, notice = null) }
+        owner.update { it.copy(undoing = true, error = null, notice = null) }
         viewModelScope.launch {
             try {
                 val restored = externalDeletes.undo(undo.id)
-                _uiState.update { it.copy(undoing = false, externalUndo = null,
+                owner.update { it.copy(undoing = false, externalUndo = null,
                     notice = if (restored.paths.size == 1) "Deleted item restored."
                         else "Deleted items restored.") }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(undoing = false,
+                owner.update { it.copy(undoing = false,
                     error = externalUndoFailureMessage(e)) }
             }
         }
