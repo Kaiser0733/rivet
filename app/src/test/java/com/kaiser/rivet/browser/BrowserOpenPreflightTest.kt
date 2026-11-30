@@ -9,6 +9,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserOpenPreflightTest {
+    @Test fun barePublicAddressesOpenOverHttps() {
+        assertEquals("https://example.com", BrowserOpenPreflight.normalize("example.com"))
+        assertEquals("https://example.com:8443/docs", BrowserOpenPreflight.normalize("example.com:8443/docs"))
+    }
+
     @Test fun typedLoopbackAddressesGetAnHttpScheme() {
         assertEquals("http://127.0.0.1:45179/",
             BrowserOpenPreflight.normalize("127.0.0.1:45179/"))

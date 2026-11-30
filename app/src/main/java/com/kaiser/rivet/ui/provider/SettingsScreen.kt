@@ -379,7 +379,7 @@ private fun SectionList(
 }
 
 @Composable
-private fun BrowserMemoryDetail(selected: BrowserMemoryLimit, onSelect: (BrowserMemoryLimit) -> Unit) {
+internal fun BrowserMemoryDetail(selected: BrowserMemoryLimit, onSelect: (BrowserMemoryLimit) -> Unit) {
     DetailScroll {
         Text("Choose how much memory new browser sessions can use.", style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(12.dp))

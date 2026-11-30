@@ -430,10 +430,24 @@ private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, onSelect: (Stri
 private fun BrowserOptions(state: BrowserUiState, session: BrowserSession, onBack: () -> Unit,
                            onClose: () -> Unit, onCloseSession: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val memorySettings = remember(context) { com.kaiser.rivet.browser.BrowserMemorySettings(context) }
+    var memoryPage by remember { mutableStateOf(false) }
+    var memoryLimit by remember(memorySettings) { mutableStateOf(memorySettings.limit()) }
+    BackHandler(enabled = memoryPage) { memoryPage = false }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.statusBarsPadding()) {
+            if (memoryPage) {
+                RivetPageHeader("Browser memory") { memoryPage = false }
+                com.kaiser.rivet.ui.provider.BrowserMemoryDetail(memoryLimit) { limit ->
+                    memorySettings.setLimit(limit)
+                    memoryLimit = limit
+                }
+                return@Column
+            }
             RivetPageHeader("Page options", onBack)
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+                TextButton(onClick = { memoryPage = true }) { Text("Browser memory") }
                 if (state.agentRunActive && state.agentVisualActive) {
                     TextButton(onClick = {
                         if (state.driving == BrowserDriving.Agent) session.takeControl() else session.handBack()

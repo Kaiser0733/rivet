@@ -40,7 +40,7 @@ object BrowserOpenPreflight {
         val httpCandidate = when {
             hasScheme.containsMatchIn(input) -> input
             typedLoopback.containsMatchIn(input) -> "http://$input"
-            else -> input
+            else -> "https://$input"
         }
         val parsed = runCatching { URI(httpCandidate) }.getOrNull()
         val host = parsed?.host?.trim('[', ']')?.lowercase(Locale.ROOT).orEmpty()
