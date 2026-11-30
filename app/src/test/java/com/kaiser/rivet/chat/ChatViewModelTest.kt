@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import android.content.Context
@@ -25,6 +27,7 @@ import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import com.kaiser.rivet.workspace.WorkspacePath
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -3820,36 +3823,61 @@ class ChatViewModelTest {
                 return AgentResponse(text = "Worker inspected the project")
             }
         }
-        val sessions = CodingSessions(app)
-        val vm = newChatViewModel(app, sessions, runtime) { config, _ ->
-            if (config.id == worker.id) workerProvider else coordinatorProvider
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { main ->
+            Dispatchers.setMain(main)
+            val sessions = CodingSessions(app)
+            val vm = newChatViewModel(app, sessions, runtime) { config, _ ->
+                if (config.id == worker.id) workerProvider else coordinatorProvider
+            }
+            try {
+                // The project and the configured subagent pool are restored asynchronously.
+                val state = awaitProject(vm) { it.ready && it.currentSessionWorkspaceId == tree.toString() }
+                val id = requireNotNull(state.currentSessionId)
+                val projectionPaused = CompletableDeferred<Unit>()
+                val resumeProjection = CountDownLatch(1)
+                // A new collector can replay the idle state before the accepted send is projected.
+                main.executor.execute {
+                    projectionPaused.complete(Unit)
+                    resumeProjection.await()
+                }
+                val approvalState = try {
+                    withTimeout(5_000) { projectionPaused.await() }
+                    assertTrue(vm.send("Delegate and tell me what is already known"))
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        awaitProject(vm) {
+                            it.currentSessionId == id && it.acceptedMessageCount > state.acceptedMessageCount &&
+                                (it.pendingApproval?.call?.id == "spawn" || !it.streaming)
+                        }
+                    }
+                } finally {
+                    resumeProjection.countDown()
+                }
+                val approval = approvalState.await()
+                assertNotNull("delegation needs approval. Error: ${approval.error}. Tool results: " +
+                    approval.messages.flatMap { it.toolResults }.map { it.content }, approval.pendingApproval)
+                vm.approve(requireNotNull(approval.pendingApproval).approvalToken)
+                assertTrue("the delegated worker reached its provider",
+                    kotlinx.coroutines.withTimeoutOrNull(15_000) { workerStarted.await(); true } == true)
+                val done = kotlinx.coroutines.withTimeoutOrNull(7_500) { vm.uiState.first {
+                    !it.streaming && it.messages.any { message -> message.text == "Coordinator answer" }
+                } } ?: throw AssertionError("the coordinator held its answer while a worker was live")
+                assertNull(done.error)
+                assertEquals(com.kaiser.rivet.agent.RunPhase.Running, vm.subagents.value.single().state)
+                releaseWorker.complete(Unit)
+                val notice = kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                    vm.uiState.first { it.messages.any { message ->
+                        message.internalContext?.content.orEmpty().contains("Subagent · inspect")
+                    } }
+                }
+                assertNotNull("worker notice after completion: ${vm.subagents.value.map { it.state }}", notice)
+                assertTrue(sessions.recent(id).any { it.internalContext?.content.orEmpty().contains("Subagent · inspect") })
+            } finally {
+                releaseWorker.complete(Unit)
+                vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+                vm.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
+                Dispatchers.setMain(UnconfinedTestDispatcher())
+            }
         }
-        // The project and the configured subagent pool are restored asynchronously.
-        val state = awaitProject(vm) { it.ready && it.currentSessionWorkspaceId == tree.toString() }
-        val id = requireNotNull(state.currentSessionId)
-        assertTrue(vm.send("Delegate and tell me what is already known"))
-        try {
-            val approval = awaitProject(vm) { it.pendingApproval != null || !it.streaming }
-            assertNotNull("delegation needs approval. Error: ${approval.error}. Tool results: " +
-                approval.messages.flatMap { it.toolResults }.map { it.content }, approval.pendingApproval)
-            vm.approve(requireNotNull(approval.pendingApproval).approvalToken)
-            assertTrue("the delegated worker reached its provider",
-                kotlinx.coroutines.withTimeoutOrNull(15_000) { workerStarted.await(); true } == true)
-            val done = kotlinx.coroutines.withTimeoutOrNull(7_500) { vm.uiState.first {
-                !it.streaming && it.messages.any { message -> message.text == "Coordinator answer" }
-            } } ?: throw AssertionError("the coordinator held its answer while a worker was live")
-            assertNull(done.error)
-            assertEquals(com.kaiser.rivet.agent.RunPhase.Running, vm.subagents.value.single().state)
-        } finally {
-            releaseWorker.complete(Unit)
-        }
-        val notice = kotlinx.coroutines.withTimeoutOrNull(15_000) {
-            vm.uiState.first { it.messages.any { message ->
-                message.internalContext?.content.orEmpty().contains("Subagent · inspect")
-            } }
-        }
-        assertNotNull("worker notice after completion: ${vm.subagents.value.map { it.state }}", notice)
-        assertTrue(sessions.recent(id).any { it.internalContext?.content.orEmpty().contains("Subagent · inspect") })
     }
 
 }
