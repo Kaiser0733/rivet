@@ -47,6 +47,16 @@ Release-mode D8 compiled the final send-path classes with `--release --min-api 2
 
 Both peaks are below 256.
 
+## Delegation gate follow-up
+
+CI run `46453039604` failed in `ChatViewModelTest.coordinatorFinishesBeforeWorkerAndPostsTheLateResult` after 61 ms. The assertion had no approval, error or tool results.
+
+`ChatViewModel.send` accepted the message and `acceptComposerMessage` set `streaming` and advanced `acceptedMessageCount` together. `uiState.value` reads the current run projection synchronously. A collector receives the replay from the asynchronous projection collector, which can still be the preceding idle state. The former test's `!streaming` predicate accepted that replay as the completion of the new turn.
+
+I paused projection delivery, sent the prompt and confirmed that the synchronous state was streaming while the collected replay still had the pre-send message count. With the old predicate on `e2d68f52`, the JiT fixture reproduced the same failure message from CI. The rewritten predicate waits for the same chat to accept the new message before interpreting idle as completion, and checks that the approval names the spawn call. The focused test passed on the branch and still verifies that the coordinator answers while the worker is live and that the late worker result reaches the saved chat.
+
+The follow-up full local app JVM suite passed **1,966 tests** with zero failures and zero ignored tests. Both terminal JVM tests and all 100 Python checks also passed. This was a test-only change.
+
 ## Device checks
 
 The supplied evidence establishes the stalled answer and missing capture. The device was unavailable for a new run. The tester still needs to send while the large project or a tool stalls, capture a real frame after Android consent, exercise the browser on HTTPS, and switch between chats while one waits for approval. A provider that ignores cancellation can occupy its own I/O thread until it returns. A timed-out tool can have effects already committed to disk or in Termux. The timeout result asks the user to check before retrying. A worker whose ID was never recorded cannot safely be linked to a transcript by guessing.
