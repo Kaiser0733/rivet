@@ -25,14 +25,13 @@ class CoordinatorBudgetTest {
         assertTrue(tools.size >= 45)
     }
 
-    // Grant, Undo and screenshot guidance adds 191 system bytes. The shorter
-    // screenshot tool description removes 13 bytes from the tool deck.
+    // External Undo adds 40 system bytes. Capturing after consent removes 51 tool bytes.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_385)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_382)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_378)
+        assertEmptyCloudProjectBaseline("test-model", 7_375)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {
