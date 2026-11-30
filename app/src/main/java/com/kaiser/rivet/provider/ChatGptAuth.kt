@@ -43,8 +43,6 @@ fun resolveSignInClientId(bundleClientId: String?, pendingClientId: String?): St
     else if (!pendingClientId.isNullOrBlank()) pendingClientId
     else CHATGPT_DYNAMIC_CLIENT_ID
 
-// --- PKCE / random tokens -------------------------------------------------
-
 /** 64 random bytes, base64url no-pad: 86 chars, inside the 43-128 range. */
 fun generateCodeVerifier(): String {
     val bytes = ByteArray(64)
@@ -65,8 +63,6 @@ fun randomToken(byteCount: Int = 32): String {
     SecureRandom().nextBytes(bytes)
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }
-
-// --- Authorize URL --------------------------------------------------------
 
 /**
  * Builds the SIWC authorize URL. [clientId] is "dynamic_agent_client" on first
@@ -105,8 +101,6 @@ fun buildAuthorizeUrl(
 
 private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-// --- Credential record ----------------------------------------------------
-
 @Serializable
 data class ChatGptBundle(
     val clientId: String,
@@ -142,8 +136,6 @@ sealed interface ChatGptSignInResult {
      * network failure. */
     data class ServerRejected(val code: String) : ChatGptSignInResult
 }
-
-// --- Token endpoint -------------------------------------------------------
 
 private suspend fun postTokenForm(
     form: FormBody,
@@ -209,8 +201,6 @@ suspend fun refreshTokens(clientId: String, refreshToken: String): TokenResult =
 /** True when the granted scope string includes plan usage. */
 fun hasPlanScope(grantedScope: String): Boolean =
     grantedScope.split(' ').any { it == CHATGPT_REQUIRED_SCOPE }
-
-// --- ID-token validation --------------------------------------------------
 
 /**
  * Fetches the JWKS JSON from the SIWC OpenID configuration. Null on any failure.

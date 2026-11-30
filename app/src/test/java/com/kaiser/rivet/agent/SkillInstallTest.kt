@@ -20,8 +20,6 @@ class SkillInstallTest {
         Write the notes down.
     """.trimIndent()
 
-    // ------------------------------------------------------------ GitHub links
-
     @Test fun repoLinkParses() {
         assertEquals(GitHubSource("o", "r", null, ""), parseGitHubLink("https://github.com/o/r"))
     }
@@ -50,8 +48,6 @@ class SkillInstallTest {
         ).forEach { assertNull(it, parseGitHubLink(it)) }
     }
 
-    // ------------------------------------------------------------ zip paths
-
     @Test fun nestedZipPathsAreAccepted() {
         assertTrue(zipEntryIsSafe("SKILL.md"))
         assertTrue(zipEntryIsSafe("scripts/run.sh"))
@@ -76,8 +72,6 @@ class SkillInstallTest {
         assertTrue(exceedsInstallCap(MAX_SKILL_INSTALL_BYTES + 1))
     }
 
-    // ------------------------------------------------------------ zip discovery
-
     @Test fun rootSkillMdMakesTheZipOneSkill() {
         assertEquals(listOf(""), zipSkillRoots(listOf(
             "SKILL.md", "scripts/run.sh", "skills/other/SKILL.md")))
@@ -100,8 +94,6 @@ class SkillInstallTest {
             "__MACOSX/skills/notes/._SKILL.md", "skills/notes/.DS_Store")).isEmpty())
     }
 
-    // ------------------------------------------------------------ folder + conflict
-
     @Test fun folderNameMustMatchTheDeclaredName() {
         assertEquals("notes", installFolderName("skills/notes/"))
         assertNull(installFolderName(""))
@@ -117,8 +109,6 @@ class SkillInstallTest {
         File(root, "notes").mkdirs()
         assertTrue(installConflict(root, "notes"))
     }
-
-    // ------------------------------------------------------------ zip round trip
 
     private fun zipOf(name: String, entries: List<Pair<String, String>>): File {
         val zip = temp.newFile(name)
@@ -168,8 +158,6 @@ class SkillInstallTest {
         }
         assertTrue(error.message.orEmpty().contains("The folder is named other"))
     }
-
-    // ------------------------------------------------------------ install write
 
     @Test fun installWritesAndReplacesTheFolder() = runBlocking {
         val root = temp.newFolder("skills")

@@ -154,8 +154,6 @@ internal suspend fun installSkill(payload: SkillPayload, globalRoot: File): Unit
         }
     }
 
-// ---------------------------------------------------------------- GitHub contents API
-
 private data class GitHubEntry(
     val name: String,
     val path: String,
@@ -299,8 +297,6 @@ private fun gitHubEntry(obj: JsonObject): GitHubEntry? {
     val download = (obj["download_url"] as? JsonPrimitive)?.contentOrNull
     return GitHubEntry(name, path, type, download)
 }
-
-// ---------------------------------------------------------------- shared validation
 
 private fun validateSkillPayload(
     files: List<BundledFile>,

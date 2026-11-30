@@ -38,8 +38,6 @@ class ChatGptPlanClientTest {
 
     private fun client() = ChatGptPlanClient(config(), "test-token")
 
-    // --- models list ---
-
     @Test fun listModelsParsesSiwcShape() {
         val body = """{"models":[
             {"slug":"gpt-5","display_name":"GPT-5","visibility":"list"},
@@ -78,8 +76,6 @@ class ChatGptPlanClientTest {
         assertEquals("Bearer test-token", recorded.getHeader("Authorization"))
         assertTrue(recorded.path!!.endsWith("/models"))
     }
-
-    // --- SSE accumulator ---
 
     @Test fun streamAccumulatesTextDeltas() {
         val deltas = mutableListOf<String>()
@@ -211,8 +207,6 @@ class ChatGptPlanClientTest {
         assertTrue(stream.response().toolCalls.isEmpty())
     }
 
-    // --- end-to-end streamAgent over MockWebServer ---
-
     @Test fun streamAgentPostsResponsesEndpoint() = runTest {
         val sseBody = Buffer().apply {
             writeUtf8("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n")
@@ -244,8 +238,6 @@ class ChatGptPlanClientTest {
         assertTrue(sent.contains("\"stream\":true"))
         assertTrue(sent.contains("\"instructions\":\"sys\""))
     }
-
-    // --- reasoning ---
 
     @Test fun defaultReasoningOmitsReasoningKey() = runTest {
         val sseBody = Buffer().apply {

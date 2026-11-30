@@ -77,12 +77,12 @@
     <string name="free_key_label">OpenRouter API key</string>
     <string name="free_key_hint">Paste the key from your OpenRouter account.</string>
     <string name="free_key_blank">Enter your OpenRouter API key.</string>
-    <string name="free_key_save_failed">Rivet could\'t save your key securely. Try again.</string>
-    <string name="free_provider_save_failed">Rivet could\'t save this provider. Try again.</string>
+    <string name="free_key_save_failed">Rivet couldn\'t save your key securely. Try again.</string>
+    <string name="free_provider_save_failed">Rivet couldn\'t save this provider. Try again.</string>
     <string name="free_models_busy">OpenRouter is busy right now. Try again in a bit.</string>
-    <string name="free_models_unreachable">Rivet could\'t reach OpenRouter. Check your connection and try again.</string>
+    <string name="free_models_unreachable">Rivet couldn\'t reach OpenRouter. Check your connection and try again.</string>
     <string name="free_models_none">OpenRouter didn\'t return any free models right now. Try again in a bit.</string>
-    <string name="free_models_failed">Rivet could\'t load OpenRouter\'s free models. Try again.</string>
+    <string name="free_models_failed">Rivet couldn\'t load OpenRouter\'s free models. Try again.</string>
 
     <string name="chatgpt_signin_expired">ChatGPT sign-in expired. Sign in again.</string>
 
@@ -103,9 +103,9 @@
     <string name="chatgpt_usage_limit_title">ChatGPT plan limit reached</string>
     <string name="chatgpt_usage_limit_body">Your ChatGPT plan limit for Rivet is reached. Manage your usage in ChatGPT settings.</string>
     <string name="chatgpt_models_busy">ChatGPT is busy right now. Try again in a bit.</string>
-    <string name="chatgpt_models_unreachable">Rivet could\'t reach ChatGPT. Check your connection and try again.</string>
+    <string name="chatgpt_models_unreachable">Rivet couldn\'t reach ChatGPT. Check your connection and try again.</string>
     <string name="chatgpt_models_none">ChatGPT didn\'t return any models right now. Try again in a bit.</string>
-    <string name="chatgpt_models_failed">Rivet could\'t load ChatGPT\'s models. Try again.</string>
+    <string name="chatgpt_models_failed">Rivet couldn\'t load ChatGPT\'s models. Try again.</string>
 
     <string name="support_heading">Support Rivet</string>
     <string name="support_body">Rivet is free and built by a two-person indie studio. If it saves you time, you can support the next build.</string>
