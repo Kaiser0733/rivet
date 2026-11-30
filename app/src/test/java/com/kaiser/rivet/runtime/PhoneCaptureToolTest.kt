@@ -10,6 +10,14 @@ import org.junit.Test
 class PhoneCaptureToolTest {
     private val call = AgentToolCall("id", "phone_shot", "{}")
 
+    @Test fun reportsTheFailedProjectSaveStage() = runBlocking {
+        val result = PhoneCaptureTool.prepare(call, { VisionSupport.Supported }, {
+            throw java.io.IOException("Fixture could not save")
+        }) { PhoneCaptureResult(path = "/cache/shot.png") }.execute()
+        assertTrue(result.error)
+        assertTrue(result.content.contains("\"stage\":\"project_save\""))
+    }
+
     @Test fun attachesPngOnlyForVisionAndLabelsRivetsOwnScreen() = runBlocking {
         val capture = PhoneCaptureResult(path = "/cache/shot.png", width = 100, height = 200, rivetVisible = true)
         val supported = PhoneCaptureTool.prepare(call, { VisionSupport.Supported }, { "shot.png" }) { capture }.execute()

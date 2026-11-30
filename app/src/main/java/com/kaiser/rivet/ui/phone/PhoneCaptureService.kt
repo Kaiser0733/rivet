@@ -33,7 +33,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -58,11 +57,6 @@ internal class PhoneCaptureService : Service() {
         val id = intent?.data?.lastPathSegment
         when {
             intent?.action == ARM && id != null && captureId == null && coordinator.canArm(id) -> arm(id, intent)
-            intent?.action == CAPTURE && id != null && id == captureId && coordinator.beginFrame(id) -> {
-                main.removeCallbacks(captureDeadline)
-                // The notification action can leave the shade open. Give the user time to close it.
-                main.postDelayed({ capture() }, 1_500)
-            }
             intent?.action == CANCEL && id != null && id == captureId -> finish(PhoneCaptureResult(error = "phone_shot_cancelled"))
             captureId == null -> stopSelf(startId)
         }
@@ -72,6 +66,7 @@ internal class PhoneCaptureService : Service() {
     private fun arm(id: String, intent: Intent) {
         captureId = id
         try {
+            coordinator.markStage(id, "service_start")
             val notification = notification(id)
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -79,28 +74,16 @@ internal class PhoneCaptureService : Service() {
 
             @Suppress("DEPRECATION")
             val consent = requireNotNull(intent.getParcelableExtra<Intent>(CONSENT))
+            coordinator.markStage(id, "projection")
             val manager = getSystemService(MediaProjectionManager::class.java)
             projection = requireNotNull(manager.getMediaProjection(Activity.RESULT_OK, consent)).also {
                 it.registerCallback(projectionCallback, main)
             }
-            val notifications = getSystemService(NotificationManager::class.java)
-            if (!notifications.areNotificationsEnabled() ||
-                notifications.getNotificationChannel(CHANNEL).importance == NotificationManager.IMPORTANCE_NONE) {
-                finish(PhoneCaptureResult(error = "phone_shot_notifications_off"))
-                return
-            }
-            notifications.notify(NOTIFICATION_ID, notification)
-            main.postDelayed(captureDeadline, ACTION_TIMEOUT_MS)
-            scope.launch {
-                repeat(20) {
-                    if (captureId != id) return@launch
-                    if (notifications.activeNotifications.any { it.id == NOTIFICATION_ID }) {
-                        coordinator.notificationPosted(id)
-                        return@launch
-                    }
-                    delay(100)
-                }
-                finish(PhoneCaptureResult(error = "phone_shot_notification_missing"))
+            if (coordinator.beginFrame(id)) {
+                coordinator.markStage(id, "frame")
+                capture()
+            } else {
+                finish(PhoneCaptureResult(error = "phone_shot_cancelled"))
             }
         } catch (_: Exception) {
             finish(PhoneCaptureResult(error = "phone_shot_unavailable"))
@@ -113,18 +96,13 @@ internal class PhoneCaptureService : Service() {
         fun action(name: String): PendingIntent = PendingIntent.getService(
             this, 0, intent(this, name, id), PendingIntent.FLAG_IMMUTABLE,
         )
-        val capture = action(CAPTURE)
         val cancel = action(CANCEL)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Rivet is ready to capture")
-            .setStyle(Notification.BigTextStyle().bigText("Switch apps, tap this notification, then close the notification shade."))
-            .setContentText("Switch apps, then tap this notification.")
-            .setContentIntent(capture)
+            .setContentTitle("Rivet is taking a screenshot")
             .setOngoing(true)
             .setForegroundServiceBehaviorCompat()
             .setDeleteIntent(cancel)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_camera, "Capture now", capture).build())
             .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancel).build())
             .build()
     }
@@ -146,7 +124,7 @@ internal class PhoneCaptureService : Service() {
             frames.setOnImageAvailableListener({ saveFirstFrame(it, width, height) }, main)
             display = requireNotNull(current.createVirtualDisplay("Rivet capture", width, height, density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, frames.surface, null, main))
-            main.postDelayed({ finish(PhoneCaptureResult(error = "phone_shot_unavailable")) }, 5_000)
+            main.postDelayed(captureDeadline, 5_000)
         } catch (_: Exception) {
             finish(PhoneCaptureResult(error = "phone_shot_unavailable"))
         }
@@ -155,6 +133,7 @@ internal class PhoneCaptureService : Service() {
     private fun saveFirstFrame(frames: ImageReader, width: Int, height: Int) {
         val id = captureId ?: return
         val image = try { frames.acquireLatestImage() } catch (_: IllegalStateException) { return } ?: return
+        captureId?.let { coordinator.markStage(it, "image_encoding") }
         val rivetVisible = coordinator.rivetVisible
         val bitmap = try {
             image.use {
@@ -233,10 +212,8 @@ internal class PhoneCaptureService : Service() {
     companion object {
         const val CHANNEL = "rivet_phone_capture"
         private const val NOTIFICATION_ID = 648
-        internal const val ACTION_TIMEOUT_MS = 120_000L
         const val ARM = "com.kaiser.rivet.phone.ARM"
         const val CONSENT = "consent"
-        private const val CAPTURE = "com.kaiser.rivet.phone.CAPTURE"
         private const val CANCEL = "com.kaiser.rivet.phone.CANCEL"
 
         fun intent(context: Context, action: String, id: String) = Intent(context, PhoneCaptureService::class.java)

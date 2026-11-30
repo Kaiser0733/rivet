@@ -1,7 +1,6 @@
 package com.kaiser.rivet.ui.phone
 
 import android.app.Activity
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionConfig
@@ -14,7 +13,6 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -30,11 +28,6 @@ internal class PhoneCaptureCoordinator(context: Context) {
     suspend fun capture(onStatus: (String) -> Unit): PhoneCaptureResult = withContext(Dispatchers.Main.immediate) {
         val launcher = consentLauncher ?: return@withContext error("phone_shot_unavailable")
         if (active != null || awaitingActivityResult) return@withContext error("phone_shot_busy")
-        val notifications = app.getSystemService(NotificationManager::class.java)
-        if (!notifications.areNotificationsEnabled() ||
-            notifications.getNotificationChannel(PhoneCaptureService.CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) {
-            return@withContext error("phone_shot_notifications_off")
-        }
         val projection = app.getSystemService(MediaProjectionManager::class.java)
             ?: return@withContext error("phone_shot_unavailable")
         if (phoneShotNeedsForeground(rivetVisible)) {
@@ -55,16 +48,8 @@ internal class PhoneCaptureCoordinator(context: Context) {
                     return@withContext error(failure)
                 }
             }
-            val beforeArm = withTimeoutOrNull(180_000) {
-                select {
-                    request.result.onAwait { it }
-                    request.armed.onAwait { null }
-                }
-            }
-            beforeArm ?: if (request.armed.isCompleted) {
-                withTimeoutOrNull(PhoneCaptureService.ACTION_TIMEOUT_MS + 15_000) { request.result.await() }
-                    ?: error("phone_shot_timeout")
-            } else error("phone_shot_timeout")
+            withTimeoutOrNull(180_000) { request.result.await() }
+                ?: error("phone_shot_timeout", request.stage)
         } finally {
             if (active === request) active = null
             if (request.startedService) app.stopService(Intent(app, PhoneCaptureService::class.java))
@@ -105,7 +90,7 @@ internal class PhoneCaptureCoordinator(context: Context) {
         awaitingActivityResult = false
         val request = active ?: return
         if (resultCode != Activity.RESULT_OK || data == null) {
-            if (request.advance(PhoneCaptureEvent.Deny)) request.result.complete(error("phone_shot_denied"))
+            if (request.advance(PhoneCaptureEvent.Deny)) request.result.complete(error("phone_shot_denied", "consent"))
             return
         }
         if (!request.advance(PhoneCaptureEvent.Consent) || !request.state.canStartService) return
@@ -113,39 +98,40 @@ internal class PhoneCaptureCoordinator(context: Context) {
             .putExtra(PhoneCaptureService.CONSENT, data)
         try {
             request.startedService = app.startForegroundService(service) != null
-            if (!request.startedService) finish(request.id, error("phone_shot_unavailable"))
+            if (!request.startedService) finish(request.id, error("phone_shot_unavailable", "service_start"))
         } catch (_: Exception) {
-            finish(request.id, error("phone_shot_unavailable"))
+            finish(request.id, error("phone_shot_unavailable", "service_start"))
         }
     }
 
-    fun canArm(id: String): Boolean = active?.let { it.id == id && it.state.canStartService && !it.notificationPosted } == true
+    fun canArm(id: String): Boolean = active?.let { it.id == id && it.state.canStartService } == true
 
-    fun notificationPosted(id: String) {
+    fun markStage(id: String, stage: String) {
         val request = active?.takeIf { it.id == id } ?: return
-        request.notificationPosted = true
-        request.armed.complete(Unit)
-        request.onStatus("phone_shot_armed")
+        request.stage = stage
+        android.util.Log.d("RivetCapture", "stage=$stage")
     }
 
-    fun beginFrame(id: String): Boolean = active?.takeIf { it.id == id && it.notificationPosted }
+    fun beginFrame(id: String): Boolean = active?.takeIf { it.id == id }
         ?.advance(PhoneCaptureEvent.Capture) == true
 
     fun finish(id: String, result: PhoneCaptureResult) {
         val request = active?.takeIf { it.id == id } ?: return
         val event = if (result.error == null) PhoneCaptureEvent.Finish else PhoneCaptureEvent.Cancel
-        if (request.advance(event)) request.result.complete(result)
+        if (request.advance(event)) {
+            android.util.Log.d("RivetCapture", "stage=${request.stage} outcome=${result.error ?: "finished"}")
+            request.result.complete(if (result.error == null) result else result.copy(stage = result.stage ?: request.stage))
+        }
     }
 
-    private fun error(code: String) = PhoneCaptureResult(error = code)
+    private fun error(code: String, stage: String = "foreground") = PhoneCaptureResult(error = code, stage = stage)
 
     private class Capture(val id: String, val onStatus: (String) -> Unit) {
         val result = CompletableDeferred<PhoneCaptureResult>()
-        val armed = CompletableDeferred<Unit>()
         var state = PhoneCaptureState.Idle
             private set
         var startedService = false
-        var notificationPosted = false
+        var stage = "consent"
 
         fun advance(event: PhoneCaptureEvent): Boolean {
             state = state.transition(event) ?: return false

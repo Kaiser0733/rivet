@@ -12,14 +12,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class PhoneCaptureNotificationTest {
-    @Test fun tappingCollapsedNotificationUsesTheCaptureAction() {
+    @Test fun foregroundNoticeOffersCancellationWithoutANewCaptureAction() {
         val service = Robolectric.buildService(PhoneCaptureService::class.java).create().get()
         val build = PhoneCaptureService::class.java.getDeclaredMethod("notification", String::class.java)
         build.isAccessible = true
         val notification = build.invoke(service, "capture-test") as Notification
-        val capture = notification.actions.first { it.title == "Capture now" }
-
-        assertNotNull(notification.contentIntent)
-        assertEquals(capture.actionIntent, notification.contentIntent)
+        assertEquals(listOf("Cancel"), notification.actions.map { it.title.toString() })
+        assertNotNull(notification.actions.single().actionIntent)
     }
 }

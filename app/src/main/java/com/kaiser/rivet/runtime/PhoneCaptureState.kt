@@ -23,4 +23,5 @@ internal data class PhoneCaptureResult(
     val width: Int = 0,
     val height: Int = 0,
     val rivetVisible: Boolean = false,
+    val stage: String? = null,
 )
