@@ -17,6 +17,40 @@
 
 No device was connected during Phase 0.
 
+## Changes and regression tests
+
+| Hunt | Change | JiTTest on `867137d6` and this branch |
+|---|---|---|
+| 1. Setup and turn closure | Checkpoint startup runs against a real deadline. Undo and run-checkpoint sealing capture their own IDs and finish off the turn path. Project journal copying has a deadline as well. | `ChatViewModelTest.turnClosesWhileItsRunCheckpointBackendIsHung` and `turnClosesWhileCheckpointMirrorIsHung` both hold the backend open until the assertion ends. The second fixture blocks a SAF cursor in the real mirror. The tests require a saved reply, a Done run and a released run slot. |
+| 2. Project commands, edits and Termux | Project preparation, mutation checks and post-mutation scans have five-second deadlines. File tool execution has a 30-second deadline. The command and Termux wrappers bound the whole execution using the requested process limit plus five seconds. The global operations lock no longer surrounds mirror prepare, sync or checkpoint scans. | `AgentLoopTest.abandonedProjectAndTermuxCommandsReportTheTimeoutToTheModel` and `unresponsiveFileEditPreparationReportsTheTimeoutToTheModel` require the provider to receive a timeout error and answer while the original operation is still blocked. |
+| 3. Recent folder | Pick the newest matching conversation irrespective of pins. The probe and regression check display, binding, transcript and file output together. | `ChatViewModelTest.recentProjectSelectionOpensTheNewestChatAndWritesInItsFolder` |
+| 4. Phone screenshot | Consent starts a one-shot capture. The foreground notification offers cancellation. Errors carry the actual capture stage and the project save has a deadline. | `PhoneCaptureNotificationTest.foregroundNoticeOffersCancellationWithoutANewCaptureAction` and `PhoneCaptureToolTest.reportsTheFailedProjectSaveStage` |
+| 5. Starters | A populated bound project installs the starter in its own subfolder and includes that path in the brief. Existing files stay in place. An unbound chat can open the picker. | `HomeStarterBindingTest.aStarterCardInAPopulatedBoundFolderInstallsInASubfolder` |
+| 6. External Undo | A successful delete reports availability based on the staged copy. Its owning chat looks up the copy by turn ID and keeps the Undo row in the session projection. The first local run confirmed a readable backup but no row. `SessionRunSnapshot` dropped `externalUndo` in both directions, so updating the owner discarded the value before Compose saw it. | `ChatViewModelTest.successfulGrantDeleteShowsUndoWithoutReopeningTheChat` verifies the saved copy, visible control and restored file bytes. |
+| 7. YOLO | The slash menu marks the active mode. Reselecting a mode acknowledges it, and turning on Basic states that sensitive actions still ask. Full YOLO keeps its confirmation on transition and skips approvals once active. | `SkillCommandSheetTest.slashMenuShowsWhichAutonomyOptionIsOn`. The parent fixture used its three-argument menu API and the same assertion. |
+| 8. Browser | A bare public host uses HTTPS. Typed loopback retains HTTP. Browser memory is accessible from Page options. | `BrowserOpenPreflightTest.barePublicAddressesOpenOverHttps` |
+| 9. Interrupted worker | Recover the failure reason and IDs from the current turn's recorded worker launches when an await had no explicit IDs. The resulting row opens the stored worker and the worker sheet shows the stored reason. | `AgentActivityProjectionTest.interruptedWorkerAwaitShowsTheFailureAndLinksItsWorker` |
+| 10. Approval cards | The requesting run stamps its own session. The selected chat shows its own modal and alone accepts its approval token. Other chats can open the owning conversation from the advisory. | `ChatViewModelTest.backgroundApprovalCanOnlyBeAnsweredFromItsOwnConversation`. The rewritten test reverses the previous cross-chat approve and Stop contract. |
+
+The cleanup commit removed seven main-source and ten test-source banners still present on this base. Three listed `SkillScriptGateTest.kt` comments were already absent with that file. The sweep found and corrected six broken contractions. The measured coordinator copy delta is +40 system bytes and −51 tool bytes. The resulting pins are 7,375 synthetic and 7,382 device-estimate tokens.
+
+## Verification
+
+The full app JVM suite passed **1,966 tests**, with zero failures and zero ignored tests. All **13 JiTTests** failed on `867137d6` and passed on this branch. The terminal JVM suite passed **2 tests**, and the Python suite passed **100 checks**.
+
+Release-mode D8 compiled the final send-path classes with `--release --min-api 26`. The Android SDK `dexdump` reported these register counts.
+
+| Scope | Entry registers | Peak |
+|---|---|---|
+| AgentLoop | `run` 16 | 45 |
+| ChatViewModel | `send` 9, `startTurn` 18, `startTurnNow` 20, `startRun` 50, `prepareRunCheckpoint` 20 | 168 on the turn path |
+
+Both peaks are below 256.
+
+## Device checks
+
+The supplied evidence establishes the stalled answer and missing capture. The device was unavailable for a new run. The tester still needs to send while the large project or a tool stalls, capture a real frame after Android consent, exercise the browser on HTTPS, and switch between chats while one waits for approval. A provider that ignores cancellation can occupy its own I/O thread until it returns. A timed-out tool can have effects already committed to disk or in Termux. The timeout result asks the user to check before retrying. A worker whose ID was never recorded cannot safely be linked to a transcript by guessing.
+
 # Round 6
 
 ## Phase 0 verification on `46096d58`
