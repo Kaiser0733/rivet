@@ -1004,7 +1004,8 @@ class ChatViewModel internal constructor(
                 }
                 if (moveSessionId == null && sessions != null) {
                     changeSession { store ->
-                        val existing = store.list().firstOrNull { sameWorkspaceTree(it.workspaceId, identity) }
+                        val existing = store.list().filter { sameWorkspaceTree(it.workspaceId, identity) }
+                            .maxByOrNull { it.updatedAt }
                         when {
                             existing != null -> {
                                 if (existing.workspaceId != identity) store.setWorkspace(existing.id, identity)

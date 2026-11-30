@@ -410,6 +410,49 @@ class ChatViewModelTest {
             saved.messages.filter { it.internalContext == null }.map { it.text })
     }
 
+    @Test fun recentProjectSelectionOpensTheNewestChatAndWritesInItsFolder() = runBlocking {
+        val alpha = "com.kaiser.rivet.recent-alpha"
+        val beta = "com.kaiser.rivet.recent-beta"
+        val a = DocumentsContract.buildTreeDocumentUri(alpha, "root")
+        val b = DocumentsContract.buildTreeDocumentUri(beta, "root")
+        val former = projectDocuments(alpha)
+        val target = projectDocuments(beta)
+        WorkspaceSelection(app).select(a, projectGrantFlags)
+        WorkspaceSelection(app).select(b, projectGrantFlags)
+        val store = CodingSessions(app)
+        val pinned = requireNotNull(store.create(b.toString()).id)
+        store.save(listOf(AgentMessage.user("Older B chat")), false, pinned)
+        store.setPinned(pinned, true)
+        delay(12)
+        val recent = requireNotNull(store.create(b.toString()).id)
+        store.save(listOf(AgentMessage.user("Recent B chat")), false, recent)
+        delay(12)
+        val previous = requireNotNull(store.create(a.toString()).id)
+        store.save(listOf(AgentMessage.user("A chat")), false, previous)
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("create", "create_file",
+                """{"path":"recent-probe.txt","content":"In B"}"""))),
+            AgentResponse(text = "Wrote the probe"),
+        )))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> provider })
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == previous }
+        vm.selectProject(b, projectGrantFlags)
+        val visible = awaitProject(vm) { !it.projectLoading && it.projectIdentity == b.toString() }
+        assertEquals(recent, visible.currentSessionId)
+        assertEquals(b.toString(), store.load(recent).workspaceId)
+        assertEquals("Recent B chat", visible.messages.single().text)
+        assertTrue(vm.send("Write the probe"))
+        val approval = awaitProject(vm) { it.pendingApproval != null }.pendingApproval!!
+        vm.approve(approval.approvalToken)
+        awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Wrote the probe" }
+        assertTrue(target.nodes.values.any { it.name == "recent-probe.txt" })
+        assertFalse(former.nodes.values.any { it.name == "recent-probe.txt" })
+        assertEquals("Wrote the probe", store.recent(recent).last().text)
+        assertEquals("Older B chat", store.recent(pinned).last().text)
+    }
+
     @Test fun openingAnotherFolderSelectsItsConversationAndPreservesTheFirst() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         val firstAuthority = "com.kaiser.rivet.original-folder"
