@@ -385,7 +385,8 @@ internal class WorkerRunner(
                     }
                     try {
                         services.approvals.await(
-                            request = request.copy(requester = "Subagent · ${currentWorker.job}"),
+                            request = request.copy(requester = "Subagent · ${currentWorker.job}",
+                                sessionId = currentWorker.parentSessionId),
                             owner = currentWorker.id,
                         )
                     } finally {

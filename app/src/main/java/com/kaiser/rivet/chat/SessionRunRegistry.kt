@@ -27,10 +27,7 @@ internal class SessionRunRegistry(app: Application) {
     var lastRun: SessionRun? = null
         private set
     private val visible = mutableMapOf<Any, String?>()
-    val approvals = AgentApprovalGate { request ->
-        val owner = active.value
-        request.copy(sessionId = owner?.value?.currentSessionId, sessionTitle = owner?.sessionDisplayName)
-    }
+    val approvals = AgentApprovalGate()
 
     init {
         val processes = ManagedProcesses.forApplication(app)

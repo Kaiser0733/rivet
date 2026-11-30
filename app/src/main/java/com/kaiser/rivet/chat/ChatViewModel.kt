@@ -104,6 +104,8 @@ import com.kaiser.rivet.provider.recommendedFallbackReasoning
 import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.provider.resolveChatGptAccessToken
 import com.kaiser.rivet.provider.resolvedContextWindowTokens
+import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
+import com.kaiser.rivet.runtime.projectDeadline
 import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.runtime.TurnRunContext
 import com.kaiser.rivet.runtime.runPhase
@@ -299,7 +301,6 @@ class ChatViewModel internal constructor(
     private val approvals get() = runRegistry.approvals
     private val secrets = SecretStore(app)
     private val visibility = Any()
-    val pendingApproval = approvals.pending
     private val autonomyStore = AutonomyStore(app)
     val managedProcesses: ManagedProcesses = ManagedProcesses.forApplication(app)
     private var viewedBrowser: BrowserSession =
@@ -847,8 +848,10 @@ class ChatViewModel internal constructor(
     private suspend fun accessibleProject(binding: String?): SafWorkspace? =
         binding?.let {
             turnSupport("project access") {
-                workspaceSelection.openTree(Uri.parse(it)).takeIf { folder ->
-                    folder.stat(WorkspacePath.ROOT).directory
+                projectDeadline(5_000) {
+                    workspaceSelection.openTree(Uri.parse(it)).takeIf { folder ->
+                        folder.stat(WorkspacePath.ROOT).directory
+                    }
                 }
             }
         }
@@ -1814,16 +1817,13 @@ class ChatViewModel internal constructor(
     private suspend fun SessionRun.prepareRunCheckpoint(workspaceId: String, runId: String,
                                                         title: String, resuming: Boolean): Boolean {
         val gate = checkpointGate
-        val context = runtimeContext ?: kotlin.coroutines.EmptyCoroutineContext
-        // Cancelling a provider query is best effort. Await the job separately so
-        // a provider that ignores its CancellationSignal cannot delay the request.
-        val work = runRegistry.scope.async(Dispatchers.IO + context) {
-            runPhase("run checkpoint setup") { gate.startRun(workspaceId, runId, title, resuming) }
-        }
         return try {
-            withTimeoutOrNull(5_000L) { work.await(); true } ?: false
-        } finally {
-            work.cancel()
+            projectDeadline(5_000) {
+                runPhase("run checkpoint setup") { gate.startRun(workspaceId, runId, title, resuming) }
+            }
+            true
+        } catch (_: ProjectDeadlineExceeded) {
+            false
         }
     }
 
@@ -1854,7 +1854,10 @@ class ChatViewModel internal constructor(
         if (run.phase in setOf(RunPhase.Done, RunPhase.Failed, RunPhase.Stopped)) return
         val next = try { RunMachine.finish(run, phase, failure) }
             catch (_: IllegalStateException) { return }
-        if (finishCheckpoint) checkpointGate.finishRunCheckpoint(next.workspaceId)
+        val seal = if (finishCheckpoint) checkpointGate.detachRunSeal(next.workspaceId) else null
+        if (seal != null) runRegistry.scope.launch {
+            turnSupport("run checkpoint close") { projectDeadline(5_000, seal) }
+        }
         currentRun = next
         runResumeContext = false
         if (saveRunProgress(next, mirrorToProject = next.lastCompletedStep > 0 || next.toolReceipts.isNotEmpty()) &&
@@ -1863,6 +1866,28 @@ class ChatViewModel internal constructor(
         }
         if (!runRegistry.hasActiveRuns() || runRegistry.isActive(this)) managedProcesses.updateRunStatus(null, null, 0)
         update { it.copy(run = next) }
+    }
+
+    private fun sealTurnUndo(owner: SessionRun, checkpoints: RunCheckpointGate?, workspaceId: String?) {
+        if (owner.userCancelled) return
+        val seal = checkpoints?.detachTurnSeal() ?: return
+        val accepted = owner.value.acceptedMessageCount
+        runRegistry.scope.launch {
+            val outcome = turnSupport("turn checkpoint close") { projectDeadline(5_000, seal) }
+            val record = if (outcome is TurnCheckpointOutcome.Finished && outcome.hasChanges) {
+                workspaceId?.let { runtimeController.latestCheckpoint(it) }?.takeIf { it.id == outcome.id }
+            } else null
+            val row = record?.takeIf { undoBarOwned(it, owner.value.currentSessionId) }?.let { undoRowFor(it) }
+            owner.update { state ->
+                if (state.acceptedMessageCount != accepted || owner.userCancelled) state
+                else if (record != null && row != null && sameWorkspaceTree(state.projectIdentity, record.workspace)) {
+                    state.copy(lastTurnFiles = row.files, lastTurnFileCount = row.fileCount,
+                        undoCheckpointId = row.checkpointId)
+                } else if ((outcome == null || outcome == TurnCheckpointOutcome.Broken) && state.error == null) {
+                    state.copy(notice = "Undo is unavailable for this turn.")
+                } else state
+            }
+        }
     }
 
     private suspend fun SessionRun.saveRunProgress(run: RunRecord, mirrorToProject: Boolean = true): Boolean {
@@ -2339,9 +2364,13 @@ class ChatViewModel internal constructor(
                 ProjectInstructions.observe(observedPaths, emptyMap())
             }
             var omittedObservedPaths = omittedPaths ?: false
-            var instructions = turnSupport("project instructions") { project?.load(observedPaths, omittedObservedPaths) }
+            var instructions = turnSupport("project instructions") {
+                project?.let { projectDeadline(5_000) { it.load(observedPaths, omittedObservedPaths) } }
+            }
             val skills = turnSupport("project skills") {
-                workspace?.let { skillDiscovery.refresh(SafAgentWorkspace(it), requireNotNull(workspaceId)) }
+                workspace?.let {
+                    projectDeadline(5_000) { skillDiscovery.refresh(SafAgentWorkspace(it), requireNotNull(workspaceId)) }
+                }
             }
             if (skills != null) {
                 _skillCatalog.value = skills
@@ -2383,7 +2412,7 @@ class ChatViewModel internal constructor(
                             providerSource.configs(), snapshot.config))
                     }
                     addAll(turnSupport("goal and memory context") {
-                        goalMemoryUpdates(messages, workspaceId, workspace)
+                        projectDeadline(5_000) { goalMemoryUpdates(messages, workspaceId, workspace) }
                     }.orEmpty())
                 } else {
                     addAll(GoalMemoryContext.updates(messages, null,
@@ -2432,9 +2461,6 @@ class ChatViewModel internal constructor(
                 { call: AgentToolCall ->
                     PhoneCaptureTool.prepare(call, { VisionCapability.assess(snapshot.config) }, saveCapture) {
                         coordinator.capture { status ->
-                            if (status == "phone_shot_armed") owner.update {
-                                it.copy(activity = "Switch apps, then tap Capture now in Rivet’s notification.")
-                            }
                             if (status == com.kaiser.rivet.ui.phone.PHONE_SHOT_WAITING_FOREGROUND) owner.update {
                                 it.copy(activity = "Waiting for Rivet to return to the screen to ask for capture permission.")
                             }
@@ -2799,7 +2825,9 @@ class ChatViewModel internal constructor(
                         }
                     }
                 },
-                requestApproval = approvals::await,
+                requestApproval = { request ->
+                    approvals.await(request.copy(sessionId = sessionId, sessionTitle = owner.sessionDisplayName), owner)
+                },
                 resumeReceipts = currentSessionRun()?.toolReceipts.orEmpty(),
                 journalTool = { key, receipt ->
                     if (currentSessionRun() != null && runJournal != null) owner.persistToolReceipt(key, receipt)
@@ -3062,37 +3090,7 @@ class ChatViewModel internal constructor(
                 }
                 activeSupervisor = null
                 turnSupport("browser cleanup") { runBrowser?.endAgentRun() }
-                try {
-                    when (val outcome = checkpoints?.finishTurnCheckpoint()) {
-                            is TurnCheckpointOutcome.Finished -> {
-                                if (outcome.hasChanges && runRegistry.isActive(owner)) {
-                                    val record = workspaceId?.let { runtime.latestCheckpoint(it) }
-                                    if (record?.id == outcome.id && undoBarOwned(record)) {
-                                        val row = undoRowFor(record)
-                                        owner.update { state ->
-                                            if (state.currentSessionId != record.sessionId ||
-                                                !sameWorkspaceTree(state.projectIdentity, record.workspace)) state
-                                            else state.copy(lastTurnFiles = row.files,
-                                                lastTurnFileCount = row.fileCount,
-                                                undoCheckpointId = row.checkpointId)
-                                        }
-                                    }
-                                }
-                            }
-                            TurnCheckpointOutcome.Broken -> {
-                                if (runRegistry.isActive(owner) && !userCancelled) owner.update {
-                                    if (it.error == null) it.copy(notice = "Undo is unavailable for this turn.") else it
-                                }
-                            }
-                            TurnCheckpointOutcome.None, null -> Unit
-                        }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    if (runRegistry.isActive(owner) && !userCancelled) owner.update {
-                        if (it.error == null) it.copy(notice = "Undo is unavailable for this turn.") else it
-                    }
-                }
+                sealTurnUndo(owner, checkpoints, workspaceId)
                 rehydrateExternalUndo(externalUndoTurnStart, owner)
             }
             } catch (e: CancellationException) {
@@ -3246,8 +3244,11 @@ class ChatViewModel internal constructor(
             it.role == AgentRole.Assistant && it.text.isNotBlank() && it.toolCalls.isEmpty()
         }?.text?.take(200)
         if (progressNote != null) {
-            try { appendGoalProgress(if (result.stopReason == AgentStopReason.Completed) progressNote
-                else "Stopped: $progressNote") } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+            turnSupport("goal progress") {
+                projectDeadline(5_000) {
+                    appendGoalProgress(if (result.stopReason == AgentStopReason.Completed) progressNote else "Stopped: $progressNote")
+                }
+            }
         }
         val renameRevision = titleRenameRevision
         val history = turnSupport("conversation list") { sessions?.list() }
@@ -3468,16 +3469,22 @@ class ChatViewModel internal constructor(
     }
 
     fun approve(approvalToken: Long) {
-        viewModelScope.launch { approvals.grant(approvalToken) }
+        viewModelScope.launch {
+            if (visibleApproval(approvalToken) != null) approvals.grant(approvalToken)
+        }
     }
 
     fun deny(approvalToken: Long) {
-        approvals.resolve(approvalToken, approved = false)
+        if (visibleApproval(approvalToken) != null) approvals.resolve(approvalToken, approved = false)
     }
 
     fun stopForApproval(approvalToken: Long) {
-        val request = approvals.pending.value?.takeIf { it.approvalToken == approvalToken } ?: return
+        val request = visibleApproval(approvalToken) ?: return
         runRegistry.activeRuns.value[request.sessionId]?.let(::stopRun)
+    }
+
+    private fun visibleApproval(token: Long) = approvals.pending.value?.takeIf {
+        it.approvalToken == token && it.sessionId == selectedState.value.currentSessionId
     }
 
     fun stop() = stopRun(selectedState)

@@ -1,5 +1,7 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
+
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.jsonNestingWithinLimit
 import com.kaiser.rivet.provider.requestRetryDelay
@@ -438,7 +440,11 @@ class AgentLoop(
                     return null
                 }
                 val prepared = try {
-                    prepareTool(call)
+                    call.withProjectDeadline { prepareTool(call) }
+                } catch (_: ProjectDeadlineExceeded) {
+                    lifecycle(call, AgentToolLifecycleStage.Failed)
+                    results += stopped(call, "project_timeout")
+                    return null
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -456,7 +462,8 @@ class AgentLoop(
                     return null
                 }
                 val blocked = if (prepared.effect.requiresRuntimeBlocker) {
-                    try { mutationBlocker(call) }
+                    try { call.withProjectDeadline { mutationBlocker(call) } }
+                    catch (_: ProjectDeadlineExceeded) { "project_timeout" }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { "runtime_unavailable" }
                 } else null
@@ -526,7 +533,8 @@ class AgentLoop(
                 replayKey: String,
             ): AgentStopReason? {
                 val checkpointBlocker = if (prepared.effect.requiresCheckpoint) {
-                    try { beforeMutation(call) }
+                    try { call.withProjectDeadline { beforeMutation(call) } }
+                    catch (_: ProjectDeadlineExceeded) { "project_timeout" }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { "checkpoint_unavailable" }
                 } else null
@@ -554,7 +562,9 @@ class AgentLoop(
                         }
                         if (prepared.effect.changesWorkspace) mutationsAttempted++
                         lifecycle(call, AgentToolLifecycleStage.Started)
-                        prepared.execute().also { executedResult = it }
+                        call.withProjectDeadline(execution = true) { prepared.execute() }.also { executedResult = it }
+                    } catch (_: ProjectDeadlineExceeded) {
+                        stopped(call, "project_timeout")
                     } catch (e: CancellationException) {
                         lifecycle(call, AgentToolLifecycleStage.Cancelled)
                         if (prepared.effect != AgentToolEffect.ReadOnly) results += stopped(call, "interrupted")
@@ -576,7 +586,10 @@ class AgentLoop(
                                     }
                                 } catch (_: Exception) { }
                             }
-                            if (acquiredMutation) afterMutation(call, executedResult)
+                            if (acquiredMutation) {
+                                try { call.withProjectDeadline { afterMutation(call, executedResult) } }
+                                catch (_: ProjectDeadlineExceeded) { }
+                            }
                         }
                     }
                 }

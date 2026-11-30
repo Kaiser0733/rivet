@@ -1,0 +1,28 @@
+package com.kaiser.rivet.agent
+
+import com.kaiser.rivet.runtime.projectDeadline
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+
+internal fun AgentToolCall.usesProjectDeadline() = name in setOf(
+    "run_command", "termux_command", "start_preview", "spawn_process",
+    "write_file", "apply_patch", "create_file", "create_directory", "rename_path", "move_path",
+    "delete_path", "read_file", "list_directory", "search_files", "git_status", "git_diff",
+    "download_file", "remember",
+)
+
+internal suspend fun <T> AgentToolCall.withProjectDeadline(execution: Boolean = false, work: suspend () -> T): T {
+    if (!usesProjectDeadline()) return work()
+    val millis = if (execution && (name == "run_command" || name == "termux_command")) {
+        val requested = runCatching {
+            Json.parseToJsonElement(arguments).jsonObject["timeout_ms"]?.jsonPrimitive?.longOrNull
+        }.getOrNull()
+        val command = name == "run_command"
+        val default = if (command) 300_000L else 120_000L
+        val maximum = if (command) 1_800_000L else 600_000L
+        (requested ?: default).coerceIn(1L, maximum) + 5_000L
+    } else if (execution) 30_000L else 5_000L
+    return projectDeadline(millis, work)
+}

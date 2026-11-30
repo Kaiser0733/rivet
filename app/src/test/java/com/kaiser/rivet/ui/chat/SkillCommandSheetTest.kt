@@ -8,6 +8,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SkillCommandSheetTest {
+    @Test fun slashMenuShowsWhichAutonomyOptionIsOn() {
+        val active = slashRows(emptyList(), "", autonomyMode = com.kaiser.rivet.agent.AutonomyMode.BasicYolo)
+        assertEquals("On · Sensitive actions still ask", active.single { it.action == SlashAction.BasicYolo }.description)
+        assertEquals("Run without approval prompts", active.single { it.action == SlashAction.Yolo }.description)
+    }
+
     private fun skill(name: String, userInvocable: Boolean = true) =
         Skill(name = name, description = "Use $name when asked.", body = "Body.",
             userInvocable = userInvocable,

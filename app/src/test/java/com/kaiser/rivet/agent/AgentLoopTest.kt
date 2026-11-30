@@ -21,6 +21,56 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentLoopTest {
+    @Test fun abandonedProjectAndTermuxCommandsReportTheTimeoutToTheModel() = runBlocking {
+        for (name in listOf("run_command", "termux_command")) {
+            assertProjectPhaseTimesOut(AgentToolCall("hung", name, """{"command":"sleep 99","timeout_ms":1000}"""),
+                duringPreparation = false)
+        }
+    }
+
+    @Test fun unresponsiveFileEditPreparationReportsTheTimeoutToTheModel() = runBlocking {
+        assertProjectPhaseTimesOut(AgentToolCall("hung", "write_file", """{"path":"notes.txt"}"""),
+            duringPreparation = true)
+    }
+
+    private suspend fun assertProjectPhaseTimesOut(call: AgentToolCall, duringPreparation: Boolean) =
+        kotlinx.coroutines.coroutineScope {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            suspend fun hang() = withContext(NonCancellable) {
+                entered.complete(Unit)
+                release.await()
+            }
+            var requests = 0
+            var toolResult: AgentToolResult? = null
+            val loop = AgentLoop(
+                requestModel = { messages, _, _ ->
+                    if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                    else {
+                        toolResult = messages.flatMap { it.toolResults }.single()
+                        AgentResponse(text = "The operation timed out.")
+                    }
+                },
+                prepareTool = {
+                    if (duringPreparation) hang()
+                    PreparedAgentTool(call, null) {
+                        if (!duringPreparation) hang()
+                        AgentToolResult(call.id, call.name, "Late result")
+                    }
+                },
+                requestApproval = { true },
+            )
+            val run = async { loop.run(listOf(AgentMessage.user("Run the operation")), emptyList()) }
+            try {
+                kotlinx.coroutines.withTimeout(3_000) { entered.await() }
+                val result = kotlinx.coroutines.withTimeoutOrNull(8_000) { run.await() }
+                assertEquals(AgentStopReason.Completed, result?.stopReason)
+                assertTrue(toolResult?.content.orEmpty().contains("project_timeout"))
+            } finally {
+                release.complete(Unit)
+            }
+        }
+
     @Test fun resumedWriteIsReportedAsAlreadyDoneAndNeverOverwritesTheFileAgain() = runTest {
         val file = kotlin.io.path.createTempFile().toFile()
         try {

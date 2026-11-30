@@ -22,9 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 
 data class RuntimeCommandResult(
     val exitCode: Int? = null,
@@ -127,11 +125,13 @@ class RuntimeController(
     private val governor = TerminalGovernor(app)
     private val operations = Mutex()
     private val gitCommands = Mutex()
-    private val worktreeCommands = mutableMapOf<String, MutableSet<CompletableDeferred<Unit>>>()
+    private val worktreeCommands = java.util.concurrent.ConcurrentHashMap<String, MutableSet<CompletableDeferred<Unit>>>()
+    private val projectLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private fun projectLock(identity: String) = projectLocks.computeIfAbsent(identity) { Mutex() }
     internal var commandProcess = CommandProcess()
-    private var mirrorIdentity: String? = null
-    private var mirror: WorkspaceMirror? = null
-    private val mirrors = mutableMapOf<String, WorkspaceMirror>()
+    @Volatile private var mirror: WorkspaceMirror? = null
+    private val mirrorIdentity get() = mirror?.workspaceIdentity
+    private val mirrors = java.util.concurrent.ConcurrentHashMap<String, WorkspaceMirror>()
 
     internal fun isOperationsLocked(): Boolean = operations.isLocked
 
@@ -152,8 +152,8 @@ class RuntimeController(
         val started = java.util.concurrent.atomic.AtomicBoolean(false)
         var processId: String? = null
         var refusal = "workspace_unavailable"
-        val plan = operations.withLock {
-            val active = activeMirror() ?: return@withLock null
+        val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = refusal)
+        val plan = projectLock(active.workspaceIdentity).withLock {
             val identity = active.workspaceIdentity
             val readings = governor.readings()
             registry?.setActiveLimit(effectiveSlots(readings.thermalStatus))
@@ -168,7 +168,7 @@ class RuntimeController(
             val environment = environment(active, directory)
             ForegroundPlan(active, identity, directory, environment, governor.memoryCapBytes(),
                 warning, CompletableDeferred()).also {
-                worktreeCommands.getOrPut(identity) { mutableSetOf() }.add(it.lease)
+                worktreeCommands.getOrPut(identity) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(it.lease)
             }
         } ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = refusal)
 
@@ -269,7 +269,7 @@ class RuntimeController(
 
     private suspend fun releaseCommandWorktree(plan: ForegroundPlan, sync: Boolean): MirrorSyncResult? =
         withContext(NonCancellable) {
-            operations.withLock {
+            projectLock(plan.identity).withLock {
                 try {
                     worktreeCommands[plan.identity]?.let { leases ->
                         leases.remove(plan.lease)
@@ -345,8 +345,10 @@ class RuntimeController(
 
     private suspend fun <T> withIdleWorktree(block: suspend () -> T): T {
         while (true) {
-            val pending = operations.withLock {
-                val leases = selection.currentIdentity()?.let(worktreeCommands::get).orEmpty()
+            val identity = selection.currentIdentity() ?: throw MirrorFailure("workspace_unavailable")
+            val pending = projectLock(identity).withLock {
+                if (selection.currentIdentity() != identity) return@withLock emptyList()
+                val leases = worktreeCommands[identity].orEmpty()
                 if (leases.isEmpty()) return block()
                 leases.toList()
             }
@@ -359,22 +361,25 @@ class RuntimeController(
     fun terminalStateLine(activeCount: Int): String = governor.stateLine(activeCount)
 
     /** One interactive shell: the command environment plus a folder-only prompt. */
-    internal suspend fun openTerminal(job: Job): TerminalLaunch = operations.withLock {
+    internal suspend fun openTerminal(job: Job): TerminalLaunch {
+        val active = currentMirror() ?: return TerminalLaunch(error = "workspace_unavailable")
+        return projectLock(active.workspaceIdentity).withLock { openTerminal(job, active) }
+    }
+
+    private suspend fun openTerminal(job: Job, active: WorkspaceMirror): TerminalLaunch = run {
         if (!TerminalStartGate.canAcceptManagedRegistration(job.isActive)) {
-            return@withLock TerminalLaunch(error = "cancelled")
+            return@run TerminalLaunch(error = "cancelled")
         }
-        val active = currentMirror()
-            ?: return@withLock TerminalLaunch(error = "workspace_unavailable")
         val readings = governor.readings()
         managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
         // No timeout inside the session; admission still treats it as a long-running job.
         commandGate(Long.MAX_VALUE, readings)?.let { code ->
-            return@withLock TerminalLaunch(error = code)
+            return@run TerminalLaunch(error = code)
         }
         governor.commandStarted()
         val readyCheck = try {
-            withTimeout(WORKSPACE_SYNC_TIMEOUT_MS) {
-                val state = shellWorktree(active, requireNotNull(mirrorIdentity))
+            projectDeadline(WORKSPACE_SYNC_TIMEOUT_MS) {
+                val state = shellWorktree(active, active.workspaceIdentity)
                 if (state.dirty) {
                     // A pending path does not make the last complete worktree
                     // unusable; open the terminal there instead of a dead end.
@@ -383,34 +388,33 @@ class RuntimeController(
                     else MirrorReady(fallback, dirty = false) to null
                 } else state to null
             }
-        } catch (e: TimeoutCancellationException) {
+        } catch (_: ProjectDeadlineExceeded) {
             // The last complete worktree is still a usable terminal root. Never leave
             // the pane on a sync spinner just because SAF or the device is slow.
             val fallback = active.worktree.takeIf { it.isDirectory }
-                ?: return@withLock TerminalLaunch(error = "sync_timeout")
+                ?: return@run TerminalLaunch(error = "sync_timeout")
             MirrorReady(fallback, dirty = false) to null
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return@withLock TerminalLaunch(error = "sync_failed")
+            return@run TerminalLaunch(error = "sync_failed")
         }
-        readyCheck.second?.let { errorCode -> return@withLock TerminalLaunch(error = errorCode) }
-        val ready = readyCheck.first ?: return@withLock TerminalLaunch(error = "sync_failed")
+        readyCheck.second?.let { errorCode -> return@run TerminalLaunch(error = errorCode) }
+        val ready = readyCheck.first ?: return@run TerminalLaunch(error = "sync_failed")
         val toolchainWarning = toolchain.ensurePrepared()
         val directory = try { runtimeDirectory(ready.worktree, "") }
-        catch (_: MirrorFailure) { return@withLock TerminalLaunch(error = "sync_timeout") }
+        catch (_: MirrorFailure) { return@run TerminalLaunch(error = "sync_timeout") }
         val environment = terminalEnvironment(environment(active, directory).toList())
-        val identity = mirrorIdentity
-            ?: return@withLock TerminalLaunch(error = "workspace_unavailable")
+        val identity = active.workspaceIdentity
         val shell = if (toolchain.availability().busybox) {
             terminalShellPath(toolchain.binDir)
         } else SYSTEM_SHELL
         val managedId = managedProcesses?.let { registry ->
             if (!TerminalStartGate.canAcceptManagedRegistration(job.isActive)) {
-                return@withLock TerminalLaunch(error = "cancelled")
+                return@run TerminalLaunch(error = "cancelled")
             }
             registry.registerCommand("Terminal", "", identity, projectName(), job)
-                ?: return@withLock TerminalLaunch(error = "process_limit")
+                ?: return@run TerminalLaunch(error = "process_limit")
         }
         TerminalLaunch(
             shellPath = shell,
@@ -423,7 +427,7 @@ class RuntimeController(
         )
     }
 
-    internal suspend fun syncTerminal(identity: String, turnOwned: Boolean = false): MirrorSyncResult? = operations.withLock {
+    internal suspend fun syncTerminal(identity: String, turnOwned: Boolean = false): MirrorSyncResult? = projectLock(identity).withLock {
         if (!turnOwned && (mirrorIdentity != identity || selection.currentIdentity() != identity)) return@withLock null
         if (hasCommandIn(identity)) return@withLock MirrorSyncResult(MirrorSync.Conflict)
         try { (if (turnOwned) mirrorFor(identity) else mirror)?.sync() } catch (e: CancellationException) { throw e }
@@ -436,37 +440,33 @@ class RuntimeController(
     /** What the prompt may honestly claim about the shipped toolchain right now. */
     internal fun toolchainAvailability(): ToolchainAvailability = toolchain.availability()
 
-    suspend fun gitStatus(): RepositoryStatus = operations.withLock {
-        gitInspection().status()
-    }
+    suspend fun gitStatus(): RepositoryStatus = gitInspection().status()
 
-    suspend fun gitDiff(path: String): RepositoryDiff = operations.withLock {
-        gitInspection().diff(path)
-    }
+    suspend fun gitDiff(path: String): RepositoryDiff = gitInspection().diff(path)
 
     suspend fun beginCheckpoint(workspaceId: String, runId: String? = null,
-                                sessionId: String? = null): String = operations.withLock {
+                                sessionId: String? = null): String = projectLock(workspaceId).withLock {
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
         val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
         if (ready.dirty) throw MirrorFailure("sync_required")
         runPhase("checkpoint") { checkpoints(workspaceId).begin(ready.worktree, runId, sessionId) }
     }
 
-    suspend fun finishCheckpoint(workspaceId: String, id: String): Boolean = operations.withLock {
+    suspend fun finishCheckpoint(workspaceId: String, id: String): Boolean = projectLock(workspaceId).withLock {
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
         val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
         if (ready.dirty) throw MirrorFailure("sync_required")
         runPhase("checkpoint") { checkpoints(workspaceId).finish(id, ready.worktree) }
     }
 
-    suspend fun recordCheckpointPost(workspaceId: String, id: String) = operations.withLock {
+    suspend fun recordCheckpointPost(workspaceId: String, id: String) = projectLock(workspaceId).withLock {
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
         val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
         if (ready.dirty) throw MirrorFailure("sync_required")
         runPhase("checkpoint") { checkpoints(workspaceId).recordPost(id, ready.worktree) }
     }
 
-    suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean = operations.withLock {
+    suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean = projectLock(workspaceId).withLock {
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
         val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
         if (ready.dirty) throw MirrorFailure("sync_required")
@@ -529,19 +529,19 @@ class RuntimeController(
 
     suspend fun beginRunCheckpoint(workspaceId: String, runId: String, sequence: Int,
                                    summary: String, allowDirty: Boolean = false): String? {
-        val (active, refresh) = operations.withLock {
+        val (active, refresh) = projectLock(workspaceId).withLock {
             val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
             active to !hasCommandIn(workspaceId)
         }
         val ready = runPhase("mirror prepare") { active.prepare(refreshExternal = refresh) }
         if (ready.dirty && !allowDirty) throw MirrorFailure("sync_required")
-        return operations.withLock {
+        return projectLock(workspaceId).withLock {
             runPhase("checkpoint") { runCheckpoints(workspaceId).begin(ready.worktree, runId, sequence, summary) }
         }
     }
 
     suspend fun finishRunCheckpoint(workspaceId: String, id: String) {
-        operations.withLock {
+        projectLock(workspaceId).withLock {
             val active = mirrorFor(workspaceId) ?: return@withLock
             // A completed run is expected to leave local edits; that is the checkpoint's
             // reason to exist. prepare() still gives the canonical worktree path.
@@ -670,20 +670,18 @@ class RuntimeController(
         RunCheckpointStore(File(app.filesDir, "run-checkpoints"), identity)
 
     private suspend fun gitInspection(): GitInspection {
-        val active = currentMirror() ?: throw MirrorFailure("workspace_unavailable")
-        val ready = active.prepare(refreshExternal = !hasCommandIn(mirrorIdentity))
+        val active = activeMirror() ?: throw MirrorFailure("workspace_unavailable")
+        val ready = active.prepare(refreshExternal = !hasCommandIn(active.workspaceIdentity))
         if (ready.dirty) throw MirrorFailure("sync_required")
         return GitInspection(ready.worktree)
     }
 
     suspend fun currentIdentity(): String? = selection.currentIdentity()
 
-    suspend fun commandBlocker(): String? = operations.withLock {
-        if (managedProcesses?.canStartCommand() == false) return@withLock "process_limit"
-        activeMirror() ?: return@withLock "workspace_unavailable"
-        // A pending mirror file is a warning, not a command gate. runCommand
-        // settles what it can and runs in the current worktree.
-        null
+    suspend fun commandBlocker(): String? {
+        if (managedProcesses?.canStartCommand() == false) return "process_limit"
+        activeMirror() ?: return "workspace_unavailable"
+        return null
     }
 
     fun clearCommandOutput(workspace: String) = outputCache.clearForWorkspace(workspace)
@@ -694,12 +692,12 @@ class RuntimeController(
         return cached
     }
 
-    suspend fun backgroundBlocker(): String? = operations.withLock {
-        if (managedProcesses?.canStartBackground() == false) return@withLock "process_limit"
-        if (managedProcesses?.canStartCommand() == false) return@withLock "process_limit"
-        commandGate(Long.MAX_VALUE, governor.readings())?.let { return@withLock it }
-        activeMirror() ?: return@withLock "workspace_unavailable"
-        null
+    suspend fun backgroundBlocker(): String? {
+        if (managedProcesses?.canStartBackground() == false) return "process_limit"
+        if (managedProcesses?.canStartCommand() == false) return "process_limit"
+        commandGate(Long.MAX_VALUE, governor.readings())?.let { return it }
+        activeMirror() ?: return "workspace_unavailable"
+        return null
     }
 
     suspend fun spawnProcess(
@@ -716,8 +714,8 @@ class RuntimeController(
         val pattern = readyPattern?.takeIf { it.isNotBlank() }
         if (pattern != null && pattern.length > 256) throw MirrorFailure("invalid_arguments")
         val turnOwned = currentCoroutineContext()[TurnRunContext] != null
-        val launch: BackgroundPlan = operations.withLock {
-            val active = activeMirror() ?: throw MirrorFailure("workspace_unavailable")
+        val active = activeMirror() ?: throw MirrorFailure("workspace_unavailable")
+        val launch: BackgroundPlan = projectLock(active.workspaceIdentity).withLock {
             val readings = governor.readings()
             managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
             commandGate(Long.MAX_VALUE, readings)?.let { throw MirrorFailure(it) }
@@ -944,11 +942,10 @@ class RuntimeController(
 
     suspend fun awaitIdentityChange(identity: String) = selection.awaitIdentityChange(identity)
 
-    private suspend fun mirrorFor(identity: String): WorkspaceMirror? {
-        mirrors[identity]?.let { return it }
+    private fun mirrorFor(identity: String): WorkspaceMirror? {
         val workspace = try { SafWorkspace(app.contentResolver, Uri.parse(identity)) }
         catch (_: Exception) { return null }
-        return WorkspaceMirror(app, workspace) { true }.also { mirrors[identity] = it }
+        return mirrors.computeIfAbsent(identity) { WorkspaceMirror(app, workspace) { true } }
     }
 
     private suspend fun activeMirror(): WorkspaceMirror? {
@@ -961,11 +958,10 @@ class RuntimeController(
         val selected = selection.restore()?.first ?: return null
         val identity = selected.tree.toString()
         if (selection.currentIdentity() != identity) throw MirrorFailure("workspace_changed")
-        if (mirrorIdentity != identity || mirror == null) {
-            mirrorIdentity = identity
-            mirror = WorkspaceMirror(app, selected) { selection.currentIdentity() == identity }
+        return synchronized(mirrors) {
+            mirror?.takeIf { it.workspaceIdentity == identity }
+                ?: WorkspaceMirror(app, selected) { selection.currentIdentity() == identity }.also { mirror = it }
         }
-        return mirror
     }
 
     private fun environment(mirror: WorkspaceMirror, cwd: File): Array<String> {

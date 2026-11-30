@@ -194,6 +194,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                onOpenSettings: () -> Unit, onOpenSidebar: () -> Unit,
                onOpenProjects: () -> Unit,
                onSendFeedback: () -> Unit = {}, onAutonomyChange: (AutonomyMode) -> Unit = {},
+               autonomyMode: AutonomyMode = AutonomyMode.Ask,
                onOpenWorker: ((String) -> Unit)? = null) {
     val state by chatViewModel.uiState.collectAsState()
     val workers by chatViewModel.subagents.collectAsState()
@@ -452,7 +453,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                             style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                InputBar(streaming = state.streaming,
+                InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
                     sharedDraft = sharedContent[state.currentSessionId],
                     attachments = composerAttachments[state.currentSessionId].orEmpty(),
                     importingAttachments = state.currentSessionId in composerImports,
@@ -1891,7 +1892,7 @@ internal fun isGoalCommand(text: String): Boolean = SlashCommands.builtIn(text) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
+private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long, autonomyMode: AutonomyMode,
                      commandAckCount: Long = 0,
                      error: String?, notice: String?, sessionId: String?,
                      sharedDraft: SharedDraft? = null,
@@ -1959,7 +1960,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
     // row just completes the text, and sending is what loads the skill.
     val commandQuery = skillCommandQuery(draft)
     val commandMatches = if (commandQuery == null) emptyList()
-        else slashRows(skills, commandQuery, compactEnabled = compactRowEnabled(streaming))
+        else slashRows(skills, commandQuery, compactEnabled = compactRowEnabled(streaming), autonomyMode = autonomyMode)
     var dismissedCommand by rememberSaveable { mutableStateOf<String?>(null) }
     val showCommands = commandQuery != null && dismissedCommand != draft && commandMatches.isNotEmpty()
     LaunchedEffect(commandQuery != null) {

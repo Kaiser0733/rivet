@@ -783,6 +783,60 @@ class ChatViewModelTest {
         }
     }
 
+    @Test fun turnClosesWhileItsRunCheckpointBackendIsHung() = checksTurnClosesWhileSealing(mirror = false)
+
+    @Test fun turnClosesWhileCheckpointMirrorIsHung() = checksTurnClosesWhileSealing(mirror = true)
+
+    private fun checksTurnClosesWhileSealing(mirror: Boolean) = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val authority = "com.kaiser.rivet.close-${if (mirror) "mirror" else "checkpoint"}"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val runtime = RuntimeController(app)
+        val real = RuntimeControllerCheckpointBackend(runtime)
+        val registry = SessionRunRegistry(app)
+        val id = requireNotNull(registry.sessions.create(tree.toString()).id)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val mirrorRelease = java.util.concurrent.CountDownLatch(1)
+        val backend = object : CheckpointBackend by real {
+            override suspend fun finishRunCheckpoint(workspaceId: String, id: String) {
+                if (mirror) {
+                    documents.afterChildQuery = {
+                        entered.complete(Unit)
+                        mirrorRelease.await()
+                    }
+                    real.finishRunCheckpoint(workspaceId, id)
+                } else withContext(NonCancellable) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Answered"), AgentResponse(text = "Fixture title"))))
+        val vm = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
+            registry.active.value?.let { if (it.checkpoints == null) it.checkpoints = RunCheckpointGate(backend) }
+            ProviderRuntimeResult.Ready(config, "key")
+        }, { _, _ -> provider }, runRegistry = registry).also { models += it }
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        try {
+            assertTrue(vm.send("Answer without waiting for the seal"))
+            withTimeout(10_000) { entered.await() }
+            val closed = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                vm.uiState.first { !it.streaming && it.messages.any { row -> row.text == "Answered" } }
+            }
+            assertNotNull("the answer and run close must not wait for the backend", closed)
+            assertEquals(com.kaiser.rivet.agent.RunPhase.Done, closed!!.run?.phase)
+            assertFalse(registry.activeRuns.value.containsKey(id))
+        } finally {
+            documents.afterChildQuery = null
+            mirrorRelease.countDown()
+            release.complete(Unit)
+        }
+    }
+
     @Test fun stoppedTurnKeepsItsStopNoticeWhenUndoWasBroken() = runBlocking {
         val authority = "com.kaiser.rivet.cancel-broken-undo"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
@@ -3038,7 +3092,7 @@ class ChatViewModelTest {
         assertFalse(sessions.load(sessionId).interrupted)
     }
 
-    @Test fun backgroundApprovalIdentifiesItsConversationAndStopsOnlyItsRun() = runBlocking {
+    @Test fun backgroundApprovalCanOnlyBeAnsweredFromItsOwnConversation() = runBlocking {
         val fixture = undoFixture("com.kaiser.rivet.background-approval", listOf(
             AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file", """{"path":"A.kt"}"""))),
             AgentResponse(text = "Done"),
@@ -3063,11 +3117,14 @@ class ChatViewModelTest {
         vm.cancel()
         assertEquals(approval.approvalToken, vm.runRegistry.approvals.pending.value?.approvalToken)
         vm.approve(approval.approvalToken)
-        val finished = await(vm) { it.conversationActivity[first] == ConversationActivity.FinishedUnseen }
-        assertTrue(finished.messages.isEmpty())
+        delay(100)
+        assertEquals(approval.approvalToken, vm.runRegistry.approvals.pending.value?.approvalToken)
+        assertTrue(vm.uiState.value.messages.isEmpty())
         assertTrue(fixture.sessions.recent(other).isEmpty())
 
         vm.resumeSession(first)
+        await(vm) { it.currentSessionId == first && it.pendingApproval?.approvalToken == approval.approvalToken }
+        vm.approve(approval.approvalToken)
         val returned = await(vm) { it.currentSessionId == first && !it.streaming }
         assertEquals("Done", returned.messages.last().text)
         assertNull(returned.conversationActivity[first])
@@ -3075,8 +3132,13 @@ class ChatViewModelTest {
         await(vm) { it.pendingApproval?.call?.id == "create-b" }
         vm.resumeSession(other)
         val second = await(vm) { it.currentSessionId == other && it.backgroundApproval?.call?.id == "create-b" }
-        vm.stopForApproval(second.backgroundApproval!!.approvalToken)
-        await(vm) { it.backgroundApproval == null && it.conversationActivity[first] == ConversationActivity.FinishedUnseen }
+        val secondToken = second.backgroundApproval!!.approvalToken
+        vm.stopForApproval(secondToken)
+        assertEquals(secondToken, vm.runRegistry.approvals.pending.value?.approvalToken)
+        vm.resumeSession(first)
+        await(vm) { it.currentSessionId == first && it.pendingApproval?.call?.id == "create-b" }
+        vm.stopForApproval(secondToken)
+        await(vm) { !it.streaming && it.pendingApproval == null }
         assertTrue(fixture.sessions.recent(other).isEmpty())
         assertTrue(fixture.sessions.recent(first).flatMap { it.toolResults }.none {
             it.callId == "create-b" && !it.error

@@ -145,6 +145,10 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                 coroutineScope.launch {
                     try {
                         autonomyStore.setMode(value)
+                        if (value == AutonomyMode.BasicYolo) {
+                            android.widget.Toast.makeText(context, "Basic YOLO is on. Sensitive actions still ask.",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -156,8 +160,16 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
             }
         }
         val requestAutonomy: (AutonomyMode) -> Unit = { value ->
-            if (!autonomySaving && value != autonomyMode) {
-                if (value == AutonomyMode.Yolo) confirmYolo = true else persistAutonomy(value)
+            if (!autonomySaving) {
+                if (value == autonomyMode) {
+                    val message = when (value) {
+                        AutonomyMode.Yolo -> "YOLO is already on."
+                        AutonomyMode.BasicYolo -> "Basic YOLO is already on. Sensitive actions still ask."
+                        AutonomyMode.Ask -> "Approval prompts are already on."
+                    }
+                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+                } else if (value == AutonomyMode.Yolo) confirmYolo = true
+                else persistAutonomy(value)
             }
         }
         val saveableStates = rememberSaveableStateHolder()
@@ -305,6 +317,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                         onOpenSidebar = openHistory,
                                         onSendFeedback = sendFeedback,
                                         onAutonomyChange = requestAutonomy,
+                                        autonomyMode = autonomyMode,
                                         onOpenProjects = openProjects,
                                         onOpenWorker = { id ->
                                             workerBackDestination = RivetDestination.Chat
@@ -478,10 +491,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
             )
         }
 
-        // Hosted after every sheet and dialog so a pending approval is the top-most
-        // window: composed earlier it could sit underneath one and never be seen.
-        val pendingApproval by chatViewModel.pendingApproval.collectAsState()
-        pendingApproval?.let { approval ->
+        val approvalState by chatViewModel.uiState.collectAsState()
+        approvalState.pendingApproval?.let { approval ->
             ApprovalDialog(approval, chatViewModel::approve, chatViewModel::deny, chatViewModel::stopForApproval)
         }
     }

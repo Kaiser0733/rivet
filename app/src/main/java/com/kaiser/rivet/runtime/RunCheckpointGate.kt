@@ -211,6 +211,21 @@ class RunCheckpointGate(
         notifyBoundaryChanged()
     }
 
+    internal fun detachRunSeal(overrideWorkspaceId: String?): (suspend () -> Unit)? {
+        if (!writeLease.tryLock()) return null
+        try {
+            val ws = overrideWorkspaceId ?: workspaceId ?: return null
+            val id = runCheckpointId ?: return null
+            runCheckpointId = null
+            return {
+                backend.finishRunCheckpoint(ws, id)
+                notifyBoundaryChanged()
+            }
+        } finally {
+            writeLease.unlock()
+        }
+    }
+
     suspend fun abandonCheckpoints() {
         val (ws, turn, run) = writeLease.withLock {
             Triple(workspaceId, turnCheckpointId, runCheckpointId).also {
@@ -573,6 +588,19 @@ class RunCheckpointGate(
         val hasChanges = backend.finishCheckpoint(ws, id)
         writeLease.withLock { if (turnCheckpointId == id) turnCheckpointId = null }
         return TurnCheckpointOutcome.Finished(id, hasChanges)
+    }
+
+    internal fun detachTurnSeal(): (suspend () -> TurnCheckpointOutcome)? {
+        if (!writeLease.tryLock()) return null
+        try {
+            if (checkpointBroken) return { TurnCheckpointOutcome.Broken }
+            val ws = workspaceId ?: return null
+            val id = turnCheckpointId ?: return null
+            turnCheckpointId = null
+            return { TurnCheckpointOutcome.Finished(id, backend.finishCheckpoint(ws, id)) }
+        } finally {
+            writeLease.unlock()
+        }
     }
 
     private suspend fun beginRunBoundaryLocked(summary: String, allowDirty: Boolean): Boolean {

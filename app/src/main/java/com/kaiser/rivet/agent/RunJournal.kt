@@ -1,5 +1,7 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.runtime.projectDeadline
+
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -218,7 +220,7 @@ class RunJournal(private val storage: RunStorage, private val projectCopy: RunSt
         val encoded = json.encodeToString(RunRecord.serializer(), run)
         storage.write(path, encoded)
         if (mirrorToProject) {
-            try { projectCopy?.write(path, encoded) }
+            try { projectCopy?.let { copy -> projectDeadline(5_000) { copy.write(path, encoded) } } }
             catch (e: CancellationException) { throw e } catch (_: Exception) { }
         }
     }
@@ -237,7 +239,7 @@ class RunJournal(private val storage: RunStorage, private val projectCopy: RunSt
     suspend fun latest(sessionId: String?): RunRecord? = records(sessionId).firstOrNull()
 
     private suspend fun <T> readProject(read: suspend (RunStorage) -> T): T? = try {
-        projectCopy?.let { read(it) }
+        projectCopy?.let { copy -> projectDeadline(5_000) { read(copy) } }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
     /** Recover a live run from a previous process without pretending it finished. */

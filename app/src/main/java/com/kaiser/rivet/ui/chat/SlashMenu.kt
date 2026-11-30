@@ -1,5 +1,6 @@
 package com.kaiser.rivet.ui.chat
 
+import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.Skill
 
 internal typealias SlashAction = com.kaiser.rivet.agent.BuiltInSlash
@@ -18,7 +19,8 @@ internal fun skillCommandQuery(text: String): String? {
     return text.drop(1).takeUnless { it.any(Char::isWhitespace) }
 }
 
-internal fun slashRows(installed: List<Skill>, query: String, compactEnabled: Boolean = true): List<SlashRow> = buildList {
+internal fun slashRows(installed: List<Skill>, query: String, compactEnabled: Boolean = true,
+                       autonomyMode: AutonomyMode = AutonomyMode.Ask): List<SlashRow> = buildList {
     fun row(group: String?, name: String, description: String, action: SlashAction) {
         if (action.token.startsWith(query, ignoreCase = true) ||
             name.startsWith(query, ignoreCase = true)) {
@@ -29,8 +31,12 @@ internal fun slashRows(installed: List<Skill>, query: String, compactEnabled: Bo
     row(null, "Goal", "Set or view the goal for a long-running task", SlashAction.Goal)
     row(null, "Feedback", "Record feedback about this session", SlashAction.Feedback)
     row("Commands", "Compact", "Compact older conversation history", SlashAction.Compact)
-    row("Commands", "YOLO", "Run without approval prompts", SlashAction.Yolo)
-    row("Commands", "Basic YOLO", "Ask before sensitive actions", SlashAction.BasicYolo)
+    row("Commands", "YOLO",
+        if (autonomyMode == AutonomyMode.Yolo) "On · No approval prompts" else "Run without approval prompts",
+        SlashAction.Yolo)
+    row("Commands", "Basic YOLO",
+        if (autonomyMode == AutonomyMode.BasicYolo) "On · Sensitive actions still ask" else "Ask before sensitive actions",
+        SlashAction.BasicYolo)
     installed.filter { it.name.startsWith(query, ignoreCase = true) }
         .forEach { skill -> add(SlashRow(group = "Skills", name = skill.name,
             description = skill.description, skill = skill, enabled = skill.userInvocable != false)) }
