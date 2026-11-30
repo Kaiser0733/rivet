@@ -418,7 +418,11 @@ class AgentToolExecutor(
                             }
                             throw e
                         }
-                        success(call, buildJsonObject { put("path", path); put("deleted", true) }, "Deleted  $path")
+                        success(call, buildJsonObject {
+                            put("path", path)
+                            put("deleted", true)
+                            if (protection != null) put("undo_available", staged != null)
+                        }, "Deleted  $path")
                     }
                 }
                 "run_command" -> {

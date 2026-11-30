@@ -560,6 +560,31 @@ class ChatViewModelTest {
         assertTrue(result(3, "missing").content.contains("grants/absent"))
     }
 
+    @Test fun successfulGrantDeleteShowsUndoWithoutReopeningTheChat() = runBlocking {
+        val authority = "com.kaiser.rivet.grant-delete"
+        val documents = projectDocuments(authority)
+        val bytes = File.createTempFile("grant-delete", ".txt", app.cacheDir).apply { writeText("Restore me") }
+        documents.nodes["file"] = TestDocumentsProvider.Node("notes.txt", "root", false, bytes)
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val grant = com.kaiser.rivet.workspace.AndroidGrantedFolders(app).add(tree, projectGrantFlags)
+        val call = AgentToolCall("delete", "delete_path", """{"path":"grants/${grant.id}/notes.txt"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(call)), AgentResponse(text = "Deleted the note"),
+        )))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        awaitProject(vm) { it.ready && !it.projectLoading }
+        assertTrue(vm.send("Delete the shared note"))
+        val pending = awaitProject(vm) { it.pendingApproval != null }.pendingApproval!!
+        vm.approve(pending.approvalToken)
+        val finished = awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
+        assertNotNull("the chat should offer Undo as soon as the turn completes", finished.externalUndo)
+        val result = provider.requests[1].messages.flatMap { it.toolResults }.single()
+        assertTrue(result.content.contains("\"undo_available\":true"))
+        assertFalse(documents.nodes.containsKey("file"))
+    }
+
     @Test fun commandAvailabilityFollowsTheRunningChatWhenTheViewedChatHasNoFolder() = runBlocking {
         val authority = "com.kaiser.rivet.background-chat-folder"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
