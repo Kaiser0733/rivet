@@ -7,6 +7,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentActivityProjectionTest {
+    @Test fun interruptedWorkerAwaitShowsTheFailureAndLinksItsWorker() {
+        val spawn = AgentToolCall("start", "spawn_subagent", """{"job":"Inspect"}""")
+        val wait = AgentToolCall("wait", "await_subagents", "{}")
+        val transcript = listOf(
+            AgentMessage.user("Delegate"),
+            AgentMessage.assistant("", toolCalls = listOf(spawn)),
+            AgentMessage.tools(listOf(AgentToolResult(spawn.id, spawn.name, """{"worker_id":"worker-1"}"""))),
+            AgentMessage.assistant("", toolCalls = listOf(wait)),
+        )
+        val recovered = requireNotNull(com.kaiser.rivet.storage.InterruptedTurnRecovery.pendingResult(transcript))
+        val await = AgentActivityProjection.conversation(transcript + recovered)
+            .filterIsInstance<AgentConversationItem.Activity>().last().group.operations.single()
+        org.junit.Assert.assertEquals(ActivityOutcome.Failed, await.outcome)
+        org.junit.Assert.assertEquals("worker-1", await.workerId)
+        org.junit.Assert.assertEquals("Rivet closed before this worker returned a result.", await.outcomeDetail)
+    }
+
     @Test fun spawnedWorkerShowsTheTaskAndTheResolvedModel() {
         val call = AgentToolCall("spawn", "spawn_subagent", """{"job":"Inspect docs","model":"auto"}""")
         val result = AgentToolResult("spawn", call.name,

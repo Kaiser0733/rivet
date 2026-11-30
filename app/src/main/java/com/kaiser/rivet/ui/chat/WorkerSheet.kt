@@ -70,6 +70,9 @@ internal fun WorkerScreen(
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            worker?.error?.takeIf { it.isNotBlank() }?.let { reason ->
+                Text(reason, style = MaterialTheme.typography.bodyMedium)
+            }
             if (loading) {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()

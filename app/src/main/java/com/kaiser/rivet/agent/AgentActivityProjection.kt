@@ -110,7 +110,8 @@ object AgentActivityProjection {
         val outcomeDetail = when {
             call.name == "run_command" && exit != null -> "Exit $exit"
             outcome in setOf(ActivityOutcome.Failed, ActivityOutcome.Blocked) && error != null ->
-                value["required_action"].primitiveContent() ?: AgentToolError.action(error) ?: error
+                value["reason"].primitiveContent() ?: value["required_action"].primitiveContent()
+                    ?: AgentToolError.action(error) ?: error
             live?.stage == AgentToolLifecycleStage.AwaitingApproval -> "Waiting for approval"
             result == null && live == null -> "Outcome unknown"
             else -> null
@@ -137,7 +138,7 @@ object AgentActivityProjection {
         val ids = (listOfNotNull(workerId) +
             (value["workers"] as? JsonArray).orEmpty().mapNotNull {
                 (it as? JsonObject)?.get("worker_id").primitiveContent()
-            } + workerIds(value["timed_out"]) + workerIds(value["running"]) +
+            } + workerIds(value["timed_out"]) + workerIds(value["running"]) + workerIds(value["worker_ids"]) +
             workerIds(args["ids"] ?: args["worker_ids"])).filter(String::isNotBlank).distinct()
         return ids.map { id ->
             val worker = workers[id]

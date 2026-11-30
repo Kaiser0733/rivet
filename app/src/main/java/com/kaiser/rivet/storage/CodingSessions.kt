@@ -38,6 +38,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
@@ -1244,11 +1247,28 @@ internal object InterruptedTurnRecovery {
 
     fun pendingResult(active: List<AgentMessage>): AgentMessage? {
         val pending = active.lastOrNull()?.takeIf(::hasPendingToolCall) ?: return null
+        val turn = active.drop(active.indexOfLast { it.role == AgentRole.User } + 1)
+        val launchedWorkers = turn.flatMap { it.toolResults }.filter { it.name == "spawn_subagent" && !it.error }
+            .mapNotNull { result ->
+                runCatching { Json.parseToJsonElement(result.content).jsonObject["worker_id"]?.jsonPrimitive?.content }
+                    .getOrNull()
+            }.distinct()
         return AgentMessage.tools(pending.toolCalls.map { call ->
+            val workerCall = call.name == "spawn_subagent" || call.name == "await_subagents"
+            val content = if (workerCall) buildJsonObject {
+                put("error", JsonPrimitive("worker_lost"))
+                put("reason", JsonPrimitive("Rivet closed before this worker returned a result."))
+                if (call.name == "await_subagents") {
+                    val args = runCatching { Json.parseToJsonElement(call.arguments).jsonObject }.getOrNull()
+                    if (args?.get("ids") == null && args?.get("worker_ids") == null) {
+                        put("worker_ids", JsonArray(launchedWorkers.map { JsonPrimitive(it) }))
+                    }
+                }
+            }.toString() else AgentToolError.content("interrupted")
             AgentToolResult(
                 call.id,
                 call.name,
-                AgentToolError.content("interrupted"),
+                content,
                 true,
                 "Interrupted  ${call.name}".take(256),
             )
