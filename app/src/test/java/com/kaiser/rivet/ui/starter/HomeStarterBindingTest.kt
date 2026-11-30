@@ -54,17 +54,25 @@ class HomeStarterBindingTest {
     @Before fun useRealTimeouts() = Dispatchers.setMain(Dispatchers.Unconfined)
     @After fun restoreMainDispatcher() = Dispatchers.resetMain()
 
-    @Test fun aStarterCardInAnEmptyBoundFolderStartsWithoutOpeningThePicker() {
+    @Test fun aStarterCardInAnEmptyBoundFolderStartsWithoutOpeningThePicker() = startCard(existingFile = false)
+
+    @Test fun aStarterCardInAPopulatedBoundFolderInstallsInASubfolder() = startCard(existingFile = true)
+
+    private fun startCard(existingFile: Boolean) {
         val app: Application = RuntimeEnvironment.getApplication()
         val authority = "com.kaiser.rivet.starter-card-fixture"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
-        Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(ProviderInfo().apply {
+        val documents = Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(ProviderInfo().apply {
             this.authority = authority
             exported = true
             grantUriPermissions = true
             readPermission = "android.permission.MANAGE_DOCUMENTS"
             writePermission = "android.permission.MANAGE_DOCUMENTS"
         }).get()
+        if (existingFile) {
+            val existing = java.io.File.createTempFile("existing", ".txt", app.cacheDir).apply { writeText("Keep") }
+            documents.nodes["existing"] = TestDocumentsProvider.Node("keep.txt", "root", false, existing)
+        }
         val store = CodingSessions(app)
         runBlocking {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
@@ -106,6 +114,11 @@ class HomeStarterBindingTest {
             compose.runOnIdle { assertFalse("the card opened a folder picker", pickerOpened) }
             compose.waitUntil(10_000) { vm.uiState.value.messages.any { it.text == "Starter opened" } }
             compose.runOnIdle { assertFalse("the card opened a folder picker", pickerOpened) }
+            if (existingFile) {
+                val starter = documents.nodes.entries.single { it.value.name == "voxel-world" }.key
+                org.junit.Assert.assertTrue(documents.nodes.values.any { it.parent == starter && it.name == "index.html" })
+                org.junit.Assert.assertEquals("Keep", documents.nodes.getValue("existing").bytes.readText())
+            }
         } finally {
             vm.viewModelScope.cancel()
             vm.runRegistry.scope.cancel()

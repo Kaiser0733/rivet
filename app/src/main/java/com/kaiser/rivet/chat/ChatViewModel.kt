@@ -962,15 +962,17 @@ class ChatViewModel internal constructor(
             try {
                 val bound = if (uri == null) accessibleProject(state.currentSessionWorkspaceId) else null
                 if (uri == null) {
+                    if (state.currentSessionWorkspaceId == null) {
+                        chooseFolder?.invoke("Choose a project folder for this starter.")
+                        return@launch
+                    }
                     val reason = when {
-                        bound == null -> "Choose a project folder for this starter."
-                        !bound.stat(WorkspacePath.ROOT).capabilities.create ->
-                            "Choose a writable folder for this starter."
-                        !bound.isRootEmpty() -> "Choose an empty folder for this starter."
+                        bound == null -> "Reopen this project's folder to install a starter."
+                        !bound.stat(WorkspacePath.ROOT).capabilities.create -> "This project folder is read-only."
                         else -> null
                     }
                     if (reason != null) {
-                        chooseFolder?.invoke(reason)
+                        owner.update { it.copy(starterError = reason) }
                         return@launch
                     }
                 }
@@ -980,15 +982,23 @@ class ChatViewModel internal constructor(
                         StarterInstall.load(option) { name -> getApplication<Application>().assets.open(name) }
                     }
                 }
+                var installRoot = WorkspacePath.ROOT
                 val prepare: (suspend (SafWorkspace) -> Unit)? = if (files == null) null else { folder ->
+                    if (uri == null && !folder.isRootEmpty()) {
+                        installRoot = folder.createDirectory(WorkspacePath.ROOT.child(requireNotNull(starter).starter.id)).path
+                    }
                     val emptyHash = starterSha256(ByteArray(0))
-                    StarterInstall.copy(files, isEmpty = { folder.isRootEmpty() }) { item ->
+                    StarterInstall.copy(files, isEmpty = {
+                        if (installRoot.isRoot) folder.isRootEmpty()
+                        else folder.listDirectoryPage(installRoot, 0, 1).isEmpty()
+                    }) { item ->
+                        val path = item.path.segments.fold(installRoot) { parent, name -> parent.child(name) }
                         val bytes = item.bytes
-                        val created = if (bytes == null) folder.createDirectory(item.path)
-                            else folder.createFileWithParents(item.path)
-                        if (created.path != item.path) throw WorkspaceFailure(WorkspaceFailure.Reason.PROVIDER)
+                        val created = if (bytes == null) folder.createDirectory(path)
+                            else folder.createFileWithParents(path)
+                        if (created.path != path) throw WorkspaceFailure(WorkspaceFailure.Reason.PROVIDER)
                         if (bytes != null) {
-                            bytes.inputStream().use { folder.writeFileFrom(item.path, it, emptyHash, created.documentId) }
+                            bytes.inputStream().use { folder.writeFileFrom(path, it, emptyHash, created.documentId) }
                         }
                     }
                 }
@@ -997,8 +1007,10 @@ class ChatViewModel internal constructor(
                 val identity = workspace.tree.toString()
                 if (moveSessionId == null && selectedState !== owner) return@launch
                 if (starter != null) {
+                    val brief = if (installRoot.isRoot) starter.starter.brief
+                        else "The starter files are in ${installRoot.value}/.\n\n${starter.starter.brief}"
                     changeSession { store -> store.create(identity, starter.starter.name,
-                        StarterBrief.event(identity, starter.starter.brief)) }?.join()
+                        StarterBrief.event(identity, brief)) }?.join()
                     openPendingStarter()
                     return@launch
                 }
