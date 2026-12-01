@@ -73,6 +73,8 @@ data class AgentToolDefinition(
     val name: String,
     val description: String,
     val parameters: JsonObject,
+    // Cross-call guidance that belongs in the prompt only while this tool is visible.
+    val guidance: String = "",
 )
 
 data class AgentResponse(

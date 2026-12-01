@@ -16,6 +16,7 @@ import com.kaiser.rivet.agent.AgentToolError
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentWorkspaceFailure
 import com.kaiser.rivet.agent.PreparedAgentTool
+import com.kaiser.rivet.agent.ToolGuidance
 import com.kaiser.rivet.workspace.GrantPath
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
@@ -332,6 +333,7 @@ internal class TermuxBridge(context: Context) {
                 })
                 put("additionalProperties", false)
             },
+            guidance = ToolGuidance.EXIT_CODE,
         )
     }
 }
