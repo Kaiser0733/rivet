@@ -27,11 +27,11 @@ class CoordinatorBudgetTest {
 
     // Foreground timeout and delete Undo copy add 103 bytes to the request.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_419)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_413)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_405)
+        assertEmptyCloudProjectBaseline("test-model", 7_399)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {
