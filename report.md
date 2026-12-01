@@ -11,6 +11,7 @@ No merge, PR, version bump or self-updater change.
 | `23af784f` | Stable prompt spine, superseding runtime snapshot, per-turn time line, worker/coordinator wiring. |
 | `5630ff20` | Wider project-instruction ranking (global, root → touched, AGENTS/CLAUDE, local variants, dedup), skills framing. |
 | `c47e08d0` | Tests updated and added for the new prompt behavior. |
+| `1818f91a` | Explicit user-global/descendant instruction framing; concise line in the no-workspace spine. |
 
 ## What changed
 
@@ -39,6 +40,8 @@ A user-role `InternalContext` snapshot (`kind = runtime_snapshot`) carries:
 - approval mode sentence (Ask / Basic YOLO / Full YOLO);
 - file policy (bound or unbound);
 - subagent availability.
+
+Project guidance carries an explicit framing line: user-global guidance first, then root → touched folders, with more specific files refining broader ones below Rivet policy and the current user request.
 
 The first snapshot opens `The following describes your current session:`. A later one opens `This replaces earlier versions of this context, including anything kept in summaries.`. It is emitted only when the project, grants, approval mode or subagent availability changes. It is persisted with the turn, retained through compaction, and re-emitted after the summary by `ProjectContext.projection`; `modelMessages` keeps only the newest and places it before the current user turn. `LocalPrompt.wire()` is unchanged.
 
@@ -98,6 +101,9 @@ Commands actually run, with real outcomes:
 
 - `:app:compileDebugKotlin` — **BUILD SUCCESSFUL** (Gradle 8.13, offline, `--init-script .init-local-m2.gradle`).
 - `:app:compileDebugUnitTestKotlin` — **BUILD SUCCESSFUL**.
+- Final polish (`1818f91a`) re-ran the prompt suite and `ChatViewModelTest`:
+  - prompt suite — **41 tests, 0 failures**;
+  - `ChatViewModelTest` — **105 tests, 0 failures**.
 - Prompt/agent suite via JUnitCore on the compiled debug test classes: `PromptSpineTest`, `RuntimeSnapshotTest`, `TimeContextTest`, `ProjectInstructionsTest`, `SkillContextTest`, `PromptLeakInstructionTest`, `WorkspaceLimitInstructionTest`, `PhonePromptTest`, `LocalPromptBudgetTest`, `CoordinatorBudgetTest` — **41 tests, 0 failures**.
 - `ChatViewModelTest` — **105 tests, 0 failures**.
 - Mixed affected-area run (the above plus `InternalContextTest`, `AgentContextTest`, `ArchiveRecallTest`, `ContextBudgetTest`, `SkillToolTest`, `BrowserToolsTest`, `SubagentContextTest`, `SubagentToolsTest`) — **225 tests run; 195 passed, 30 failed**. All 30 failures are `AgentToolExecutorTest` setup failures with `NoSuchMethodError` for an `AgentToolExecutor` constructor overload; this work does not change that constructor, and the same class could not be made green in this environment. I am not counting those 30 as passes.
