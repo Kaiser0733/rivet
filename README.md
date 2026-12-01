@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="Rivet logo" width="160">
+</p>
+
 # Rivet
 
 **Code with AI, right on your phone.**
