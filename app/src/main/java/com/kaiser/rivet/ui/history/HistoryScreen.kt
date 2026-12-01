@@ -138,6 +138,7 @@ internal fun RivetSidebar(
                 .focusRequester(searchFocus),
                 placeholder = { Text("Search chats") }, singleLine = true)
         }
+        SidebarLink("Settings", R.drawable.ic_settings, onOpenSettings)
         LazyColumn(Modifier.weight(1f)) {
             item(key = "sidebar-links") {
                 Surface(onClick = onOpenProjects, modifier = Modifier.fillMaxWidth(),
