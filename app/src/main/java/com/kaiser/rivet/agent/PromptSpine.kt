@@ -18,7 +18,7 @@ internal object PromptSpine {
                 "Goals are managed with /goal. Record a lasting decision, constraint, or preference with the remember tool in .rivet/memory.md.\n" +
                 leak
         } else {
-            "You are Rivet's coding agent, running on $name. No workspace is selected, so project files, the project terminal, and project Git are unavailable.\n" +
+            "You are Rivet's coding agent, running on $name. No workspace is selected, so project files, the project terminal, and project Git are unavailable. Keep replies concise.\n" +
                 leak
         }
         val phone = if (phoneAccess) {

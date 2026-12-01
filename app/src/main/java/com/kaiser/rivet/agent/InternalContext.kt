@@ -78,8 +78,9 @@ data class InternalContext(
             }
             "project_snapshot" -> {
                 append("Current project guidance snapshot. This replaces ALL earlier project guidance records. ")
-                append("Only the following scopes remain current; omitted scopes no longer apply. ")
-                append("Ancestor guidance comes first; descendants refine it below Rivet policy and the current user request.\n")
+                append("User-global guidance comes first. Project guidance follows from the root to touched folders, ")
+                append("and more specific files refine broader ones, below Rivet policy and the current user request. ")
+                append("Only the following scopes remain current; omitted scopes no longer apply.\n")
                 projectFiles.forEach { append(it.path).append(":\n").append(it.content).append("\n\n") }
             }
             "project_notice" -> append("Instruction loading status:\n").append(content)
