@@ -143,6 +143,7 @@ fun SettingsScreen(
     val browserMemory = remember(context) { BrowserMemorySettings(context) }
     var browserLimit by remember(browserMemory) { mutableStateOf(browserMemory.limit()) }
     var section by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    var agentFromMemory by rememberSaveable { mutableStateOf(false) }
     var selectedSkill by rememberSaveable { mutableStateOf<String?>(null) }
     val shownSkill = skillCatalog?.skills?.firstOrNull { it.name == selectedSkill }
     val back: () -> Unit = {
@@ -152,7 +153,8 @@ fun SettingsScreen(
             section == SettingsSection.GitHubConnect -> if (!gitHubState.busy) section = SettingsSection.GitHub
             section == SettingsSection.GitHub -> section = SettingsSection.Providers
             section == SettingsSection.Updates || section == SettingsSection.Usage -> section = SettingsSection.About
-            section == SettingsSection.Agent || section == SettingsSection.EditMemory -> section = SettingsSection.Memory
+            section == SettingsSection.Agent && agentFromMemory -> section = SettingsSection.Memory
+            section == SettingsSection.EditMemory -> section = SettingsSection.Memory
             section != null -> section = null
             else -> onClose()
         }
@@ -203,12 +205,16 @@ fun SettingsScreen(
                                 else -> active.name
                             },
                             themeSummary = themeMode.name,
+                            autonomySummary = autonomyDisplayName(autonomyMode),
                             subagentSummary = subagentSummary(subagentState, state.configs),
                             skillSummary = skillCountSummary(skillCatalog),
                             memorySummary = if (hasProject) "${memoryLines.size} saved" else "No project",
                             browserMemorySummary = browserLimit.label,
                             versionSummary = versionName,
-                            onSelect = { section = it },
+                            onSelect = {
+                                agentFromMemory = false
+                                section = it
+                            },
                             onSendFeedback = onSendFeedback,
                         )
                     }
@@ -239,7 +245,10 @@ fun SettingsScreen(
                         hasProject = hasProject,
                         onEditMemory = { section = SettingsSection.EditMemory },
                         onForget = onForgetMemoryLine,
-                        onOpenAgent = { section = SettingsSection.Agent },
+                        onOpenAgent = {
+                            agentFromMemory = true
+                            section = SettingsSection.Agent
+                        },
                     )
                     SettingsSection.EditMemory -> MemoryEditor(memoryMarkdown) { text ->
                         onUpdateMemory(text)
@@ -340,6 +349,7 @@ internal fun SettingsSection.title(): String = when (this) {
 private fun SectionList(
     providerSummary: String,
     themeSummary: String,
+    autonomySummary: String,
     subagentSummary: String,
     skillSummary: String,
     memorySummary: String,
@@ -354,6 +364,8 @@ private fun SectionList(
             SettingsGroup {
                 SectionListItem(R.drawable.ic_profile, SettingsSection.Providers.title(), providerSummary,
                     { onSelect(SettingsSection.Providers) }, true)
+                SectionListItem(R.drawable.ic_tools, "Autonomy", autonomySummary,
+                    { onSelect(SettingsSection.Agent) }, true)
                 SectionListItem(R.drawable.ic_phone_access, SettingsSection.Phone.title(), "",
                     { onSelect(SettingsSection.Phone) }, true)
                 SectionListItem(R.drawable.ic_skills, SettingsSection.Skills.title(), skillSummary,
