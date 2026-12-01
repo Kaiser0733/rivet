@@ -837,7 +837,7 @@ class SubagentSupervisorTest {
         gate1.complete(Unit)
         gate2.complete(Unit)
         withTimeout(3_000) {
-            supervisor.state.first { list -> list.firstOrNull { it.id == "w-paused-3" }?.state == RunPhase.Running }
+            supervisor.state.first { list -> list.count { it.state == RunPhase.Done } == 2 }
         }
         assertFalse(joinJob.isCompleted)
 
