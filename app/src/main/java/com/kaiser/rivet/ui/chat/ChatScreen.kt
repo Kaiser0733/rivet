@@ -111,6 +111,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
@@ -468,6 +469,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     skills = skillCatalog?.skills.orEmpty(),
                     onRequestSkills = chatViewModel::refreshSkillCatalog,
                     folderName = state.projectName,
+                    folderPath = com.kaiser.rivet.ui.workspaceFolderPath(state.currentSessionWorkspaceId)
+                        ?.takeIf { it.startsWith('/') },
                     onOpenProjects = onOpenProjects,
                     selector = modelSelector,
                     contextReading = contextReading,
@@ -507,18 +510,23 @@ private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: 
 }
 
 @Composable
-private fun WorkingFolder(name: String?, onOpen: () -> Unit, compact: Boolean = false) {
-    if (compact) {
+private fun WorkingFolder(name: String?, path: String?, onOpen: () -> Unit, compact: Boolean = false) {
+    val description = path ?: name ?: "Projects"
+    val label = com.kaiser.rivet.ui.workspaceChipLabel(name, path)
+    if (compact && label == null) {
         IconButton(onClick = onOpen) {
-            Icon(painterResource(R.drawable.ic_folder), name ?: "Projects", Modifier.size(18.dp))
+            Icon(painterResource(R.drawable.ic_folder), description, Modifier.size(18.dp))
         }
         return
     }
-    TextButton(onClick = onOpen, modifier = Modifier.widthIn(max = 132.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
-        Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(17.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(name ?: "Projects", maxLines = 1, overflow = TextOverflow.Ellipsis,
+    TextButton(onClick = onOpen,
+        modifier = Modifier.widthIn(max = if (compact) 84.dp else 132.dp).semantics { contentDescription = description },
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = if (compact) 4.dp else 8.dp)) {
+        if (!compact) {
+            Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(17.dp))
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(label ?: "Projects", maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelMedium)
     }
 }
@@ -1915,7 +1923,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      onPickerUnavailable: () -> Unit,
                      skills: List<Skill> = emptyList(),
                      onRequestSkills: suspend () -> Unit = {},
-                     folderName: String?,
+                     folderName: String?, folderPath: String?,
                      onOpenProjects: () -> Unit,
                      selector: (@Composable () -> Unit)? = null,
                      contextReading: ContextMeterReading? = null,
@@ -2101,8 +2109,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                         if (contextFitsInRow && contextReading != null) {
                             ConversationContextMeter(contextReading, Modifier.padding(horizontal = 4.dp))
                         }
-                        if (compactControls) WorkingFolder(folderName, onOpenProjects, compact = true)
-                        else WorkingFolder(folderName, onOpenProjects)
+                        WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)
                         val showStop = streaming && draft.isBlank() && pendingText == null &&
                             attachments.isEmpty() && !importingAttachments
                         if (streaming && !showStop) {

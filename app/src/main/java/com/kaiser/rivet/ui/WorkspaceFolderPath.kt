@@ -14,3 +14,16 @@ internal fun workspaceFolderPath(identity: String?): String? {
     }
     return identity
 }
+
+internal fun workspaceChipLabel(name: String?, path: String?): String? {
+    val relative = when {
+        path?.startsWith("/storage/emulated/0/") == true -> path.removePrefix("/storage/emulated/0/")
+        path?.startsWith("/storage/") == true -> path.removePrefix("/storage/").substringAfter('/', "")
+        else -> ""
+    }
+    return when {
+        relative.isEmpty() -> name
+        '/' in relative -> relative
+        else -> "/$relative"
+    }
+}

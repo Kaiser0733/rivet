@@ -1,5 +1,9 @@
 package com.kaiser.rivet.ui.chat
 
+import android.app.Application
+import android.content.Intent
+import android.content.pm.ProviderInfo
+import android.provider.DocumentsContract
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
@@ -7,19 +11,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.chat.ChatViewModel
+import com.kaiser.rivet.chat.ProviderRuntimeResult
+import com.kaiser.rivet.chat.ProviderRuntimeSource
+import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
+import com.kaiser.rivet.workspace.TestDocumentsProvider
+import com.kaiser.rivet.workspace.WorkspaceSelection
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
@@ -28,9 +48,17 @@ import org.robolectric.annotation.Config
 class ChatAutonomyIndicatorTest {
     @get:Rule val compose = createComposeRule()
 
+    @Before fun useTestDispatcher() = Dispatchers.setMain(Dispatchers.Unconfined)
+
+    @After fun restoreDispatcher() = Dispatchers.resetMain()
+
+    private fun chatViewModel(app: Application, sessions: CodingSessions = CodingSessions(app)) =
+        ChatViewModel(app, sessions, ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+            { _, _ -> error("This fixture does not send a turn") })
+
     @Test fun activeAutonomyIsVisibleWithoutMovingTheComposer() {
         val app = RuntimeEnvironment.getApplication()
-        val chat = ChatViewModel(app)
+        val chat = chatViewModel(app)
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         val mode = mutableStateOf(AutonomyMode.Ask)
         val width = mutableStateOf(320.dp)
@@ -56,6 +84,60 @@ class ChatAutonomyIndicatorTest {
             }
         } finally {
             chat.viewModelScope.cancel()
+            chat.runRegistry.scope.cancel()
+            providers.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun workingFolderShowsWhichBotDirectoryIsBound() {
+        val app = RuntimeEnvironment.getApplication()
+        val authority = "com.android.externalstorage.documents"
+        val provider = Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }).get()
+        val root = provider.nodes.getValue("root").copy(name = "Bot")
+        val parentTree = DocumentsContract.buildTreeDocumentUri(authority, "primary:Bot")
+        val nestedTree = DocumentsContract.buildTreeDocumentUri(authority, "primary:Clients/Bot")
+        provider.nodes["primary:Bot"] = root
+        provider.nodes["primary:Clients/Bot"] = root
+        val sessions = CodingSessions(app)
+        val nestedId = runBlocking {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            WorkspaceSelection(app).select(parentTree, flags)
+            WorkspaceSelection(app).select(nestedTree, flags)
+            val nested = requireNotNull(sessions.create(nestedTree.toString()).id)
+            sessions.create(parentTree.toString())
+            nested
+        }
+        val chat = chatViewModel(app, sessions)
+        val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
+        val width = mutableStateOf(720.dp)
+        try {
+            val ready = runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading } } }
+            assertEquals(ready.error, parentTree.toString(), ready.currentSessionWorkspaceId)
+            compose.setContent {
+                Box(Modifier.size(width.value, 540.dp)) { ChatScreen(chat, providers, {}, {}, {}) }
+            }
+            compose.onNodeWithContentDescription("/storage/emulated/0/Bot").assertIsDisplayed()
+            compose.onNodeWithText("/Bot").assertIsDisplayed()
+            compose.runOnIdle { chat.resumeSession(nestedId) }
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Clients/Bot").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(nestedTree.toString(), chat.uiState.value.currentSessionWorkspaceId)
+            compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
+            compose.onNodeWithContentDescription("/storage/emulated/0/Clients/Bot").assertIsDisplayed()
+            compose.runOnIdle { width.value = 320.dp }
+            compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
+            compose.onNodeWithContentDescription("/storage/emulated/0/Clients/Bot").assertIsDisplayed()
+        } finally {
+            chat.viewModelScope.cancel()
+            chat.runRegistry.scope.cancel()
             providers.viewModelScope.cancel()
         }
     }
