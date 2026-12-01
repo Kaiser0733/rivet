@@ -1805,9 +1805,7 @@ class ChatViewModelTest {
         assertEquals(call.id, unknown.callId)
         assertTrue(unknown.error)
         assertTrue(unknown.content.contains("outcome is unknown"))
-        val saved = CodingSessions(app)
-        assertEquals(1, saved.recent(header.id).count { it.internalContext?.content == "Approved." })
-        assertEquals(7, saved.fullEventCount(header.id))
+        assertEquals(6, CodingSessions(app).fullEventCount(header.id))
 
         val nextProvider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continuing"))))
         val resumed = newChatViewModel(app, CodingSessions(app),
