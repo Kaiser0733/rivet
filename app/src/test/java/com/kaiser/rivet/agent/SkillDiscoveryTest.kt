@@ -171,10 +171,21 @@ class SkillDiscoveryTest {
 
         val root = temp.newFolder("skills")
         val global = runBlocking { SkillDiscovery(root).catalog(null, "") }
-        assertTrue(global.isEmpty)
         assertTrue(global.errors.isEmpty())
         assertEquals(64, global.digest.length)
-        assertEquals(skillCatalogDigest(emptyList()), global.digest)
+        assertEquals(skillCatalogDigest(global.skills), global.digest)
+    }
+
+    @Test fun rivetManualIsInTheCatalogAndLoadsOnDemand() = runBlocking {
+        val catalog = SkillDiscovery(temp.newFolder("skills")).catalog(null, "")
+        val manual = catalog.skills.single { it.name == "rivet-manual" }
+        assertEquals(SkillRootKind.Bundled, manual.source?.kind)
+        assertTrue(manual.modelInvocable)
+        val call = AgentToolCall("manual", "skill", """{"name":"rivet-manual"}""")
+        val result = skillToolResult(call, catalog, manual.name)
+        assertFalse(result.error)
+        assertTrue(result.content.contains("Settings → Autonomy"))
+        assertTrue(result.content.contains("Memory & compaction"))
     }
 
     @Test fun digestIsStableAndTracksDescriptions() {
@@ -206,19 +217,19 @@ class SkillDiscoveryTest {
         val discovery = SkillDiscovery(root)
 
         val first = runBlocking { discovery.catalog(null, "") }
-        assertEquals("First.", first.skills.single().description)
+        assertEquals("First.", first.skills.single { it.name == "demo" }.description)
 
         writeGlobal(root, "demo", "Second.")
         val cached = runBlocking { discovery.catalog(null, "") }
-        assertEquals("First.", cached.skills.single().description)
+        assertEquals("First.", cached.skills.single { it.name == "demo" }.description)
 
         val refreshed = runBlocking { discovery.refresh(null, "") }
-        assertEquals("Second.", refreshed.skills.single().description)
+        assertEquals("Second.", refreshed.skills.single { it.name == "demo" }.description)
         assertNotEquals(first.digest, refreshed.digest)
 
         writeGlobal(root, "demo", "Third.")
         val otherWorkspace = runBlocking { discovery.catalog(null, "other-workspace") }
-        assertEquals("Third.", otherWorkspace.skills.single().description)
+        assertEquals("Third.", otherWorkspace.skills.single { it.name == "demo" }.description)
     }
 
     @Test fun catalogWithNullWorkspaceDoesNotPoisonSubsequentWorkspaceCatalog() {
@@ -229,7 +240,7 @@ class SkillDiscoveryTest {
         val discovery = SkillDiscovery(root)
 
         val globalOnly = runBlocking { discovery.catalog(null, "ws-1") }
-        assertEquals(listOf("global-skill"), globalOnly.skills.map { it.name })
+        assertEquals(listOf("global-skill", "rivet-manual"), globalOnly.skills.map { it.name })
 
         val workspace = object : AgentWorkspace {
             override suspend fun stat(path: String): AgentWorkspaceEntry {
@@ -270,6 +281,6 @@ class SkillDiscoveryTest {
         }
 
         val withProject = runBlocking { discovery.catalog(workspace, "ws-1") }
-        assertEquals(listOf("global-skill", "project-skill"), withProject.skills.map { it.name })
+        assertEquals(listOf("global-skill", "project-skill", "rivet-manual"), withProject.skills.map { it.name })
     }
 }
