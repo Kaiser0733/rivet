@@ -15,10 +15,10 @@ import org.junit.Test
 
 class CoordinatorBudgetTest {
     @Test fun emptyCloudProjectLeavesAtLeastHalfOfASixteenThousandTokenWindowFree() {
-        val system = ChatViewModel.systemInstruction(workspace = true, phoneAccess = true,
-            presentAvailable = true, archiveAvailable = true)
         val tools = BrowserTools.definitions + AgentToolExecutor.definitions +
             SubagentTools.definitions + ArchiveRecall.definition
+        val system = ChatViewModel.systemInstruction(workspace = true, model = "test-model",
+            phoneAccess = true, tools = tools)
         val request = AgentRequest("test-model", emptyList(), system, ReasoningLevel.Default, tools)
         val estimate = ContextBudget.estimateRequestTokens(request)
         assertTrue("empty coordinator request costs $estimate tokens", estimate < 8_000)
@@ -27,20 +27,20 @@ class CoordinatorBudgetTest {
 
     // Foreground timeout and delete Undo copy add 103 bytes to the request.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_416)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_419)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_409)
+        assertEmptyCloudProjectBaseline("test-model", 7_405)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {
         val config = ProviderConfig(id = "baseline", name = "Baseline", type = ProviderType.OpenAiCompatible,
             baseUrl = "https://example.invalid/v1", model = model, manualContextWindowTokens = 16_000)
-        val system = ChatViewModel.systemInstruction(workspace = true, phoneAccess = true,
-            presentAvailable = true, archiveAvailable = true)
         val tools = BrowserTools.definitions + AgentToolExecutor.definitions +
             SubagentTools.definitions + ArchiveRecall.definition
+        val system = ChatViewModel.systemInstruction(workspace = true, model = config.model,
+            phoneAccess = true, tools = tools)
         val request = AgentRequest(config.model, emptyList(), system, config.reasoning, tools)
         val systemBytes = system.toByteArray(Charsets.UTF_8).size
         val toolBytes = tools.sumOf {
