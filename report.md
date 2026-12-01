@@ -1,3 +1,60 @@
+# Round 8
+
+Base `07fb6229`. The plan was committed first as `5dfde32b` in [round8_plan.md](round8_plan.md). It records the line-level checks against the research before the implementation.
+
+## Changes and JiTTests
+
+Each red run used the production code at `07fb6229` and the new test.
+
+| Item | Change | JiTTest and parent result |
+| --- | --- | --- |
+| 1. Slash autonomy (`ff1dc211`) | `ChatViewModel` reads the current stored mode when handling either slash command. Repeating it selects Ask and says “Approval prompts are on again.” Switching selects the requested mode and YOLO still requires confirmation in `RivetApp`. Settings keeps its explicit picker. | `ChatViewModelTest.slashAutonomyTogglesTheActiveModeAndSwitchesBetweenModes` expected Ask and got YOLO. |
+| 2. Autonomy indicator (`ff02b2f6`) | `ChatScreen.ChatHeader` reserves a slot for a red, display-only YOLO or Basic YOLO label. Ask leaves the slot blank. | `ChatAutonomyIndicatorTest.activeAutonomyIsVisibleWithoutMovingTheComposer` could not find the active label. The test also compares composer bounds at 320 dp and 720 dp. |
+| 3. 5,100-file operations (`0bdfd82d`) | `WorkspaceMirror.prepare` skips re-reading a newly materialized tree. The SAF walk reuses its stream buffer and checks free space once per staging pass. `AgentLoop` gives real before/after checkpoint walks 120 seconds each. `ChatViewModel` uses the same bound for detached seals. The five-second deadline governs tool parsing and pre-request setup. The existing archives, hashes and conflict checks still govern Undo. | `WorkspaceMirrorTest.largeProjectCanCreateEditAndRunWithUndo` got `project_timeout` from the first mutation. Its provider models a 2 ms open cost for the first 5,100 reads and verifies Create, Edit, Run, SAF sync, and full Undo under a 120-second integrated test deadline. `coldMirrorReadsEachDocumentOnce` counted 200 provider opens for 100 files on the parent and checks for 100 on the branch. |
+| 4. Foreground Run (`2fea8c6b`) | `RuntimeController` passes a real process timeout even with `ManagedProcesses`. The cap uses the existing two-minute Termux default and honors shorter requests. Timeout stops the command and returns `timed_out` as a tool failure. The old promotion path is removed. Explicit `spawn_process` still starts background work. | Rewrote `WorkspaceMirrorTest.foregroundTimeoutStopsTheProcessWithoutHoldingTerminalAdmission`. Its parent returned a background process ID. The branch test checks a one-second deadline, process cleanup, a failed foreground record, and free terminal admission. |
+| 5. Approval navigation (`13619244`) | `ChatScreen` shows the approval in its owning chat and keeps the other-chat link. `AgentApprovalGate` reports actual cancellations or stale review. `RivetApp` shows a toast across destinations and logs the token, session and reason. Approvals are signal-bound. | `ApprovalNavigationTest.aPendingApprovalLeavesTheSidebarUsableAndReportsItsLapseInSettings` saw the old modal persist in Settings. `ApprovalDialogStopTest` still covers the Stop button on the inline card. |
+| 6. Delete and Undo (`e86152c0`) | `RunCheckpointGate` remembers the original Undo manifest. `AgentLoop` reports `undo_available` after the post-update, using that manifest and checkpoint state. Excluded paths and unavailable checkpoints report false. External deletes report their app-storage receipt. The tool description and system instruction explain both routes. | `ChatViewModelTest.successfulProjectDeleteReportsTheSameUndoAsTheChat` received `{"path":"notes.txt","deleted":true}` without an Undo field. `projectDeleteDoesNotPromiseUndoForAnIgnoredFile` got the same missing field for an excluded file and checks the explicit false result. |
+| 7. Worker recovery (`29ca16ca`) | `WorkerSessionStore` checks the most recent successful hash-bearing write receipt for each scoped path it inspects. It fingerprints the current SAF file outside the DB mutex and checks the record again before saving. A match restores a Stopped worker record with verified files and an interrupted summary. | `WorkerSavedFileRecoveryTest.interruptedWorkerKeepsOnlyFilesVerifiedAgainstItsOwnWriteReceipts` expected Stopped and got Failed. It checks matching, changed, missing, out-of-scope, unattributed, and still-active records. |
+| 8. Parallel runs | `SessionRunRegistry` admits turns per session. Workers have distinct scheduling in `SubagentSupervisor`. `provider/Http.kt` shares an OkHttp client, so socket count alone cannot establish how requests are scheduled. | Closed by source review. |
+| 9. Settings (`bfc31712`) | `HistoryScreen.RivetSidebar` puts a labelled Settings link above the lazy list and keeps the footer link. | `SidebarSettingsTest.drawerShowsALabelledSettingsEntryWithoutScrolling` could not find the labelled entry on the parent. |
+| 10. Browser first-load warning | Source trace below. | Investigation only, with the device capture below. |
+| 11. Folder chip (`272cb732`) | `WorkspaceFolderPath` and `ChatScreen` show `/Bot` and `Clients/Bot` separately even when the provider returns the same display name. Compact controls keep the hint and expose the full bound path to accessibility. | `ChatAutonomyIndicatorTest.workingFolderShowsWhichBotDirectoryIsBound` could not find the parent path on the old chip. It checks both paths against a provider with duplicate names. |
+
+## Local verification
+
+The full local app JVM suite passed **1,976 tests**, with zero failures and zero ignored tests. All **11 JiTTests** in the table failed on `07fb6229` and passed on this branch. The terminal JVM suite passed **2 tests** and the Python suite passed **100 checks**.
+
+The full-suite fixture review found persisted YOLO state leaking from the slash test into later approval tests. It now restores the original mode. The Compose tests use their own session registry, the command test identifies its own managed record, and the in-flight worker-stop test waits for provider entry (`053ce132`). The paused-worker join test counts completions because gate assignment follows provider start order (`14fbc47d`).
+
+Release-mode D8 on the send classes reported `AgentLoop.run` at 16 registers and a peak of 47 in its constructor. `ChatViewModel.send` uses 9, and its turn peak is 168 in `startTurnNow`. The Kotlin classes were converted with `D8 --release --min-api 26` and measured with SDK build-tools 35.0.0 `dexdump`. This checks register counts locally. ART on the phone remains the runtime check.
+
+The coordinator pins account for 36 added UTF-8 system bytes, 44 added foreground description bytes, 24 added delete description bytes and one fewer schema digit, for 103 added bytes. The token estimate moves from 7,382 to 7,416 for the device model and from 7,375 to 7,409 for the synthetic model. The test also recomputes both estimates from the assembled request.
+
+## Browser first-load trace
+
+`BrowserHost.kt:32–36` constructs the WebView when the renderer is needed. `BrowserSession.kt:2805–2827` reuses an existing renderer or allows up to eight seconds for attachment. `loadForInteraction` returns early for a matching WebView URL. Otherwise it calls `loadUrl` and allows up to 30 seconds for the latch completed by `onPageFinished` at line 2660. That proves a cold/warm difference. The Wikipedia trigger remains unverified. The paint recovery message comes from the separate recovery ladder around lines 1651–1680. The code does not measure the tester's cold elapsed time or log a line for every page-finished latch.
+
+For the device check, start the capture before opening the browser. After a process restart, repeat the same Wikipedia action at the 2 GB setting twice without changing tabs or the URL. Save the first and second durations, exact tool results, and any warning text with their timestamps.
+
+```sh
+adb logcat -v threadtime -s BrowserHost:V BrowserMemory:V BrowserPaint:V RivetRun:V chromium:W AndroidRuntime:E > round8-browser.log
+rg -n 'renderer|teardown|onRenderProcessGone|stale frame|recovered-with-ladder|phase=' round8-browser.log
+```
+
+The tool result distinguishes `browser_renderer_unavailable` from `browser_timeout` even when neither code appears in Logcat. A paint-recovery notice alone does not prove either deadline fired.
+
+## Honest gaps
+
+- The 5,100-file proof uses a SAF fixture with controlled open latency and a fake command process on the host. The reported 9 m 04 s was the earlier phone's displayed project phase, not a measurement of this branch or an isolated checkpoint. On the phone, repeat Create, Edit and Run against that project, then use Undo and check the original files and the resulting SAF tree. Run `sleep 600` as a foreground tool and confirm it times out at about two minutes without an active background entry.
+- The tester's historical disappearance of an approval is unclassified. With a pending approval, leave through the drawer or switch chats, return before answering, then reproduce the lapse while away. Compare the token and session in the event below with the turn status. A process death needs the corresponding AndroidRuntime or activity-manager evidence.
+- A recovered matching hash confirms that the worker recorded a successful write and those bytes were present at recovery. A scope alone confers no authorship. The tester's specific file had no captured receipt to check. Recovery is bounded to 20 distinct recent paths and five seconds per worker.
+- The actual phone WebView path and provider protocol remain unmeasured. The two viewport checks run in Robolectric. The owner's phone is the final acceptance check for navigation, labels and the large-project path.
+
+```sh
+adb logcat -v threadtime -s RivetApproval:I RivetRun:D AndroidRuntime:E ActivityManager:I > round8-approval.log
+rg -n 'Approval ended|reason=|phase=|FATAL EXCEPTION|Killing.*com.kaiser.rivet' round8-approval.log
+```
+
 # Round 7
 
 ## Phase 0 on `867137d6`
