@@ -34,7 +34,7 @@ class BrowserSessionPaintSamplingTest {
         Dispatchers.resetMain()
     }
 
-    private fun attachSizedWebView(app: Application, session: BrowserSession) {
+    private fun attachSizedWebView(app: Application, session: BrowserSession): WebView {
         val webView = WebView(app)
         webView.layout(0, 0, 128, 128)
         session.attach(webView)
@@ -42,6 +42,7 @@ class BrowserSessionPaintSamplingTest {
         // measured dimensions. Pin the frame explicitly after attach.
         webView.right = 128
         webView.bottom = 128
+        return webView
     }
 
     private fun writeStripedShot(dir: File, name: String, offset: Int): BrowserShot {
@@ -59,6 +60,27 @@ class BrowserSessionPaintSamplingTest {
         }
         bmp.recycle()
         return BrowserShot(file.absolutePath, 128, 128)
+    }
+
+    @Test fun leavingReaderDuringTheNextLoadDoesNotReloadThePreviousPage() = kotlinx.coroutines.test.runTest {
+        Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
+        val app: Application = RuntimeEnvironment.getApplication()
+        val session = BrowserSession(app, models = null)
+        val view = attachSizedWebView(app, session)
+        val oldUrl = "https://example.com/first"
+        val nextUrl = "https://example.com/second"
+        view.webViewClient.onPageFinished(view, oldUrl)
+        view.webViewClient.onPageStarted(view, nextUrl, null)
+        var captures = 0
+        session.paintJsEvaluator = { _, script -> if ("innerText.length" in script) "120" else "0" }
+        session.paintCapture = {
+            captures++
+            null
+        }
+
+        session.hideReader()
+        testScheduler.advanceTimeBy(1_500)
+        assertEquals(0, captures)
     }
 
     @Test fun healthyScrollablePageSamplesBeforeRestoringScrollAndReturnsPainted() = runBlocking {

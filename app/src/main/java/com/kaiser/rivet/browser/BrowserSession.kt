@@ -284,7 +284,6 @@ class BrowserSession(
     private val tabIcons = mutableMapOf<String, Pair<String, android.graphics.Bitmap>>()
     private var activeWindowId: String? = null
     private var reader: ReaderDocument? = null
-    private var readerReloaded = false
     private var readerSampleJob: kotlinx.coroutines.Job? = null
     private val paintWatchdog = PaintWatchdog()
     private val hangValve = BrowserHangValve()
@@ -1493,7 +1492,6 @@ class BrowserSession(
         readerSampleJob?.cancel()
         readerSampleJob = null
         setReaderMode(true)
-        readerReloaded = false
         _state.update {
             it.copy(readerMode = true, readerText = first?.text.orEmpty(),
                 chunkIndex = 0, chunkCount = document.chunks.size,
@@ -1531,18 +1529,26 @@ class BrowserSession(
 
     private fun verifyReaderPaint() {
         readerSampleJob?.cancel()
+        val view = renderer ?: return
+        val url = _state.value.url
+        val navigation = readerCache.navigationToken
+        if (!isCurrentPaint(view, url, navigation)) return
         readerSampleJob = scope.launch {
-            kotlinx.coroutines.delay(900)
-            if (_state.value.readerMode || readerReloaded) return@launch
-            val verdict = samplePaint(_state.value.url) ?: return@launch
-            if (verdict == PaintVerdict.Stale) {
-                recoverStalePaint(_state.value.url)
-            } else if (verdict == PaintVerdict.BlankWithDom) {
-                readerReloaded = true
-                reloadForReaderPaint()
-            }
+            delay(900)
+            if (!isCurrentPaint(view, url, navigation)) return@launch
+            val verdict = samplePaint(url)
+            if (isCurrentPaint(view, url, navigation) && verdict.needsPaintRecovery()) recoverPaint(url)
         }
     }
+
+    private fun isCurrentPaint(view: WebView, url: String, navigation: Long): Boolean {
+        val state = _state.value
+        return renderer === view && !pageLoading && state.pageReady && !state.readerMode &&
+            state.url == url && readerCache.navigationToken == navigation
+    }
+
+    private fun PaintVerdict?.needsPaintRecovery(): Boolean =
+        this == PaintVerdict.Stale || this == PaintVerdict.BlankWithDom
 
     internal var paintJsEvaluator: suspend (WebView, String) -> String = { view, script ->
         evaluate(view, script)
@@ -1648,35 +1654,28 @@ class BrowserSession(
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
-    private suspend fun reloadForReaderPaint() {
-        val view = renderer ?: return
-        val snapshot = activeWindowId?.let { windows[it] }
-        _state.update { it.copy(pageReady = false, notice = "Page reloaded to restore the view.") }
-        val ready = CompletableDeferred<Unit>()
-        pageFinished = ready
-        withContext(Dispatchers.Main) { view.loadUrl(activeUrl) }
-        withTimeoutOrNull(10_000) { ready.await() }
-        if (snapshot != null) loadSnapshotState(view, snapshot)
-    }
-
-    private fun recoverStalePaint(url: String) {
+    private fun recoverPaint(url: String) {
         if (paintRecoveryJob?.isActive == true) return
+        val view = renderer ?: return
+        val navigation = readerCache.navigationToken
         paintRecoveryJob = scope.launch {
-            val view = renderer ?: return@launch
-            android.util.Log.w("BrowserPaint", "stale frame detected; starting recovery ladder url=$url")
-            unparkRenderer(verifyPaint = false)
+            if (!isCurrentPaint(view, url, navigation)) return@launch
+            android.util.Log.w("BrowserPaint", "Paint stalled on $url. Requesting a redraw.")
             view.onResume()
             view.visibility = android.view.View.VISIBLE
             view.invalidate()
             delay(250)
-            if (samplePaint(url) != PaintVerdict.Stale) {
+            if (!isCurrentPaint(view, url, navigation)) return@launch
+            val verdict = samplePaint(url)
+            if (!isCurrentPaint(view, url, navigation)) return@launch
+            if (!verdict.needsPaintRecovery()) {
                 android.util.Log.i("BrowserPaint", "recovered-with-ladder step=resume")
                 return@launch
             }
             saveActiveSnapshot()
-            pendingRestart = PendingPaintRestart(url,
-                activeWindowId?.let { windows[it] })
-            _state.update { it.copy(notice = "The page stopped updating — Rivet recreated the browser view.") }
+            if (!isCurrentPaint(view, url, navigation)) return@launch
+            pendingRestart = PendingPaintRestart(url, activeWindowId?.let { windows[it] })
+            _state.update { it.copy(notice = "The page stopped updating. Rivet recreated the browser view.") }
             android.util.Log.w("BrowserPaint", "recovered-with-ladder step=recreate")
             requestRendererTeardown()
         }
@@ -1686,13 +1685,15 @@ class BrowserSession(
         if (!_state.value.visible || _state.value.readerMode) return
         if (paintWatchdog.onPageFinished(url) != PaintWatchdog.Directive.Arm) return
         paintWatchdogJob?.cancel()
+        val view = renderer ?: return
+        val navigation = readerCache.navigationToken
         paintWatchdogJob = scope.launch {
-            kotlinx.coroutines.delay(1_500)
-            if (!_state.value.visible || _state.value.readerMode ||
-                _state.value.url != url || !_state.value.pageReady) return@launch
+            delay(1_500)
+            if (!_state.value.visible || !isCurrentPaint(view, url, navigation)) return@launch
             val verdict = samplePaint(url) ?: return@launch
+            if (!isCurrentPaint(view, url, navigation)) return@launch
             if (verdict == PaintVerdict.Stale) {
-                recoverStalePaint(url)
+                recoverPaint(url)
                 return@launch
             }
             when (paintWatchdog.onSample(url, verdict)) {
@@ -2376,7 +2377,6 @@ class BrowserSession(
         if (wasActive) {
             readerSampleJob?.cancel()
             readerSampleJob = null
-            readerReloaded = false
             unparkRenderer(verifyPaint = false)
         }
         windows.remove(id)
