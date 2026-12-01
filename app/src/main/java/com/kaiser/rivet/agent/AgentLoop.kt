@@ -534,7 +534,7 @@ class AgentLoop(
                 replayKey: String,
             ): AgentStopReason? {
                 val checkpointBlocker = if (prepared.effect.requiresCheckpoint) {
-                    try { call.withProjectDeadline { beforeMutation(call) } }
+                    try { call.withCheckpointDeadline { beforeMutation(call) } }
                     catch (_: ProjectDeadlineExceeded) { "project_timeout" }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { "checkpoint_unavailable" }
@@ -590,7 +590,7 @@ class AgentLoop(
                                 } catch (_: Exception) { }
                             }
                             if (acquiredMutation) {
-                                try { call.withProjectDeadline { afterMutation(call, executedResult.get()) } }
+                                try { call.withCheckpointDeadline { afterMutation(call, executedResult.get()) } }
                                 catch (_: ProjectDeadlineExceeded) { }
                             }
                         }

@@ -5,7 +5,14 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.provider.DocumentsContract
+import com.kaiser.rivet.agent.AgentLoop
+import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentResponse
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolExecutor
+import com.kaiser.rivet.agent.SafAgentWorkspace
 import com.kaiser.rivet.workspace.SafWorkspace
+import com.kaiser.rivet.workspace.WorkspaceText
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.io.ByteArrayOutputStream
@@ -102,8 +109,11 @@ class WorkspaceMirrorTest {
             assertTrue(launch.timedOut)
             assertTrue(stopped.isCompleted)
             assertEquals("partial", launch.stdout)
-            assertEquals(ManagedProcessKind.Command, registry.processes.value.single().kind)
-            assertEquals(ManagedProcessStatus.Failed, registry.processes.value.single().status)
+            val entries = registry.processes.value
+            assertFalse(entries.any { it.kind == ManagedProcessKind.Background })
+            val entry = entries.single { it.commandForDisplay == "fake command" }
+            assertEquals(ManagedProcessKind.Command, entry.kind)
+            assertEquals(ManagedProcessStatus.Failed, entry.status)
             assertEquals(1, starts)
         } finally {
             shell.cancel()
@@ -174,6 +184,77 @@ class WorkspaceMirrorTest {
         }
         runtime.beginRunCheckpoint(tree.toString(), "lock-test", 0, "Before turn")
         assertTrue(inspected)
+    }
+
+    @Test fun coldMirrorReadsEachDocumentOnce() = runBlocking {
+        repeat(100) { index ->
+            val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")
+            provider.nodes.getValue(id).bytes.writeText("fixture $index")
+        }
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        provider.beforeOpenDocument = { _, mode -> if (mode == "r") reads.incrementAndGet() }
+        val ready = mirror().prepare()
+        assertFalse(ready.dirty)
+        assertEquals(100, reads.get())
+    }
+
+    @Test fun largeProjectCanCreateEditAndRunWithUndo() = runBlocking {
+        val selection = com.kaiser.rivet.workspace.WorkspaceSelection(app)
+        selection.select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        repeat(5_100) { index ->
+            val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")
+            provider.nodes.getValue(id).bytes.writeText("fixture $index")
+        }
+        var reads = 0
+        provider.beforeOpenDocument = { _, mode ->
+            if (mode == "r" && reads++ < 5_100) Thread.sleep(2)
+        }
+        val runtime = RuntimeController(app, selection)
+        runtime.commandProcess = object : CommandProcess() {
+            override suspend fun run(command: String, cwd: String, environment: Array<String>, timeoutMs: Long?,
+                onOutput: ((String, String) -> Unit)?, memoryCapBytes: Long?,
+                onChunk: ((Boolean, ByteArray, Int) -> Unit)?, onStarted: () -> Unit): CommandOutput {
+                File(cwd, "ran.txt").writeText(File(cwd, "note.txt").readText())
+                return CommandOutput(0, "Copied note.txt", "", false, false, false)
+            }
+        }
+        val checkpoints = RunCheckpointGate(runtime).apply { beginTurn(tree.toString(), null, "large") }
+        val executor = AgentToolExecutor(SafAgentWorkspace(workspace), runCommand = runtime::runCommand)
+        val originalHash = WorkspaceText.sha256("first".toByteArray())
+        val calls = listOf(
+            AgentToolCall("create", "create_file", """{"path":"note.txt","content":"first"}"""),
+            AgentToolCall("edit", "write_file",
+                """{"path":"note.txt","content":"edited","expected_sha256":"$originalHash"}"""),
+            AgentToolCall("run", "run_command", """{"command":"cp note.txt ran.txt","timeout_ms":30000}"""),
+        )
+        val failures = mutableListOf<String>()
+        var next = 0
+        val loop = AgentLoop(
+            requestModel = { messages, _, _ ->
+                messages.last().toolResults.filter { it.error }.forEach { failures += it.content }
+                val call = calls.getOrNull(next++)
+                if (call != null && failures.isEmpty()) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Finished")
+            },
+            prepareTool = executor::prepare,
+            requestApproval = { true },
+            beforeMutation = { checkpoints.beforeMutation(call = it) },
+            afterMutation = { call, result -> checkpoints.afterMutation(call = call, result = result) },
+        )
+        withTimeout(120_000) {
+            withContext(TurnRunContext("large", tree.toString())) {
+                loop.run(listOf(AgentMessage.user("Create, edit, and copy the note")), emptyList())
+            }
+            assertTrue(failures.toString(), failures.isEmpty())
+            assertEquals("edited", String(bytes("note.txt")))
+            assertEquals("edited", String(bytes("ran.txt")))
+            val sealed = checkpoints.finishTurnCheckpoint()
+            assertTrue(sealed.toString(), sealed is TurnCheckpointOutcome.Finished && sealed.hasChanges)
+            assertEquals(MirrorSync.Ok, runtime.undoLastCheckpoint().state)
+            assertFalse(provider.nodes.values.any { it.name == "note.txt" || it.name == "ran.txt" })
+            assertEquals("fixture 5099", String(bytes("fixture-5099.txt")))
+        }
     }
 
     private suspend fun source(value: String, bytes: ByteArray) {

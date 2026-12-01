@@ -9,6 +9,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+// A snapshot may stream thousands of SAF documents before it can publish Undo.
+internal const val CHECKPOINT_TIMEOUT_MS = 120_000L
+
 internal class ProjectDeadlineExceeded : Exception("Project operation timed out")
 
 internal suspend fun <T> projectDeadline(millis: Long, work: suspend () -> T): T {

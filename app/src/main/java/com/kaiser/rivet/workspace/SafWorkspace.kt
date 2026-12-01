@@ -124,11 +124,12 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
 
     internal suspend fun listDirectory(parent: WorkspaceEntry): List<WorkspaceEntry> = io { children(parent) }
 
-    internal suspend fun fingerprint(entry: WorkspaceEntry): BinaryFingerprint = io { stream(entry, null) }
-
-    internal suspend fun copyFileTo(entry: WorkspaceEntry, output: OutputStream): BinaryFingerprint = io {
-        stream(entry, output)
+    internal suspend fun fingerprint(entry: WorkspaceEntry, buffer: ByteArray): BinaryFingerprint = io {
+        stream(entry, null, buffer = buffer)
     }
+
+    internal suspend fun copyFileTo(entry: WorkspaceEntry, output: OutputStream, buffer: ByteArray): BinaryFingerprint =
+        io { stream(entry, output, buffer = buffer) }
 
     // The approval is allowed to promise an Undo copy only if the provider will let
     // Rivet read the document. Opening it and reading one byte catches a revoked or
@@ -631,8 +632,12 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         }
     }
 
-    private suspend fun stream(entry: WorkspaceEntry, output: OutputStream?, limitBytes: Long? = null): BinaryFingerprint {
-        requireGrant()
+    private suspend fun stream(
+        entry: WorkspaceEntry,
+        output: OutputStream?,
+        limitBytes: Long? = null,
+        buffer: ByteArray = ByteArray(64 * 1024),
+    ): BinaryFingerprint {
         if (entry.directory) fail(WorkspaceFailure.Reason.NOT_FILE)
         val context = currentCoroutineContext()
         val activeInput = AtomicReference<ParcelFileDescriptor.AutoCloseInputStream?>()
@@ -642,7 +647,6 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
                 activeInput.set(input)
                 val digest = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(64 * 1024)
                 var count = 0L
                 while (true) {
                     context.ensureActive()

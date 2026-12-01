@@ -1,5 +1,6 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.runtime.CHECKPOINT_TIMEOUT_MS
 import com.kaiser.rivet.runtime.projectDeadline
 import com.kaiser.rivet.runtime.TurnRunContext
 import com.kaiser.rivet.runtime.TermuxCommand
@@ -29,3 +30,8 @@ internal suspend fun <T> AgentToolCall.withProjectDeadline(execution: Boolean = 
     } else if (execution) 30_000L else 5_000L
     return projectDeadline(millis, work)
 }
+
+internal suspend fun <T> AgentToolCall.withCheckpointDeadline(work: suspend () -> T): T =
+    if (name in projectTools && currentCoroutineContext()[TurnRunContext] != null) {
+        projectDeadline(CHECKPOINT_TIMEOUT_MS, work)
+    } else work()

@@ -99,7 +99,10 @@ class WorkspaceMirror(
         mutex.withLock {
             selected()
             recover()
-            if (!current.exists()) materialize()
+            if (!current.exists()) {
+                materialize()
+                return@withLock MirrorReady(worktree, dirty = false)
+            }
             val baseline = baseline()
             val local = localSnapshot()
             val dirty = local.withoutExcluded(baseline.excluded) !=
@@ -565,6 +568,8 @@ class WorkspaceMirror(
         val entries = linkedMapOf("" to MirrorEntry(directory = true))
         val root = workspace.stat(WorkspacePath.ROOT)
         val ancestors = mutableSetOf(root.documentId)
+        val buffer = ByteArray(64 * 1024)
+        var available = target?.usableSpace?.minus(8L * 1024 * 1024) ?: Long.MAX_VALUE
         suspend fun visit(parent: WorkspaceEntry) {
             selected()
             for (entry in workspace.listDirectory(parent)) {
@@ -581,12 +586,11 @@ class WorkspaceMirror(
                     visit(entry)
                     ancestors.remove(entry.documentId)
                 } else {
-                    val fingerprint = if (dest == null) workspace.fingerprint(entry)
+                    val fingerprint = if (dest == null) workspace.fingerprint(entry, buffer)
                     else {
-                        if (entry.size != null && entry.size > dest.parentFile!!.usableSpace - 8L * 1024 * 1024) {
-                            throw MirrorFailure("storage", path)
-                        }
-                        FileOutputStream(dest).use { workspace.copyFileTo(entry, it) }
+                        if (entry.size != null && entry.size > available) throw MirrorFailure("storage", path)
+                        FileOutputStream(dest).use { workspace.copyFileTo(entry, it, buffer) }
+                            .also { available -= it.size }
                     }
                     entries[path] = MirrorEntry(false, fingerprint.size, fingerprint.sha256)
                 }
