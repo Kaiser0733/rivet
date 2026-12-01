@@ -300,6 +300,7 @@ class ChatViewModel internal constructor(
     private val viewedTree = MutableStateFlow<String?>(null)
     private val workspaceSelection = WorkspaceSelection(app, viewedTree)
     private val approvals get() = runRegistry.approvals
+    internal val approvalLapses get() = approvals.lapses
     private val secrets = SecretStore(app)
     private val visibility = Any()
     private val autonomyStore = AutonomyStore(app)

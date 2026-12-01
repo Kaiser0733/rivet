@@ -2,9 +2,13 @@ package com.kaiser.rivet.agent
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+internal data class ApprovalLapse(val request: AgentApprovalRequest, val reason: String)
 
 internal class ApprovalUnavailable(val code: String) : Exception(code)
 
@@ -23,6 +27,13 @@ class AgentApprovalGate(
     private val mutablePending = MutableStateFlow<AgentApprovalRequest?>(null)
     val pending: StateFlow<AgentApprovalRequest?> = mutablePending.asStateFlow()
 
+    private val mutableLapses = MutableSharedFlow<ApprovalLapse>(extraBufferCapacity = 16)
+    internal val lapses = mutableLapses.asSharedFlow()
+
+    private fun publishLapse(request: AgentApprovalRequest, reason: String) {
+        mutableLapses.tryEmit(ApprovalLapse(request, reason))
+    }
+
     suspend fun await(request: AgentApprovalRequest): Boolean = await(request, owner = null)
 
     suspend fun await(request: AgentApprovalRequest, owner: Any?): Boolean {
@@ -36,11 +47,13 @@ class AgentApprovalGate(
         return try {
             decision.await()
         } finally {
-            synchronized(lock) {
-                if (queue.removeAll { it.decision === decision }) {
+            val abandoned = synchronized(lock) {
+                queue.firstOrNull { it.decision === decision }?.also {
+                    queue.remove(it)
                     mutablePending.value = queue.firstOrNull()?.request
                 }
             }
+            abandoned?.let { publishLapse(it.request, "waiting turn cancelled") }
         }
     }
 
@@ -65,17 +78,18 @@ class AgentApprovalGate(
             current
         }
         if (rejection != null) {
+            publishLapse(head.request, rejection)
             head.decision.completeExceptionally(ApprovalUnavailable(rejection))
             return false
         }
         return head.decision.complete(approved)
     }
 
-    fun cancel(owner: Any) = cancelMatching { it.owner == owner }
+    fun cancel(owner: Any) = cancelMatching("owner cancelled") { it.owner == owner }
 
-    fun cancelSession(sessionId: String?) = cancelMatching { it.request.sessionId == sessionId }
+    fun cancelSession(sessionId: String?) = cancelMatching("session stopped") { it.request.sessionId == sessionId }
 
-    private fun cancelMatching(matches: (Pending) -> Boolean) {
+    private fun cancelMatching(reason: String, matches: (Pending) -> Boolean) {
         val removed = synchronized(lock) {
             val matching = queue.filter(matches)
             if (matching.isEmpty()) return
@@ -83,18 +97,11 @@ class AgentApprovalGate(
             mutablePending.value = queue.firstOrNull()?.request
             matching
         }
-        removed.forEach { it.decision.cancel() }
-    }
-
-    fun cancel() {
-        val all = synchronized(lock) {
-            if (queue.isEmpty()) return
-            val snapshot = queue.toList()
-            queue.clear()
-            mutablePending.value = null
-            snapshot
+        removed.forEach {
+            publishLapse(it.request, reason)
+            it.decision.cancel()
         }
-        all.forEach { it.decision.cancel() }
     }
 
+    fun cancel() = cancelMatching("approval queue cleared") { true }
 }

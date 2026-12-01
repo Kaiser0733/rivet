@@ -28,7 +28,7 @@ class ApprovalDialogStopTest {
         val approval = async(start = CoroutineStart.UNDISPATCHED) { gate.await(request) }
         val pending = requireNotNull(gate.pending.value)
         compose.setContent {
-            ApprovalDialog(pending, onApprove = {}, onDeny = {}, onStop = { token ->
+            ApprovalCard(pending, onApprove = {}, onDeny = {}, onStop = { token ->
                 if (gate.pending.value?.approvalToken == token) gate.cancel()
             })
         }

@@ -402,6 +402,9 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         onOpenPreview = preview::open, missingFiles = preview.missing,
                         modifier = Modifier.fillMaxWidth())
                 }
+                state.pendingApproval?.let { approval ->
+                    ApprovalCard(approval, chatViewModel::approve, chatViewModel::deny, chatViewModel::stopForApproval)
+                }
                 state.externalUndo?.let { undo ->
                     ExternalUndoSummary(undo, undoing = state.undoing,
                         onUndo = { confirmExternalUndo = true },
@@ -1711,38 +1714,40 @@ internal fun approvalTitle(request: AgentApprovalRequest): String = when {
     else -> "Allow Rivet to ${request.title.lowercase()}?"
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ApprovalDialog(request: AgentApprovalRequest, onApprove: (Long) -> Unit,
-                            onDeny: (Long) -> Unit, onStop: (Long) -> Unit = {}) {
+internal fun ApprovalCard(request: AgentApprovalRequest, onApprove: (Long) -> Unit,
+                          onDeny: (Long) -> Unit, onStop: (Long) -> Unit = {}) {
     val command = request.call.name == "run_command"
     val delete = request.call.name == "delete_path"
-    // A tap outside or Back keeps the card pending; only the buttons answer for the user.
-    AlertDialog(onDismissRequest = {
-        if (approvalResponse(ApprovalEvent.Dismiss) == ApprovalResponse.Deny) onDeny(request.approvalToken)
-    },
-        title = { Text(displaySafeText(approvalTitle(request)),
-            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Default)) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            request.sessionTitle?.let { Text(displaySafeText("In $it"), style = MaterialTheme.typography.bodyMedium) }
-                ?: request.requester?.let { Text(displaySafeText(it), style = MaterialTheme.typography.labelMedium) }
-            Text(displaySafeText(request.detail),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily =
-                    if (command) FontFamily.Monospace else FontFamily.Default))
-            if (command) Text(COMMAND_APPROVAL_WARNING,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Default),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } },
-        confirmButton = { RivetOutlinedButton(onClick = { onApprove(request.approvalToken) }) {
-            Text(if (delete) "Delete" else "Allow")
-        } },
-        dismissButton = {
-            Row {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(displaySafeText(approvalTitle(request)), style = MaterialTheme.typography.titleSmall)
+            Column(Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                request.sessionTitle?.let { Text(displaySafeText("In $it"), style = MaterialTheme.typography.labelMedium) }
+                    ?: request.requester?.let { Text(displaySafeText(it), style = MaterialTheme.typography.labelMedium) }
+                Text(displaySafeText(request.detail), style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = if (command) FontFamily.Monospace else FontFamily.Default))
+                if (command) Text(COMMAND_APPROVAL_WARNING, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { onStop(request.approvalToken) }) { Text("Stop turn") }
                 TextButton(onClick = { onDeny(request.approvalToken) }) {
                     Text(if (delete) "Cancel" else "Don't allow")
                 }
+                RivetOutlinedButton(onClick = { onApprove(request.approvalToken) }) {
+                    Text(if (delete) "Delete" else "Allow")
+                }
             }
-        })
+        }
+    }
 }
 
 @Composable

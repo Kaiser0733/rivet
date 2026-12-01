@@ -52,7 +52,6 @@ import com.kaiser.rivet.ui.browser.BrowserHost
 import com.kaiser.rivet.ui.browser.BrowserScreen
 import com.kaiser.rivet.ui.browser.findActivity
 import com.kaiser.rivet.ui.terminal.TerminalPane
-import com.kaiser.rivet.ui.chat.ApprovalDialog
 import com.kaiser.rivet.ui.chat.ChatScreen
 import com.kaiser.rivet.ui.history.RivetSidebar
 import com.kaiser.rivet.provider.ProviderType
@@ -79,6 +78,15 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
              processNavigationRequest: Int = 0) {
     val activity = LocalContext.current.findActivity()
     val context = LocalContext.current.applicationContext
+    LaunchedEffect(chatViewModel) {
+        chatViewModel.approvalLapses.collect { lapse ->
+            val approval = lapse.request
+            android.util.Log.i("RivetApproval",
+                "Approval ended token=${approval.approvalToken} session=${approval.sessionId} reason=${lapse.reason}")
+            val message = approval.sessionTitle?.let { "Approval ended in $it." } ?: "The pending approval ended."
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     DisposableEffect(chatViewModel.browser, activity) {
         chatViewModel.browser.customTabOpener = { url ->
             activity != null && runCatching {
@@ -493,11 +501,6 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                 }) { Text("Enable YOLO") } },
                 dismissButton = { TextButton(onClick = { confirmYolo = false }) { Text("Cancel") } },
             )
-        }
-
-        val approvalState by chatViewModel.uiState.collectAsState()
-        approvalState.pendingApproval?.let { approval ->
-            ApprovalDialog(approval, chatViewModel::approve, chatViewModel::deny, chatViewModel::stopForApproval)
         }
     }
 }
