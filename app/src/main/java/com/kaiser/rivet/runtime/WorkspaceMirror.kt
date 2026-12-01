@@ -119,10 +119,12 @@ class WorkspaceMirror(
             selected()
             recover()
             if (!current.exists()) throw MirrorFailure("mirror_missing")
+            if (readPartialCreate() != null) return@withLock MirrorReady(worktree, dirty = true)
             val before = baseline()
             val updated = before.entries.toMutableMap()
             val documents = mutableMapOf<String, WorkspaceEntry>()
             val localIndex = localFingerprints.scan()
+            val safIndex = safFingerprints.scan()
             val context = currentCoroutineContext()
             val buffer = ByteArray(64 * 1024)
             for (raw in paths) {
@@ -144,6 +146,7 @@ class WorkspaceMirror(
                 val entry = workspace.stat(path)
                 if (entry.directory) throw MirrorFailure("conflict", raw)
                 val fingerprint = workspace.fingerprint(entry, buffer)
+                safIndex.record(raw, entry.fingerprintStamp(), fingerprint.size, fingerprint.sha256)
                 updated[raw] = MirrorEntry(false, fingerprint.size, fingerprint.sha256)
                 documents[raw] = entry
                 var parent = path.parent()
@@ -157,6 +160,7 @@ class WorkspaceMirror(
                 adoptExternalOnly(updated, before.entries, emptySet(), before.excluded, documents)
                 writeBaseline(current, before.copy(entries = updated))
             }
+            safIndex.finish(complete = false)
             MirrorReady(worktree, dirty = false)
         }
     }

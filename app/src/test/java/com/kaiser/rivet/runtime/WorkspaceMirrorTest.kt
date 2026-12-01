@@ -186,6 +186,25 @@ class WorkspaceMirrorTest {
         assertTrue(inspected)
     }
 
+    @Test fun postCheckpointDoesNotListUntouchedDirectoryTrees() = runBlocking {
+        repeat(25) { index ->
+            val parent = provider.createDocument("root", DocumentsContract.Document.MIME_TYPE_DIR, "other-$index")
+            val document = provider.createDocument(parent, "text/plain", "original.txt")
+            provider.nodes.getValue(document).bytes.writeText("before")
+        }
+        val gate = RunCheckpointGate(RuntimeController(app)).apply { beginTurn(tree.toString(), null, "fixture") }
+        val call = AgentToolCall("create", "create_file", """{"path":"added.txt","content":"proof"}""")
+        assertNull(gate.beforeMutation(call = call))
+        source("added.txt", "proof".toByteArray())
+        val before = provider.childQueries
+        gate.afterMutation(call = call, result = com.kaiser.rivet.agent.AgentToolResult(
+            call.id, call.name, """{"path":"added.txt"}"""))
+        assertTrue("post checkpoint issued ${provider.childQueries - before} directory queries",
+            provider.childQueries - before <= 3)
+        val checkpoint = gate.finishTurnCheckpoint() as TurnCheckpointOutcome.Finished
+        assertTrue(checkpoint.hasChanges)
+    }
+
     @Test fun warmMirrorOnlyReadsTheChangedDocumentAsTheTreeGrows() = runBlocking {
         val reads = java.util.concurrent.atomic.AtomicInteger()
         provider.beforeOpenDocument = { _, mode -> if (mode == "r") reads.incrementAndGet() }
