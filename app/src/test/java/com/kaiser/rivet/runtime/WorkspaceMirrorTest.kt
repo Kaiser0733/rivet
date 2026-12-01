@@ -186,6 +186,29 @@ class WorkspaceMirrorTest {
         assertTrue(inspected)
     }
 
+    @Test fun warmMirrorOnlyReadsTheChangedDocumentAsTheTreeGrows() = runBlocking {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        provider.beforeOpenDocument = { _, mode -> if (mode == "r") reads.incrementAndGet() }
+        val edited = provider.createDocument("root", "text/plain", "edited.txt")
+        val changed = provider.nodes.getValue(edited).bytes
+        changed.writeText("original")
+        var previous = 1
+        for (size in listOf(100, 5_100)) {
+            for (index in previous until size) {
+                val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")
+                provider.nodes.getValue(id).bytes.writeText("fixture")
+            }
+            mirror().prepare()
+            reads.set(0)
+            changed.writeText("changed at $size")
+            val reopened = mirror().prepare()
+            assertFalse(reopened.dirty)
+            assertEquals("changed at $size", File(reopened.worktree, "edited.txt").readText())
+            assertEquals("$size entries", 2, reads.get())
+            previous = size
+        }
+    }
+
     @Test fun coldMirrorReadsEachDocumentOnce() = runBlocking {
         repeat(100) { index ->
             val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")

@@ -830,7 +830,7 @@ class ChatViewModelTest {
         assertTrue(registry.sessions.load(id).messages.any { it.text == "Answered" })
     }
 
-    @Test fun providerDispatchContinuesWhenCheckpointPreparationIgnoresCancellation() = runBlocking {
+    @Test fun textTurnNeverStartsRunCheckpointPreparation() = runBlocking {
         Dispatchers.setMain(Dispatchers.Unconfined)
         app.deleteDatabase("coding-sessions.db")
         val authority = "com.kaiser.rivet.stuck-checkpoint"
@@ -859,12 +859,11 @@ class ChatViewModelTest {
         awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
         assertTrue(vm.send("Answer while setup stalls"))
         try {
-            withTimeout(5_000) { entered.await() }
             val done = kotlinx.coroutines.withTimeoutOrNull(12_000) {
                 vm.uiState.first { !it.streaming && it.messages.any { message -> message.text == "Answered" } }
             }
-            assertNotNull("the turn must dispatch before the stuck checkpoint returns", done)
-            assertTrue(done!!.notice.orEmpty().contains("Continuing without a run checkpoint"))
+            assertNotNull("the text turn must complete without a checkpoint", done)
+            assertFalse("checkpoint preparation must wait for a mutation", entered.isCompleted)
             assertTrue(provider.requests.first().messages.any { it.text == "Answer while setup stalls" })
         } finally {
             release.complete(Unit)
@@ -903,14 +902,20 @@ class ChatViewModelTest {
             }
         }
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
-        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Answered"), AgentResponse(text = "Fixture title"))))
+        val create = AgentToolCall("create", "create_file", """{"path":"created.txt","content":"proof"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(create)), AgentResponse(text = "Answered"),
+            AgentResponse(text = "Fixture title"),
+        )))
         val vm = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
             registry.active.value?.let { if (it.checkpoints == null) it.checkpoints = RunCheckpointGate(backend) }
             ProviderRuntimeResult.Ready(config, "key")
         }, { _, _ -> provider }, runRegistry = registry).also { models += it }
         awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
         try {
-            assertTrue(vm.send("Answer without waiting for the seal"))
+            assertTrue(vm.send("Create the file without waiting for the seal"))
+            val pending = await(vm) { it.pendingApproval != null }.pendingApproval!!
+            vm.approve(pending.approvalToken)
             withTimeout(10_000) { entered.await() }
             val closed = kotlinx.coroutines.withTimeoutOrNull(3_000) {
                 vm.uiState.first { !it.streaming && it.messages.any { row -> row.text == "Answered" } }

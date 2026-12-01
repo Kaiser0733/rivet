@@ -8,6 +8,9 @@ import com.kaiser.rivet.subagent.FileScopeRegistry
 import com.kaiser.rivet.subagent.WorkerDiff
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -22,6 +25,8 @@ interface CheckpointBackend {
     suspend fun markCheckpointDesynced(workspaceId: String, id: String) = Unit
     suspend fun markRunCheckpointDesynced(workspaceId: String, id: String) = Unit
     suspend fun recordCheckpointPost(workspaceId: String, id: String)
+    suspend fun recordCheckpointPost(workspaceId: String, id: String, touched: Set<String>?) =
+        recordCheckpointPost(workspaceId, id)
     suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean
     suspend fun beginRunCheckpoint(
         workspaceId: String,
@@ -60,6 +65,9 @@ class RuntimeControllerCheckpointBackend(
 
     override suspend fun recordCheckpointPost(workspaceId: String, id: String) =
         runtime.recordCheckpointPost(workspaceId, id)
+
+    override suspend fun recordCheckpointPost(workspaceId: String, id: String, touched: Set<String>?) =
+        runtime.recordCheckpointPost(workspaceId, id, touched)
 
     override suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean =
         runtime.checkpointMatchesPost(workspaceId, id)
@@ -151,15 +159,24 @@ class RunCheckpointGate(
         private set
     private var needsPostCheck: Boolean = false
     private var runCheckpointId: String? = null
+    private var pendingRunSummary: String? = null
     private var runCheckpointSequence: Int = 0
     private var mutationCount: Int = 0
     private var boundaryRefreshPending: Boolean = false
 
-    suspend fun startRun(workspaceId: String, runId: String, title: String, resuming: Boolean) {
+    suspend fun startRun(
+        workspaceId: String,
+        runId: String,
+        title: String,
+        resuming: Boolean,
+        deferCheckpoint: Boolean = false,
+    ) {
+        val summary = if (resuming) "Resumed run" else "Before: ${title.take(120)}"
         val sequence = writeLease.withLock {
             this.workspaceId = workspaceId
             this.runId = runId
             runCheckpointId = null
+            pendingRunSummary = summary.takeIf { deferCheckpoint }
             if (!resuming) {
                 mutationCount = 0
                 runCheckpointSequence = 0
@@ -171,10 +188,8 @@ class RunCheckpointGate(
             }
             runCheckpointSequence
         }
-        val id = optionalCheckpoint {
-            backend.beginRunCheckpoint(workspaceId, runId, sequence,
-                if (!resuming) "Before: ${title.take(120)}" else "Resumed run")
-        }
+        if (deferCheckpoint) return
+        val id = optionalCheckpoint { backend.beginRunCheckpoint(workspaceId, runId, sequence, summary) }
         writeLease.withLock {
             currentCoroutineContext().ensureActive()
             if (this.runId == runId && runCheckpointSequence == sequence) runCheckpointId = id
@@ -265,6 +280,9 @@ class RunCheckpointGate(
             mutationCount += 1
             val ws = workspaceId
             val rId = runId
+            if (ws != null && rId != null && preparePendingRunCheckpoint(ws, rId)) {
+                boundaryRefreshPending = true
+            }
             if (mutationCount > 0 && mutationCount % 10 == 0 && ws != null && rId != null) {
                 if (beginRunBoundaryLocked("Every 10 file edits", allowDirty = true)) {
                     boundaryRefreshPending = true
@@ -362,7 +380,7 @@ class RunCheckpointGate(
             var postFailed = false
             if (id != null && ws != null && !checkpointBroken) {
                 try {
-                    backend.recordCheckpointPost(ws, id)
+                    backend.recordCheckpointPost(ws, id, touchedFiles(call, result))
                     needsPostCheck = true
                 } catch (e: CancellationException) {
                     checkpointBroken = true
@@ -610,9 +628,27 @@ class RunCheckpointGate(
         }
     }
 
+    private fun touchedFiles(call: AgentToolCall, result: AgentToolResult?): Set<String>? {
+        if (call.name !in setOf("create_file", "write_file", "apply_patch") || result?.error != false) return null
+        val value = runCatching { Json.parseToJsonElement(result.content) as? JsonObject }.getOrNull()
+        val path = (value?.get("path") as? JsonPrimitive)?.content ?: return null
+        return setOf(path)
+    }
+
+    private suspend fun preparePendingRunCheckpoint(ws: String, runId: String): Boolean {
+        val summary = pendingRunSummary ?: return false
+        pendingRunSummary = null
+        runCheckpointId = optionalCheckpoint { backend.beginRunCheckpoint(ws, runId, runCheckpointSequence, summary) }
+        return true
+    }
+
     private suspend fun beginRunBoundaryLocked(summary: String, allowDirty: Boolean): Boolean {
         val ws = workspaceId ?: return false
         val rId = runId ?: return false
+        if (pendingRunSummary != null) {
+            pendingRunSummary = summary
+            return true
+        }
         val old = runCheckpointId
         if (old != null) {
             optionalCheckpoint { backend.finishRunCheckpoint(ws, old) }

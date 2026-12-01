@@ -108,6 +108,7 @@ import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.provider.resolveChatGptAccessToken
 import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import com.kaiser.rivet.runtime.CHECKPOINT_TIMEOUT_MS
+import com.kaiser.rivet.runtime.checkpointDeadline
 import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
 import com.kaiser.rivet.runtime.projectDeadline
 import com.kaiser.rivet.runtime.RunCheckpointGate
@@ -1834,8 +1835,8 @@ class ChatViewModel internal constructor(
                                                         title: String, resuming: Boolean): Boolean {
         val gate = checkpointGate
         return try {
-            projectDeadline(5_000) {
-                runPhase("run checkpoint setup") { gate.startRun(workspaceId, runId, title, resuming) }
+            checkpointDeadline(5_000) {
+                gate.startRun(workspaceId, runId, title, resuming, deferCheckpoint = true)
             }
             true
         } catch (_: ProjectDeadlineExceeded) {
@@ -1872,7 +1873,7 @@ class ChatViewModel internal constructor(
             catch (_: IllegalStateException) { return }
         val seal = if (finishCheckpoint) checkpointGate.detachRunSeal(next.workspaceId) else null
         if (seal != null) runRegistry.scope.launch {
-            turnSupport("run checkpoint close") { projectDeadline(CHECKPOINT_TIMEOUT_MS, seal) }
+            turnSupport("run checkpoint close") { checkpointDeadline(CHECKPOINT_TIMEOUT_MS, seal) }
         }
         currentRun = next
         runResumeContext = false
@@ -1889,7 +1890,7 @@ class ChatViewModel internal constructor(
         val seal = checkpoints?.detachTurnSeal() ?: return
         val accepted = owner.value.acceptedMessageCount
         runRegistry.scope.launch {
-            val outcome = turnSupport("turn checkpoint close") { projectDeadline(CHECKPOINT_TIMEOUT_MS, seal) }
+            val outcome = turnSupport("turn checkpoint close") { checkpointDeadline(CHECKPOINT_TIMEOUT_MS, seal) }
             val record = if (outcome is TurnCheckpointOutcome.Finished && outcome.hasChanges) {
                 workspaceId?.let { runtimeController.latestCheckpoint(it) }?.takeIf { it.id == outcome.id }
             } else null

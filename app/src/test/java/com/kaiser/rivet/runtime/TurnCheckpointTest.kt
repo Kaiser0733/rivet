@@ -1,6 +1,8 @@
 package com.kaiser.rivet.runtime
 
 import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -16,6 +18,32 @@ import org.junit.rules.TemporaryFolder
 
 class TurnCheckpointTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @Test fun successiveCheckpointsOnlyStoreNewFileContents() = runBlocking {
+        val worktree = Files.createTempDirectory("checkpoint-worktree").toFile()
+        val storage = Files.createTempDirectory("checkpoint-objects").toFile()
+        try {
+            repeat(600) { File(worktree, "file-$it.txt").writeText("original $it") }
+            fun objectCount() = storage.walkTopDown().count { it.isFile && it.parentFile.name == ".objects" }
+            val first = TurnCheckpoint(storage, "project")
+            val firstId = first.begin(worktree)
+            assertEquals(600, objectCount())
+            File(worktree, "file-1.txt").writeText("updated")
+            first.recordPost(firstId, worktree)
+            assertTrue(first.finish(firstId, worktree))
+
+            val reopened = TurnCheckpoint(storage, "project")
+            reopened.begin(worktree)
+            assertEquals(601, objectCount())
+            val archived = requireNotNull(reopened.record(firstId))
+            val undo = reopened.stageUndo(archived, worktree)
+            assertEquals("original 1", File(undo, "file-1.txt").readText())
+            assertEquals("original 599", File(undo, "file-599.txt").readText())
+        } finally {
+            worktree.deleteRecursively()
+            storage.deleteRecursively()
+        }
+    }
 
     @Test fun noChangeLeavesNoVisibleCheckpoint() = runTest {
         val root = temp.newFolder("worktree")

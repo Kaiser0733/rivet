@@ -1,6 +1,7 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.runtime.CHECKPOINT_TIMEOUT_MS
+import com.kaiser.rivet.runtime.checkpointDeadline
 import com.kaiser.rivet.runtime.projectDeadline
 import com.kaiser.rivet.runtime.TurnRunContext
 import kotlinx.coroutines.currentCoroutineContext
@@ -32,5 +33,5 @@ internal suspend fun <T> AgentToolCall.withProjectDeadline(
 
 internal suspend fun <T> AgentToolCall.withCheckpointDeadline(work: suspend () -> T): T =
     if (name in projectTools && currentCoroutineContext()[TurnRunContext] != null) {
-        projectDeadline(CHECKPOINT_TIMEOUT_MS, work)
+        checkpointDeadline(CHECKPOINT_TIMEOUT_MS, work)
     } else work()
