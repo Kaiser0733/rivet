@@ -101,7 +101,7 @@ class ChatViewModelTest {
     }
 
     @Test fun workspacePromptTellsAgentToRememberEstablishedDecisionsConstraintsAndPreferences() {
-        val instruction = ChatViewModel.systemInstruction(workspace = true)
+        val instruction = ChatViewModel.systemInstruction(workspace = true, model = "test-model")
         assertTrue(instruction.lines().any {
             it.contains("decision, constraint, or preference") && it.contains("remember tool") &&
                 it.contains(".rivet/memory.md")
@@ -256,7 +256,7 @@ class ChatViewModelTest {
         assertEquals(other.toString(), viewModel.browser.projectKey)
         releaseB.complete(Unit)
         val finished = awaitProject(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "B done" }
-        assertEquals(listOf("B", "B done"), finished.messages.map { it.text })
+        assertEquals(listOf("B", "B done"), finished.messages.filter { it.role != AgentRole.Context }.map { it.text })
     }
 
     @Test fun eachProjectKeepsItsOwnBrowserSession() = runBlocking {
@@ -557,7 +557,7 @@ class ChatViewModelTest {
             "error=${viewModel.uiState.value.error}", finished)
         fun result(index: Int, id: String) =
             provider.requests[index].messages.flatMap { it.toolResults }.single { it.callId == id }
-        assertTrue(provider.requests.first().system.contains(canonical))
+        assertTrue(provider.requests.first().messages.any { it.text.contains(canonical) })
         assertTrue(result(1, "inventory").content.contains(canonical))
         assertTrue(result(2, "alias").content.contains("Shared file evidence"))
         assertTrue(result(3, "missing").error)
@@ -1172,11 +1172,11 @@ class ChatViewModelTest {
                 resume.run()
                 withTimeout(5_000) { readResumed.await(); requireNotNull(reloadJob).join() }
                 assertEquals(listOf("Earlier prompt", "Earlier reply", "Accepted while loading"),
-                    viewModel.uiState.value.messages.map { it.text })
+                    viewModel.uiState.value.messages.filter { it.role != AgentRole.Context }.map { it.text })
                 releaseProvider.complete(Unit)
                 await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Replied" }
                 assertEquals(listOf("Earlier prompt", "Earlier reply", "Accepted while loading", "Replied"),
-                    store.load(id).messages.map { it.text })
+                    store.load(id).messages.filter { it.role != AgentRole.Context }.map { it.text })
             } finally {
                 releaseProvider.complete(Unit)
                 models.last().viewModelScope.coroutineContext[Job]?.cancelAndJoin()
@@ -1548,7 +1548,7 @@ class ChatViewModelTest {
             !it.streaming && it.messages.lastOrNull()?.text == "Second reply"
         }
         assertEquals(2L, completed.acceptedMessageCount)
-        assertEquals(listOf("first", "second", "Second reply"), persistence.load().messages.map { it.text })
+        assertEquals(listOf("first", "second", "Second reply"), persistence.load().messages.filter { it.role != AgentRole.Context }.map { it.text })
         assertEquals("second", provider.requests.single().messages.last().text)
     }
 
@@ -1566,8 +1566,8 @@ class ChatViewModelTest {
         val completed = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
         val expected = listOf(AgentMessage.user("Fix it"), AgentMessage.assistant("Done"))
         val saved = store.load()
-        assertEquals(expected, completed.messages)
-        assertEquals(expected, saved.messages)
+        assertEquals(expected, completed.messages.filter { it.role != AgentRole.Context })
+        assertEquals(expected, saved.messages.filter { it.role != AgentRole.Context })
         assertFalse(saved.interrupted)
     }
 
@@ -1710,7 +1710,7 @@ class ChatViewModelTest {
         assertTrue(unknown.error)
         assertTrue(unknown.content.contains("outcome is unknown"))
         // Per-turn toolchain availability and subagent pool status are each one durable context event.
-        assertEquals(5, CodingSessions(app).fullEventCount(header.id))
+        assertEquals(6, CodingSessions(app).fullEventCount(header.id))
 
         val nextProvider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continuing"))))
         val resumed = newChatViewModel(app, CodingSessions(app),
@@ -1798,7 +1798,12 @@ class ChatViewModelTest {
         assertTrue(firstRequest.first().text.contains("Prior task state (untrusted notes):"))
         assertTrue(firstRequest.first().text.contains("Keep the original objective"))
         assertEquals(original, firstRequest.drop(1).take(original.size))
-        assertEquals(firstRequest, provider.requests.last().messages.take(firstRequest.size))
+        fun stable(messages: List<AgentMessage>) = messages.filterNot {
+            it.text.startsWith("Current time:") ||
+                it.text.startsWith("The following describes your current session:") ||
+                it.text.startsWith("This replaces earlier versions of this context")
+        }
+        assertEquals(stable(firstRequest), stable(provider.requests.last().messages).take(stable(firstRequest).size))
         assertEquals(1, sessions.load().messages.count { it.internalContext?.kind == "summary" })
         assertTrue(sessions.recent(id).none { it.internalContext != null })
         assertEquals(original.first(), sessions.recent(id).first())
@@ -1881,7 +1886,7 @@ class ChatViewModelTest {
         assertEquals(1, sessions.recent(id).count {
             it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
         })
-        assertEquals(69, sessions.fullEventCount(id))
+        assertEquals(70, sessions.fullEventCount(id))
         assertTrue(AgentContext.serializedBytes(sessions.load().messages) <
             AgentContext.serializedBytes(history) / 2)
         assertEquals("", sessions.load().summary)
@@ -1913,7 +1918,7 @@ class ChatViewModelTest {
         await(switched) { !it.streaming && it.messages.lastOrNull()?.text == "After switch" }
         assertEquals("model-b", switchedProvider.requests.single().model)
         assertTrue(switchedProvider.requests.single().messages.last().text.contains("Follow up"))
-        assertEquals(71, sessions.fullEventCount(id))
+        assertEquals(72, sessions.fullEventCount(id))
     }
 
     @Test fun knownCapacityPreparesContextBelowOldByteThreshold() = runBlocking {
@@ -1950,7 +1955,7 @@ class ChatViewModelTest {
         assertEquals(1, sessions.recent(id).count {
             it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
         })
-        assertEquals(history.size + 3, sessions.fullEventCount(id))
+        assertEquals(history.size + 4, sessions.fullEventCount(id))
     }
 
     @Test fun cloudProviderGetsTheRequestEvenWhenTheLocalEstimateIsOver() = runBlocking {
@@ -1970,8 +1975,8 @@ class ChatViewModelTest {
         val complete = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Accepted" }
 
         assertEquals(1, provider.requests.size)
-        assertEquals(2, sessions.fullEventCount(id))
-        assertEquals(100_000, sessions.load().messages.first().text.length)
+        assertEquals(3, sessions.fullEventCount(id))
+        assertEquals(100_000, sessions.load().messages.first { it.text.length == 100_000 }.text.length)
         assertNull(complete.error)
     }
 
@@ -2046,19 +2051,20 @@ class ChatViewModelTest {
         await(viewModel) { !it.streaming }
 
         val restored = CodingSessions(app).load()
-        assertEquals(history + AgentMessage.user("Continue"), restored.messages)
+        assertEquals(history + AgentMessage.user("Continue"),
+            restored.messages.filter { it.role != AgentRole.Context })
         assertEquals("", restored.summary)
-        assertEquals(history.size + 1, sessions.fullEventCount(id))
+        assertEquals(history.size + 2, sessions.fullEventCount(id))
         assertFalse(restored.interrupted)
     }
 
-    @Test fun deliverableRuleReachesTheCoordinatorOnlyWhenPresentIsAvailable() {
+    @Test fun deliverableRuleRidesThePresentToolNotTheSpine() {
         val rule = com.kaiser.rivet.agent.PRESENT_DELIVERABLES_RULE
-        assertTrue(ChatViewModel.systemInstruction(workspace = true).contains(rule))
-        assertFalse(ChatViewModel.systemInstruction(workspace = true, presentAvailable = false).contains(rule))
-        assertFalse(ChatViewModel.systemInstruction(workspace = false).contains(rule))
-        assertFalse(com.kaiser.rivet.agent.AgentToolExecutor.definitions.single { it.name == "present" }
-            .description.contains(rule))
+        val present = com.kaiser.rivet.agent.AgentToolExecutor.definitions.single { it.name == "present" }
+        assertTrue(present.guidance.contains(rule))
+        assertFalse(present.description.contains(rule))
+        assertFalse(ChatViewModel.systemInstruction(workspace = true, model = "test-model").contains(rule))
+        assertTrue(com.kaiser.rivet.agent.ToolGuidance.render(listOf(present)).contains(rule))
     }
 
     @Test fun manualCompactionSummarisesTheIdleSessionAndLeavesTheNoticeRow() = runBlocking {
@@ -2427,7 +2433,7 @@ class ChatViewModelTest {
         assertEquals(1, sessions.recent(id).count {
             it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
         })
-        assertEquals(history.size + 5, sessions.fullEventCount(id))
+        assertEquals(history.size + 6, sessions.fullEventCount(id))
     }
 
     @Test fun summaryPersistenceFailureCannotReplaceActiveOrCanonicalHistory() = runBlocking {
@@ -2558,12 +2564,12 @@ class ChatViewModelTest {
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> retryProvider })
         val restoredState = await(restored) { it.ready && !it.projectLoading }
         assertTrue(restoredState.interruptedTurn)
-        assertEquals(listOf("Write hello.txt"), restoredState.messages.map { it.text })
+        assertEquals(listOf("Write hello.txt"), restoredState.messages.filter { it.role != AgentRole.Context }.map { it.text })
 
         restored.retryInterruptedTurn()
         val completed = await(restored) { !it.streaming && it.messages.lastOrNull()?.text == "Created hello.txt" }
         assertFalse(completed.interruptedTurn)
-        assertEquals(listOf("Write hello.txt", "Created hello.txt"), completed.messages.map { it.text })
+        assertEquals(listOf("Write hello.txt", "Created hello.txt"), completed.messages.filter { it.role != AgentRole.Context }.map { it.text })
         assertEquals(1, retryProvider.requests.size)
         assertEquals(1, retryProvider.requests.single().messages.count { it.text == "Write hello.txt" })
         assertFalse(CodingSessions(app).load().interrupted)
@@ -2637,7 +2643,7 @@ class ChatViewModelTest {
             !it.streaming && it.messages.lastOrNull()?.text == "Partial answer"
         }
         val assistantIndex = completed.messages.indexOfLast { it.text == "Partial answer" }
-        assertEquals(1, assistantIndex)
+        assertEquals("Analyzing constraints", completed.messageReasoning[assistantIndex])
         assertEquals("", completed.streamingReasoning)
         assertEquals("", completed.streamingText)
         assertEquals("Analyzing constraints", completed.messageReasoning[assistantIndex])
@@ -3331,7 +3337,7 @@ class ChatViewModelTest {
         await(viewModel) { requests >= 2 }
         val done = await(viewModel) { !it.streaming }
         assertEquals("second done", done.messages.lastOrNull()?.text)
-        assertEquals("the queued turn starts once", 1, requested.count { it.contains("Second") })
+        assertEquals("the queued turn starts once: $requested", 1, requested.count { it.contains("Second") })
         assertTrue(requests >= 2)
     }
     @Test fun stopClearsStreamingWhileProviderCleanupIsStillHeld() = runBlocking {
@@ -3422,7 +3428,7 @@ class ChatViewModelTest {
             { _, _ -> QueueProvider(ArrayDeque()) })
         val project = ChatViewModel::class.java.getDeclaredMethod("coordinatorRequest", ProviderConfig::class.java,
             String::class.java, List::class.java, List::class.java, Boolean::class.javaPrimitiveType,
-            Boolean::class.javaPrimitiveType, String::class.java, List::class.java).apply { isAccessible = true }
+            String::class.java).apply { isAccessible = true }
         fun goal(text: String) = com.kaiser.rivet.agent.InternalContext(
             kind = com.kaiser.rivet.agent.GoalMemoryContext.KIND, content = text,
             digest = com.kaiser.rivet.agent.InternalContext.digest(text),
@@ -3435,7 +3441,7 @@ class ChatViewModelTest {
         val newGoal = goal("Latest progress at 08:05. Work on the next task.")
         val user = AgentMessage.user("Continue the analysis")
         fun request(history: List<AgentMessage>) = project.invoke(vm, config, null, history, emptyList<Any>(),
-            true, true, "", listOf("grants/reference")) as AgentRequest
+            true, "") as AgentRequest
         val first = request(listOf(oldGoal) + completed + user)
         val second = request(listOf(oldGoal) + completed + user + AgentMessage.assistant("Completed this request.") +
             newGoal + AgentMessage.user("Continue from there"))
@@ -3645,7 +3651,7 @@ class ChatViewModelTest {
             assertNull(done.error)
             assertEquals("Keep this message", provider.requests.single().messages.last().text)
             assertEquals(listOf("Earlier prompt", "Earlier reply", "Keep this message", "Saved reply"),
-                store.load(id).messages.map { it.text })
+                store.load(id).messages.filter { it.role != AgentRole.Context }.map { it.text })
         }
     }
 

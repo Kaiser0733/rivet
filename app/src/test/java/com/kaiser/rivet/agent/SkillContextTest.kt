@@ -98,4 +98,9 @@ class SkillContextTest {
         assertTrue(validated!!.content.toByteArray(Charsets.UTF_8).size <= InternalContext.MAX_CONTENT_BYTES)
         assertFalse(validated.content.contains('\uFFFD'))
     }
+    @Test fun catalogSaysToLoadASkillBeforeActing() {
+        val text = SkillContext.listing(catalog(skill("notes")))
+        org.junit.Assert.assertTrue(text.contains("summaries only; load a skill before acting on it"))
+    }
+
 }
