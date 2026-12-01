@@ -17,6 +17,7 @@ import android.content.pm.ProviderInfo
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import com.kaiser.rivet.agent.AgentRole
+import com.kaiser.rivet.agent.SkillContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.agent.AgentContext
@@ -1805,7 +1806,8 @@ class ChatViewModelTest {
         assertEquals(call.id, unknown.callId)
         assertTrue(unknown.error)
         assertTrue(unknown.content.contains("outcome is unknown"))
-        assertEquals(6, CodingSessions(app).fullEventCount(header.id))
+        assertEquals(1, restored.messages.count { it.validatedContext()?.kind == SkillContext.KIND })
+        assertEquals(7, CodingSessions(app).fullEventCount(header.id))
 
         val nextProvider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continuing"))))
         val resumed = newChatViewModel(app, CodingSessions(app),
