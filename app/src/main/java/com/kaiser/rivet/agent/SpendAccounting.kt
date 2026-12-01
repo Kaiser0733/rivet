@@ -71,7 +71,7 @@ object SpendAccounting {
     fun estimateRange(pricing: ModelPricing?, inputTokens: LongRange, outputTokens: LongRange,
                       userPricePerMillionUsd: Double? = null): String {
         val p = pricing ?: userPricePerMillionUsd?.let { ModelPricing(it, it * 2) }
-        if (p == null) return "unknown pricing"
+        if (p == null) return "unknown price"
         val low = (inputTokens.first * p.inputPerMillionUsd +
             outputTokens.first * p.outputPerMillionUsd) / 1_000_000.0
         val high = (inputTokens.last * p.inputPerMillionUsd +
