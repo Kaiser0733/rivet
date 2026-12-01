@@ -3,6 +3,7 @@ package com.kaiser.rivet.agent
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
+import java.io.File
 import java.util.TreeSet
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -14,8 +15,11 @@ data class ProjectInstructionSet(val text: String, val files: List<String>, val 
                                  val entries: List<ProjectInstructionFile> = emptyList(),
                                  val notices: List<String> = emptyList())
 
-/** Loads only the directory chains the agent has touched, inside the selected SAF tree. */
-class ProjectInstructions(private val workspace: SafWorkspace) {
+/** Loads the user-global file, then the directory chains the agent has touched. */
+class ProjectInstructions(
+    private val workspace: SafWorkspace,
+    private val globalFile: File? = null,
+) {
     suspend fun load(
         targets: Map<WorkspacePath, Boolean>,
         omittedObservedPaths: Boolean = false,
@@ -37,6 +41,23 @@ class ProjectInstructions(private val workspace: SafWorkspace) {
         val files = mutableListOf<String>()
         val entries = mutableListOf<ProjectInstructionFile>()
         val notices = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        var bytes = 0
+        fun add(path: String, raw: String, order: Int) {
+            val content = raw.trim()
+            if (content.isEmpty() || !seen.add(content)) return
+            val size = content.toByteArray(Charsets.UTF_8).size
+            if (files.size >= MAX_FILES || bytes + size > TOTAL_BYTES) {
+                limited = true
+                notices += "[$path: skipped; project instruction limit reached]"
+                sections += notices.last()
+                return
+            }
+            files += path
+            entries += ProjectInstructionFile(path, content, order)
+            bytes += size
+            sections += "$path:\n$content"
+        }
         if (omittedObservedPaths) notices += "[Project instructions omitted for older tool paths.]"
         if (limitedDepth) notices += "[Project instructions omitted below directory depth $MAX_DEPTH.]"
         if (directories.size > MAX_DIRECTORIES) {
@@ -46,13 +67,33 @@ class ProjectInstructions(private val workspace: SafWorkspace) {
             limited = true
             sections += notices
         }
-        var bytes = 0
+        globalFile?.let { file ->
+            val path = GLOBAL_PATH
+            when {
+                !file.isFile -> Unit
+                file.length() > PER_FILE_BYTES -> {
+                    limited = true
+                    notices += "[$path: skipped; exceeds $PER_FILE_BYTES bytes]"
+                    sections += notices.last()
+                }
+                else -> try {
+                    add(path, file.readText(), 0)
+                } catch (_: Exception) {
+                    limited = true
+                    notices += "[$path: unreadable]"
+                    sections += notices.last()
+                }
+            }
+        }
         for (directory in directories.take(MAX_DIRECTORIES)) {
-            val file = directory.child("AGENTS.md")
-            val content = try { workspace.readProjectInstruction(file, PER_FILE_BYTES) }
-                catch (error: WorkspaceFailure) {
+            CANDIDATES.forEachIndexed { index, name ->
+                val file = directory.child(name)
+                try {
+                    val content = workspace.readProjectInstruction(file, PER_FILE_BYTES)
+                    add(file.value, content, directory.segments.size * CANDIDATES.size + index + 1)
+                } catch (error: WorkspaceFailure) {
                     when (error.reason) {
-                        WorkspaceFailure.Reason.MISSING, WorkspaceFailure.Reason.NOT_DIRECTORY -> continue
+                        WorkspaceFailure.Reason.MISSING, WorkspaceFailure.Reason.NOT_DIRECTORY -> Unit
                         WorkspaceFailure.Reason.TOO_LARGE -> {
                             limited = true
                             notices += "[${file.value}: skipped; exceeds $PER_FILE_BYTES bytes]"
@@ -63,18 +104,8 @@ class ProjectInstructions(private val workspace: SafWorkspace) {
                             sections += notices.last()
                         }
                     }
-                    continue
                 }
-            if (files.size >= MAX_FILES || bytes + content.toByteArray(Charsets.UTF_8).size > TOTAL_BYTES) {
-                limited = true
-                notices += "[${file.value}: skipped; project instruction limit reached]"
-                sections += notices.last()
-                continue
             }
-            files += file.value
-            entries += ProjectInstructionFile(file.value, content, directory.segments.size)
-            bytes += content.toByteArray(Charsets.UTF_8).size
-            sections += "${file.value}:\n$content"
         }
         return ProjectInstructionSet(sections.joinToString("\n\n"), files, limited, entries, notices)
     }
@@ -85,6 +116,8 @@ class ProjectInstructions(private val workspace: SafWorkspace) {
         const val PER_FILE_BYTES = 8 * 1024
         const val TOTAL_BYTES = 32 * 1024
         const val MAX_FILES = 8
+        const val GLOBAL_PATH = "user/AGENTS.md"
+        private val CANDIDATES = listOf("AGENTS.md", "CLAUDE.md", "AGENTS.local.md", "CLAUDE.local.md")
         private const val MAX_DEPTH = 32
         private const val MAX_DIRECTORIES = 64
         private const val MAX_OBSERVED_PATHS = 16
