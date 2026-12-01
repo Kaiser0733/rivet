@@ -23,6 +23,7 @@ import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.RunPauseReason
+import com.kaiser.rivet.agent.RunPhase
 import com.kaiser.rivet.storage.AgentSessionCodec
 import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
@@ -1054,6 +1055,58 @@ class ChatViewModelTest {
         assertEquals(1, processes.activeTurnCount())
         processes.finishTurn(token)
         assertEquals(0, processes.activeTurnCount())
+    }
+
+    @Test fun recoveredChatUpdatesWhenAVerifiedWorkerWriteBecomesVisible() = runBlocking {
+        val authority = "com.kaiser.rivet.late-worker-write"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val registry = SessionRunRegistry(app)
+        val store = registry.sessions
+        val sessionId = requireNotNull(store.create(tree.toString()).id)
+        store.rename(sessionId, "Worker recovery")
+        store.save(listOf(AgentMessage.user("Write delayed.txt")), interrupted = true)
+        val run = com.kaiser.rivet.agent.RunMachine.run {
+            pause(start(begin("late-write-run", tree.toString(), "Write delayed.txt", sessionId = sessionId)),
+                RunPauseReason.User)
+        }
+        val key = com.kaiser.rivet.agent.InternalContext.digest(tree.toString())
+        val journal = com.kaiser.rivet.agent.RunJournal(com.kaiser.rivet.agent.DirectoryRunStorage(
+            File(app.filesDir, "run-journal/$key")))
+        journal.save(run)
+        val workers = com.kaiser.rivet.subagent.WorkerSessionStore(app)
+        val worker = com.kaiser.rivet.subagent.WorkerRecord(
+            "late-write-worker", run.id, sessionId, tree.toString(), "Write the note", "Write delayed.txt",
+            configId = "test", model = "model", state = RunPhase.Running,
+            writeScope = listOf(WorkspacePath.parse("delayed.txt")),
+        )
+        workers.saveWorker(worker)
+        val output = "The worker's saved note"
+        val hash = com.kaiser.rivet.workspace.WorkspaceText.sha256(output.toByteArray())
+        val call = AgentToolCall("write", "create_file", """{"path":"delayed.txt"}""")
+        workers.saveMessages(worker.id, listOf(
+            AgentMessage.user("Write delayed.txt"),
+            AgentMessage.assistant("", toolCalls = listOf(call)),
+            AgentMessage.tools(listOf(com.kaiser.rivet.agent.AgentToolResult(call.id, call.name,
+                """{"path":"delayed.txt","sha256":"$hash"}"""))),
+        ), interrupted = false)
+        val vm = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+            { _, _ -> error("Recovery does not need a model") }, workerStore = workers, runRegistry = registry)
+            .also { models += it }
+        val first = withTimeout(10_000) { vm.subagents.first { it.any { row -> row.id == worker.id } } }
+        assertEquals(RunPhase.Failed, first.single { it.id == worker.id }.state)
+
+        val published = documents.createDocument("root", "text/plain", "delayed.txt")
+        documents.nodes.getValue(published).bytes.writeText(output)
+        assertEquals(output, documents.nodes.getValue(published).bytes.readText())
+        val recovered = kotlinx.coroutines.withTimeoutOrNull(6_000) {
+            vm.subagents.first { it.any { row -> row.id == worker.id && row.state == RunPhase.Stopped } }
+        }
+        assertNotNull("File landed, but the recovered chat never updated the worker", recovered)
+        val saved = requireNotNull(workers.loadWorker(worker.id))
+        assertTrue(saved.envelope.orEmpty().contains("delayed.txt"))
+        assertTrue(saved.interrupted)
     }
 
     @Test fun continuingAnUpdatedProjectSurvivesFailureToCloseItsPreviousRunJournal() = runBlocking {

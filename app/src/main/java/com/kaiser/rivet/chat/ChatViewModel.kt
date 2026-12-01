@@ -877,6 +877,13 @@ class ChatViewModel internal constructor(
     /**
      * Read the app-owned goal and recover the selected conversation's project state.
      */
+    private var lateWorkerWriteWatch: Job? = null
+
+    private fun showRecoveredWorkers(owner: SessionRun, recovered: List<WorkerRecord>) {
+        val ids = recovered.mapTo(hashSetOf()) { it.id }
+        owner.workers.value = owner.workers.value.filterNot { it.id in ids } + recovered
+    }
+
     private suspend fun refreshGoalMemory(workspace: SafWorkspace?, sessionId: String?) {
         val owner = selectedState
         val identity = workspace?.tree?.toString()
@@ -911,6 +918,7 @@ class ChatViewModel internal constructor(
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         } else null
         if (!ownsProject()) return
+        lateWorkerWriteWatch?.cancel()
         projectGoal = storedProjectGoal
         sessionGoal = storedSessionGoal
         memoryMarkdown = memory
@@ -918,11 +926,15 @@ class ChatViewModel internal constructor(
         if (!selectedState.value.streaming) {
             currentRun = run.takeUnless { obsoletePause }
             selectedState.runResumeContext = currentRun?.resumable == true
-            if (recoveredWorkers != null) {
-                val recoveredIds = recoveredWorkers.mapTo(hashSetOf()) { it.id }
-                val workers = selectedState.workers.value.filterNot { it.id in recoveredIds } + recoveredWorkers
-                selectedState.workers.value = workers
-                _subagents.value = workers
+            if (run != null && recoveredWorkers != null) {
+                showRecoveredWorkers(owner, recoveredWorkers)
+                lateWorkerWriteWatch = viewModelScope.launch {
+                    turnSupport("worker file recovery") {
+                        workerStore.lateWriteUpdates(run.id).collect { recovered ->
+                            if (ownsProject() && !owner.value.streaming) showRecoveredWorkers(owner, recovered)
+                        }
+                    }
+                }
             }
         }
         val visibleRun = currentSessionRun()
