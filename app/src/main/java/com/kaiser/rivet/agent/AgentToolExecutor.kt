@@ -1209,7 +1209,7 @@ class AgentToolExecutor(
             AgentToolDefinition("create_directory", "Create a directory.", schema(listOf("path"), path, askUser)),
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
-            AgentToolDefinition("delete_path", "Permanently delete a non-root path. Inspect it first.", schema(listOf("path"), path, askUser)),
+            AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
             AgentToolDefinition("run_command", "Run one foreground command (up to two minutes) or page cached output with output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines. Check exit_code and sync separately.",
                 schema(emptyList(), "command" to string, "output_id" to string, "cwd" to string,
                     "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", TermuxCommand.DEFAULT_TIMEOUT_MS) },

@@ -606,6 +606,50 @@ class ChatViewModelTest {
         assertEquals("Restore me", documents.nodes.values.single { it.name == "notes.txt" }.bytes.readText())
     }
 
+    @Test fun successfulProjectDeleteReportsTheSameUndoAsTheChat() = runBlocking {
+        assertProjectDeleteUndo(ignored = false)
+    }
+
+    @Test fun projectDeleteDoesNotPromiseUndoForAnIgnoredFile() = runBlocking {
+        assertProjectDeleteUndo(ignored = true)
+    }
+
+    private suspend fun assertProjectDeleteUndo(ignored: Boolean) {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val authority = "com.kaiser.rivet.project-delete"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        val folder = if (ignored) {
+            val ignore = documents.createDocument("root", "text/plain", ".rivetignore")
+            documents.nodes.getValue(ignore).bytes.writeText("generated/\n")
+            documents.createDocument("root", DocumentsContract.Document.MIME_TYPE_DIR, "generated")
+        } else "root"
+        val file = File.createTempFile("project-delete", ".txt", app.cacheDir).apply { writeText("Restore me") }
+        documents.nodes["file"] = TestDocumentsProvider.Node("notes.txt", folder, false, file)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val path = if (ignored) "generated/notes.txt" else "notes.txt"
+        val call = AgentToolCall("delete", "delete_path", """{"path":"$path"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(call)), AgentResponse(text = "Deleted the note"),
+        )))
+        val vm = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        awaitProject(vm) { it.ready && !it.projectLoading && it.projectIdentity == tree.toString() }
+        assertTrue(vm.send("Delete notes.txt"))
+        val approval = withTimeout(15_000) { vm.uiState.first { it.pendingApproval != null }.pendingApproval!! }
+        vm.approve(approval.approvalToken)
+        val state = withTimeout(15_000) {
+            vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
+        }
+        assertNull(state.error)
+        val result = provider.requests[1].messages.flatMap { it.toolResults }.single()
+        assertTrue(result.content, result.content.contains("\"undo_available\":${!ignored}"))
+        if (!ignored) withTimeout(15_000) { vm.uiState.first { it.undoCheckpointId != null } }
+        assertFalse(documents.nodes.containsKey("file"))
+    }
+
     @Test fun slashAutonomyTogglesTheActiveModeAndSwitchesBetweenModes() = runBlocking {
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
         val viewModel = newChatViewModel(app, CodingSessions(app),

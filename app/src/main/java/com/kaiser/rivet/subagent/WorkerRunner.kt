@@ -417,6 +417,7 @@ internal class WorkerRunner(
                 afterMutation = { call, result ->
                     services.checkpointGate.afterMutation(currentWorker.id, call, result)
                 },
+                canUndoProjectDelete = services.checkpointGate::canUndoDelete,
                 onContextLimitObserved = { error, estimate ->
                     ModelLimitLearningPolicy.observeContext(
                         config, config.model, error, estimate,

@@ -2865,6 +2865,7 @@ class ChatViewModel internal constructor(
                     if (!externalMutation(call) && !(phone != null && call.name == "termux_command"))
                         checkpoints?.afterMutation(RunCheckpointGate.COORDINATOR, call, result)
                 },
+                canUndoProjectDelete = { path -> checkpoints?.canUndoDelete(path) == true },
                 onContextLimitObserved = { error, estimate ->
                     ModelLimitLearningPolicy.observeContext(
                         snapshot.config, snapshot.config.model, error, estimate,
@@ -4054,7 +4055,7 @@ class ChatViewModel internal constructor(
             (browserState?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "") +
             (if (phoneAccess) {
                 "\n\nPhone access\nYou can work across folders the user has shared. " +
-                    "List the grants directory for exact folder paths. If an external delete reports undo_available, the copy is in app storage and Undo appears in that chat. External writes have no Undo. " +
+                    "List the grants directory for exact folder paths. Report deletion as undoable when undo_available is true. Project deletes use the turn checkpoint. External deletes use an app-storage copy. External writes have no Undo. " +
                     "The inbox is read-only. Use phone_shot for a requested screenshot. It is saved in the project and shown in chat even without model vision. " +
                     "For notification reading, continuous screen monitoring or taps in other apps, " +
                     "say once what is missing and point to Settings → Phone access → Advanced. " +

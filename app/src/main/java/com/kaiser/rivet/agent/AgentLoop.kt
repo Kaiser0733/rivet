@@ -70,6 +70,7 @@ class AgentLoop(
     private val resumeReceipts: Map<String, RunToolReceipt> = emptyMap(),
     private val journalTool: suspend (String, RunToolReceipt) -> Unit = { _, _ -> },
     private val canPersistOptionalContext: (suspend (List<AgentMessage>) -> Boolean)? = null,
+    private val canUndoProjectDelete: (String) -> Boolean = { false },
 ) {
     private data class MemoryProposal(val tool: PreparedAgentTool, val fact: String, val asksUser: Boolean)
 
@@ -545,6 +546,7 @@ class AgentLoop(
                 val acquiredMutation = prepared.effect.requiresCheckpoint &&
                     checkpointBlocker == null
                 val executedResult = AtomicReference<AgentToolResult?>()
+                var checkpointRecorded = false
                 val result = if (mutationBlocker != null) {
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     stopped(call, mutationBlocker)
@@ -590,8 +592,10 @@ class AgentLoop(
                                 } catch (_: Exception) { }
                             }
                             if (acquiredMutation) {
-                                try { call.withCheckpointDeadline { afterMutation(call, executedResult.get()) } }
-                                catch (_: ProjectDeadlineExceeded) { }
+                                try {
+                                    call.withCheckpointDeadline { afterMutation(call, executedResult.get()) }
+                                    checkpointRecorded = true
+                                } catch (_: ProjectDeadlineExceeded) { }
                             }
                         }
                     }
@@ -601,7 +605,10 @@ class AgentLoop(
                 if (prepared.effect.changesWorkspace && mutationBlocker == null && !result.error) {
                     mutationsCompleted++
                 }
-                val redacted = SecretRedactor.redact(result, secretValues)
+                val reported = if (call.name == "delete_path" && !result.error) {
+                    reportDeleteUndo(result, checkpointRecorded)
+                } else result
+                val redacted = SecretRedactor.redact(reported, secretValues)
                 val bounded = boundResult(redacted, prepared.resultContentLimitBytes)
                 results += bounded
                 if (!bounded.error) recordProvenance(
@@ -761,6 +768,14 @@ class AgentLoop(
             }
         }
         return result.copy(content = retained, summary = summary)
+    }
+
+    private fun reportDeleteUndo(result: AgentToolResult, checkpointRecorded: Boolean): AgentToolResult {
+        val content = runCatching { Json.parseToJsonElement(result.content) as? JsonObject }.getOrNull() ?: return result
+        if ("undo_available" in content) return result
+        val path = (content["path"] as? JsonPrimitive)?.content ?: return result
+        val undoAvailable = checkpointRecorded && canUndoProjectDelete(path)
+        return result.copy(content = JsonObject(content + ("undo_available" to JsonPrimitive(undoAvailable))).toString())
     }
 
     private fun recordProvenance(

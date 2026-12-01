@@ -141,6 +141,7 @@ class RunCheckpointGate(
     // Construction shares this lease across runs in the same project.
     private val attributionLock = Any()
     private val writerStates = linkedMapOf<String, WriterState>()
+    @Volatile private var turnBeforeManifest: Map<String, CheckpointEntry>? = null
     private var activePreManifest: Map<String, CheckpointEntry>? = null
     private var workspaceId: String? = null
     private var runId: String? = null
@@ -186,6 +187,7 @@ class RunCheckpointGate(
         this.runId = runId
         this.sessionId = sessionId
         turnCheckpointId = null
+        turnBeforeManifest = null
         checkpointBroken = false
         needsPostCheck = false
         boundaryRefreshPending = false
@@ -281,6 +283,7 @@ class RunCheckpointGate(
                 if (refresh) notifyBoundaryChanged()
                 return "workspace_unavailable"
             }
+            val startingCheckpoint = turnCheckpointId == null
             try {
                 val id = turnCheckpointId
                 if (id == null) {
@@ -304,6 +307,7 @@ class RunCheckpointGate(
             val preManifest = currentCheckpointId?.let {
                 optionalCheckpoint { backend.readManifest(ws, it, scanLive = false) }
             }
+            if (startingCheckpoint) turnBeforeManifest = preManifest
             activePreManifest = preManifest
 
             if (call.name != "run_command" && call.name != "create_directory") {
@@ -346,6 +350,9 @@ class RunCheckpointGate(
             throw t
         }
     }
+
+    internal fun canUndoDelete(path: String): Boolean =
+        !checkpointBroken && turnBeforeManifest?.containsKey(path) == true
 
     suspend fun afterMutation(writer: String = COORDINATOR, call: AgentToolCall, result: AgentToolResult?) {
         var refresh = false
