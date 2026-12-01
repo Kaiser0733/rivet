@@ -1,5 +1,6 @@
 package com.kaiser.rivet.runtime
 
+import android.os.Build
 import android.system.Os
 import com.kaiser.rivet.workspace.WorkspaceEntry
 import java.io.File
@@ -69,6 +70,7 @@ internal fun localFingerprintStamp(path: Path): String? {
     if (unix?.get("ctime") != null) {
         return listOf("dev", "ino", "size", "lastModifiedTime", "ctime").joinToString(":") { unix[it].toString() }
     }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
     return runCatching {
         val stat = Os.lstat(path.toString())
         "${stat.st_dev}:${stat.st_ino}:${stat.st_size}:${stat.st_mtim.tv_sec}:${stat.st_mtim.tv_nsec}:" +
