@@ -59,6 +59,8 @@ data class InternalContext(
         if (kind == "project") {
             val path = try { WorkspacePath.parse(scope) } catch (_: Exception) { return false }
             if (path.isRoot || path.name != "AGENTS.md") return false
+        } else if (kind == CompactionNotice.APPROVAL_KIND) {
+            if (scope.isEmpty() || scope.length > 512 || removed) return false
         } else if (scope.isNotEmpty() || removed) return false
         return true
     }
@@ -167,7 +169,7 @@ data class InternalContext(
         fun approvalReply(callId: String, approved: Boolean, workspace: String?): AgentMessage {
             val text = if (approved) "Approved." else "Not approved."
             return InternalContext(kind = CompactionNotice.APPROVAL_KIND, workspaceId = workspace,
-                scope = callId, content = text, digest = digest(text)).event()
+                scope = callId.take(512), content = text, digest = digest(text)).event()
         }
 
         fun compactionNotice(workspace: String?, tokens: Long? = null): AgentMessage {

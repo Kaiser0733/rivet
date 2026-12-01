@@ -661,11 +661,18 @@ class ChatViewModelTest {
         val provider = QueueProvider(ArrayDeque(listOf(
             AgentResponse(toolCalls = listOf(tool)), AgentResponse(text = "Open Settings and choose Autonomy."),
         )))
-        val vm = newChatViewModel(app, CodingSessions(app),
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        val vm = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(vm) { it.ready }
+        await(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
         assertTrue(vm.send("Where are Rivet's approval settings?"))
-        await(vm) { !it.streaming && it.messages.any { row -> row.text == "Open Settings and choose Autonomy." } }
+        val done = kotlinx.coroutines.withTimeoutOrNull(10_000) {
+            vm.uiState.first { !it.streaming && (it.error != null ||
+                it.messages.any { row -> row.text == "Open Settings and choose Autonomy." }) }
+        }
+        assertNotNull("manual request did not finish, provider calls=${provider.requests.size}", done)
+        assertNull(vm.uiState.value.errorDetails, done!!.error)
         assertTrue(provider.requests.first().tools.any { it.name == "skill" })
         assertTrue(provider.requests.first().system.contains("rivet-manual"))
         assertTrue(provider.requests[1].messages.flatMap { it.toolResults }.single().content.contains("Settings → Autonomy"))
