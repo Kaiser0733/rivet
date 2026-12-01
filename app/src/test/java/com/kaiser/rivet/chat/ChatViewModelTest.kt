@@ -839,7 +839,10 @@ class ChatViewModelTest {
         }
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
-        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Answered"), AgentResponse(text = "A title"))))
+        val create = AgentToolCall("create", "create_file", """{"path":"created.txt","content":"proof"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(create)), AgentResponse(text = "Answered"), AgentResponse(text = "A title"),
+        )))
         val viewModel = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
             registry.active.value?.let { owner ->
                 if (owner.checkpoints == null) owner.checkpoints = RunCheckpointGate(backend)
@@ -849,6 +852,8 @@ class ChatViewModelTest {
         await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
 
         assertTrue(viewModel.send("First prompt"))
+        val pending = await(viewModel) { it.pendingApproval != null }.pendingApproval!!
+        viewModel.approve(pending.approvalToken)
         val done = await(viewModel) { !it.streaming &&
             (it.error != null || it.messages.any { message -> message.text == "Answered" }) }
 
@@ -1039,7 +1044,10 @@ class ChatViewModelTest {
             }
         }
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
-        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Hello back"))))
+        val create = AgentToolCall("create", "create_file", """{"path":"created.txt","content":"proof"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(create)), AgentResponse(text = "Hello back"),
+        )))
         val viewModel = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
             registry.active.value?.let { owner ->
                 if (owner.checkpoints == null) owner.checkpoints = RunCheckpointGate(backend)
@@ -1057,13 +1065,15 @@ class ChatViewModelTest {
         }
 
         assertTrue(viewModel.send("hey"))
+        val pending = await(viewModel) { it.pendingApproval != null }.pendingApproval!!
+        viewModel.approve(pending.approvalToken)
         val done = awaitProject(viewModel) { !it.streaming && (it.error != null ||
             it.messages.lastOrNull()?.text == "Hello back") }
         assertTrue(instructionsRead.isCompleted)
         assertNull(done.error)
         assertTrue(checkpointAttempted.isCompleted)
         assertEquals("materialize_failed", withTimeout(5_000) { mirrorFailure.await() })
-        assertTrue(provider.requests.single().messages.any {
+        assertTrue(provider.requests.first().messages.any {
             it.role == com.kaiser.rivet.agent.AgentRole.User && it.text == "hey"
         })
         assertEquals("Hello back", registry.sessions.load(id).messages.last().text)
@@ -1085,6 +1095,7 @@ class ChatViewModelTest {
     }
 
     @Test fun recoveredChatUpdatesWhenAVerifiedWorkerWriteBecomesVisible() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
         val authority = "com.kaiser.rivet.late-worker-write"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
         val documents = projectDocuments(authority)
@@ -1794,8 +1805,9 @@ class ChatViewModelTest {
         assertEquals(call.id, unknown.callId)
         assertTrue(unknown.error)
         assertTrue(unknown.content.contains("outcome is unknown"))
-        // Per-turn toolchain availability and subagent pool status are each one durable context event.
-        assertEquals(6, CodingSessions(app).fullEventCount(header.id))
+        val saved = CodingSessions(app)
+        assertEquals(1, saved.recent(header.id).count { it.internalContext?.content == "Approved." })
+        assertEquals(7, saved.fullEventCount(header.id))
 
         val nextProvider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continuing"))))
         val resumed = newChatViewModel(app, CodingSessions(app),

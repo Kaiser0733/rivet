@@ -1888,9 +1888,6 @@ class ChatViewModel internal constructor(
         val next = try { RunMachine.finish(run, phase, failure) }
             catch (_: IllegalStateException) { return }
         val seal = if (finishCheckpoint) checkpointGate.detachRunSeal(next.workspaceId) else null
-        if (seal != null) runRegistry.scope.launch {
-            turnSupport("run checkpoint close") { checkpointDeadline(CHECKPOINT_TIMEOUT_MS, seal) }
-        }
         currentRun = next
         runResumeContext = false
         if (saveRunProgress(next, mirrorToProject = next.lastCompletedStep > 0 || next.toolReceipts.isNotEmpty()) &&
@@ -1899,6 +1896,9 @@ class ChatViewModel internal constructor(
         }
         if (!runRegistry.hasActiveRuns() || runRegistry.isActive(this)) managedProcesses.updateRunStatus(null, null, 0)
         update { it.copy(run = next) }
+        if (seal != null) runRegistry.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            turnSupport("run checkpoint close") { checkpointDeadline(CHECKPOINT_TIMEOUT_MS, seal) }
+        }
     }
 
     private fun sealTurnUndo(owner: SessionRun, checkpoints: RunCheckpointGate?, workspaceId: String?) {

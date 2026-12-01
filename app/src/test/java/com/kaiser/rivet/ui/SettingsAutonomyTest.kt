@@ -1,5 +1,6 @@
 package com.kaiser.rivet.ui
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -17,7 +18,8 @@ import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -49,9 +51,10 @@ class SettingsAutonomyTest {
             { _, _ -> error("This fixture does not send a turn") })
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         val models = ModelsViewModel(app)
+        val visible = mutableStateOf(true)
         try {
             runBlocking { store.setMode(AutonomyMode.BasicYolo) }
-            compose.setContent { RivetApp("test", chat, providers, models) }
+            compose.setContent { if (visible.value) RivetApp("test", chat, providers, models) }
             compose.onNodeWithText("Basic YOLO").assertIsDisplayed()
             compose.onNodeWithContentDescription("Open sidebar").performClick()
             compose.onNodeWithText("Settings").performClick()
@@ -64,11 +67,13 @@ class SettingsAutonomyTest {
             compose.onNodeWithContentDescription("Back").performClick()
             compose.onNodeWithText("Basic YOLO").assertDoesNotExist()
         } finally {
-            runBlocking { store.setMode(original) }
-            chat.viewModelScope.cancel()
-            chat.runRegistry.scope.cancel()
-            providers.viewModelScope.cancel()
-            models.viewModelScope.cancel()
+            compose.runOnIdle { visible.value = false }
+            compose.waitForIdle()
+            runBlocking {
+                store.setMode(original)
+                listOf(chat.viewModelScope, chat.runRegistry.scope, providers.viewModelScope, models.viewModelScope)
+                    .forEach { it.coroutineContext[Job]?.cancelAndJoin() }
+            }
         }
     }
 }
