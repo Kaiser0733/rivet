@@ -416,7 +416,9 @@ class RuntimeController(
     suspend fun recordCheckpointPost(workspaceId: String, id: String, touched: Set<String>? = null) =
         projectLock(workspaceId).withLock {
             val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
-            val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
+            val commandActive = hasCommandIn(workspaceId)
+            val ready = if (touched == null || commandActive) active.prepare(refreshExternal = !commandActive)
+                else checkpointPhase("mirror changed paths") { active.refreshTouchedFiles(touched) }
             if (ready.dirty) throw MirrorFailure("sync_required")
             runPhase("checkpoint") { checkpoints(workspaceId).recordPost(id, ready.worktree, touched) }
         }

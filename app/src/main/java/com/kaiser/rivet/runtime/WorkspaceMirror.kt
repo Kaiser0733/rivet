@@ -114,6 +114,53 @@ class WorkspaceMirror(
         }
     }
 
+    internal suspend fun refreshTouchedFiles(paths: Set<String>): MirrorReady = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            selected()
+            recover()
+            if (!current.exists()) throw MirrorFailure("mirror_missing")
+            val before = baseline()
+            val updated = before.entries.toMutableMap()
+            val documents = mutableMapOf<String, WorkspaceEntry>()
+            val localIndex = localFingerprints.scan()
+            val context = currentCoroutineContext()
+            val buffer = ByteArray(64 * 1024)
+            for (raw in paths) {
+                val path = WorkspacePath.parse(raw)
+                if (path.isRoot || isVcsPath(raw) || isRuntimeScratchPath(raw) ||
+                    isExcludedPath(raw, before.excluded)) continue
+                requireNoSymlinkParents(raw)
+                val file = File(worktree, raw)
+                val existing = when {
+                    Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) -> {
+                        val fingerprint = localIndex.fingerprintLocal(worktree, raw, buffer, context::ensureActive)
+                        MirrorEntry(false, fingerprint.size, fingerprint.sha256)
+                    }
+                    Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS) ->
+                        return@withLock MirrorReady(worktree, dirty = true)
+                    else -> null
+                }
+                if (existing != before.entries[raw]) return@withLock MirrorReady(worktree, dirty = true)
+                val entry = workspace.stat(path)
+                if (entry.directory) throw MirrorFailure("conflict", raw)
+                val fingerprint = workspace.fingerprint(entry, buffer)
+                updated[raw] = MirrorEntry(false, fingerprint.size, fingerprint.sha256)
+                documents[raw] = entry
+                var parent = path.parent()
+                while (!parent.isRoot) {
+                    updated[parent.value] = MirrorEntry(directory = true)
+                    parent = parent.parent()
+                }
+            }
+            localIndex.finish(complete = false)
+            if (updated != before.entries) {
+                adoptExternalOnly(updated, before.entries, emptySet(), before.excluded, documents)
+                writeBaseline(current, before.copy(entries = updated))
+            }
+            MirrorReady(worktree, dirty = false)
+        }
+    }
+
     suspend fun hasLocalChanges(): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!current.exists()) false else {
