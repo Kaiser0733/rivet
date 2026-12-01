@@ -320,6 +320,18 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                                 },
                                                 onOpenModels = { closeSidebarThen(openModels) },
                                                 onOpenSettings = { closeSidebarThen(openSettings) },
+                                                onBuyMeCoffee = {
+                                                    closeSidebarThen {
+                                                        coroutineScope.launch {
+                                                            runCatching {
+                                                                chatViewModel.browser.openVisual(
+                                                                    "https://www.buymeacoffee.com/Vastraalabs",
+                                                                    userInitiated = true,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                },
                                             )
                                         }
                                     },

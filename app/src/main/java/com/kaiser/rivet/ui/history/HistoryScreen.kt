@@ -74,6 +74,7 @@ internal fun RivetSidebar(
     onOpenBrowser: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenSettings: () -> Unit,
+    onBuyMeCoffee: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsState()
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -167,6 +168,7 @@ internal fun RivetSidebar(
                         }
                     }
                 } else shortcuts.forEach { (label, icon, open) -> SidebarLink(label, icon, open) }
+                SidebarLink("Buy Me a Coffee", R.drawable.ic_coffee, onBuyMeCoffee)
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
             if (landscape && rows.isNotEmpty()) item(key = "recents-heading") {
