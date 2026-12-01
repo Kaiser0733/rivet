@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.cancelAndJoin
@@ -63,7 +64,7 @@ class WorkspaceMirrorTest {
     @After fun cleanup() { files.deleteRecursively() }
 
     private fun path(value: String) = WorkspacePath.parse(value)
-    @Test fun foregroundTimeoutPromotesTheSameProcessWithoutHoldingTerminalAdmission() = runBlocking {
+    @Test fun foregroundTimeoutStopsTheProcessWithoutHoldingTerminalAdmission() = runBlocking {
         val selection = com.kaiser.rivet.workspace.WorkspaceSelection(app)
         selection.select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
@@ -71,7 +72,7 @@ class WorkspaceMirrorTest {
         registry.onForegroundServiceStarted(true)
         val runtime = RuntimeController(app, selection, registry)
         val started = CompletableDeferred<Unit>()
-        val finish = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
         var starts = 0
         runtime.commandProcess = object : CommandProcess() {
             override suspend fun run(command: String, cwd: String, environment: Array<String>, timeoutMs: Long?,
@@ -81,9 +82,13 @@ class WorkspaceMirrorTest {
                 onStarted()
                 onChunk?.invoke(false, "partial".toByteArray(), 7)
                 started.complete(Unit)
-                finish.await()
-                onChunk?.invoke(false, " final".toByteArray(), 6)
-                return CommandOutput(0, "partial final", "", false, false, false)
+                try {
+                    if (timeoutMs == null) kotlinx.coroutines.awaitCancellation()
+                    delay(timeoutMs)
+                    return CommandOutput(0, "partial", "", false, false, true)
+                } finally {
+                    stopped.complete(Unit)
+                }
             }
         }
         val shell = Job()
@@ -93,18 +98,14 @@ class WorkspaceMirrorTest {
             val terminal = withTimeout(750) { runtime.openTerminal(shell) }
             assertNull(terminal.error)
             val launch = withTimeout(3_000) { command.await() }
-            val id = requireNotNull(launch.processId)
+            assertNull(launch.processId)
+            assertTrue(launch.timedOut)
+            assertTrue(stopped.isCompleted)
             assertEquals("partial", launch.stdout)
-            assertEquals(ManagedProcessKind.Background, registry.info(id, tree.toString())?.kind)
-
-            finish.complete(Unit)
-            withTimeout(3_000) {
-                registry.processes.first { entries -> entries.any { it.id == id && it.status == ManagedProcessStatus.Completed } }
-            }
-            assertEquals("partial final", runtime.outputFor(id, tree.toString())?.stdout)
+            assertEquals(ManagedProcessKind.Command, registry.processes.value.single().kind)
+            assertEquals(ManagedProcessStatus.Failed, registry.processes.value.single().status)
             assertEquals(1, starts)
         } finally {
-            finish.complete(Unit)
             shell.cancel()
         }
     }

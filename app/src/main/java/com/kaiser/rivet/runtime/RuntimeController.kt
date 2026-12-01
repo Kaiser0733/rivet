@@ -14,7 +14,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
@@ -147,9 +146,7 @@ class RuntimeController(
     suspend fun runCommand(command: String, cwd: String, timeoutMs: Long,
                            onOutput: ((String, String) -> Unit)?): RuntimeCommandResult {
         val registry = managedProcesses
-        val ring = ProcessLogRing()
-        val promoted = java.util.concurrent.atomic.AtomicBoolean(false)
-        val started = java.util.concurrent.atomic.AtomicBoolean(false)
+        val commandTimeout = timeoutMs.coerceAtMost(TermuxCommand.DEFAULT_TIMEOUT_MS.toLong())
         var processId: String? = null
         var refusal = "workspace_unavailable"
         val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = refusal)
@@ -157,7 +154,7 @@ class RuntimeController(
             val identity = active.workspaceIdentity
             val readings = governor.readings()
             registry?.setActiveLimit(effectiveSlots(readings.thermalStatus))
-            commandGate(timeoutMs, readings)?.let {
+            commandGate(commandTimeout, readings)?.let {
                 refusal = it
                 return@withLock null
             }
@@ -177,23 +174,13 @@ class RuntimeController(
         val running = backgroundScope.async {
             launchSignal.await()
             runShell(command, plan.directory.absolutePath, plan.environment,
-                timeoutMs = if (registry == null) timeoutMs else null,
+                timeoutMs = commandTimeout,
                 memoryCap = plan.memoryCap,
                 onOutput = { stdout, stderr ->
-                    val id = processId
-                    if (promoted.get() && id != null) {
-                        val output = ring.snapshot()
-                        registry?.updateBackgroundOutput(id, output.stdout, output.stderr)
-                    } else {
-                        if (id != null) registry?.updateCommandOutput(id, stdout, stderr)
-                        onOutput?.invoke(stdout, stderr)
-                    }
+                    processId?.let { registry?.updateCommandOutput(it, stdout, stderr) }
+                    onOutput?.invoke(stdout, stderr)
                 },
-                onChunk = { isStderr, bytes, count ->
-                    ring.append(isStderr, bytes, count)
-                    spool.append(isStderr, bytes, count)
-                },
-                onStarted = { started.set(true) },
+                onChunk = { isStderr, bytes, count -> spool.append(isStderr, bytes, count) },
             )
         }
         if (registry != null) {
@@ -211,48 +198,15 @@ class RuntimeController(
         launchSignal.complete(Unit)
         var outcome: CommandOutput? = null
         var result: RuntimeCommandResult? = null
-        var backgroundError: String? = null
         try {
-            outcome = if (id == null) running.await() else withTimeoutOrNull(timeoutMs) { running.await() }
-            if (outcome == null && running.isCompleted) outcome = running.await()
-            val promotion = outcome == null && id != null && started.get()
-            val acquired = promotion && registry != null && registry.promoteCommand(requireNotNull(id))
-            val serviceReady = acquired && requireNotNull(registry).ensureForegroundService(app)
-            if (promotion && !serviceReady) backgroundError =
-                if (acquired) "foreground_service_unavailable" else "process_limit"
-            if (serviceReady && id != null) {
-                backgroundRings[id] = ring
-                promoted.set(true)
-                backgroundScope.launch {
-                    var completed: CommandOutput? = null
-                    try { completed = running.await() }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { }
-                    finally {
-                        try { finishForeground(plan, id, cwd, completed, spool) }
-                        finally { retainBackgroundOutput(id, ring) }
-                    }
-                }
-                val preview = ring.snapshot()
-                return RuntimeCommandResult(
-                    stdout = preview.stdout.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS),
-                    stderr = preview.stderr.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS),
-                    stdoutTruncated = preview.out.start > 0 || preview.stdout.length > ProcessLogRing.MAX_OUTPUT_CHARS,
-                    stderrTruncated = preview.err.start > 0 || preview.stderr.length > ProcessLogRing.MAX_OUTPUT_CHARS,
-                    stderrPresent = preview.stderrPresent, cwd = cwd, sync = "pending",
-                    timedOut = true, processId = id, toolchainWarning = plan.toolchainWarning,
-                )
-            }
+            outcome = running.await()
         } finally {
-            if (!promoted.get()) {
-                withContext(NonCancellable) {
-                    running.cancelAndJoin()
-                    result = finishForeground(plan, id, cwd, outcome, spool)
-                }
+            withContext(NonCancellable) {
+                running.cancelAndJoin()
+                result = finishForeground(plan, id, cwd, outcome, spool)
             }
         }
-        return result ?: RuntimeCommandResult(cwd = cwd, sync = "interrupted", timedOut = true,
-            error = backgroundError, toolchainWarning = plan.toolchainWarning)
+        return checkNotNull(result)
     }
 
     private suspend fun shellWorktree(active: WorkspaceMirror, identity: String): MirrorReady {
@@ -323,10 +277,9 @@ class RuntimeController(
         memoryCap: Long?,
         onOutput: (String, String) -> Unit,
         onChunk: (Boolean, ByteArray, Int) -> Unit,
-        onStarted: () -> Unit = {},
     ): CommandOutput {
         suspend fun execute(effective: String) = commandProcess.run(
-            effective, directory, environment, timeoutMs, onOutput, memoryCap, onChunk, onStarted,
+            effective, directory, environment, timeoutMs, onOutput, memoryCap, onChunk,
         )
         if (!toolchain.gitReady || !GitCommandAuth.needsAuth(command)) return execute(command)
         return gitCommands.withLock {

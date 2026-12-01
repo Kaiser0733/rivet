@@ -1,5 +1,6 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.runtime.TermuxCommand
 import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.runtime.RuntimeCommandResult
 import com.kaiser.rivet.runtime.RepositoryDiff
@@ -470,7 +471,7 @@ class AgentToolExecutor(
                     }
                     require(args.byteOffset == null && args.outputStream == null)
                     val cwd = path(args.cwd, root = true)
-                    require(args.timeoutMs in 1000..MAX_COMMAND_TIMEOUT_MS)
+                    require(args.timeoutMs >= 1000)
                     PreparedAgentTool(
                         call,
                         AgentApprovalRequest(call, "Run command",
@@ -928,7 +929,7 @@ class AgentToolExecutor(
             result.timedOut -> "Command timed out"
             else -> "Command exited  ${result.exitCode}"
         }
-        return AgentToolResult(call.id, call.name, encoded.toString(), result.error != null, summary)
+        return AgentToolResult(call.id, call.name, encoded.toString(), result.error != null || result.timedOut, summary)
     }
 
     private fun boundedGitStatus(status: RepositoryStatus): JsonObject {
@@ -1124,7 +1125,7 @@ class AgentToolExecutor(
     @Serializable private data class CommandArgs(
         val command: String = "",
         val cwd: String = "",
-        @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = 300_000,
+        @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = TermuxCommand.DEFAULT_TIMEOUT_MS,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
         @kotlinx.serialization.SerialName("output_id") val outputId: String? = null,
         val offset: Int? = null,
@@ -1144,7 +1145,6 @@ class AgentToolExecutor(
         private const val MAX_ARGUMENT_BYTES = 1_200_000
         private const val MAX_LIST_ENTRIES = 50
         private const val MAX_READ_CHUNK_BYTES = 8 * 1024
-        private const val MAX_COMMAND_TIMEOUT_MS = 30 * 60 * 1000
         // One confirmed path (up to WorkspacePath's 4096 UTF-16 units), hash, size, and JSON framing.
         private const val DOWNLOAD_RESULT_BYTES = 16 * 1024
 
@@ -1210,9 +1210,9 @@ class AgentToolExecutor(
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
             AgentToolDefinition("delete_path", "Permanently delete a non-root path. Inspect it first.", schema(listOf("path"), path, askUser)),
-            AgentToolDefinition("run_command", "Run one project command or page cached output with output_id. Pass exactly one. offset/tail/grep/max_lines select lines. Check exit_code and sync separately.",
+            AgentToolDefinition("run_command", "Run one foreground command (up to two minutes) or page cached output with output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines. Check exit_code and sync separately.",
                 schema(emptyList(), "command" to string, "output_id" to string, "cwd" to string,
-                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", MAX_COMMAND_TIMEOUT_MS) },
+                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", TermuxCommand.DEFAULT_TIMEOUT_MS) },
                     "offset" to nonNegativeInteger,
                     "byte_offset" to nonNegativeInteger, "output_stream" to string,
                     "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
