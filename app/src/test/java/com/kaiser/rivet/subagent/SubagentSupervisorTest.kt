@@ -376,11 +376,12 @@ class SubagentSupervisorTest {
         val config = cloudConfig("c1")
         val store = WorkerSessionStore.inMemory()
         val gate1 = CompletableDeferred<Unit>()
+        val requested = CompletableDeferred<Unit>()
 
         val services = testServices(
             workerStore = store,
             configs = listOf(config),
-            clientFactory = { _, _ -> ControllableClient(gate1) },
+            clientFactory = { _, _ -> ControllableClient(gate1, onRequest = { requested.complete(Unit) }) },
         )
         val supervisor = SubagentSupervisor(services, CoroutineScope(SupervisorJob()))
 
@@ -390,7 +391,7 @@ class SubagentSupervisorTest {
 
         val id1 = json.parseToJsonElement(r1.json).jsonObject["worker_id"]?.jsonPrimitive?.content!!
 
-        // Stop running worker 1
+        withTimeout(3_000) { requested.await() }
         supervisor.stop(id1)
         withTimeout(3_000) {
             supervisor.state.first { list ->
