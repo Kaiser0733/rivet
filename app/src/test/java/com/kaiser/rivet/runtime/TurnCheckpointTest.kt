@@ -24,7 +24,9 @@ class TurnCheckpointTest {
         val storage = Files.createTempDirectory("checkpoint-objects").toFile()
         try {
             repeat(600) { File(worktree, "file-$it.txt").writeText("original $it") }
-            fun objectCount() = storage.walkTopDown().count { it.isFile && it.parentFile.name == ".objects" }
+            fun objectCount() = storage.walkTopDown().filter { it.extension == "pack" }.sumOf { pack ->
+                java.util.zip.ZipFile(pack).use { it.size() }
+            }
             val first = TurnCheckpoint(storage, "project")
             val firstId = first.begin(worktree)
             assertEquals(600, objectCount())

@@ -218,19 +218,21 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
     private suspend fun restoreObjects(record: CheckpointRecord, stage: File) {
         val context = currentCoroutineContext()
         val buffer = ByteArray(64 * 1024)
-        for ((raw, entry) in record.before) {
-            context.ensureActive()
-            val target = File(stage, validateEntryRelativePath(raw))
-            if (entry.directory) target.mkdirs()
-            else {
-                target.parentFile?.mkdirs()
-                objects.source(entry).inputStream().use { input ->
-                    target.outputStream().use { output ->
-                        while (true) {
-                            context.ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
+        objects.Reader().use { reader ->
+            for ((raw, entry) in record.before) {
+                context.ensureActive()
+                val target = File(stage, validateEntryRelativePath(raw))
+                if (entry.directory) target.mkdirs()
+                else {
+                    target.parentFile?.mkdirs()
+                    reader.read(entry) { input ->
+                        target.outputStream().use { output ->
+                            while (true) {
+                                context.ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                            }
                         }
                     }
                 }
@@ -339,64 +341,67 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         val context = currentCoroutineContext()
         val ignored = ignoredDirectories(root)
         var bytes = 0L
-        Files.walkFileTree(root.toPath(), object : SimpleFileVisitor<Path>() {
-            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                context.ensureActive()
-                if (Files.isSymbolicLink(dir)) {
-                    if (dir != root.toPath()) skipped?.add(relative(root, dir))
-                    return FileVisitResult.SKIP_SUBTREE
-                }
-                if (dir != root.toPath() && dir.fileName.toString() == ".git") return FileVisitResult.SKIP_SUBTREE
-                if (dir != root.toPath() && relative(root, dir) in setOf(".rivet/runs", ".rivet/checkpoints")) {
-                    // Run journals and run-checkpoint deltas change after a checkpoint's
-                    // post snapshot; they are app state, not user files, and must not
-                    // poison Undo.
-                    return FileVisitResult.SKIP_SUBTREE
-                }
-                if (dir != root.toPath()) {
-                    val path = relative(root, dir)
-                    if (isRuntimeScratchPath(path) || isIgnored(path, ignored)) return FileVisitResult.SKIP_SUBTREE
-                    // Defer `.rivet` until postVisitDirectory: when `.rivet` is created
-                    // solely to hold skipped app state (`.rivet/runs`, `.rivet/checkpoints`),
-                    // recording an empty `.rivet` directory poisons Undo after recordPost.
-                    if (path != ".rivet") {
-                        entries[path] = CheckpointEntry(true)
+        (if (storeObjects) objects.Capture() else null).use { capture ->
+            Files.walkFileTree(root.toPath(), object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    context.ensureActive()
+                    if (Files.isSymbolicLink(dir)) {
+                        if (dir != root.toPath()) skipped?.add(relative(root, dir))
+                        return FileVisitResult.SKIP_SUBTREE
                     }
-                }
-                if (entries.size > MAX_ENTRIES) throw CheckpointFailure("checkpoint_limit")
-                return FileVisitResult.CONTINUE
-            }
-
-            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                if (exc != null) throw exc
-                context.ensureActive()
-                if (dir != root.toPath() && relative(root, dir) == ".rivet" &&
-                    entries.keys.any { it.startsWith(".rivet/") }) {
-                    entries[".rivet"] = CheckpointEntry(true)
+                    if (dir != root.toPath() && dir.fileName.toString() == ".git") return FileVisitResult.SKIP_SUBTREE
+                    if (dir != root.toPath() && relative(root, dir) in setOf(".rivet/runs", ".rivet/checkpoints")) {
+                        // Run journals and run-checkpoint deltas change after a checkpoint's
+                        // post snapshot; they are app state, not user files, and must not
+                        // poison Undo.
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                    if (dir != root.toPath()) {
+                        val path = relative(root, dir)
+                        if (isRuntimeScratchPath(path) || isIgnored(path, ignored)) return FileVisitResult.SKIP_SUBTREE
+                        // Defer `.rivet` until postVisitDirectory: when `.rivet` is created
+                        // solely to hold skipped app state (`.rivet/runs`, `.rivet/checkpoints`),
+                        // recording an empty `.rivet` directory poisons Undo after recordPost.
+                        if (path != ".rivet") {
+                            entries[path] = CheckpointEntry(true)
+                        }
+                    }
                     if (entries.size > MAX_ENTRIES) throw CheckpointFailure("checkpoint_limit")
-                }
-                return FileVisitResult.CONTINUE
-            }
-
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                context.ensureActive()
-                if (file.fileName.toString() == ".git") return FileVisitResult.CONTINUE
-                if (!attrs.isRegularFile || Files.isSymbolicLink(file)) {
-                    // Commands leave these behind (node_modules/.bin, venv/bin).
-                    // Undo cannot cover them, so record the gap and checkpoint the rest.
-                    skipped?.add(relative(root, file))
                     return FileVisitResult.CONTINUE
                 }
-                val path = relative(root, file)
-                if (ignoresGoalProgress && path == GOAL_PATH) return FileVisitResult.CONTINUE
-                bytes += attrs.size()
-                if (bytes > MAX_CONTENT_BYTES || entries.size >= MAX_ENTRIES) throw CheckpointFailure("checkpoint_limit")
-                val entry = index.fingerprintLocal(root, path, buffer, context::ensureActive)
-                if (storeObjects) objects.store(file.toFile(), entry, buffer, context::ensureActive)
-                entries[path] = entry
-                return FileVisitResult.CONTINUE
-            }
-        })
+
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    if (exc != null) throw exc
+                    context.ensureActive()
+                    if (dir != root.toPath() && relative(root, dir) == ".rivet" &&
+                        entries.keys.any { it.startsWith(".rivet/") }) {
+                        entries[".rivet"] = CheckpointEntry(true)
+                        if (entries.size > MAX_ENTRIES) throw CheckpointFailure("checkpoint_limit")
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    context.ensureActive()
+                    if (file.fileName.toString() == ".git") return FileVisitResult.CONTINUE
+                    if (!attrs.isRegularFile || Files.isSymbolicLink(file)) {
+                        // Commands leave these behind (node_modules/.bin, venv/bin).
+                        // Undo cannot cover them, so record the gap and checkpoint the rest.
+                        skipped?.add(relative(root, file))
+                        return FileVisitResult.CONTINUE
+                    }
+                    val path = relative(root, file)
+                    if (ignoresGoalProgress && path == GOAL_PATH) return FileVisitResult.CONTINUE
+                    bytes += attrs.size()
+                    if (bytes > MAX_CONTENT_BYTES || entries.size >= MAX_ENTRIES) throw CheckpointFailure("checkpoint_limit")
+                    val entry = index.fingerprintLocal(root, path, buffer, context::ensureActive)
+                    capture?.store(file.toFile(), entry, buffer, context::ensureActive)
+                    entries[path] = entry
+                    return FileVisitResult.CONTINUE
+                }
+            })
+            capture?.publish()
+        }
         index.finish()
         return entries
     }

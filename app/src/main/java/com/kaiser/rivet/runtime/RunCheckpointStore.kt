@@ -145,7 +145,7 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         if (record.objectArchive) {
             val entry = record.before[path]?.takeUnless { it.directory } ?: return null
             if (path !in record.delta) return null
-            return objects.source(entry).readBytes()
+            return objects.Reader().use { it.bytes(entry) }
         }
         val source = File(folder(record.id), "delta/$path")
         return if (source.isFile) source.readBytes() else null
@@ -252,7 +252,7 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         }
         if (record.objectArchive && path in record.delta) {
             val entry = record.before[path]?.takeUnless { it.directory } ?: return null
-            return objects.source(entry).readBytes()
+            return objects.Reader().use { it.bytes(entry) }
         }
         val source = File(folder(record.id), "delta/$path")
         return if (source.isFile) source.readBytes() else null
@@ -281,7 +281,8 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         return retained
     }
 
-    private fun prune(warm: Map<String, CheckpointEntry>) {
+    private suspend fun prune(warm: Map<String, CheckpointEntry>) {
+        val context = currentCoroutineContext()
         val records = directory.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith('.') }
             .mapNotNull { try { read(it) to it } catch (_: Exception) { null } }
             .sortedByDescending { it.first.createdAt }
@@ -289,6 +290,7 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         var removed = 0
         val retainedObjects = mutableSetOf<String>()
         for ((record, folder) in records) {
+            context.ensureActive()
             val candidates = if (record.objectArchive) {
                 val entries = if (record.after == null) record.before.values
                     else record.delta.mapNotNull(record.before::get)
@@ -304,13 +306,14 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
             }
         }
         for (entry in warm.values) {
+            context.ensureActive()
             val hash = entry.sha256 ?: continue
             if (hash !in retainedObjects && total + entry.size <= maxBytes && objects.contains(entry)) {
                 retainedObjects += hash
                 total += entry.size
             }
         }
-        objects.discardUnreferenced(retainedObjects)
+        objects.discardUnreferenced(retainedObjects, maxBytes)
         lastPruned += removed
         try { File(directory, "pruned").writeText(lastPruned.toString()) } catch (_: Exception) { }
     }
@@ -353,31 +356,34 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         var bytes = 0L
         val seen = mutableSetOf<String>()
         if (!root.isDirectory) return entries
-        Files.walkFileTree(root.toPath(), object : SimpleFileVisitor<Path>() {
-            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                context.ensureActive()
-                val path = relative(root, dir)
-                if (isRuntimeScratchPath(path) || path == ".git" || path == ".rivet/runs" ||
-                    path == ".rivet/checkpoints" ||
-                    (path.isNotEmpty() && ignored(root, path))) return FileVisitResult.SKIP_SUBTREE
-                if (path.isNotEmpty()) entries[path] = CheckpointEntry(true)
-                return FileVisitResult.CONTINUE
-            }
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                context.ensureActive()
-                if (!attrs.isRegularFile || Files.isSymbolicLink(file)) return FileVisitResult.CONTINUE
-                val path = relative(root, file)
-                if (ignored(root, path)) return FileVisitResult.CONTINUE
-                val entry = index.fingerprintLocal(root, path, buffer, context::ensureActive)
-                if (storeObjects) {
-                    if (seen.add(requireNotNull(entry.sha256))) bytes += entry.size
-                    if (bytes > maxBytes) throw CheckpointFailure("storage")
-                    objects.store(file.toFile(), entry, buffer, context::ensureActive)
+        (if (storeObjects) objects.Capture() else null).use { capture ->
+            Files.walkFileTree(root.toPath(), object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    context.ensureActive()
+                    val path = relative(root, dir)
+                    if (isRuntimeScratchPath(path) || path == ".git" || path == ".rivet/runs" ||
+                        path == ".rivet/checkpoints" ||
+                        (path.isNotEmpty() && ignored(root, path))) return FileVisitResult.SKIP_SUBTREE
+                    if (path.isNotEmpty()) entries[path] = CheckpointEntry(true)
+                    return FileVisitResult.CONTINUE
                 }
-                entries[path] = entry
-                return FileVisitResult.CONTINUE
-            }
-        })
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    context.ensureActive()
+                    if (!attrs.isRegularFile || Files.isSymbolicLink(file)) return FileVisitResult.CONTINUE
+                    val path = relative(root, file)
+                    if (ignored(root, path)) return FileVisitResult.CONTINUE
+                    val entry = index.fingerprintLocal(root, path, buffer, context::ensureActive)
+                    if (capture != null) {
+                        if (seen.add(requireNotNull(entry.sha256))) bytes += entry.size
+                        if (bytes > maxBytes) throw CheckpointFailure("storage")
+                        capture.store(file.toFile(), entry, buffer, context::ensureActive)
+                    }
+                    entries[path] = entry
+                    return FileVisitResult.CONTINUE
+                }
+            })
+            capture?.publish()
+        }
         index.finish()
         return entries
     }
