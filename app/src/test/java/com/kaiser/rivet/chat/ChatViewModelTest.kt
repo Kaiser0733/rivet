@@ -591,6 +591,10 @@ class ChatViewModelTest {
         val pending = waitFor("approval") { it.pendingApproval != null }.pendingApproval!!
         vm.approve(pending.approvalToken)
         waitFor("reply") { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
+        waitFor("approval reply") { state -> state.messages.any { it.internalContext?.content == "Approved." } }
+        val saved = CodingSessions(app).recent(requireNotNull(vm.uiState.value.currentSessionId))
+        assertEquals(1, saved.count { it.internalContext?.content == "Approved." })
+        assertTrue(provider.requests[1].messages.none { it.internalContext?.content == "Approved." })
         val result = provider.requests[1].messages.flatMap { it.toolResults }.single()
         assertTrue("the delete result should confirm its saved copy: ${result.content}",
             result.content.contains("\"undo_available\":true"))
@@ -1929,7 +1933,12 @@ class ChatViewModelTest {
             }
         }
         sessions.save(history, interrupted = false)
-        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Complete"))))
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseReply = CompletableDeferred<Unit>()
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Complete")))) {
+            requestStarted.complete(Unit)
+            releaseReply.await()
+        }
         val config = ProviderConfig(id = "test", type = ProviderType.Gemini, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "model-a",
             modelContextLimit = ModelContextLimit("model-a", "https://example.invalid/v1", 40_000))
@@ -1938,6 +1947,14 @@ class ChatViewModelTest {
         await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("Continue " + "u".repeat(50_000))
+        try {
+            withTimeout(10_000) { requestStarted.await() }
+            assertTrue("compaction is visible while the new reply is pending", viewModel.uiState.value.messages.any {
+                it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+            })
+        } finally {
+            releaseReply.complete(Unit)
+        }
         val complete = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Complete" }
 
         assertNull(complete.error)
@@ -3580,7 +3597,10 @@ class ChatViewModelTest {
         }
     }
 
-    private class QueueProvider(private val responses: ArrayDeque<AgentResponse>) : ProviderClient {
+    private class QueueProvider(
+        private val responses: ArrayDeque<AgentResponse>,
+        private val beforeReply: suspend () -> Unit = {},
+    ) : ProviderClient {
         val requests = mutableListOf<AgentRequest>()
         override suspend fun listModels(): List<ModelInfo> = emptyList()
         override suspend fun testConnection() = TestResult(true, "ok")
@@ -3590,6 +3610,7 @@ class ChatViewModelTest {
             onDelta: (String) -> Unit,
         ): AgentResponse {
             requests += request
+            beforeReply()
             return responses.removeFirst()
         }
     }

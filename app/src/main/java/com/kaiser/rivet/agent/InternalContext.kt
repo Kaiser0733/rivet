@@ -34,7 +34,8 @@ data class InternalContext(
                 SKILL_CATALOG_KIND, SKILL_INVOCATION_KIND, ToolchainContext.KIND,
                 GoalMemoryContext.KIND, RunContext.KIND, RuntimeSnapshot.KIND, "rollback",
                 SubagentContext.POOL_KIND, SubagentContext.RESULT_KIND, CompactionNotice.KIND,
-                CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, MemoryProposalDeclined.KIND,
+                CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
+                MemoryProposalDeclined.KIND,
                 StarterBrief.KIND, REPEAT_REMINDER_KIND) ||
             content.toByteArray(Charsets.UTF_8).size > MAX_CONTENT_BYTES ||
             digest != (if (kind == "project_snapshot") digest(encodeFiles(projectFiles)) else digest(content)) || order !in 0..255 ||
@@ -43,7 +44,8 @@ data class InternalContext(
         if (kind == "summary" && content.toByteArray(Charsets.UTF_8).size > TaskState.MAX_BYTES) return false
         if (workspaceId != null && workspaceId.isBlank()) return false
         if (kind !in setOf("summary", GoalMemoryContext.KIND, CompactionNotice.KIND,
-                CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, MemoryProposalDeclined.KIND,
+                CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
+                MemoryProposalDeclined.KIND,
                 REPEAT_REMINDER_KIND, RuntimeSnapshot.KIND) && workspaceId == null) return false
         if (removed && content.isNotEmpty()) return false
         if (kind == "project_snapshot") {
@@ -160,6 +162,12 @@ data class InternalContext(
             val text = clampUtf8("$command\n$reply", MAX_CONTENT_BYTES)
             return InternalContext(kind = CompactionNotice.COMMAND_KIND, workspaceId = workspace,
                 content = text, digest = digest(text)).event()
+        }
+
+        fun approvalReply(callId: String, approved: Boolean, workspace: String?): AgentMessage {
+            val text = if (approved) "Approved." else "Not approved."
+            return InternalContext(kind = CompactionNotice.APPROVAL_KIND, workspaceId = workspace,
+                scope = callId, content = text, digest = digest(text)).event()
         }
 
         fun compactionNotice(workspace: String?, tokens: Long? = null): AgentMessage {

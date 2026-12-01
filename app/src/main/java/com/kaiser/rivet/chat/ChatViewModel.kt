@@ -2922,7 +2922,10 @@ class ChatViewModel internal constructor(
                         activeMessages = compacted
                         activeSummary = context.summary
                         val meter = readContextMeter(snapshot.config, context.requestFor(compacted))
-                        if (runRegistry.isActive(owner)) owner.update { it.copy(contextMeter = meter) }
+                        if (runRegistry.isActive(owner)) {
+                            val visible = turnSupport("compaction transcript") { sessionId?.let { sessions?.recent(it) } }
+                            owner.update { it.copy(contextMeter = meter, messages = visible ?: it.messages) }
+                        }
                     }
                     compacted
                 },
@@ -3509,14 +3512,23 @@ class ChatViewModel internal constructor(
         return null
     }
 
-    fun approve(approvalToken: Long) {
-        viewModelScope.launch {
-            if (visibleApproval(approvalToken) != null) approvals.grant(approvalToken)
-        }
-    }
+    fun approve(approvalToken: Long) = answerApproval(approvalToken, approved = true)
 
-    fun deny(approvalToken: Long) {
-        if (visibleApproval(approvalToken) != null) approvals.resolve(approvalToken, approved = false)
+    fun deny(approvalToken: Long) = answerApproval(approvalToken, approved = false)
+
+    private fun answerApproval(token: Long, approved: Boolean) {
+        val request = visibleApproval(token) ?: return
+        val owner = selectedState
+        viewModelScope.launch {
+            val resolved = if (approved) approvals.grant(token) else approvals.resolve(token, approved = false)
+            if (!resolved) return@launch
+            val notice = InternalContext.approvalReply("$token:${request.call.id}", approved,
+                owner.value.currentSessionWorkspaceId)
+            turnSupport("approval reply") { request.sessionId?.let { sessions?.appendApprovalReply(it, notice) } }
+            owner.update { state ->
+                if (notice in state.messages) state else state.copy(messages = state.messages + notice)
+            }
+        }
     }
 
     fun stopForApproval(approvalToken: Long) {

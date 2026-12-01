@@ -220,6 +220,11 @@ internal class CodingSessions(
         trimCompactedHistory(db, id)
     }
 
+    internal suspend fun appendApprovalReply(id: String, message: AgentMessage) = onDatabase { db ->
+        require(message.validatedContext()?.kind == CompactionNotice.APPROVAL_KIND)
+        insertTranscriptNotice(db, id, message)
+    }
+
     private fun insertTranscriptNotice(db: SQLiteDatabase, id: String, message: AgentMessage) {
         db.insertOrThrow("events", null, ContentValues().apply {
             put("session_id", id)
@@ -1077,7 +1082,7 @@ internal class CodingSessions(
             while (cursor.moveToNext()) {
                 val message = decode(cursor.getString(0))
                 val kind = message.internalContext?.kind
-                if (kind == CompactionNotice.COMMAND_KIND ||
+                if (CompactionNotice.isTranscriptOnly(kind) ||
                     kind == CompactionNotice.KIND && activeSuffix.getOrNull(index) != message) continue
                 if (index >= activeSuffix.size || message != activeSuffix[index]) return false
                 index++
@@ -1096,7 +1101,7 @@ internal class CodingSessions(
                     val size = payload.toByteArray(Charsets.UTF_8).size
                     if (isNotEmpty() && bytes + size > 1024 * 1024) break
                     val message = decode(payload)
-                    if (message.internalContext?.kind == CompactionNotice.COMMAND_KIND) continue
+                    if (CompactionNotice.isTranscriptOnly(message.internalContext?.kind)) continue
                     add(message)
                     bytes += size
                 }
