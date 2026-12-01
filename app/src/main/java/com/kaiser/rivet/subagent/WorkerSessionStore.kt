@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
@@ -20,14 +21,18 @@ import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.contextInputTokens
+import com.kaiser.rivet.runtime.projectDeadline
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.ContextAttempt
 import com.kaiser.rivet.storage.ContextEstimate
 import com.kaiser.rivet.storage.ContextStore
 import com.kaiser.rivet.storage.InterruptedTurnRecovery
+import com.kaiser.rivet.workspace.GrantPath
+import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,6 +40,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 data class WorkerRecord(
@@ -126,8 +132,11 @@ data class WorkerTranscript(
  */
 internal class WorkerSessionStore internal constructor(
     private val backend: WorkerStoreBackend,
+    private val workspaceFor: (String) -> SafWorkspace? = { null },
 ) : ContextStore {
-    constructor(context: Context) : this(SqliteWorkerStoreBackend(context.applicationContext))
+    constructor(context: Context) : this(SqliteWorkerStoreBackend(context.applicationContext), { identity ->
+        SafWorkspace(context.applicationContext.contentResolver, Uri.parse(identity))
+    })
 
     private val lock = Mutex()
 
@@ -151,16 +160,75 @@ internal class WorkerSessionStore internal constructor(
 
     suspend fun recoverWorkersForRun(runId: String, activeIds: Set<String> = emptySet()): List<WorkerRecord> =
         withContext(Dispatchers.IO) {
-            lock.withLock {
-                backend.listWorkersForRun(runId).map { worker ->
-                    val recovered = if (worker.state == RunPhase.Running && worker.id !in activeIds) {
+            val workers = workersForRun(runId)
+            workers.map { worker ->
+                if (worker.state != RunPhase.Running || worker.id in activeIds) return@map worker
+                val files = verifiedSavedFiles(worker)
+                lock.withLock {
+                    val current = backend.getWorker(worker.id)
+                    if (current != worker) return@withLock current ?: worker
+                    val recovered = if (files.isEmpty()) {
                         worker.lostExecution("Rivet closed before this worker returned a result.")
-                            .also(backend::upsertWorker)
-                    } else worker
-                    recovered
+                    } else worker.interruptedWithSavedFiles(files)
+                    recovered.also(backend::upsertWorker)
                 }
             }
         }
+
+    private suspend fun verifiedSavedFiles(worker: WorkerRecord): List<ChangedFile> {
+        val identity = worker.workspaceId ?: return emptyList()
+        if (worker.writeScope.isEmpty()) return emptyList()
+        val workspace = workspaceFor(identity) ?: return emptyList()
+        val events = lock.withLock { backend.getAllEvents(worker.id) }
+        val receipts = events.asReversed().asSequence()
+            .flatMap { it.toolResults.asReversed().asSequence() }
+            .filter { !it.error && it.name in setOf("create_file", "write_file", "apply_patch") }
+            .mapNotNull { result ->
+                val json = runCatching { Json.parseToJsonElement(result.content) as? JsonObject }.getOrNull()
+                    ?: return@mapNotNull null
+                val name = (json["path"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+                val hash = (json["sha256"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+                val path = try { WorkspacePath.parse(name) } catch (_: WorkspaceFailure) { return@mapNotNull null }
+                if (path.isRoot || GrantPath.isExternal(path.value) || worker.writeScope.none { path.isWithin(it) }) {
+                    return@mapNotNull null
+                }
+                val kind = if (result.name == "create_file") FileChangeKind.Added else FileChangeKind.Modified
+                SavedWrite(path, hash, kind)
+            }
+            .distinctBy { it.path }
+            .take(20)
+            .toList()
+        if (receipts.isEmpty()) return emptyList()
+        return try {
+            projectDeadline(5_000) {
+                receipts.mapNotNull { receipt ->
+                    val currentHash = try { workspace.fingerprint(receipt.path).sha256 }
+                    catch (_: WorkspaceFailure) { null }
+                    if (currentHash == receipt.hash) ChangedFile(receipt.path.value, receipt.kind) else null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private data class SavedWrite(val path: WorkspacePath, val hash: String, val kind: FileChangeKind)
+
+    private fun WorkerRecord.interruptedWithSavedFiles(files: List<ChangedFile>): WorkerRecord {
+        val message = if (files.size == 1) "Rivet closed before this worker finished. Saved file: ${files.single().path}"
+            else "Rivet closed before this worker finished. ${files.size} saved files were verified."
+        return withWorkerRun(toWorkerRun().finish(RunPhase.Stopped)).copy(
+            activity = null,
+            waitingReason = null,
+            summary = message,
+            error = null,
+            envelope = ResultEnvelope.build(id, RunPhase.Stopped, WorkerClaim(message),
+                stopReason = "worker_interrupted", files = files),
+            interrupted = true,
+        )
+    }
 
     suspend fun workersForSession(sessionId: String): List<WorkerRecord> = withContext(Dispatchers.IO) {
         lock.withLock {
