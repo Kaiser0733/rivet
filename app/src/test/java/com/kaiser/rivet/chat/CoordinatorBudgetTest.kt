@@ -25,13 +25,13 @@ class CoordinatorBudgetTest {
         assertTrue(tools.size >= 45)
     }
 
-    // External Undo adds 40 system bytes. Capturing after consent removes 51 tool bytes.
+    // Foreground timeout and delete Undo copy add 103 bytes to the request.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_382)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_416)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_375)
+        assertEmptyCloudProjectBaseline("test-model", 7_409)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {
