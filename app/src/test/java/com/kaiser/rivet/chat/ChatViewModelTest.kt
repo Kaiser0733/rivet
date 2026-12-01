@@ -655,6 +655,22 @@ class ChatViewModelTest {
         assertFalse(documents.nodes.containsKey("file"))
     }
 
+    @Test fun unboundChatCanLoadTheRivetManual() = runBlocking {
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val tool = AgentToolCall("manual", "skill", """{"name":"rivet-manual"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(tool)), AgentResponse(text = "Open Settings and choose Autonomy."),
+        )))
+        val vm = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(vm) { it.ready }
+        assertTrue(vm.send("Where are Rivet's approval settings?"))
+        await(vm) { !it.streaming && it.messages.any { row -> row.text == "Open Settings and choose Autonomy." } }
+        assertTrue(provider.requests.first().tools.any { it.name == "skill" })
+        assertTrue(provider.requests.first().system.contains("rivet-manual"))
+        assertTrue(provider.requests[1].messages.flatMap { it.toolResults }.single().content.contains("Settings → Autonomy"))
+    }
+
     @Test fun slashAutonomyTogglesTheActiveModeAndSwitchesBetweenModes() = runBlocking {
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
         val viewModel = newChatViewModel(app, CodingSessions(app),

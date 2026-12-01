@@ -59,7 +59,7 @@ internal object SkillContext {
      * The Level-2 attachment for a manual `/name` invocation: the rendered block, clamped
      * to the context limit so an oversized SKILL.md cannot invalidate the turn.
      */
-    fun invocation(skill: Skill, workspace: String): AgentMessage {
+    fun invocation(skill: Skill, workspace: String?): AgentMessage {
         val block = renderSkillContent(skill, skill.source?.baseDir.orEmpty())
         val marker = "\n\n(skill content truncated to fit the context limit)"
         val content = InternalContext.clampUtf8(block, InternalContext.MAX_CONTENT_BYTES, marker)

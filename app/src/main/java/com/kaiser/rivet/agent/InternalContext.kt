@@ -46,7 +46,7 @@ data class InternalContext(
         if (kind !in setOf("summary", GoalMemoryContext.KIND, CompactionNotice.KIND,
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
                 MemoryProposalDeclined.KIND,
-                REPEAT_REMINDER_KIND, RuntimeSnapshot.KIND) && workspaceId == null) return false
+                REPEAT_REMINDER_KIND, RuntimeSnapshot.KIND, SKILL_INVOCATION_KIND) && workspaceId == null) return false
         if (removed && content.isNotEmpty()) return false
         if (kind == "project_snapshot") {
             if (projectFiles.size > ProjectInstructions.MAX_FILES || content.isNotEmpty() ||

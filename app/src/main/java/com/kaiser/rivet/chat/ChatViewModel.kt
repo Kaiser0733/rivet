@@ -586,12 +586,8 @@ class ChatViewModel internal constructor(
         } catch (_: Exception) {
             null
         }
-        if (workspace == null) {
-            _userSkills.value = emptyList()
-            return
-        }
         val catalog = try {
-            skillDiscovery.catalog(SafAgentWorkspace(workspace), workspace.tree.toString())
+            skillDiscovery.catalog(workspace?.let(::SafAgentWorkspace), workspace?.tree?.toString().orEmpty())
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1490,16 +1486,24 @@ class ChatViewModel internal constructor(
             config.reasoning, wire?.tools ?: tools)
     }
 
+    private fun turnFileTools(hasWorkspace: Boolean, skills: SkillCatalog?) =
+        AgentToolExecutor.definitions.mapNotNull { tool ->
+            when {
+                tool.name in AgentToolExecutor.phoneOnlyNames -> null
+                hasWorkspace || tool.name in UNBOUND_FILE_TOOLS -> tool
+                tool.name == "skill" && skills?.isEmpty == false ->
+                    tool.copy(guidance = SkillContext.listing(skills))
+                else -> null
+            }
+        }
+
     private fun SessionRun.idleContextRequest(config: ProviderConfig, workspaceId: String?, messages: List<AgentMessage>,
                                    pinnedArchive: String): AgentRequest {
         val hasWorkspace = workspaceId != null
         val phoneAccess = config.type != ProviderType.Local
         val archiveAvailable = sessions != null
         val tools = BrowserTools.definitions +
-            AgentToolExecutor.definitions.filter {
-                it.name !in AgentToolExecutor.phoneOnlyNames &&
-                    (hasWorkspace || it.name in UNBOUND_FILE_TOOLS)
-            } +
+            turnFileTools(hasWorkspace, _skillCatalog.value) +
             (if (phoneAccess) AgentToolExecutor.definitions.filter {
                 it.name in AgentToolExecutor.phoneOnlyNames
             } else emptyList()) +
@@ -2397,8 +2401,9 @@ class ChatViewModel internal constructor(
                 project?.let { projectDeadline(5_000) { it.load(observedPaths, omittedObservedPaths) } }
             }
             val skills = turnSupport("project skills") {
-                workspace?.let {
-                    projectDeadline(5_000) { skillDiscovery.refresh(SafAgentWorkspace(it), requireNotNull(workspaceId)) }
+                projectDeadline(5_000) {
+                    if (workspace == null) skillDiscovery.catalog(null, "")
+                    else skillDiscovery.refresh(SafAgentWorkspace(workspace), requireNotNull(workspaceId))
                 }
             }
             if (skills != null) {
@@ -2488,6 +2493,8 @@ class ChatViewModel internal constructor(
                     files, downloader = projectDownloader, preparePhoneIntent = phone?.let { it::prepare },
                     prepareTermuxCommand = prepareTermux,
                     preparePhoneShot = prepareCapture,
+                    skills = skills,
+                    loadedSkills = loadedSkills,
                     externalDeletes = externalDeletes,
                     currentSessionId = { sessionId },
                     currentTurnId = externalTurnId,
@@ -2582,10 +2589,7 @@ class ChatViewModel internal constructor(
                 val identity = workspaceId ?: selected.tree.toString()
                 runtime.startPreview(selected, identity, owner.value.projectName, root, entry).url
             }
-            val workspaceTools = if (executor == null) emptyList() else
-                AgentToolExecutor.definitions.filter {
-                    it.name !in AgentToolExecutor.phoneOnlyNames && (workspace != null || it.name in UNBOUND_FILE_TOOLS)
-                }
+            val workspaceTools = if (executor == null) emptyList() else turnFileTools(workspace != null, skills)
             val tools = if (localToolBlock != null) emptyList() else
                 (if (browserTools == null) emptyList() else BrowserTools.definitions) + workspaceTools +
                 (if (phone == null) emptyList() else AgentToolExecutor.definitions.filter {
@@ -2624,7 +2628,7 @@ class ChatViewModel internal constructor(
                 if (activeSummary.isNotBlank() && messages.none { it.role == AgentRole.Context &&
                         it.internalContext?.kind == "summary" }) add(InternalContext.summary(activeSummary, workspaceId))
                 addAll(projectContext(messages))
-                if (gesture != null && workspaceId != null) add(SkillContext.invocation(gesture.skill, workspaceId))
+                if (gesture != null) add(SkillContext.invocation(gesture.skill, workspaceId))
             }
             val turnId = UUID.randomUUID().toString()
             val titleEligible = turnSupport("title claim") {
