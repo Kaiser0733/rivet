@@ -145,9 +145,13 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                 coroutineScope.launch {
                     try {
                         autonomyStore.setMode(value)
-                        if (value == AutonomyMode.BasicYolo) {
-                            android.widget.Toast.makeText(context, "Basic YOLO is on. Sensitive actions still ask.",
-                                android.widget.Toast.LENGTH_SHORT).show()
+                        val feedback = when (value) {
+                            AutonomyMode.Ask -> "Approval prompts are on again."
+                            AutonomyMode.BasicYolo -> "Basic YOLO is on. Sensitive actions still ask."
+                            AutonomyMode.Yolo -> null
+                        }
+                        if (feedback != null) {
+                            android.widget.Toast.makeText(context, feedback, android.widget.Toast.LENGTH_SHORT).show()
                         }
                     } catch (e: CancellationException) {
                         throw e

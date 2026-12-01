@@ -1153,8 +1153,8 @@ class ChatViewModel internal constructor(
                 BuiltInSlash.Goal -> handleGoalCommand(trimmed, requireNotNull(parseGoalCommand(SlashCommands.normalize(trimmed))))
                 BuiltInSlash.Compact -> compactHistory()
                 BuiltInSlash.Feedback -> onFeedback()
-                BuiltInSlash.Yolo -> onAutonomyChange(AutonomyMode.Yolo)
-                BuiltInSlash.BasicYolo -> onAutonomyChange(AutonomyMode.BasicYolo)
+                BuiltInSlash.Yolo -> toggleAutonomy(AutonomyMode.Yolo, onAutonomyChange)
+                BuiltInSlash.BasicYolo -> toggleAutonomy(AutonomyMode.BasicYolo, onAutonomyChange)
             }
             if (command != BuiltInSlash.Goal) selectedState.update { it.copy(commandAckCount = it.commandAckCount + 1) }
             return true
@@ -1168,6 +1168,12 @@ class ChatViewModel internal constructor(
             acceptComposerMessage(owner, message, acknowledge = true)
         }
         return true
+    }
+
+    private fun toggleAutonomy(mode: AutonomyMode, onChange: (AutonomyMode) -> Unit) {
+        viewModelScope.launch {
+            onChange(if (autonomyStore.mode.first() == mode) AutonomyMode.Ask else mode)
+        }
     }
 
     private fun inboxReady(state: ChatUiState): Boolean =

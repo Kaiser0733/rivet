@@ -1,5 +1,7 @@
 package com.kaiser.rivet.chat
 
+import com.kaiser.rivet.agent.AutonomyMode
+
 import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -602,6 +604,29 @@ class ChatViewModelTest {
         vm.undoExternalDelete()
         waitFor("restore") { !it.undoing && it.externalUndo == null }
         assertEquals("Restore me", documents.nodes.values.single { it.name == "notes.txt" }.bytes.readText())
+    }
+
+    @Test fun slashAutonomyTogglesTheActiveModeAndSwitchesBetweenModes() = runBlocking {
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        val autonomy = com.kaiser.rivet.storage.AutonomyStore(app)
+        suspend fun check(mode: AutonomyMode, slash: String, expected: AutonomyMode) {
+            autonomy.setMode(mode)
+            val requested = CompletableDeferred<AutonomyMode>()
+            assertTrue(viewModel.send(slash, onAutonomyChange = { requested.complete(it) }))
+            assertEquals(expected, withTimeout(5_000) { requested.await() })
+        }
+        val original = autonomy.mode.first()
+        try {
+            check(AutonomyMode.Yolo, "/yolo", AutonomyMode.Ask)
+            check(AutonomyMode.BasicYolo, "/basic-yolo", AutonomyMode.Ask)
+            check(AutonomyMode.BasicYolo, "/yolo", AutonomyMode.Yolo)
+            check(AutonomyMode.Yolo, "/basic-yolo", AutonomyMode.BasicYolo)
+        } finally {
+            autonomy.setMode(original)
+        }
     }
 
     @Test fun commandAvailabilityFollowsTheRunningChatWhenTheViewedChatHasNoFolder() = runBlocking {
