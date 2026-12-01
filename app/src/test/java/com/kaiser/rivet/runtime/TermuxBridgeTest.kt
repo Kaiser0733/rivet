@@ -1,5 +1,6 @@
 package com.kaiser.rivet.runtime
 
+import com.kaiser.rivet.agent.foregroundCommandTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -23,9 +24,9 @@ class TermuxBridgeTest {
     @Test fun rejectsInvalidCommandsAndBoundsTheTimeout() {
         assertThrows(IllegalArgumentException::class.java) { buildRunCommandIntent(" ", "") }
         assertThrows(IllegalArgumentException::class.java) { buildRunCommandIntent("a\u0000b", "") }
-        assertEquals(120_000L, TermuxCommand.timeout(null))
-        assertEquals(600_000L, TermuxCommand.timeout(900_000))
-        assertThrows(IllegalArgumentException::class.java) { TermuxCommand.timeout(0) }
+        assertEquals(120_000L, foregroundCommandTimeout(null))
+        assertEquals(120_000L, foregroundCommandTimeout(900_000))
+        assertThrows(IllegalArgumentException::class.java) { foregroundCommandTimeout(0) }
     }
 
     @Test fun fileFallbackQuotesShellInputAndPublishesTheExitStatusLast() {

@@ -1,6 +1,5 @@
 package com.kaiser.rivet.agent
 
-import com.kaiser.rivet.runtime.TermuxCommand
 import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.runtime.RuntimeCommandResult
 import com.kaiser.rivet.runtime.RepositoryDiff
@@ -1125,7 +1124,7 @@ class AgentToolExecutor(
     @Serializable private data class CommandArgs(
         val command: String = "",
         val cwd: String = "",
-        @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = TermuxCommand.DEFAULT_TIMEOUT_MS,
+        @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = FOREGROUND_COMMAND_TIMEOUT_MS,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
         @kotlinx.serialization.SerialName("output_id") val outputId: String? = null,
         val offset: Int? = null,
@@ -1215,7 +1214,7 @@ class AgentToolExecutor(
             AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
             AgentToolDefinition("run_command", "Run one foreground command (up to two minutes) or page cached output with output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines.",
                 schema(emptyList(), "command" to string, "output_id" to string, "cwd" to string,
-                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", TermuxCommand.DEFAULT_TIMEOUT_MS) },
+                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", FOREGROUND_COMMAND_TIMEOUT_MS) },
                     "offset" to nonNegativeInteger,
                     "byte_offset" to nonNegativeInteger, "output_stream" to string,
                     "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },

@@ -8,6 +8,7 @@ import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import java.io.File
+import com.kaiser.rivet.agent.foregroundCommandTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -146,7 +147,7 @@ class RuntimeController(
     suspend fun runCommand(command: String, cwd: String, timeoutMs: Long,
                            onOutput: ((String, String) -> Unit)?): RuntimeCommandResult {
         val registry = managedProcesses
-        val commandTimeout = timeoutMs.coerceAtMost(TermuxCommand.DEFAULT_TIMEOUT_MS.toLong())
+        val commandTimeout = foregroundCommandTimeout(timeoutMs)
         var processId: String? = null
         var refusal = "workspace_unavailable"
         val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = refusal)

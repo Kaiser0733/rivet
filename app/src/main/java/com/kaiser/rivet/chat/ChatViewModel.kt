@@ -2432,9 +2432,8 @@ class ChatViewModel internal constructor(
                 val expected = grantTrees[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
                 return grantedFolders.resolve(id, write, expected)
             }
-            val termuxOwner = sessionId ?: workspaceId.orEmpty()
             val prepareTermux = phone?.let {
-                { call: AgentToolCall -> termuxBridge.prepare(call, workspace, termuxOwner) { id -> liveGrant(id) } }
+                { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id) } }
             }
             val capture = if (phone == null) null else turnSupport("phone capture") {
                 (getApplication<Application>() as? RivetApplication)?.phoneCapture
@@ -3990,7 +3989,6 @@ class ChatViewModel internal constructor(
     }
 
     override fun onCleared() {
-        termuxBridge.close()
         runRegistry.detach(visibility)
         terminalSession.close()
         super.onCleared()

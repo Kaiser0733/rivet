@@ -68,7 +68,10 @@ class AgentLoopTest {
                 assertTrue("${call.name} never reached its blocked phase: ${toolResult?.content}", started == true)
                 val result = kotlinx.coroutines.withTimeoutOrNull(8_000) { run.await() }
                 assertEquals(AgentStopReason.Completed, result?.stopReason)
-                assertTrue(toolResult?.content.orEmpty().contains("project_timeout"))
+                val code = if (duringPreparation) "project_timeout"
+                    else if (call.name == "termux_command") "termux_timeout"
+                    else "command_timeout"
+                assertTrue(toolResult?.content.orEmpty().contains(code))
             } finally {
                 release.complete(Unit)
             }

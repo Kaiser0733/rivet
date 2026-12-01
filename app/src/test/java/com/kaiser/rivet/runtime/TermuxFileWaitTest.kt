@@ -77,4 +77,12 @@ class TermuxFileWaitTest {
         assertEquals("termux_output_missing", result?.error)
         assertEquals(listOf("PERMISSION"), outcomes)
     }
+    @Test fun noCallbackAndNoOutputIsATerminalTimeout() = runTest {
+        val wait = TermuxFileWait(outputPath, read = { TermuxFileRead.Missing })
+        val result = wait.await(CompletableDeferred(), 900_000)
+        assertEquals("termux_timeout", result?.error)
+        assertEquals(outputPath, result?.outputPath)
+        assertEquals(120_000L, testScheduler.currentTime)
+    }
+
 }
