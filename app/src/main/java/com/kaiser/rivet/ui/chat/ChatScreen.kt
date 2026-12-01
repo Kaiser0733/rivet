@@ -331,6 +331,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
             Column(Modifier.width(lane).fillMaxHeight().align(Alignment.TopCenter)) {
                 ChatHeader(
                     title = state.currentSessionTitle ?: state.projectName ?: "Rivet",
+                    autonomyMode = autonomyMode,
                     canStartChat = canStartChat,
                     onOpenSidebar = onOpenSidebar,
                     onNewChat = chatViewModel::newSession,
@@ -478,7 +479,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
 }
 
 @Composable
-private fun ChatHeader(title: String, canStartChat: Boolean, onOpenSidebar: () -> Unit,
+private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: Boolean, onOpenSidebar: () -> Unit,
                        onNewChat: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -488,6 +489,17 @@ private fun ChatHeader(title: String, canStartChat: Boolean, onOpenSidebar: () -
         Text(title, Modifier.weight(1f).padding(horizontal = 8.dp),
             style = MaterialTheme.typography.titleMedium, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
+        Box(Modifier.width(88.dp).height(48.dp), contentAlignment = Alignment.CenterEnd) {
+            val mode = when (autonomyMode) {
+                AutonomyMode.Ask -> null
+                AutonomyMode.BasicYolo -> "Basic YOLO"
+                AutonomyMode.Yolo -> "YOLO"
+            }
+            if (mode != null) {
+                Text(mode, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
         IconButton(onClick = onNewChat, enabled = canStartChat) {
             Icon(painterResource(R.drawable.ic_new_chat), stringResource(R.string.new_conversation))
         }
