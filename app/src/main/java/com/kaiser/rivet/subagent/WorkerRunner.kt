@@ -19,6 +19,9 @@ import com.kaiser.rivet.agent.GoalMemoryContext
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.ProjectInstructionSet
 import com.kaiser.rivet.agent.ProjectInstructions
+import com.kaiser.rivet.agent.TimeContext
+import com.kaiser.rivet.agent.ToolGuidance
+import com.kaiser.rivet.agent.TurnContext
 import com.kaiser.rivet.agent.PreparedAgentTool
 import com.kaiser.rivet.agent.RunContext
 import com.kaiser.rivet.agent.RunMachine
@@ -79,7 +82,7 @@ internal class RunServices(
     val toolchainAvailability: () -> ToolchainAvailability = { ToolchainAvailability() },
     val terminalStateLine: () -> String? = { null },
     val browserContextLine: () -> String? = { null },
-    val systemInstruction: (workspace: Boolean, terminalState: String?, browserState: String?) -> String = { _, _, _ -> "" },
+    val systemInstruction: (workspace: Boolean, model: String) -> String = { _, _ -> "" },
     val activityFor: (String) -> String = { tool ->
         when {
             tool.startsWith("browser_") -> "Using the browser…"
@@ -189,11 +192,10 @@ internal class WorkerRunner(
             workspaceId = services.workspaceId,
             redactions = services.secretValues(),
         ) { messages, _ ->
-            val baseSystem = services.systemInstruction(
-                true,
-                services.terminalStateLine()?.takeIf { it != "Terminal: ready" },
-                services.browserContextLine(),
-            )
+            val extra = TurnContext.environmentLine(
+                services.terminalStateLine(), services.browserContextLine())
+            val baseSystem = listOf(services.systemInstruction(true, config.model),
+                ToolGuidance.render(tools), extra).filter { it.isNotBlank() }.joinToString("\n\n")
             val wire = if (config.type == ProviderType.Local) {
                 LocalPrompt.wire(
                     baseSystem,
@@ -204,7 +206,12 @@ internal class WorkerRunner(
             } else null
             AgentRequest(
                 model = config.model,
-                messages = modelMessages(messages, services.workspaceId, enforceWorkspace = true),
+                messages = TimeContext.insert(
+                    modelMessages(messages, services.workspaceId, enforceWorkspace = true),
+                    beforeText = messages.lastOrNull {
+                        it.role == AgentRole.User && it.internalContext == null
+                    }?.text,
+                ),
                 system = wire?.system ?: baseSystem,
                 reasoning = config.reasoning,
                 tools = wire?.tools ?: tools,
