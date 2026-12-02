@@ -149,11 +149,20 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
     }
     val submitUrl: () -> Unit = { navigate(address.text) }
     var pageOptions by remember { mutableStateOf(false) }
-    BackHandler(enabled = state.visible && pageOptions) { pageOptions = false }
+    val goBack: () -> Unit = {
+        if (pageOptions) pageOptions = false
+        else scope.launch {
+            try { session.back(userInitiated = true) }
+            catch (error: BrowserFailure) {
+                if (error.code == "browser_no_back") onClose() else session.showError(error)
+            }
+        }
+    }
+    BackHandler(enabled = state.visible, onBack = goBack)
     val context = LocalContext.current
 
     Column(modifier.fillMaxSize()
-        .dismissOnEscape(state.visible) { if (pageOptions) pageOptions = false else onClose() }.then(
+        .dismissOnEscape(state.visible, dismiss = goBack).then(
         if (state.visible) Modifier.background(MaterialTheme.colorScheme.surface).navigationBarsPadding()
         else Modifier)) {
         if (state.visible && !pageOptions) {
@@ -182,7 +191,7 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                                 keyboardController?.show()
                             },
                             onSubmit = submitUrl,
-                            onBack = { scope.launch { runCatching { session.back() } } },
+                            onBack = { scope.launch { runCatching { session.back(userInitiated = true) } } },
                             onForward = { scope.launch { runCatching { session.forward() } } },
                             onReload = { scope.launch { runCatching { session.reload() } } },
                             onCloseTab = state.activeWindowId?.let { id -> { session.closeWindow(id) } },

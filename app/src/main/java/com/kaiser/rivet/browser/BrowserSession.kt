@@ -1934,19 +1934,34 @@ class BrowserSession(
         raw
     }
 
-    suspend fun back(): String = actionLock.withLock {
+    suspend fun back(): String = back(userInitiated = false)
+
+    suspend fun back(userInitiated: Boolean): String = actionLock.withLock {
+        val windowId = activeWindowId
+        val current = windowId?.let { windows[it] }
+        val target = current?.backTarget()
+        val live = renderer?.takeUnless { _state.value.teardownRequested }
+        val webBack = live != null && withContext(Dispatchers.Main) { live.canGoBack() }
+        if (target == null && !webBack) {
+            throw BrowserFailure("browser_no_back", "There is no previous page in this window.")
+        }
+        if (target != null && current != null && BrowserUrlPolicy.isBlankTab(target.url)) {
+            showBlankTab(current.id)
+            val updated = current.copy(historyIndex = target.historyIndex, lastUsedAt = System.currentTimeMillis())
+            windows[current.id] = updated
+            snapshots.save(updated)
+            _state.update { it.copy(windows = windowSummaries()) }
+            return@withLock ""
+        }
         unparkRenderer()
-        val view = ensureRenderer()
-        if (view.canGoBack()) {
+        val view = ensureRenderer(allowUserDriving = userInitiated, agentAction = !userInitiated)
+        if (webBack) {
             val ready = CompletableDeferred<Unit>()
             pageFinished = ready
             withContext(Dispatchers.Main) { view.goBack() }
             withTimeoutOrNull(10_000) { ready.await() }
             activeUrl = view.url ?: activeUrl
         } else {
-            val windowId = activeWindowId
-            val current = windowId?.let { windows[it] }
-            val target = current?.backTarget()
             if (windowId == null || current == null || target == null) {
                 throw BrowserFailure("browser_no_back", "There is no previous page in this window.")
             }
@@ -2646,6 +2661,7 @@ class BrowserSession(
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            if (_state.value.teardownRequested) return
             recordRenderProcess(view)
             resolvePageModal()
             pageLoading = true
@@ -2657,6 +2673,7 @@ class BrowserSession(
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
+            if (_state.value.teardownRequested) return
             recordRenderProcess(view)
             pageLoading = false
             installConsoleErrorHook(view)
@@ -2740,6 +2757,7 @@ class BrowserSession(
             request: WebResourceRequest,
             error: android.webkit.WebResourceError,
         ) {
+            if (_state.value.teardownRequested) return
             recordRenderProcess(view)
             val description = error.description?.toString().orEmpty()
             if (request.isForMainFrame) {
