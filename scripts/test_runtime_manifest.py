@@ -266,6 +266,12 @@ class RuntimeManifestTest(unittest.TestCase):
     def test_debug_apk_allows_locked_down_phone_capture_service(self):
         verify_apk_runtime_manifest(DEBUG_TREE + DEBUG_PHONE_CAPTURE_SERVICE, ALLOWED_PERMISSIONS)
 
+    def test_debug_apk_allows_projection_with_short_service(self):
+        for value in ('(type 0x11)0x00000820', '"shortService|mediaProjection"'):
+            with self.subTest(value=value):
+                capture = DEBUG_PHONE_CAPTURE_SERVICE.replace('(type 0x11)0x00000020', value)
+                verify_apk_runtime_manifest(DEBUG_TREE + capture, ALLOWED_PERMISSIONS)
+
     def test_debug_apk_rejects_phone_capture_service_regressions(self):
         exported = DEBUG_PHONE_CAPTURE_SERVICE.replace(
             "A: android:exported(0x01010010)=(type 0x12)0x00000000",
@@ -273,9 +279,11 @@ class RuntimeManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "non-exported"):
             verify_apk_runtime_manifest(DEBUG_TREE + exported, ALLOWED_PERMISSIONS)
 
-        wrong_type = DEBUG_PHONE_CAPTURE_SERVICE.replace("0x00000020", "0x00000021")
-        with self.assertRaisesRegex(AssertionError, "mediaProjection"):
-            verify_apk_runtime_manifest(DEBUG_TREE + wrong_type, ALLOWED_PERMISSIONS)
+        for mask in ("0x00000021", "0x00000800", "0x00000821"):
+            with self.subTest(mask=mask):
+                wrong_type = DEBUG_PHONE_CAPTURE_SERVICE.replace("0x00000020", mask)
+                with self.assertRaisesRegex(AssertionError, "mediaProjection"):
+                    verify_apk_runtime_manifest(DEBUG_TREE + wrong_type, ALLOWED_PERMISSIONS)
 
         wrong_name = DEBUG_PHONE_CAPTURE_SERVICE.replace(
             "com.kaiser.rivet.ui.phone.PhoneCaptureService", "example.UnexpectedCaptureService")
@@ -290,6 +298,10 @@ class RuntimeManifestTest(unittest.TestCase):
     def test_release_merged_manifest_allows_locked_down_phone_capture_service(self):
         verify_release_runtime_manifest(release_with_capture(RELEASE_PHONE_CAPTURE_SERVICE))
 
+    def test_release_merged_manifest_allows_projection_with_short_service(self):
+        capture = RELEASE_PHONE_CAPTURE_SERVICE.replace("mediaProjection", "mediaProjection|shortService")
+        verify_release_runtime_manifest(release_with_capture(capture))
+
     def test_release_merged_manifest_allows_full_phone_surface(self):
         manifest = release_with_capture(RELEASE_PHONE_CAPTURE_SERVICE).replace(
             "<application>", RELEASE_PHONE_PERMISSIONS + "\n    <application>")
@@ -301,11 +313,11 @@ class RuntimeManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "non-exported"):
             verify_release_runtime_manifest(release_with_capture(exported))
 
-        wrong_type = RELEASE_PHONE_CAPTURE_SERVICE.replace(
-            'android:foregroundServiceType="mediaProjection"',
-            'android:foregroundServiceType="dataSync"')
-        with self.assertRaisesRegex(AssertionError, "mediaProjection"):
-            verify_release_runtime_manifest(release_with_capture(wrong_type))
+        for value in ("dataSync", "shortService", "mediaProjection|shortService|dataSync"):
+            with self.subTest(value=value):
+                wrong_type = RELEASE_PHONE_CAPTURE_SERVICE.replace("mediaProjection", value)
+                with self.assertRaisesRegex(AssertionError, "mediaProjection"):
+                    verify_release_runtime_manifest(release_with_capture(wrong_type))
 
         wrong_name = RELEASE_PHONE_CAPTURE_SERVICE.replace(
             '.ui.phone.PhoneCaptureService', '.ui.phone.OtherCaptureService')

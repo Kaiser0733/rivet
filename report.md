@@ -52,3 +52,11 @@ The CI XML places the timeout at `ChatViewModelTest.kt:156`, while waiting for t
 The fixture saved a legacy workspace selection before the first database call. `CodingSessions.migrate` used that preference to insert `Previous conversation` in A, and `create` immediately added the explicit chat in A. `ChatViewModel.openProject` chooses the matching chat with the maximum `updatedAt`. A failing local trace recorded identical `updatedAt` values for both A chats and showed the migrated row winning the tie. The fixture now creates its chat before saving the folder preference and asserts that A contains exactly one chat. The test still checks that switching projects discards the original browser and reopening A creates a new instance.
 
 The corrected test passed all 20 repeated runs in one JVM with assertions enabled. `eachProjectKeepsItsOwnBrowserTabs` passed in the same run. This is a fixture-only fix. CI on the follow-up commit remains unverified.
+
+## Gate follow-up 46853648723
+
+The unit tests passed. The later process-service boundary step failed because the debug validator required the exact `mediaProjection` mask (`0x20`). The release validator required the exact text `mediaProjection`. The manifest correctly declares both `mediaProjection` and `shortService`. The capture service uses `mediaProjection` for a real capture and the short-service type to acknowledge and stop a stale start on Android 14 and later without requesting projection consent.
+
+Both validators now require `mediaProjection` and allow only `shortService` alongside it. The new JiTTests reproduced the old failure for the combined mask, the symbolic debug value, and the release manifest. The updated checks reject a short-service-only declaration and unrelated types, including `dataSync` alongside the two valid types. The existing service identity, export, and permission checks still apply.
+
+The boundary CLI passed using the cached debug APK and a freshly merged release manifest. Replaying the debug APK's AAPT output with the combined mask `0x820` passed. The same replay rejected `0x800` and `0x821`. All 28 manifest tests, 105 Python tests, and three `PhoneCaptureNotificationTest` cases passed locally. Fresh CI and on-device service behavior remain unverified.

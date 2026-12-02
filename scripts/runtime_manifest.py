@@ -107,6 +107,16 @@ def _is_true(value: str | None) -> bool:
     return encoded is not None and int(encoded.group(1), 16) != 0
 
 
+def _valid_phone_capture_types(value: str | None) -> bool:
+    encoded = re.fullmatch(r"(?:\(type 0x11\))?0x([0-9a-fA-F]+)", value or "")
+    if encoded:
+        media_projection = 0x20
+        short_service = 0x800
+        return int(encoded.group(1), 16) in (media_projection, media_projection | short_service)
+    names = {piece.strip() for piece in (value or "").split("|") if piece.strip()}
+    return "mediaProjection" in names and names <= {"mediaProjection", "shortService"}
+
+
 def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     assert REQUIRED_PERMISSIONS <= permissions, "APK lacks foreground service permissions"
     assert permissions <= ALLOWED_PERMISSIONS, f"unexpected APK permissions: {sorted(permissions - ALLOWED_PERMISSIONS)}"
@@ -127,14 +137,8 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
             "only Rivet's process, model-download, and phone-capture services may be present")
         assert _is_false(_own_attribute(capture, "android:exported")), (
             "phone capture service must be explicitly non-exported")
-        capture_type = _own_attribute(capture, "android:foregroundServiceType") or ""
-        encoded = re.search(r"0x([0-9a-fA-F]+)$", capture_type)
-        if encoded:
-            capture_ok = int(encoded.group(1), 16) == 0x00000020
-        else:
-            names = {piece.strip() for piece in capture_type.split("|") if piece.strip()}
-            capture_ok = names == {"mediaProjection"}
-        assert capture_ok, "phone capture service must use foregroundServiceType=mediaProjection"
+        assert _valid_phone_capture_types(_own_attribute(capture, "android:foregroundServiceType")), (
+            "phone capture service types must be mediaProjection or mediaProjection|shortService")
     assert _is_false(_attribute(download, "android:exported")), (
         "model download service must be explicitly non-exported")
     download_type = _attribute(download, "android:foregroundServiceType") or ""
@@ -235,8 +239,8 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
             "release may declare only Rivet's process, model-download, and phone-capture services")
         assert capture.get(ANDROID + "exported") == "false", (
             "release phone capture service must be non-exported")
-        assert capture.get(ANDROID + "foregroundServiceType") == "mediaProjection", (
-            "release phone capture service must use mediaProjection")
+        assert _valid_phone_capture_types(capture.get(ANDROID + "foregroundServiceType")), (
+            "release phone capture service types must be mediaProjection or mediaProjection|shortService")
     assert service.get(ANDROID + "exported") == "false", "release process service must be non-exported"
     release_type = service.get(ANDROID + "foregroundServiceType") or ""
     release_types = {piece.strip() for piece in release_type.split("|") if piece.strip()}
