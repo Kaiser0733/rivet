@@ -141,7 +141,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         seal(folder, record, after)
     }
 
-    private fun seal(folder: File, record: CheckpointRecord, after: Map<String, CheckpointEntry>): Boolean {
+    private suspend fun seal(folder: File, record: CheckpointRecord, after: Map<String, CheckpointEntry>): Boolean {
         if (record.before == after) {
             removeTree(folder)
             return false

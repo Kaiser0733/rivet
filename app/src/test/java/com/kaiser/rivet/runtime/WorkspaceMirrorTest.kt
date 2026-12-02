@@ -318,9 +318,6 @@ class WorkspaceMirrorTest {
             val turnPack = File(files, "checkpoints").walkTopDown().single { it.extension == "pack" }
             val runPack = File(files, "run-checkpoints").walkTopDown().single { it.extension == "pack" }
             assertTrue("Run and turn must share their captured bytes", Files.isSameFile(turnPack.toPath(), runPack.toPath()))
-            val run = runtime.runCheckpointHistory(workspaceId = identity).single()
-            assertEquals(5_100, run.before.size)
-
             val result = executor.prepare(call).execute()
             assertFalse(result.content, result.error)
             gate.afterMutation(call = call, result = result)
@@ -338,6 +335,9 @@ class WorkspaceMirrorTest {
             gate.afterMutation(call = warm, result = null)
             gate.finishTurnCheckpoint()
             gate.finishRunCheckpoint()
+            val run = runtime.runCheckpointHistory(workspaceId = identity).single()
+            assertEquals(5_100, run.before.size)
+            assertEquals(setOf("note.txt"), run.after.orEmpty().keys - run.before.keys)
             assertEquals(MirrorSync.Ok, runtime.undoLastCheckpoint().state)
             assertFalse(provider.nodes.values.any { it.name == "note.txt" })
             assertEquals("fixture 5099", String(bytes("fixture-5099.txt")))
