@@ -3020,6 +3020,7 @@ class ChatViewModelTest {
 
     private suspend fun undoFixture(
         authority: String, responses: List<AgentResponse>, keepProvider: Boolean = false,
+        afterMutation: () -> Unit = {},
     ): UndoFixture {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
@@ -3037,10 +3038,14 @@ class ChatViewModelTest {
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
         val sessions = CodingSessions(app)
-        val sharedProvider = if (keepProvider) QueueProvider(ArrayDeque(responses)) else null
+        fun provider(): QueueProvider {
+            var calls = 0
+            return QueueProvider(ArrayDeque(responses)) { if (++calls == 2) afterMutation() }
+        }
+        val sharedProvider = if (keepProvider) provider() else null
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
-            { _, _ -> sharedProvider ?: QueueProvider(ArrayDeque(responses)) })
+            { _, _ -> sharedProvider ?: provider() })
         await(viewModel) { it.ready && !it.projectLoading }
         viewModel.selectProject(tree, flags)
         await(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
@@ -3067,6 +3072,27 @@ class ChatViewModelTest {
         await(fixture.viewModel) { !it.streaming }
         val created = fixture.documents.nodes.values.single { it.name == "local-test.txt" }
         assertEquals("hello from local model", created.bytes.readText())
+    }
+
+    @Test fun aSavedCreationStillOffersUndoIfTheProjectProviderDisconnectsDuringFinalization() = runBlocking {
+        lateinit var documents: TestDocumentsProvider
+        val fixture = undoFixture("com.kaiser.rivet.create-undo-disconnect", listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file",
+                """{"path":"notes/new.txt","content":"saved"}"""))),
+            AgentResponse(text = "Created the note."),
+        ), afterMutation = {
+            documents.afterChildQuery = { throw java.io.IOException("Provider disconnected after the write") }
+        })
+        documents = fixture.documents
+        try {
+            val state = createFileTurn(fixture.viewModel)
+            assertEquals(listOf("notes/new.txt"), state.lastTurnFiles)
+            assertTrue(state.messages.any { it.role == AgentRole.Assistant && it.text == "Created the note." })
+        } finally {
+            documents.afterChildQuery = null
+        }
+        fixture.viewModel.undoLastTurn()
+        await(fixture.viewModel) { it.undoCheckpointId == null && documents.nodes.values.none { node -> node.name == "new.txt" } }
     }
 
     // Undo has to outlive the process. The checkpoint is on disk and belongs to the project, so
