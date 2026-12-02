@@ -18,6 +18,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunCheckpointGateTest {
+    @Test fun stalledDeferredRunRecordDoesNotSpendTheTurnDeadline() = runTest {
+        val backend = object : FakeCheckpointBackend() {
+            override suspend fun beginRunCheckpoint(
+                workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
+            ): String = kotlinx.coroutines.awaitCancellation()
+        }
+        val gate = RunCheckpointGate(backend)
+        gate.startRun("ws", "run", "Test", resuming = false, deferCheckpoint = true)
+        gate.beginTurn("ws", "run", "session")
+        val call = AgentToolCall("create", "create_file", """{"path":"note.txt"}""")
+        val completed = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+            assertNull(gate.beforeMutation(call = call))
+            gate.afterMutation(call = call, result = null)
+            true
+        }
+        assertEquals(true, completed)
+    }
+
     @Test fun initialSnapshotDoesNotHoldTheProjectWriteLease() = runTest {
         val lease = kotlinx.coroutines.sync.Mutex()
         var lockedDuringSnapshot: Boolean? = null
@@ -42,7 +60,7 @@ class RunCheckpointGateTest {
         var finished: Boolean = false,
     )
 
-    private class FakeCheckpointBackend : CheckpointBackend {
+    private open class FakeCheckpointBackend : CheckpointBackend {
         var mirrorGeneration = 0
         var recordedPostGeneration: Int? = null
         var throwOnBegin: Throwable? = null

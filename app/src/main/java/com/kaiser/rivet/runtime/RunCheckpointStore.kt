@@ -115,6 +115,34 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         true
     }
 
+    internal suspend fun beginPrepared(
+        base: MirrorCheckpointBase,
+        source: TurnCheckpoint,
+        runId: String,
+        sequence: Int,
+        summary: String,
+    ): String = withContext(Dispatchers.IO) {
+        val before = base.entries.filterKeys { path ->
+            !isAppCheckpointPath(path) && !ignored(base.worktree, path)
+        }
+        val files = before.filterValues { !it.directory }
+        if (files.values.distinctBy { it.sha256 }.sumOf { it.size } > maxBytes) throw CheckpointFailure("storage")
+        source.captureObjects(base.worktree, files)
+        source.linkObjects(objects, files.values)
+        val id = UUID.randomUUID().toString()
+        val folder = File(directory, id)
+        if (!folder.mkdirs()) throw CheckpointFailure("storage")
+        try {
+            currentCoroutineContext().ensureActive()
+            write(folder, RunCheckpointInfo(id, runId, workspace, System.currentTimeMillis(), sequence,
+                summary.take(200), null, before, delta = files.keys.toList(), objectArchive = true))
+        } catch (e: Exception) {
+            removeTree(folder)
+            throw e
+        }
+        id
+    }
+
     suspend fun history(limit: Int = 100): List<RunCheckpointInfo> = withContext(Dispatchers.IO) {
         directory.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith('.') }
             .mapNotNull { try { read(it) } catch (_: Exception) { null } }

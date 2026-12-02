@@ -16,17 +16,32 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal suspend fun <T> optionalRunCheckpoint(block: suspend () -> T): T? = withTimeoutOrNull(1_500) {
+    try { block() }
+    catch (e: CancellationException) { throw e }
+    catch (_: Exception) { null }
+}
+
 interface CheckpointBackend {
     suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String
+    suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                         sequence: Int, runSummary: String?): Pair<String, String?> {
+        val turn = beginCheckpoint(workspaceId, runId, sessionId)
+        val run = if (runId == null || runSummary == null) null else
+            optionalRunCheckpoint { beginRunCheckpoint(workspaceId, runId, sequence, runSummary) }
+        return turn to run
+    }
     suspend fun finishCheckpoint(workspaceId: String, id: String): Boolean
     suspend fun markCheckpointDesynced(workspaceId: String, id: String) = Unit
     suspend fun markRunCheckpointDesynced(workspaceId: String, id: String) = Unit
     suspend fun recordCheckpointPost(workspaceId: String, id: String)
     suspend fun recordCheckpointPost(workspaceId: String, id: String, touched: Set<String>?) =
         recordCheckpointPost(workspaceId, id)
+    suspend fun recordSyncedCommandPost(workspaceId: String, id: String) = recordCheckpointPost(workspaceId, id)
     suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean
     suspend fun beginRunCheckpoint(
         workspaceId: String,
@@ -54,6 +69,10 @@ class RuntimeControllerCheckpointBackend(
     override suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String =
         runtime.beginCheckpoint(workspaceId, runId, sessionId)
 
+    override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                  sequence: Int, runSummary: String?): Pair<String, String?> =
+        runtime.beginMutationCheckpoints(workspaceId, runId, sessionId, sequence, runSummary)
+
     override suspend fun finishCheckpoint(workspaceId: String, id: String): Boolean =
         runtime.finishCheckpoint(workspaceId, id)
 
@@ -68,6 +87,9 @@ class RuntimeControllerCheckpointBackend(
 
     override suspend fun recordCheckpointPost(workspaceId: String, id: String, touched: Set<String>?) =
         runtime.recordCheckpointPost(workspaceId, id, touched)
+
+    override suspend fun recordSyncedCommandPost(workspaceId: String, id: String) =
+        runtime.recordSyncedCommandPost(workspaceId, id)
 
     override suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean =
         runtime.checkpointMatchesPost(workspaceId, id)
@@ -280,9 +302,6 @@ class RunCheckpointGate(
             mutationCount += 1
             val ws = workspaceId
             val rId = runId
-            if (ws != null && rId != null && preparePendingRunCheckpoint(ws, rId)) {
-                boundaryRefreshPending = true
-            }
             if (mutationCount > 0 && mutationCount % 10 == 0 && ws != null && rId != null) {
                 if (beginRunBoundaryLocked("Every 10 file edits", allowDirty = true)) {
                     boundaryRefreshPending = true
@@ -305,7 +324,14 @@ class RunCheckpointGate(
             try {
                 val id = turnCheckpointId
                 if (id == null) {
-                    turnCheckpointId = backend.beginCheckpoint(ws, rId, sessionId)
+                    val summary = pendingRunSummary
+                    pendingRunSummary = null
+                    val (turn, run) = backend.beginMutationCheckpoints(ws, rId, sessionId, runCheckpointSequence, summary)
+                    turnCheckpointId = turn
+                    if (run != null) {
+                        runCheckpointId = run
+                        boundaryRefreshPending = true
+                    }
                 } else if (needsPostCheck) {
                     if (!backend.checkpointMatchesPost(ws, id)) {
                         checkpointBroken = true
@@ -380,7 +406,12 @@ class RunCheckpointGate(
             var postFailed = false
             if (id != null && ws != null && !checkpointBroken) {
                 try {
-                    backend.recordCheckpointPost(ws, id, touchedFiles(call, result))
+                    val sync = if (call.name == "run_command") {
+                        (resultFields(result)?.get("sync") as? JsonPrimitive)?.content
+                    } else null
+                    if (sync == "ok" || sync == "no_changes") {
+                        backend.recordSyncedCommandPost(ws, id)
+                    } else backend.recordCheckpointPost(ws, id, touchedFiles(call, result))
                     needsPostCheck = true
                 } catch (e: CancellationException) {
                     checkpointBroken = true
@@ -630,16 +661,12 @@ class RunCheckpointGate(
 
     private fun touchedFiles(call: AgentToolCall, result: AgentToolResult?): Set<String>? {
         if (call.name !in setOf("create_file", "write_file", "apply_patch") || result?.error != false) return null
-        val value = runCatching { Json.parseToJsonElement(result.content) as? JsonObject }.getOrNull()
-        val path = (value?.get("path") as? JsonPrimitive)?.content ?: return null
+        val path = (resultFields(result)?.get("path") as? JsonPrimitive)?.content ?: return null
         return setOf(path)
     }
 
-    private suspend fun preparePendingRunCheckpoint(ws: String, runId: String): Boolean {
-        val summary = pendingRunSummary ?: return false
-        pendingRunSummary = null
-        runCheckpointId = optionalCheckpoint { backend.beginRunCheckpoint(ws, runId, runCheckpointSequence, summary) }
-        return true
+    private fun resultFields(result: AgentToolResult?): JsonObject? = result?.let {
+        runCatching { Json.parseToJsonElement(it.content) as? JsonObject }.getOrNull()
     }
 
     private suspend fun beginRunBoundaryLocked(summary: String, allowDirty: Boolean): Boolean {

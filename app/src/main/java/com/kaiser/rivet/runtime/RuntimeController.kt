@@ -400,12 +400,22 @@ class RuntimeController(
     suspend fun gitDiff(path: String): RepositoryDiff = gitInspection().diff(path)
 
     suspend fun beginCheckpoint(workspaceId: String, runId: String? = null,
-                                sessionId: String? = null): String = projectLock(workspaceId).withLock {
-        val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
-        val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
-        if (ready.dirty) throw MirrorFailure("sync_required")
-        runPhase("checkpoint") { checkpoints(workspaceId).begin(ready.worktree, runId, sessionId) }
-    }
+                                sessionId: String? = null): String =
+        beginMutationCheckpoints(workspaceId, runId, sessionId, 0, null).first
+
+    internal suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                  sequence: Int, runSummary: String?): Pair<String, String?> =
+        projectLock(workspaceId).withLock {
+            val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
+            val base = active.prepareCheckpoint(refreshExternal = !hasCommandIn(workspaceId))
+            if (base.dirty) throw MirrorFailure("sync_required")
+            val store = checkpoints(workspaceId)
+            val turn = runPhase("checkpoint") { store.begin(base, runId, sessionId) }
+            val run = if (runSummary == null || runId == null) null else optionalRunCheckpoint {
+                runCheckpoints(workspaceId).beginPrepared(base, store, runId, sequence, runSummary)
+            }
+            turn to run
+        }
 
     suspend fun finishCheckpoint(workspaceId: String, id: String): Boolean = projectLock(workspaceId).withLock {
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
@@ -423,6 +433,16 @@ class RuntimeController(
             if (ready.dirty) throw MirrorFailure("sync_required")
             runPhase("checkpoint") { checkpoints(workspaceId).recordPost(id, ready.worktree, touched) }
         }
+
+    internal suspend fun recordSyncedCommandPost(workspaceId: String, id: String) {
+        val recorded = projectLock(workspaceId).withLock {
+            if (hasCommandIn(workspaceId)) return@withLock false
+            val base = mirrorFor(workspaceId)?.syncedCheckpointBase() ?: return@withLock false
+            runPhase("checkpoint") { checkpoints(workspaceId).recordPost(id, base) }
+            true
+        }
+        if (!recorded) recordCheckpointPost(workspaceId, id)
+    }
 
     suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean = projectLock(workspaceId).withLock {
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
