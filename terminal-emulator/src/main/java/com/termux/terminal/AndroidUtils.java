@@ -55,10 +55,6 @@ public class AndroidUtils {
             Logger.logStackTraceWithMessage(null, logTag, "Failed to get run \"/system/bin/getprop\" to get system properties.", e);
         }
 
-        //for (String key : systemProperties.stringPropertyNames()) {
-        //    Logger.logVerbose(null, logTag, key + ": " +  systemProperties.get(key));
-        //}
-
         return systemProperties;
     }
 
