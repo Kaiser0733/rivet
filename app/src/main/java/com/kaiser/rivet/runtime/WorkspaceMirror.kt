@@ -1,6 +1,7 @@
 package com.kaiser.rivet.runtime
 
 import android.content.Context
+import com.kaiser.rivet.workspace.SAF_ROLLBACK_BYTES
 import com.kaiser.rivet.workspace.SafWorkspace.BinaryFingerprint
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceEntry
@@ -38,7 +39,8 @@ val MirrorSync.code: String get() = when (this) {
 }
 data class MirrorSyncResult(val state: MirrorSync, val path: String? = null,
                             val skipped: List<String> = emptyList(),
-                            val conflicts: List<String> = emptyList())
+                            val conflicts: List<String> = emptyList(),
+                            val failure: String? = null)
 
 internal fun terminalSyncNotice(result: MirrorSyncResult): String =
     result.path?.let { "Project changes for $it are still pending." }
@@ -243,6 +245,14 @@ class WorkspaceMirror(
                 external[it] != local[it] &&
                     !(it == partial?.path && external[it] == emptyFile)
             })
+            val protected = localChanged.firstOrNull { path ->
+                val original = external[path]
+                val proposed = local[path]
+                original?.directory == false && (original.size ?: 0) > SAF_ROLLBACK_BYTES &&
+                    proposed != null && proposed != original && !isExcludedPath(path, excluded)
+            }
+            if (protected != null) return@withLock MirrorSyncResult(MirrorSync.Failed, protected, skipped,
+                failure = WorkspaceFailure.Reason.REPLACE_TOO_LARGE.name.lowercase())
             try {
                 val removed = before.entries.keys.filter { it.isNotEmpty() &&
                     !isExcludedPath(it, excluded) &&
@@ -351,7 +361,8 @@ class WorkspaceMirror(
                         }
                         // Name the file that could not be written; a bare "failed" tells
                         // the user nothing about which path needs attention.
-                        return@withLock MirrorSyncResult(MirrorSync.Failed, path, skipped)
+                        return@withLock MirrorSyncResult(MirrorSync.Failed, path, skipped,
+                            failure = failure.reason.name.lowercase())
                     }
                     if (partial?.path == path) {
                         clearPartialCreate()

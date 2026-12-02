@@ -71,6 +71,33 @@ class WorkspaceMirrorTest {
     @After fun cleanup() { files.deleteRecursively() }
 
     private fun path(value: String) = WorkspacePath.parse(value)
+
+    @Test fun commandReportsRefusedLargeReplacementEvenAfterExitZero() = runBlocking {
+        val selection = com.kaiser.rivet.workspace.WorkspaceSelection(app)
+        selection.select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val entry = workspace.createFile(path("archive.bin"))
+        val original = ByteArray(9 * 1024 * 1024) { 42 }
+        val document = provider.nodes.getValue(entry.documentId).bytes
+        document.writeBytes(original)
+        val runtime = RuntimeController(app, selection)
+        runtime.commandProcess = object : CommandProcess() {
+            override suspend fun run(command: String, cwd: String, environment: Array<String>, timeoutMs: Long?,
+                onOutput: ((String, String) -> Unit)?, memoryCapBytes: Long?,
+                onChunk: ((Boolean, ByteArray, Int) -> Unit)?, onStarted: () -> Unit): CommandOutput {
+                File(cwd, "archive.bin").writeText("Replacement")
+                return CommandOutput(0, "Written to the shell worktree", "", false, false, false)
+            }
+        }
+        val executor = AgentToolExecutor(SafAgentWorkspace(workspace), runCommand = runtime::runCommand)
+        val result = executor.prepare(AgentToolCall("replace", "run_command", """{"command":"replace archive.bin"}""")).execute()
+        assertArrayEquals(original, document.readBytes())
+        assertTrue(result.content, result.error)
+        assertTrue(result.content.contains("\"error\":\"replace_too_large\""))
+        assertTrue(result.content.contains("\"sync_path\":\"archive.bin\""))
+        assertTrue(result.content.contains("\"exit_code\":0"))
+    }
+
     @Test fun foregroundTimeoutStopsTheProcessWithoutHoldingTerminalAdmission() = runBlocking {
         val selection = com.kaiser.rivet.workspace.WorkspaceSelection(app)
         selection.select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or

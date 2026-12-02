@@ -692,6 +692,16 @@ class AgentToolExecutorTest {
         assertEquals(true, Json.parseToJsonElement(result.content).jsonObject["stderr_present"]!!.jsonPrimitive.boolean)
     }
 
+    @Test fun nonzeroCommandExitIsAToolFailure() = runTest {
+        val executor = AgentToolExecutor(
+            FakeWorkspace(),
+            runCommand = { _, _, _ -> RuntimeCommandResult(exitCode = 2, stderr = "Not written", sync = "no_changes") },
+        )
+        val result = executor.prepare(AgentToolCall("cmd", "run_command", """{"command":"exit 2"}""")).execute()
+        assertTrue(result.error)
+        assertEquals("command_failed", Json.parseToJsonElement(result.content).jsonObject["error"]?.jsonPrimitive?.content)
+    }
+
     @Test fun spawnProcessIsPersistentProcessWithApproval() = runTest {
         var seen: List<Any?>? = null
         val executor = AgentToolExecutor(

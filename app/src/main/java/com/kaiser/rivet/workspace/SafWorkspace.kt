@@ -208,7 +208,7 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             }
             if (entry.directory) fail(WorkspaceFailure.Reason.NOT_FILE)
             if (!entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
-            val rollback = RollbackBuffer(entry.size, MAX_ROLLBACK_BYTES)
+            val rollback = RollbackBuffer(entry.size, SAF_ROLLBACK_BYTES)
             if (stream(entry, rollback).sha256 != expectedSha256) fail(WorkspaceFailure.Reason.CONFLICT)
             val original = rollback.take() ?: fail(WorkspaceFailure.Reason.REPLACE_TOO_LARGE)
             currentCoroutineContext().ensureActive()
@@ -706,10 +706,9 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
 
     private fun fail(reason: WorkspaceFailure.Reason): Nothing = throw WorkspaceFailure(reason)
 
-    private companion object {
-        const val MAX_ROLLBACK_BYTES = 8 * 1024 * 1024
-    }
 }
+
+internal const val SAF_ROLLBACK_BYTES = 8 * 1024 * 1024
 
 private class RollbackBuffer(size: Long?, private val limit: Int) : OutputStream() {
     private val bytes = ByteArrayOutputStream(

@@ -872,8 +872,14 @@ class AgentToolExecutor(
         var stderr = slice.stderr
         var stdoutCut = result.stdoutTruncated || slice.stdoutTruncated
         var stderrCut = result.stderrTruncated || slice.stderrTruncated
+        val failure = result.error ?: when {
+            result.sync == "failed" -> "sync_failed"
+            result.sync == "conflict" -> "sync_conflict"
+            result.exitCode != null && result.exitCode != 0 -> "command_failed"
+            else -> null
+        }
         fun value() = buildJsonObject {
-            result.error?.let {
+            failure?.let {
                 put("error", it)
                 AgentToolError.action(it)?.let { action ->
                     put("retryable", false)
@@ -923,12 +929,14 @@ class AgentToolExecutor(
             encoded = value()
         }
         val summary = when {
+            result.sync == "failed" || result.sync == "conflict" -> "Project sync failed"
             result.error != null -> "Failed  run_command"
             result.processId != null -> "Command running in background"
             result.timedOut -> "Command timed out"
+            result.sync == "pending" -> "Command exited  ${result.exitCode} · project sync pending"
             else -> "Command exited  ${result.exitCode}"
         }
-        return AgentToolResult(call.id, call.name, encoded.toString(), result.error != null || result.timedOut, summary)
+        return AgentToolResult(call.id, call.name, encoded.toString(), failure != null || result.timedOut, summary)
     }
 
     private fun boundedGitStatus(status: RepositoryStatus): JsonObject {

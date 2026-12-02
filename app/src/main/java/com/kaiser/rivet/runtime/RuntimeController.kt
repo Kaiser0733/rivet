@@ -262,6 +262,7 @@ class RuntimeController(
             output.stdoutTruncated, output.stderrTruncated, output.timedOut, cwd,
             sync?.state?.code ?: "pending", sync?.path, syncSkipped = sync?.skipped.orEmpty(),
             syncConflicts = sync?.conflicts.orEmpty(), vcsNote = worktreeVcsNote(plan.mirror.worktree),
+            error = sync?.failure,
             tooManyChildren = output.tooManyChildren, memoryLimit = output.memoryLimit,
             stderrPresent = output.stderr.isNotEmpty(), outputId = spill.getOrNull(),
             outputWarning = if (spill.isFailure && keepOutput) "Full command output could not be saved." else null,
