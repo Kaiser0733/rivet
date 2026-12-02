@@ -865,6 +865,10 @@ class ChatViewModelTest {
         val id = requireNotNull(registry.sessions.create(tree.toString()).id)
         val attempted = CompletableDeferred<Unit>()
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
+            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                          sequence: Int, runSummary: String?): Pair<String, String?> =
+                super<CheckpointBackend>.beginMutationCheckpoints(workspaceId, runId, sessionId, sequence, runSummary)
+
             override suspend fun beginRunCheckpoint(
                 workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
             ): String {
@@ -910,12 +914,11 @@ class ChatViewModelTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
-            override suspend fun beginRunCheckpoint(
-                workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
-            ): String = withContext(NonCancellable) {
+            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                          sequence: Int, runSummary: String?): Pair<String, String?> = withContext(NonCancellable) {
                 entered.complete(Unit)
                 release.await()
-                "late-checkpoint"
+                "late-checkpoint" to null
             }
         }
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
@@ -1006,7 +1009,8 @@ class ChatViewModelTest {
         val registry = SessionRunRegistry(app)
         val id = requireNotNull(registry.sessions.create(tree.toString()).id)
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
-            override suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String {
+            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                          sequence: Int, runSummary: String?): Pair<String, String?> {
                 throw java.io.IOException("Fixture cannot prepare Undo")
             }
         }
@@ -1066,11 +1070,10 @@ class ChatViewModelTest {
         val runtime = RuntimeController(app)
         val realBackend = RuntimeControllerCheckpointBackend(runtime)
         val backend = object : CheckpointBackend by realBackend {
-            override suspend fun beginRunCheckpoint(
-                workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
-            ): String? {
+            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                          sequence: Int, runSummary: String?): Pair<String, String?> {
                 try {
-                    realBackend.beginRunCheckpoint(workspaceId, runId, sequence, summary, allowDirty)
+                    realBackend.beginMutationCheckpoints(workspaceId, runId, sessionId, sequence, runSummary)
                 } catch (failure: MirrorFailure) {
                     mirrorFailure.complete(failure.code)
                 }
