@@ -3088,11 +3088,13 @@ class ChatViewModelTest {
             val state = createFileTurn(fixture.viewModel)
             assertEquals(listOf("notes/new.txt"), state.lastTurnFiles)
             assertTrue(state.messages.any { it.role == AgentRole.Assistant && it.text == "Created the note." })
+            assertTrue(fixture.sessions.load().messages.any { it.text == "Created the note." })
         } finally {
             documents.afterChildQuery = null
         }
         fixture.viewModel.undoLastTurn()
-        await(fixture.viewModel) { it.undoCheckpointId == null && documents.nodes.values.none { node -> node.name == "new.txt" } }
+        await(fixture.viewModel) { it.undoCheckpointId == null }
+        assertFalse(documents.nodes.values.any { it.name == "new.txt" })
     }
 
     // Undo has to outlive the process. The checkpoint is on disk and belongs to the project, so
