@@ -565,11 +565,16 @@ class AgentLoop(
                         }
                         if (prepared.effect.changesWorkspace) mutationsAttempted++
                         lifecycle(call, AgentToolLifecycleStage.Started)
-                        call.withProjectDeadline(execution = true) {
+                        call.withProjectDeadline(execution = prepared.effect) {
                             prepared.execute().also(executedResult::set)
                         }
                     } catch (_: ProjectDeadlineExceeded) {
-                        stopped(call, "project_timeout")
+                        val code = when {
+                            prepared.effect != AgentToolEffect.ForegroundCommand -> "project_timeout"
+                            call.name == "termux_command" -> "termux_timeout"
+                            else -> "command_timeout"
+                        }
+                        stopped(call, code)
                     } catch (e: CancellationException) {
                         lifecycle(call, AgentToolLifecycleStage.Cancelled)
                         if (prepared.effect != AgentToolEffect.ReadOnly) results += stopped(call, "interrupted")

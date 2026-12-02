@@ -8,6 +8,7 @@ import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import java.io.File
+import com.kaiser.rivet.agent.foregroundCommandTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -146,7 +147,7 @@ class RuntimeController(
     suspend fun runCommand(command: String, cwd: String, timeoutMs: Long,
                            onOutput: ((String, String) -> Unit)?): RuntimeCommandResult {
         val registry = managedProcesses
-        val commandTimeout = timeoutMs.coerceAtMost(TermuxCommand.DEFAULT_TIMEOUT_MS.toLong())
+        val commandTimeout = foregroundCommandTimeout(timeoutMs)
         var processId: String? = null
         var refusal = "workspace_unavailable"
         val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = refusal)
@@ -412,12 +413,15 @@ class RuntimeController(
         runPhase("checkpoint") { checkpoints(workspaceId).finish(id, ready.worktree) }
     }
 
-    suspend fun recordCheckpointPost(workspaceId: String, id: String) = projectLock(workspaceId).withLock {
-        val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
-        val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
-        if (ready.dirty) throw MirrorFailure("sync_required")
-        runPhase("checkpoint") { checkpoints(workspaceId).recordPost(id, ready.worktree) }
-    }
+    suspend fun recordCheckpointPost(workspaceId: String, id: String, touched: Set<String>? = null) =
+        projectLock(workspaceId).withLock {
+            val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
+            val commandActive = hasCommandIn(workspaceId)
+            val ready = if (touched == null || commandActive) active.prepare(refreshExternal = !commandActive)
+                else checkpointPhase("mirror changed paths") { active.refreshTouchedFiles(touched) }
+            if (ready.dirty) throw MirrorFailure("sync_required")
+            runPhase("checkpoint") { checkpoints(workspaceId).recordPost(id, ready.worktree, touched) }
+        }
 
     suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean = projectLock(workspaceId).withLock {
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")

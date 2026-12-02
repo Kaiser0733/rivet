@@ -1,7 +1,6 @@
 package com.kaiser.rivet.runtime
 
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -41,6 +40,7 @@ data class RunCheckpointInfo(
     val after: Map<String, CheckpointEntry>? = null,
     val delta: List<String> = emptyList(),
     val desynced: Boolean = false,
+    val objectArchive: Boolean = false,
 )
 
 data class RunCheckpointRestore(
@@ -57,6 +57,8 @@ data class RunCheckpointRestore(
 class RunCheckpointStore(private val root: File, private val workspace: String,
                          private val maxBytes: Long = 500L * 1024 * 1024) {
     private val directory = File(root, sha256(workspace.toByteArray()))
+    private val objects = CheckpointObjects(File(directory, ".objects"))
+    private val fingerprints = FingerprintIndex(File(directory, ".fingerprints.json"))
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Volatile var lastPruned: Int = try {
@@ -68,7 +70,7 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         withContext(Dispatchers.IO) {
             val id = UUID.randomUUID().toString()
             val folder = File(directory, id)
-            val before = scan(worktree)
+            val before = scan(worktree, storeObjects = true)
             if (!folder.mkdirs()) throw CheckpointFailure("storage")
             val gitRef = if (isGit(worktree)) {
                 try { GitCheckpoint.commit(worktree, ref(runId, sequence), "Rivet checkpoint $runId/$sequence") }
@@ -84,14 +86,15 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
                     before.filterValues { !it.directory }.keys,
                 )
             }
-            val delta = copyBefore(worktree, folder, before.filterKeys { it in deltaPaths })
-            if (folderSize(folder) > maxBytes) {
+            try {
+                val delta = deltaPaths.filter { before[it]?.directory == false }
+                write(folder, RunCheckpointInfo(id, runId, workspace, System.currentTimeMillis(), sequence,
+                    summary.take(200), gitRef, before, delta = delta, objectArchive = true))
+                id
+            } catch (e: Exception) {
                 removeTree(folder)
-                throw CheckpointFailure("storage")
+                throw e
             }
-            write(folder, RunCheckpointInfo(id, runId, workspace, System.currentTimeMillis(), sequence,
-                summary.take(200), gitRef, before, delta = delta))
-            id
         }
 
     suspend fun finish(id: String, worktree: File): Boolean = withContext(Dispatchers.IO) {
@@ -101,12 +104,14 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         val after = scan(worktree)
         if (record.before == after) {
             removeTree(folder)
+            prune(after)
             return@withContext false
         }
         val changed = changedPaths(record.before, after)
-        val delta = retainOnly(folder, changed)
+        val delta = if (record.objectArchive) changed.filter { record.before[it]?.directory == false }
+            else retainOnly(folder, changed)
         write(folder, record.copy(after = after, delta = delta))
-        prune()
+        prune(after)
         true
     }
 
@@ -137,6 +142,11 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
     /** Pre-change bytes for non-git delta copies; null when the file was absent or git-backed. */
     fun deltaBytes(record: RunCheckpointInfo, path: String): ByteArray? {
         if (record.gitRef != null) return null
+        if (record.objectArchive) {
+            val entry = record.before[path]?.takeUnless { it.directory } ?: return null
+            if (path !in record.delta) return null
+            return objects.Reader().use { it.bytes(entry) }
+        }
         val source = File(folder(record.id), "delta/$path")
         return if (source.isFile) source.readBytes() else null
     }
@@ -240,23 +250,12 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         if (ref != null) {
             GitCheckpoint.read(worktree, ref, path)?.let { return it }
         }
+        if (record.objectArchive && path in record.delta) {
+            val entry = record.before[path]?.takeUnless { it.directory } ?: return null
+            return objects.Reader().use { it.bytes(entry) }
+        }
         val source = File(folder(record.id), "delta/$path")
         return if (source.isFile) source.readBytes() else null
-    }
-
-    private suspend fun copyBefore(worktree: File, folder: File, before: Map<String, CheckpointEntry>): List<String> {
-        val context = currentCoroutineContext()
-        val target = File(folder, "delta")
-        before.forEach { (path, entry) ->
-            context.ensureActive()
-            if (!entry.directory) {
-                val source = File(worktree, path)
-                val destination = File(target, path)
-                destination.parentFile?.mkdirs()
-                Files.copy(source.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-        }
-        return before.filterValues { !it.directory }.keys.toList()
     }
 
     private fun retainOnly(folder: File, changed: List<String>): List<String> {
@@ -282,21 +281,39 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         return retained
     }
 
-    private fun prune() {
+    private suspend fun prune(warm: Map<String, CheckpointEntry>) {
+        val context = currentCoroutineContext()
         val records = directory.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith('.') }
             .mapNotNull { try { read(it) to it } catch (_: Exception) { null } }
             .sortedByDescending { it.first.createdAt }
         var total = 0L
         var removed = 0
+        val retainedObjects = mutableSetOf<String>()
         for ((record, folder) in records) {
-            val size = folderSize(folder)
+            context.ensureActive()
+            val candidates = if (record.objectArchive) {
+                val entries = if (record.after == null) record.before.values
+                    else record.delta.mapNotNull(record.before::get)
+                entries.filter { it.sha256 != null && it.sha256 !in retainedObjects }.distinctBy { it.sha256 }
+            } else emptyList()
+            val size = folderSize(folder) + candidates.sumOf { it.size }
             if (total + size <= maxBytes) {
                 total += size
+                candidates.mapNotNullTo(retainedObjects, CheckpointEntry::sha256)
             } else {
                 removeTree(folder)
                 removed++
             }
         }
+        for (entry in warm.values) {
+            context.ensureActive()
+            val hash = entry.sha256 ?: continue
+            if (hash !in retainedObjects && total + entry.size <= maxBytes && objects.contains(entry)) {
+                retainedObjects += hash
+                total += entry.size
+            }
+        }
+        objects.discardUnreferenced(retainedObjects, maxBytes)
         lastPruned += removed
         try { File(directory, "pruned").writeText(lastPruned.toString()) } catch (_: Exception) { }
     }
@@ -309,7 +326,11 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
     private fun read(folder: File): RunCheckpointInfo {
         val value = json.decodeFromString<RunCheckpointInfo>(File(folder, "checkpoint.json").readText())
         if (value.workspace != workspace || value.id != folder.name) throw CheckpointFailure("corrupt")
-        return value
+        return if (value.objectArchive) value else value.copy(
+            before = value.before.filterKeys { !isRuntimeScratchPath(it) },
+            after = value.after?.filterKeys { !isRuntimeScratchPath(it) },
+            delta = value.delta.filterNot(::isRuntimeScratchPath),
+        )
     }
 
     private fun write(folder: File, value: RunCheckpointInfo) {
@@ -327,38 +348,43 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         }
     }
 
-    private suspend fun scan(root: File): Map<String, CheckpointEntry> {
+    private suspend fun scan(root: File, storeObjects: Boolean = false): Map<String, CheckpointEntry> {
+        val index = fingerprints.scan()
+        val buffer = ByteArray(64 * 1024)
         val context = currentCoroutineContext()
         val entries = linkedMapOf<String, CheckpointEntry>()
+        var bytes = 0L
+        val seen = mutableSetOf<String>()
         if (!root.isDirectory) return entries
-        Files.walkFileTree(root.toPath(), object : SimpleFileVisitor<Path>() {
-            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                context.ensureActive()
-                val path = relative(root, dir)
-                if (path == ".git" || path == ".rivet/runs" || path == ".rivet/checkpoints" ||
-                    (path.isNotEmpty() && ignored(root, path))) return FileVisitResult.SKIP_SUBTREE
-                if (path.isNotEmpty()) entries[path] = CheckpointEntry(true)
-                return FileVisitResult.CONTINUE
-            }
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                context.ensureActive()
-                if (!attrs.isRegularFile || Files.isSymbolicLink(file)) return FileVisitResult.CONTINUE
-                val path = relative(root, file)
-                if (ignored(root, path)) return FileVisitResult.CONTINUE
-                val digest = MessageDigest.getInstance("SHA-256")
-                FileInputStream(file.toFile()).use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        context.ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        digest.update(buffer, 0, count)
-                    }
+        (if (storeObjects) objects.Capture() else null).use { capture ->
+            Files.walkFileTree(root.toPath(), object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    context.ensureActive()
+                    val path = relative(root, dir)
+                    if (isRuntimeScratchPath(path) || path == ".git" || path == ".rivet/runs" ||
+                        path == ".rivet/checkpoints" ||
+                        (path.isNotEmpty() && ignored(root, path))) return FileVisitResult.SKIP_SUBTREE
+                    if (path.isNotEmpty()) entries[path] = CheckpointEntry(true)
+                    return FileVisitResult.CONTINUE
                 }
-                entries[path] = CheckpointEntry(false, attrs.size(), digest.digest().toHex())
-                return FileVisitResult.CONTINUE
-            }
-        })
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    context.ensureActive()
+                    if (!attrs.isRegularFile || Files.isSymbolicLink(file)) return FileVisitResult.CONTINUE
+                    val path = relative(root, file)
+                    if (ignored(root, path)) return FileVisitResult.CONTINUE
+                    val entry = index.fingerprintLocal(root, path, buffer, context::ensureActive)
+                    if (capture != null) {
+                        if (seen.add(requireNotNull(entry.sha256))) bytes += entry.size
+                        if (bytes > maxBytes) throw CheckpointFailure("storage")
+                        capture.store(file.toFile(), entry, buffer, context::ensureActive)
+                    }
+                    entries[path] = entry
+                    return FileVisitResult.CONTINUE
+                }
+            })
+            capture?.publish()
+        }
+        index.finish()
         return entries
     }
 

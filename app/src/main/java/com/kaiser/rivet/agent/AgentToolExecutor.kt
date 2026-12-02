@@ -1,6 +1,5 @@
 package com.kaiser.rivet.agent
 
-import com.kaiser.rivet.runtime.TermuxCommand
 import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.runtime.RuntimeCommandResult
 import com.kaiser.rivet.runtime.RepositoryDiff
@@ -1125,7 +1124,7 @@ class AgentToolExecutor(
     @Serializable private data class CommandArgs(
         val command: String = "",
         val cwd: String = "",
-        @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = TermuxCommand.DEFAULT_TIMEOUT_MS,
+        @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = FOREGROUND_COMMAND_TIMEOUT_MS,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
         @kotlinx.serialization.SerialName("output_id") val outputId: String? = null,
         val offset: Int? = null,
@@ -1181,6 +1180,7 @@ class AgentToolExecutor(
                 "read_file",
                 "Read a UTF-8 page. Continue at next_offset (bytes). The hash covers the whole file.",
                 schema(listOf("path"), path, "offset" to nonNegativeInteger),
+                guidance = "Read a file before overwriting or patching it, unless you just created or edited it in this session.",
             ),
             AgentToolDefinition("present",
                 "Show 1–4 requested deliverables using project-relative paths and short descriptions.",
@@ -1189,9 +1189,11 @@ class AgentToolExecutor(
                     put("minItems", 1)
                     put("maxItems", 4)
                     put("items", schema(listOf("path", "description"), path, "description" to string))
-                })),
+                }),
+                guidance = PRESENT_DELIVERABLES_RULE),
             AgentToolDefinition("read_image", "View an existing image at a project-relative path.",
-                schema(listOf("path"), path)),
+                schema(listOf("path"), path),
+                guidance = "Use present or read_image before showing a project image; describe only the image input."),
             AgentToolDefinition(
                 "search_files",
                 "Search literally and case-sensitively. A limited result may omit matches; check limited, files_scanned, entries_visited, bytes_scanned, and skipped.",
@@ -1210,19 +1212,21 @@ class AgentToolExecutor(
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
             AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
-            AgentToolDefinition("run_command", "Run one foreground command (up to two minutes) or page cached output with output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines. Check exit_code and sync separately.",
+            AgentToolDefinition("run_command", "Run one foreground command (up to two minutes) or page cached output with output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines.",
                 schema(emptyList(), "command" to string, "output_id" to string, "cwd" to string,
-                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", TermuxCommand.DEFAULT_TIMEOUT_MS) },
+                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", FOREGROUND_COMMAND_TIMEOUT_MS) },
                     "offset" to nonNegativeInteger,
                     "byte_offset" to nonNegativeInteger, "output_stream" to string,
                     "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
                     "grep" to string,
                     "max_lines" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
-                    askUser)),
+                    askUser),
+                guidance = ToolGuidance.EXIT_CODE),
             AgentToolDefinition("spawn_process", "Start a stoppable background command. Use ready_pattern and ready_wait_ms to wait for readiness.",
                 schema(listOf("command"), "command" to string, "cwd" to string,
                     "ready_wait_ms" to buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 10000) },
-                    "ready_pattern" to string, askUser)),
+                    "ready_pattern" to string, askUser),
+                guidance = ToolGuidance.BACKGROUND),
             AgentToolDefinition("process_output", "Read background stdout/stderr. offset/tail/grep/max_lines select lines.",
                 schema(listOf("process_id"), processId,
                     "offset" to nonNegativeInteger,

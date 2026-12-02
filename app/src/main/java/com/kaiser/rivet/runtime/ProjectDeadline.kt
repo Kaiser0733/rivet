@@ -27,3 +27,6 @@ internal suspend fun <T> projectDeadline(millis: Long, work: suspend () -> T): T
         if (!task.isCompleted) CoroutineScope(Dispatchers.IO).launch { task.cancel() }
     }
 }
+
+internal suspend fun <T> checkpointDeadline(millis: Long, work: suspend () -> T): T =
+    (withTimeoutOrNull(millis) { Result.success(work()) } ?: throw ProjectDeadlineExceeded()).getOrThrow()

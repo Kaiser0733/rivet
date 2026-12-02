@@ -186,6 +186,48 @@ class WorkspaceMirrorTest {
         assertTrue(inspected)
     }
 
+    @Test fun postCheckpointDoesNotListUntouchedDirectoryTrees() = runBlocking {
+        repeat(25) { index ->
+            val parent = provider.createDocument("root", DocumentsContract.Document.MIME_TYPE_DIR, "other-$index")
+            val document = provider.createDocument(parent, "text/plain", "original.txt")
+            provider.nodes.getValue(document).bytes.writeText("before")
+        }
+        val gate = RunCheckpointGate(RuntimeController(app)).apply { beginTurn(tree.toString(), null, "fixture") }
+        val call = AgentToolCall("create", "create_file", """{"path":"added.txt","content":"proof"}""")
+        assertNull(gate.beforeMutation(call = call))
+        source("added.txt", "proof".toByteArray())
+        val before = provider.childQueries
+        gate.afterMutation(call = call, result = com.kaiser.rivet.agent.AgentToolResult(
+            call.id, call.name, """{"path":"added.txt"}"""))
+        assertTrue("post checkpoint issued ${provider.childQueries - before} directory queries",
+            provider.childQueries - before <= 3)
+        val checkpoint = gate.finishTurnCheckpoint() as TurnCheckpointOutcome.Finished
+        assertTrue(checkpoint.hasChanges)
+    }
+
+    @Test fun warmMirrorOnlyReadsTheChangedDocumentAsTheTreeGrows() = runBlocking {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        provider.beforeOpenDocument = { _, mode -> if (mode == "r") reads.incrementAndGet() }
+        val edited = provider.createDocument("root", "text/plain", "edited.txt")
+        val changed = provider.nodes.getValue(edited).bytes
+        changed.writeText("original")
+        var previous = 1
+        for (size in listOf(100, 5_100)) {
+            for (index in previous until size) {
+                val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")
+                provider.nodes.getValue(id).bytes.writeText("fixture")
+            }
+            mirror().prepare()
+            reads.set(0)
+            changed.writeText("changed at $size")
+            val reopened = mirror().prepare()
+            assertFalse(reopened.dirty)
+            assertEquals("changed at $size", File(reopened.worktree, "edited.txt").readText())
+            assertEquals("$size entries", 2, reads.get())
+            previous = size
+        }
+    }
+
     @Test fun coldMirrorReadsEachDocumentOnce() = runBlocking {
         repeat(100) { index ->
             val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")

@@ -21,7 +21,7 @@ internal fun SkillRootKind.rank(): Int = when (this) {
 internal data class LocatedSkill(val skill: Skill, val rank: Int, val path: String)
 
 /**
- * Discovers installed skills from the three roots, in dsh's rank order: project
+ * Discovers skills from the three installed roots, in dsh's rank order: project
  * `.rivet/skills` (100), project `.agents/skills` (200), then the app-global `skills/`
  * under filesDir (400). A root holds directory skills (`<name>/SKILL.md`) and flat files
  * (`<name>.md`).
@@ -57,6 +57,12 @@ class SkillDiscovery(private val globalRoot: File) {
                 list = workspace::list, read = workspace::read)
         }
         located += scanDirectory(globalRoot, SkillRootKind.Global, errors)
+        val manual = SkillDiscovery::class.java.getResourceAsStream("/rivet-skills/rivet-manual.md")
+            ?.bufferedReader()?.use { it.readText() }
+        manual?.let {
+            acceptSkill("rivet-manual", "rivet-skills/rivet-manual.md", "rivet-skills",
+                SkillRootKind.Bundled, it, errors)
+        }?.let(located::add)
         catalogOf(located, errors)
     }
 }

@@ -73,6 +73,8 @@ data class AgentToolDefinition(
     val name: String,
     val description: String,
     val parameters: JsonObject,
+    // Cross-call guidance that belongs in the prompt only while this tool is visible.
+    val guidance: String = "",
 )
 
 data class AgentResponse(
@@ -107,6 +109,14 @@ data class AgentApprovalRequest(
 )
 
 /** Execution effects drive integrity work independently from human confirmation. */
+internal const val FOREGROUND_COMMAND_TIMEOUT_MS = 120_000
+
+internal fun foregroundCommandTimeout(requested: Long?): Long {
+    require(requested == null || requested > 0)
+    return (requested ?: FOREGROUND_COMMAND_TIMEOUT_MS.toLong())
+        .coerceAtMost(FOREGROUND_COMMAND_TIMEOUT_MS.toLong())
+}
+
 enum class AgentToolEffect(
     val changesWorkspace: Boolean = false,
     val requiresCheckpoint: Boolean = false,

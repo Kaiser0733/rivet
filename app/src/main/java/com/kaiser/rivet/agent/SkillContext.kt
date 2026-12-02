@@ -13,7 +13,7 @@ internal object SkillContext {
     private const val INTRO = "If the user names a skill, or the task clearly matches a skill's " +
         "description, call the `skill` tool with the exact skill name before taking task actions. " +
         "Load all applicable skills, then follow their full instructions. This catalog contains " +
-        "summaries only; do not infer or follow a skill's instructions until it has been loaded."
+        "summaries only; load a skill before acting on it."
 
     /** Empty when nothing is listed, so a skill-less install adds no context at all. */
     fun listing(catalog: SkillCatalog?): String {
@@ -59,7 +59,7 @@ internal object SkillContext {
      * The Level-2 attachment for a manual `/name` invocation: the rendered block, clamped
      * to the context limit so an oversized SKILL.md cannot invalidate the turn.
      */
-    fun invocation(skill: Skill, workspace: String): AgentMessage {
+    fun invocation(skill: Skill, workspace: String?): AgentMessage {
         val block = renderSkillContent(skill, skill.source?.baseDir.orEmpty())
         val marker = "\n\n(skill content truncated to fit the context limit)"
         val content = InternalContext.clampUtf8(block, InternalContext.MAX_CONTENT_BYTES, marker)

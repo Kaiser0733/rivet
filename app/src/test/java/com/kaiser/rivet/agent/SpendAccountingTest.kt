@@ -7,6 +7,10 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SpendAccountingTest {
+    @Test fun unknownCostUsesTheSameLabelAsWorkerPrices() {
+        assertEquals("unknown price", SpendAccounting.estimateRange(null, 1L..2L, 1L..2L))
+    }
+
     @Test fun knownAndUnknownPricingDegradeHonestly() {
         val usage = AgentUsage(inputTokens = 10_000, outputTokens = 2_000)
         assertNotNull(SpendAccounting.cost(usage, PricingTable.price("gpt-4o"), ProviderType.OpenAi))

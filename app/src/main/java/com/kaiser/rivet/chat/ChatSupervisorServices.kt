@@ -59,7 +59,7 @@ internal object ChatSupervisorServices {
         sessions: () -> CodingSessions?,
         recordSpend: (ProviderConfig, AgentUsage, Boolean) -> Unit,
         readAutonomyMode: suspend () -> AutonomyMode,
-        systemInstruction: (Boolean, String?, String?) -> String,
+        systemInstruction: (Boolean, String) -> String,
         activityFor: (String) -> String,
         poolState: () -> SubagentPoolState,
     ): RunServices = RunServices(

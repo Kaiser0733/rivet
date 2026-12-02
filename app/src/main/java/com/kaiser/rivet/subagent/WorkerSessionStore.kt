@@ -34,6 +34,9 @@ import com.kaiser.rivet.workspace.WorkspacePath
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -162,25 +165,55 @@ internal class WorkerSessionStore internal constructor(
         withContext(Dispatchers.IO) {
             val workers = workersForRun(runId)
             workers.map { worker ->
-                if (worker.state != RunPhase.Running || worker.id in activeIds) return@map worker
-                val files = verifiedSavedFiles(worker)
-                lock.withLock {
-                    val current = backend.getWorker(worker.id)
-                    if (current != worker) return@withLock current ?: worker
-                    val recovered = if (files.isEmpty()) {
-                        worker.lostExecution("Rivet closed before this worker returned a result.")
-                    } else worker.interruptedWithSavedFiles(files)
-                    recovered.also(backend::upsertWorker)
+                if (worker.id in activeIds || worker.state != RunPhase.Running && !worker.hasRecoverableLoss()) {
+                    return@map worker
                 }
+                reconcileWorker(worker)
             }
         }
 
-    private suspend fun verifiedSavedFiles(worker: WorkerRecord): List<ChangedFile> {
-        val identity = worker.workspaceId ?: return emptyList()
+    private suspend fun reconcileWorker(worker: WorkerRecord): WorkerRecord {
+        val files = verifiedSavedFiles(worker)
+        return lock.withLock {
+            val current = backend.getWorker(worker.id)
+            if (current != worker) return@withLock current ?: worker
+            if (files.isEmpty() && worker.state == RunPhase.Failed) return@withLock worker
+            val recovered = if (files.isEmpty()) {
+                worker.lostExecution("Rivet closed before this worker returned a result.")
+            } else worker.interruptedWithSavedFiles(files)
+            recovered.also(backend::upsertWorker)
+        }
+    }
+
+    internal fun lateWriteUpdates(runId: String) = flow {
+        val waiting = workersForRun(runId).filter { it.hasRecoverableLoss() && savedWrites(it).isNotEmpty() }
+            .mapTo(mutableSetOf(), WorkerRecord::id)
+        withTimeoutOrNull(30_000) {
+            while (waiting.isNotEmpty()) {
+                delay(1_000)
+                val recovered = workersForRun(runId).filter { it.id in waiting }.map { worker ->
+                    if (worker.hasRecoverableLoss()) reconcileWorker(worker) else worker
+                }
+                val updated = recovered.filterNot { it.hasRecoverableLoss() }
+                if (updated.isNotEmpty()) {
+                    waiting.removeAll(updated.map(WorkerRecord::id).toSet())
+                    emit(updated)
+                }
+            }
+        }
+    }
+
+    private fun WorkerRecord.hasRecoverableLoss(): Boolean {
+        if (state != RunPhase.Failed || !interrupted || writeScope.isEmpty()) return false
+        val envelope = runCatching { Json.parseToJsonElement(envelope.orEmpty()) as? JsonObject }.getOrNull()
+        val verified = envelope?.get("verified") as? JsonObject
+        return (verified?.get("stop_reason") as? JsonPrimitive)?.content == "worker_lost"
+    }
+
+    private suspend fun savedWrites(worker: WorkerRecord): List<SavedWrite> {
         if (worker.writeScope.isEmpty()) return emptyList()
-        val workspace = workspaceFor(identity) ?: return emptyList()
         val events = lock.withLock { backend.getAllEvents(worker.id) }
-        val receipts = events.asReversed().asSequence()
+        return events.asReversed().asSequence()
             .flatMap { it.toolResults.asReversed().asSequence() }
             .filter { !it.error && it.name in setOf("create_file", "write_file", "apply_patch") }
             .mapNotNull { result ->
@@ -198,6 +231,11 @@ internal class WorkerSessionStore internal constructor(
             .distinctBy { it.path }
             .take(20)
             .toList()
+    }
+
+    private suspend fun verifiedSavedFiles(worker: WorkerRecord): List<ChangedFile> {
+        val workspace = worker.workspaceId?.let(workspaceFor) ?: return emptyList()
+        val receipts = savedWrites(worker)
         if (receipts.isEmpty()) return emptyList()
         return try {
             projectDeadline(5_000) {
@@ -219,7 +257,10 @@ internal class WorkerSessionStore internal constructor(
     private fun WorkerRecord.interruptedWithSavedFiles(files: List<ChangedFile>): WorkerRecord {
         val message = if (files.size == 1) "Rivet closed before this worker finished. Saved file: ${files.single().path}"
             else "Rivet closed before this worker finished. ${files.size} saved files were verified."
-        return withWorkerRun(toWorkerRun().finish(RunPhase.Stopped)).copy(
+        return copy(
+            state = RunPhase.Stopped,
+            pauseReason = null,
+            updatedAt = System.currentTimeMillis(),
             activity = null,
             waitingReason = null,
             summary = message,

@@ -9,7 +9,7 @@ import org.junit.Test
 class PhonePromptTest {
     @Test fun cloudSystemPromptExplainsPhoneAccessAndTheAddOnOnce() {
         for (workspace in listOf(true, false)) {
-            val prompt = ChatViewModel.systemInstruction(workspace)
+            val prompt = ChatViewModel.systemInstruction(workspace, "test-model")
             assertTrue(prompt.contains("\n\nPhone access"))
             assertTrue(prompt.contains("Settings → Phone access → Advanced"))
             assertTrue(prompt.contains("say once"))

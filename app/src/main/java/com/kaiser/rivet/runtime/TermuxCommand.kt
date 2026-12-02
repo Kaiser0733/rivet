@@ -22,17 +22,11 @@ internal fun buildRunCommandIntent(command: String, cwd: String): TermuxRunComma
 }
 
 internal object TermuxCommand {
-    const val DEFAULT_TIMEOUT_MS = 120_000
     const val PACKAGE = "com.termux"
     const val PERMISSION = "com.termux.permission.RUN_COMMAND"
     const val BASH = "/data/data/com.termux/files/usr/bin/bash"
     const val SETUP = "In Android Settings → Apps → Rivet → Permissions → Additional permissions, allow Run commands in Termux environment. " +
         "In Termux, set allow-external-apps=true in ~/.termux/termux.properties, then run termux-reload-settings."
-
-    fun timeout(value: Long?): Long {
-        require(value == null || value > 0)
-        return (value ?: DEFAULT_TIMEOUT_MS.toLong()).coerceAtMost(600_000L)
-    }
 
     fun withFileOutput(command: String, folder: String, previewBytes: Int = 6 * 1024): String = """
         folder=${quote(folder)}

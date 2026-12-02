@@ -45,6 +45,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -74,6 +82,7 @@ internal fun RivetSidebar(
     onOpenBrowser: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenSettings: () -> Unit,
+    onBuyMeCoffee: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsState()
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -167,6 +176,7 @@ internal fun RivetSidebar(
                         }
                     }
                 } else shortcuts.forEach { (label, icon, open) -> SidebarLink(label, icon, open) }
+                SidebarLink("Buy Me a Coffee", rememberVectorPainter(CoffeeCup), onBuyMeCoffee)
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
             if (landscape && rows.isNotEmpty()) item(key = "recents-heading") {
@@ -264,14 +274,26 @@ internal fun RivetSidebar(
     }
 }
 
+private val CoffeeCup = ImageVector.Builder("Coffee cup", 24.dp, 24.dp, 24f, 24f)
+    .addPath(PathParser().parsePathString(
+        "M4,8h13v4a6.5,6.5 0,0 1,-13 0z M17,9h2a2.5,2.5 0,0 1,0 5h-2 M3,21h15 M8,3v2 M13,3v2",
+    ).toNodes(), stroke = SolidColor(Color.White), strokeLineWidth = 1.65f,
+        strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+    .build()
+
 @Composable
 private fun SidebarLink(label: String, icon: Int, onClick: () -> Unit,
+                        modifier: Modifier = Modifier, compact: Boolean = false) =
+    SidebarLink(label, painterResource(icon), onClick, modifier, compact)
+
+@Composable
+private fun SidebarLink(label: String, icon: Painter, onClick: () -> Unit,
                         modifier: Modifier = Modifier, compact: Boolean = false) {
     Row(modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
         .heightIn(min = 48.dp).padding(horizontal = if (compact) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 14.dp)) {
-        Icon(painterResource(icon), null, Modifier.size(if (compact) 16.dp else 22.dp))
+        Icon(icon, null, Modifier.size(if (compact) 16.dp else 22.dp))
         Text(label, style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

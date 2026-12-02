@@ -1,5 +1,6 @@
 package com.kaiser.rivet.runtime
 
+import com.kaiser.rivet.agent.foregroundCommandTimeout
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
@@ -13,7 +14,6 @@ internal data class TermuxRunResult(
     val detail: String? = null,
     val outputPath: String? = null,
     val truncated: Boolean = false,
-    val operationId: String? = null,
 )
 
 
@@ -29,9 +29,9 @@ internal class TermuxFileWait(
     private val pollMillis: Long = 500,
     private val onReadOutcome: (String) -> Unit = {},
 ) {
-    suspend fun await(returned: Deferred<TermuxRunResult>, timeoutMillis: Long): TermuxRunResult? {
+    suspend fun await(returned: Deferred<TermuxRunResult>, timeoutMillis: Long): TermuxRunResult {
         var lastRead: TermuxFileRead = TermuxFileRead.Missing
-        val result = withTimeoutOrNull(timeoutMillis) {
+        val result = withTimeoutOrNull(foregroundCommandTimeout(timeoutMillis)) {
             while (true) {
                 val failure = lastRead as? TermuxFileRead.Failed
                 if (failure == null || failure.reason.retryableTermuxRead()) lastRead = read()
@@ -56,9 +56,10 @@ internal class TermuxFileWait(
         }
         onReadOutcome(outcome)
         val callbackError = if (returned.isCompleted) returned.await().takeIf { it.error != null } else null
-        return result ?: callbackError ?: if (returned.isCompleted || lastRead != TermuxFileRead.Missing) {
+        val failure = lastRead as? TermuxFileRead.Failed
+        return result ?: callbackError ?: if (returned.isCompleted || failure?.reason?.retryableTermuxRead() == false) {
             missingOutput(outcome)
-        } else null
+        } else termuxTimeout(outputPath)
     }
 
     private fun missingOutput(outcome: String) = TermuxRunResult(
@@ -67,6 +68,9 @@ internal class TermuxFileWait(
         outputPath = outputPath,
     )
 }
+
+internal fun termuxTimeout(outputPath: String? = null) =
+    TermuxRunResult(error = "termux_timeout", outputPath = outputPath)
 
 internal fun WorkspaceFailure.Reason.retryableTermuxRead() =
     this == WorkspaceFailure.Reason.MISSING || this == WorkspaceFailure.Reason.PROVIDER

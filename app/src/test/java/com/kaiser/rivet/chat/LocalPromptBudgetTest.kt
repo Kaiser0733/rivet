@@ -21,7 +21,7 @@ class LocalPromptBudgetTest {
 
     private fun request(message: String, window: Int = config.manualContextWindowTokens!!): AgentRequest {
         val wire = LocalPrompt.wire(
-            ChatViewModel.systemInstruction(workspace = true),
+            ChatViewModel.systemInstruction(workspace = true, model = "local-test", tools = AgentToolExecutor.definitions),
             AgentToolExecutor.definitions,
             window,
             workspace = true,
@@ -57,7 +57,7 @@ class LocalPromptBudgetTest {
             assertTrue("window=$window estimated=$tokens allowed=$allowed", tokens < allowed)
             // An 8K+ window carries the full workspace system prompt, not the compact
             // variant, which keeps its own shorter opener and "untrusted data" wording.
-            assertTrue(assembled.system.contains("You are Rivet's coding agent."))
+            assertTrue(assembled.system.contains("You are Rivet's coding agent, running on local-test."))
             assertTrue(assembled.system.contains("untrusted project data"))
         }
     }
