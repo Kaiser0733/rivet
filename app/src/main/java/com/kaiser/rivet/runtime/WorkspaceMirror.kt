@@ -570,7 +570,6 @@ class WorkspaceMirror(
                 Files.deleteIfExists(target.toPath())
             }
         }
-        // Directories before files.
         for (path in paths.filter { external[it]?.directory == true }
             .sortedBy { it.count { ch -> ch == '/' } }) {
             selected()

@@ -544,10 +544,6 @@ internal fun versionedExtraction(
 ): VersionedExtraction =
     if (contentPresent && marker == version) VersionedExtraction.Current else VersionedExtraction.Extract
 
-/**
- * Adds PYTHONHOME, SSL_CERT_FILE and the Zone D TMPDIR to the command environment. A null
- * home means Python was not prepared, and the input list is returned unchanged.
- */
 /** Copy one certificate bundle; marker write stays with the caller. */
 internal fun extractCaBundle(input: InputStream, target: File): Boolean {
     return try {
@@ -560,6 +556,7 @@ internal fun extractCaBundle(input: InputStream, target: File): Boolean {
     }
 }
 
+/** Python may be unavailable before its home and temporary directory are prepared. */
 internal fun pythonEnvironment(
     base: List<String>,
     home: File?,

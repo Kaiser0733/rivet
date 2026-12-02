@@ -950,11 +950,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Targeted renderer/session-rot recovery. Unlike browser_close this does not save
-     * stale page state for the next open; unlike clearBrowserData it never touches
-     * other projects, cookies/DOM storage (unless asked), or the domain trail.
-     */
     /** Non-destructive health probe. Never creates or attaches a renderer. */
     suspend fun status(): BrowserStatusResult {
         refreshBudget(publish = false)
