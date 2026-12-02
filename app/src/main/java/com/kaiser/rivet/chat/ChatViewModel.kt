@@ -1931,12 +1931,14 @@ class ChatViewModel internal constructor(
         } ?: false
     }
 
-    private fun SessionRun.recordSpend(config: ProviderConfig, usage: AgentUsage, estimated: Boolean) {
-        turnSupport("spend accounting") {
-            val result = spendLedger.record(config, usage, estimated)
-            spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.runSpendTokens) }
-            update { it.copy(spendLabel = result.label, spendFromEstimate = result.spendFromEstimate,
-                runSpendUsd = result.runSpendUsd) }
+    private suspend fun SessionRun.recordSpend(config: ProviderConfig, usage: AgentUsage, estimated: Boolean) {
+        withContext(Dispatchers.Main.immediate) {
+            turnSupport("spend accounting") {
+                val result = spendLedger.record(config, usage, estimated)
+                update { it.copy(spendLabel = result.label, spendFromEstimate = result.spendFromEstimate,
+                    runSpendUsd = result.runSpendUsd) }
+                spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.runSpendTokens) }
+            }
         }
     }
 

@@ -2,6 +2,10 @@ package com.kaiser.rivet.storage
 
 import android.content.Context
 import java.time.YearMonth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Small, synchronous ledger for the spend guard. Values are display/limit inputs, not
@@ -10,6 +14,7 @@ import java.time.YearMonth
 class SpendStore(context: Context) {
     private val preferences = context.applicationContext
         .getSharedPreferences("spend_guard", Context.MODE_PRIVATE)
+    private val runWrites = Mutex()
 
     @Synchronized
     fun userPricePerMillionUsd(): Double? = decimal(USER_PRICE)
@@ -49,18 +54,20 @@ class SpendStore(context: Context) {
     fun runTotals(runId: String): Pair<Double, Long> =
         (decimal("run_usd_$runId") ?: 0.0) to (nonNegativeLong("run_tokens_$runId") ?: 0L)
 
-    @Synchronized
-    fun saveRunTotals(runId: String, costUsd: Double, tokens: Long) {
-        val current = runTotals(runId)
-        preferences.edit()
-            .putString("run_usd_$runId", maxOf(current.first, costUsd).toString())
-            .putString("run_tokens_$runId", maxOf(current.second, tokens).toString())
-            .commit()
+    suspend fun saveRunTotals(runId: String, costUsd: Double, tokens: Long): Unit = withContext(Dispatchers.IO) {
+        runWrites.withLock {
+            val current = runTotals(runId)
+            preferences.edit()
+                .putString("run_usd_$runId", maxOf(current.first, costUsd).toString())
+                .putString("run_tokens_$runId", maxOf(current.second, tokens).toString())
+                .commit()
+        }
     }
 
-    @Synchronized
-    fun clearRunTotals(runId: String) {
-        preferences.edit().remove("run_usd_$runId").remove("run_tokens_$runId").apply()
+    suspend fun clearRunTotals(runId: String) = withContext(Dispatchers.IO) {
+        runWrites.withLock {
+            preferences.edit().remove("run_usd_$runId").remove("run_tokens_$runId").apply()
+        }
     }
 
     private fun decimal(key: String): Double? =
