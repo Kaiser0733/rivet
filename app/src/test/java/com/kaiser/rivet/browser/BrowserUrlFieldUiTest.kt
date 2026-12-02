@@ -1,11 +1,15 @@
 package com.kaiser.rivet.browser
 
 import android.app.Application
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextRange
@@ -25,6 +29,28 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28])
 class BrowserUrlFieldUiTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun aBlankTabOffersSearchAndItsErrorCanBeDismissed() {
+        val session = sessionAt("")
+        session.showError(BrowserFailure("browser_load_failed", "The page could not load."))
+        show(session)
+        compose.onNodeWithText("Google").assertExists()
+        compose.onNodeWithText("Dismiss").performClick()
+        compose.onNodeWithText("The page could not load.").assertDoesNotExist()
+        assertTrue(session.state.value.visible)
+    }
+
+    @Test fun systemBackAtTheStartPageClosesTheBrowserThroughItsCaller() {
+        val dispatcher = AtomicReference<OnBackPressedDispatcher>()
+        val session = sessionAt("")
+        var closed = false
+        compose.setContent {
+            dispatcher.set(LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher)
+            BrowserScreen(session, onClose = { closed = true })
+        }
+        compose.runOnIdle { requireNotNull(dispatcher.get()).onBackPressed() }
+        compose.runOnIdle { assertTrue(closed) }
+    }
 
     private fun sessionAt(url: String): BrowserSession {
         val app: Application = RuntimeEnvironment.getApplication()

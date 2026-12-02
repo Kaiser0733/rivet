@@ -166,12 +166,6 @@ data class InternalContext(
                 content = text, digest = digest(text)).event()
         }
 
-        fun approvalReply(callId: String, approved: Boolean, workspace: String?): AgentMessage {
-            val text = if (approved) "Approved." else "Not approved."
-            return InternalContext(kind = CompactionNotice.APPROVAL_KIND, workspaceId = workspace,
-                scope = callId.take(512), content = text, digest = digest(text)).event()
-        }
-
         fun compactionNotice(workspace: String?, tokens: Long? = null): AgentMessage {
             val value = tokens?.let(CompactionNotice::completed) ?: CompactionNotice.TEXT
             return InternalContext(kind = CompactionNotice.KIND, workspaceId = workspace,

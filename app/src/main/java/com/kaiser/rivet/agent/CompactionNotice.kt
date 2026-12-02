@@ -18,7 +18,7 @@ internal object CompactionNotice {
 
     fun isTranscriptOnly(kind: String?): Boolean = kind == COMMAND_KIND || kind == APPROVAL_KIND
 
-    fun isNotice(kind: String?): Boolean = kind == KIND || kind == RESTORE_KIND || isTranscriptOnly(kind)
+    fun isNotice(kind: String?): Boolean = kind == KIND || kind == RESTORE_KIND || kind == COMMAND_KIND
 }
 
 internal fun AgentMessage.isTranscriptEvent(): Boolean =

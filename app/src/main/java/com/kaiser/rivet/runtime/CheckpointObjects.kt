@@ -35,6 +35,26 @@ internal class CheckpointObjects(private val directory: File) {
 
     fun contains(entry: CheckpointEntry): Boolean = location(entry) != null
 
+    suspend fun linkInto(target: CheckpointObjects, entries: Collection<CheckpointEntry>) {
+        val context = currentCoroutineContext()
+        val needed = mutableSetOf<File>()
+        for (entry in entries) {
+            context.ensureActive()
+            if (!entry.directory && !target.contains(entry)) {
+                needed += location(entry)?.pack ?: throw CheckpointFailure("corrupt")
+            }
+        }
+        if (needed.isEmpty()) return
+        target.directory.mkdirs()
+        for (pack in needed) {
+            context.ensureActive()
+            val local = File(target.directory, pack.name)
+            val link = if (local.exists()) File(target.directory, "${UUID.randomUUID()}.pack") else local
+            Files.createLink(link.toPath(), pack.toPath())
+            target.index = null
+        }
+    }
+
     inner class Capture : AutoCloseable {
         private val saved = entries()
         private val added = mutableSetOf<String>()
@@ -64,7 +84,8 @@ internal class CheckpointObjects(private val directory: File) {
         }
 
         fun publish() {
-            staging?.publish(File(directory, "${UUID.randomUUID()}.pack"))
+            val writer = staging ?: return
+            writer.publish(File(directory, "${UUID.randomUUID()}.pack"))
             index = null
         }
 

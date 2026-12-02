@@ -4,6 +4,8 @@ import android.app.Application
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -25,6 +27,44 @@ import org.robolectric.annotation.Config
 class BrowserProjectScopeTest {
     @Before fun setUp() { Dispatchers.setMain(UnconfinedTestDispatcher()) }
     @After fun tearDown() { Dispatchers.resetMain() }
+
+    @Test fun blankTabsClearThePreviousErrorAndCanBeReopened() {
+        val session = BrowserSession(RuntimeEnvironment.getApplication(), models = null)
+        session.userOpen()
+        session.showError(BrowserFailure("browser_invalid_url", "That page has no host."))
+        session.newWindow()
+        org.junit.Assert.assertNull(session.state.value.error)
+        val blank = requireNotNull(session.state.value.activeWindowId)
+        session.newWindow()
+        session.selectWindow(blank)
+        session.close()
+        session.userOpen()
+        assertEquals("", session.state.value.url)
+        org.junit.Assert.assertNull(session.state.value.error)
+        assertTrue(session.state.value.visible)
+    }
+
+    @Test fun backUsesSavedHistoryBeforeClosingAndNeedsNoRendererAtTheStartPage() = runBlocking {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val project = "browser-back"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(project.toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(24)
+        val snapshots = BrowserSnapshotStore(File(app.filesDir, "browser-snapshots/$digest"))
+        val page = "https://example.invalid/page"
+        assertTrue(snapshots.save(BrowserSnapshot("tab", historyUrls = listOf("about:blank", page), historyIndex = 1)))
+        val session = BrowserSession(app, models = null)
+        session.bindProject(project)
+        session.selectWindow("tab")
+        session.userOpen()
+        assertEquals(page, session.state.value.url)
+        assertEquals("", withTimeout(1_000) { session.back() })
+        assertTrue(session.state.value.visible)
+        val failure = withTimeout(1_000) {
+            val error = runCatching { session.back() }.exceptionOrNull()
+            error as? BrowserFailure
+        }
+        assertEquals("browser_no_back", failure?.code)
+    }
 
     @Test fun bindingAnotherProjectClearsTransientStateAndSwapsSnapshotStores() {
         val app: Application = RuntimeEnvironment.getApplication()

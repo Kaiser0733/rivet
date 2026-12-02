@@ -418,7 +418,7 @@ class BrowserSession(
         lastActivityAt = System.currentTimeMillis()
         unparkRenderer()
         _state.update { it.copy(visible = true, readerMode = false, error = null) }
-        if (target.isNotBlank() &&
+        if (!BrowserUrlPolicy.isBlankTab(target) &&
             (renderer == null || _state.value.teardownRequested || _state.value.url != target)) {
             scope.launch {
                 runCatching { openVisual(target, userInitiated = true) }.onFailure { err ->
@@ -1745,6 +1745,10 @@ class BrowserSession(
         _state.update { it.copy(error = copy.text, errorRetry = copy.retry) }
     }
 
+    fun dismissError() {
+        _state.update { it.copy(error = null, errorRetry = false) }
+    }
+
     private data class PendingPaintRestart(val url: String, val snapshot: BrowserSnapshot?)
 
     private fun renderedHtmlScript(visibleOnly: Boolean): String {
@@ -1930,19 +1934,34 @@ class BrowserSession(
         raw
     }
 
-    suspend fun back(): String = actionLock.withLock {
+    suspend fun back(): String = back(userInitiated = false)
+
+    suspend fun back(userInitiated: Boolean): String = actionLock.withLock {
+        val windowId = activeWindowId
+        val current = windowId?.let { windows[it] }
+        val target = current?.backTarget()
+        val live = renderer?.takeUnless { _state.value.teardownRequested }
+        val webBack = live != null && withContext(Dispatchers.Main) { live.canGoBack() }
+        if (target == null && !webBack) {
+            throw BrowserFailure("browser_no_back", "There is no previous page in this window.")
+        }
+        if (target != null && current != null && BrowserUrlPolicy.isBlankTab(target.url)) {
+            showBlankTab(current.id)
+            val updated = current.copy(historyIndex = target.historyIndex, lastUsedAt = System.currentTimeMillis())
+            windows[current.id] = updated
+            snapshots.save(updated)
+            _state.update { it.copy(windows = windowSummaries()) }
+            return@withLock ""
+        }
         unparkRenderer()
-        val view = ensureRenderer()
-        if (view.canGoBack()) {
+        val view = ensureRenderer(allowUserDriving = userInitiated, agentAction = !userInitiated)
+        if (webBack) {
             val ready = CompletableDeferred<Unit>()
             pageFinished = ready
             withContext(Dispatchers.Main) { view.goBack() }
             withTimeoutOrNull(10_000) { ready.await() }
             activeUrl = view.url ?: activeUrl
         } else {
-            val windowId = activeWindowId
-            val current = windowId?.let { windows[it] }
-            val target = current?.backTarget()
             if (windowId == null || current == null || target == null) {
                 throw BrowserFailure("browser_no_back", "There is no previous page in this window.")
             }
@@ -2347,6 +2366,10 @@ class BrowserSession(
         if (id == activeWindowId) return
         val target = windows[id] ?: snapshots.load(id) ?: return
         windows[id] = target
+        if (BrowserUrlPolicy.isBlankTab(target.currentUrl.orEmpty())) {
+            showBlankTab(id)
+            return
+        }
         saveActiveSnapshot()
         activeWindowId = id
         activeUrl = target.currentUrl.orEmpty()
@@ -2363,12 +2386,23 @@ class BrowserSession(
         }
     }
 
-    fun newWindow() {
+    fun newWindow() = showBlankTab()
+
+    private fun showBlankTab(id: String? = null) {
+        if (renderer == null) saveActiveSnapshot() else requestRendererTeardown()
+        activeWindowId = id ?: createWindow("about:blank", publish = false)
+        activeUrl = ""
+        activeTitle = ""
         pendingSnapshotRestore = null
-        unparkRenderer()
-        val id = createWindow("about:blank")
-        activeWindowId = id
-        _state.update { it.copy(activeWindowId = id, windows = windowSummaries(), url = "", title = "") }
+        pendingRestart = null
+        pendingMainFrameError = null
+        pageLoading = false
+        reader = null
+        readerCache.navigate()
+        _state.update { it.copy(activeWindowId = activeWindowId, windows = windowSummaries(),
+            url = "", title = "", readerMode = false, rendererVisible = false, pageReady = false,
+            visualScreenshot = null, error = null, errorRetry = false, notice = null,
+            handoff = null, authNotice = null, loadValveNotice = null) }
     }
 
     fun closeWindow(id: String) {
@@ -2627,6 +2661,7 @@ class BrowserSession(
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            if (_state.value.teardownRequested) return
             recordRenderProcess(view)
             resolvePageModal()
             pageLoading = true
@@ -2638,6 +2673,7 @@ class BrowserSession(
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
+            if (_state.value.teardownRequested) return
             recordRenderProcess(view)
             pageLoading = false
             installConsoleErrorHook(view)
@@ -2721,6 +2757,7 @@ class BrowserSession(
             request: WebResourceRequest,
             error: android.webkit.WebResourceError,
         ) {
+            if (_state.value.teardownRequested) return
             recordRenderProcess(view)
             val description = error.description?.toString().orEmpty()
             if (request.isForMainFrame) {

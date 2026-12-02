@@ -624,10 +624,12 @@ class ChatViewModelTest {
         val pending = waitFor("approval") { it.pendingApproval != null }.pendingApproval!!
         vm.approve(pending.approvalToken)
         waitFor("reply") { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
-        waitFor("approval reply") { state -> state.messages.any { it.internalContext?.content == "Approved." } }
+        val approvalNotice = kotlinx.coroutines.withTimeoutOrNull(500) {
+            vm.uiState.first { state -> state.messages.any { it.internalContext?.kind == "approval_reply" } }
+        }
+        assertNull("Approving a card must not add a transcript line", approvalNotice)
         val saved = CodingSessions(app).recent(requireNotNull(vm.uiState.value.currentSessionId))
-        assertEquals(1, saved.count { it.internalContext?.content == "Approved." })
-        assertTrue(provider.requests[1].messages.none { it.internalContext?.content == "Approved." })
+        assertTrue(saved.none { it.internalContext?.kind == "approval_reply" })
         val result = provider.requests[1].messages.flatMap { it.toolResults }.single()
         assertTrue("the delete result should confirm its saved copy: ${result.content}",
             result.content.contains("\"undo_available\":true"))
@@ -863,6 +865,10 @@ class ChatViewModelTest {
         val id = requireNotNull(registry.sessions.create(tree.toString()).id)
         val attempted = CompletableDeferred<Unit>()
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
+            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                          sequence: Int, runSummary: String?): Pair<String, String?> =
+                super<CheckpointBackend>.beginMutationCheckpoints(workspaceId, runId, sessionId, sequence, runSummary)
+
             override suspend fun beginRunCheckpoint(
                 workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
             ): String {
@@ -908,12 +914,11 @@ class ChatViewModelTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
-            override suspend fun beginRunCheckpoint(
-                workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
-            ): String = withContext(NonCancellable) {
+            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                          sequence: Int, runSummary: String?): Pair<String, String?> = withContext(NonCancellable) {
                 entered.complete(Unit)
                 release.await()
-                "late-checkpoint"
+                "late-checkpoint" to null
             }
         }
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
@@ -1004,7 +1009,8 @@ class ChatViewModelTest {
         val registry = SessionRunRegistry(app)
         val id = requireNotNull(registry.sessions.create(tree.toString()).id)
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
-            override suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String {
+            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                          sequence: Int, runSummary: String?): Pair<String, String?> {
                 throw java.io.IOException("Fixture cannot prepare Undo")
             }
         }
@@ -1064,11 +1070,10 @@ class ChatViewModelTest {
         val runtime = RuntimeController(app)
         val realBackend = RuntimeControllerCheckpointBackend(runtime)
         val backend = object : CheckpointBackend by realBackend {
-            override suspend fun beginRunCheckpoint(
-                workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
-            ): String? {
+            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                          sequence: Int, runSummary: String?): Pair<String, String?> {
                 try {
-                    realBackend.beginRunCheckpoint(workspaceId, runId, sequence, summary, allowDirty)
+                    realBackend.beginMutationCheckpoints(workspaceId, runId, sessionId, sequence, runSummary)
                 } catch (failure: MirrorFailure) {
                     mirrorFailure.complete(failure.code)
                 }
@@ -1439,6 +1444,9 @@ class ChatViewModelTest {
         assertEquals(tree.toString(), awaiting.projectIdentity)
         assertEquals(1, provider.requests.size)
         viewModel.deny(awaiting.pendingApproval!!.approvalToken)
+        val declined = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "I didn't run the command" }
+        assertTrue(declined.messages.none { it.internalContext?.kind == "approval_reply" })
+        assertTrue(provider.requests.last().messages.flatMap { it.toolResults }.single().error)
     }
 
     @Test fun partialMultiFileSyncShowsSavedAndPendingChangesInChat() = runBlocking {
@@ -3015,6 +3023,7 @@ class ChatViewModelTest {
 
     private suspend fun undoFixture(
         authority: String, responses: List<AgentResponse>, keepProvider: Boolean = false,
+        afterMutation: () -> Unit = {},
     ): UndoFixture {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
@@ -3032,13 +3041,17 @@ class ChatViewModelTest {
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
         val sessions = CodingSessions(app)
-        val sharedProvider = if (keepProvider) QueueProvider(ArrayDeque(responses)) else null
+        fun provider(): QueueProvider {
+            var calls = 0
+            return QueueProvider(ArrayDeque(responses)) { if (++calls == 2) afterMutation() }
+        }
+        val sharedProvider = if (keepProvider) provider() else null
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
-            { _, _ -> sharedProvider ?: QueueProvider(ArrayDeque(responses)) })
+            { _, _ -> sharedProvider ?: provider() })
         await(viewModel) { it.ready && !it.projectLoading }
         viewModel.selectProject(tree, flags)
-        await(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
+        awaitProject(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
         return UndoFixture(viewModel, documents, tree, sessions, config)
     }
 
@@ -3062,6 +3075,35 @@ class ChatViewModelTest {
         await(fixture.viewModel) { !it.streaming }
         val created = fixture.documents.nodes.values.single { it.name == "local-test.txt" }
         assertEquals("hello from local model", created.bytes.readText())
+    }
+
+    @Test fun aSavedCreationStillOffersUndoIfTheProjectProviderDisconnectsDuringFinalization() = runBlocking {
+        lateinit var documents: TestDocumentsProvider
+        val fixture = undoFixture("com.kaiser.rivet.create-undo-disconnect", listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file",
+                """{"path":"notes/new.txt","content":"saved"}"""))),
+            AgentResponse(text = "Created the note."),
+        ), afterMutation = {
+            documents.afterChildQuery = { throw java.io.IOException("Provider disconnected after the write") }
+        })
+        documents = fixture.documents
+        try {
+            fixture.viewModel.send("Create the note")
+            val approval = await(fixture.viewModel) { it.pendingApproval?.call?.id == "create-a" }
+            fixture.viewModel.approve(approval.pendingApproval!!.approvalToken)
+            val state = awaitProject(fixture.viewModel) {
+                !it.streaming && (it.undoCheckpointId != null || it.notice == "Undo is unavailable for this turn.")
+            }
+            assertNotNull(state.notice.orEmpty(), state.undoCheckpointId)
+            assertEquals(listOf("notes/new.txt"), state.lastTurnFiles)
+            assertTrue(state.messages.any { it.role == AgentRole.Assistant && it.text == "Created the note." })
+            assertTrue(fixture.sessions.load().messages.any { it.text == "Created the note." })
+        } finally {
+            documents.afterChildQuery = null
+        }
+        fixture.viewModel.undoLastTurn()
+        await(fixture.viewModel) { it.undoCheckpointId == null }
+        assertFalse(documents.nodes.values.any { it.name == "new.txt" })
     }
 
     // Undo has to outlive the process. The checkpoint is on disk and belongs to the project, so

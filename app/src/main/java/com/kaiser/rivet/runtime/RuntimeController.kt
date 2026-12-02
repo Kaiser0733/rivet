@@ -12,6 +12,8 @@ import com.kaiser.rivet.agent.foregroundCommandTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.joinAll
@@ -128,6 +130,9 @@ class RuntimeController(
     private val worktreeCommands = java.util.concurrent.ConcurrentHashMap<String, MutableSet<CompletableDeferred<Unit>>>()
     private val projectLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private fun projectLock(identity: String) = projectLocks.computeIfAbsent(identity) { Mutex() }
+    private val archiveLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private fun archiveLock(identity: String) = archiveLocks.computeIfAbsent(identity) { Mutex() }
+    private val pendingRunArchives = java.util.concurrent.ConcurrentHashMap<String, Deferred<Boolean>>()
     internal var commandProcess = CommandProcess()
     @Volatile private var mirror: WorkspaceMirror? = null
     private val mirrorIdentity get() = mirror?.workspaceIdentity
@@ -262,6 +267,7 @@ class RuntimeController(
             output.stdoutTruncated, output.stderrTruncated, output.timedOut, cwd,
             sync?.state?.code ?: "pending", sync?.path, syncSkipped = sync?.skipped.orEmpty(),
             syncConflicts = sync?.conflicts.orEmpty(), vcsNote = worktreeVcsNote(plan.mirror.worktree),
+            error = sync?.failure,
             tooManyChildren = output.tooManyChildren, memoryLimit = output.memoryLimit,
             stderrPresent = output.stderr.isNotEmpty(), outputId = spill.getOrNull(),
             outputWarning = if (spill.isFailure && keepOutput) "Full command output could not be saved." else null,
@@ -399,18 +405,45 @@ class RuntimeController(
     suspend fun gitDiff(path: String): RepositoryDiff = gitInspection().diff(path)
 
     suspend fun beginCheckpoint(workspaceId: String, runId: String? = null,
-                                sessionId: String? = null): String = projectLock(workspaceId).withLock {
-        val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
-        val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
-        if (ready.dirty) throw MirrorFailure("sync_required")
-        runPhase("checkpoint") { checkpoints(workspaceId).begin(ready.worktree, runId, sessionId) }
-    }
+                                sessionId: String? = null): String =
+        beginMutationCheckpoints(workspaceId, runId, sessionId, 0, null).first
 
-    suspend fun finishCheckpoint(workspaceId: String, id: String): Boolean = projectLock(workspaceId).withLock {
-        val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
-        val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
-        if (ready.dirty) throw MirrorFailure("sync_required")
-        runPhase("checkpoint") { checkpoints(workspaceId).finish(id, ready.worktree) }
+    internal suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
+                                                  sequence: Int, runSummary: String?): Pair<String, String?> =
+        projectLock(workspaceId).withLock {
+            val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
+            val base = active.prepareCheckpoint(refreshExternal = !hasCommandIn(workspaceId))
+            if (base.dirty) throw MirrorFailure("sync_required")
+            val store = checkpoints(workspaceId)
+            val runStore = runCheckpoints(workspaceId)
+            val run = if (runSummary == null || runId == null) null else runStore.prepare(base, runId, sequence, runSummary)
+            val turn = runPhase("checkpoint") { store.begin(base, runId, sessionId, run?.before.orEmpty()) }
+            if (run != null) {
+                val pending = backgroundScope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        archiveLock(workspaceId).withLock { runStore.publishPrepared(run, store) }
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                pendingRunArchives[run.id] = pending
+                pending.start()
+            }
+            turn to run?.id
+        }
+
+    suspend fun finishCheckpoint(workspaceId: String, id: String): Boolean = archiveLock(workspaceId).withLock {
+        projectLock(workspaceId).withLock {
+            val store = checkpoints(workspaceId)
+            store.finishRecorded(id)?.let { return it }
+            val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
+            val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
+            if (ready.dirty) throw MirrorFailure("sync_required")
+            runPhase("checkpoint") { store.finish(id, ready.worktree) }
+        }
     }
 
     suspend fun recordCheckpointPost(workspaceId: String, id: String, touched: Set<String>? = null) =
@@ -422,6 +455,16 @@ class RuntimeController(
             if (ready.dirty) throw MirrorFailure("sync_required")
             runPhase("checkpoint") { checkpoints(workspaceId).recordPost(id, ready.worktree, touched) }
         }
+
+    internal suspend fun recordSyncedCommandPost(workspaceId: String, id: String) {
+        val recorded = projectLock(workspaceId).withLock {
+            if (hasCommandIn(workspaceId)) return@withLock false
+            val base = mirrorFor(workspaceId)?.syncedCheckpointBase() ?: return@withLock false
+            runPhase("checkpoint") { checkpoints(workspaceId).recordPost(id, base) }
+            true
+        }
+        if (!recorded) recordCheckpointPost(workspaceId, id)
+    }
 
     suspend fun checkpointMatchesPost(workspaceId: String, id: String): Boolean = projectLock(workspaceId).withLock {
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
@@ -492,18 +535,24 @@ class RuntimeController(
         }
         val ready = runPhase("mirror prepare") { active.prepare(refreshExternal = refresh) }
         if (ready.dirty && !allowDirty) throw MirrorFailure("sync_required")
-        return projectLock(workspaceId).withLock {
-            runPhase("checkpoint") { runCheckpoints(workspaceId).begin(ready.worktree, runId, sequence, summary) }
+        return archiveLock(workspaceId).withLock {
+            projectLock(workspaceId).withLock {
+                runPhase("checkpoint") { runCheckpoints(workspaceId).begin(ready.worktree, runId, sequence, summary) }
+            }
         }
     }
 
     suspend fun finishRunCheckpoint(workspaceId: String, id: String) {
-        projectLock(workspaceId).withLock {
-            val active = mirrorFor(workspaceId) ?: return@withLock
-            // A completed run is expected to leave local edits; that is the checkpoint's
-            // reason to exist. prepare() still gives the canonical worktree path.
-            val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
-            runPhase("checkpoint") { runCheckpoints(workspaceId).finish(id, ready.worktree) }
+        pendingRunArchives[id]?.let { pending ->
+            val published = try { pending.await() } finally { pendingRunArchives.remove(id, pending) }
+            if (!published) return
+        }
+        archiveLock(workspaceId).withLock {
+            projectLock(workspaceId).withLock {
+                val active = mirrorFor(workspaceId) ?: return
+                val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
+                runPhase("checkpoint") { runCheckpoints(workspaceId).finish(id, ready.worktree) }
+            }
         }
     }
 
@@ -512,7 +561,14 @@ class RuntimeController(
     }
 
     suspend fun markRunCheckpointDesynced(workspaceId: String, id: String) {
-        runCheckpoints(workspaceId).markDesynced(id)
+        pendingRunArchives.remove(id)?.let { pending ->
+            if (!pending.isCompleted) {
+                pending.cancel()
+                return
+            }
+            if (!pending.await()) return
+        }
+        archiveLock(workspaceId).withLock { runCheckpoints(workspaceId).markDesynced(id) }
     }
 
     suspend fun runCheckpointHistory(limit: Int = 100, workspaceId: String? = null): List<RunCheckpointInfo> = operations.withLock {
