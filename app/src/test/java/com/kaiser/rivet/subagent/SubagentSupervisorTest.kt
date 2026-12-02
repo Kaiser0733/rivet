@@ -21,17 +21,21 @@ import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -46,6 +50,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SubagentSupervisorTest {
+    @Test fun workerBodyLeavesTheCoordinatorDispatcher() = runBlocking {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { coordinator ->
+            val parent = CoroutineScope(SupervisorJob() + coordinator)
+            val coordinatorThread = withContext(coordinator) { Thread.currentThread() }
+            val workerThread = CompletableDeferred<Thread>()
+            val cloud = cloudConfig("worker-dispatch")
+            val services = testServices(WorkerSessionStore.inMemory(), listOf(cloud), clientFactory = { _, _ ->
+                workerThread.complete(Thread.currentThread())
+                ControllableClient()
+            })
+            val supervisor = SubagentSupervisor(services, parent)
+            try {
+                withContext(coordinator) {
+                    val spawn = supervisor.validateSpawn("""{"job":"review","brief":"Review the results"}""")
+                        as SpawnValidation.Valid
+                    supervisor.executeSpawn(spawn.brief, spawn.entry, spawn.skill)
+                }
+                withTimeout(5_000) {
+                    org.junit.Assert.assertNotSame(coordinatorThread, workerThread.await())
+                    val finished = supervisor.state.first { rows -> rows.any { it.state == RunPhase.Done } }
+                    assertEquals(RunPhase.Done, finished.single().state)
+                }
+            } finally {
+                parent.cancel()
+            }
+        }
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private class FakeCheckpointBackend : CheckpointBackend {
