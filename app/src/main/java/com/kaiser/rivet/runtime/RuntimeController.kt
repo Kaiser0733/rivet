@@ -418,10 +418,12 @@ class RuntimeController(
         }
 
     suspend fun finishCheckpoint(workspaceId: String, id: String): Boolean = projectLock(workspaceId).withLock {
+        val store = checkpoints(workspaceId)
+        store.finishRecorded(id)?.let { return@withLock it }
         val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
         val ready = active.prepare(refreshExternal = !hasCommandIn(workspaceId))
         if (ready.dirty) throw MirrorFailure("sync_required")
-        runPhase("checkpoint") { checkpoints(workspaceId).finish(id, ready.worktree) }
+        runPhase("checkpoint") { store.finish(id, ready.worktree) }
     }
 
     suspend fun recordCheckpointPost(workspaceId: String, id: String, touched: Set<String>? = null) =

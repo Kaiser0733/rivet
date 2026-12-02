@@ -129,9 +129,22 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         if (record.complete) return@withContext record.before != record.after
         val after = scan(worktree, ignoresGoalProgress = record.ignoresGoalProgress)
         if (record.after != null && record.after != after) throw CheckpointFailure("undo_conflict")
+        seal(folder, record, after)
+    }
+
+    internal suspend fun finishRecorded(id: String): Boolean? = withContext(Dispatchers.IO) {
+        val folder = folder(id)
+        val record = readRecord(folder)
+        val after = record.after ?: return@withContext null
+        if (record.desynced) throw CheckpointFailure("undo_conflict")
+        if (record.complete) return@withContext record.before != after
+        seal(folder, record, after)
+    }
+
+    private fun seal(folder: File, record: CheckpointRecord, after: Map<String, CheckpointEntry>): Boolean {
         if (record.before == after) {
             removeTree(folder)
-            return@withContext false
+            return false
         }
         writeRecord(folder, record.copy(after = after, complete = true))
         prune()
@@ -139,7 +152,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
             .mapNotNull { runCatching { readRecord(it) }.getOrNull() }.filter { it.objectArchive }
             .flatMap { it.before.values.asSequence().mapNotNull(CheckpointEntry::sha256) }.toSet()
         objects.discardUnreferenced(live)
-        true
+        return true
     }
 
     suspend fun recordPost(id: String, worktree: File, touched: Set<String>? = null) = withContext(Dispatchers.IO) {
@@ -175,7 +188,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         val ignored = ignoredDirectories(root)
         for (raw in touched) {
             val path = validateEntryRelativePath(raw)
-            if (isRuntimeScratchPath(path) || isVcsPath(path) || isIgnored(path, ignored) ||
+            if (isRuntimeScratchPath(path) || isAppCheckpointPath(path) || isVcsPath(path) || isIgnored(path, ignored) ||
                 ignoresGoalProgress && path == GOAL_PATH) continue
             val file = File(root, path)
             val parents = generateSequence(file.parentFile) { it.parentFile }.takeWhile { it != root }

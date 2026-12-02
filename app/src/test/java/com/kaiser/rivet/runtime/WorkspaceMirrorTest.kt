@@ -232,6 +232,33 @@ class WorkspaceMirrorTest {
         assertTrue(checkpoint.hasChanges)
     }
 
+    @Test fun savedCreationKeepsUndoWhenTheProviderFailsAfterMutation() = runBlocking {
+        source("original.txt", "keep".toByteArray())
+        val selection = com.kaiser.rivet.workspace.WorkspaceSelection(app)
+        selection.select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val runtime = RuntimeController(app, selection)
+        val gate = RunCheckpointGate(runtime).apply { beginTurn(tree.toString(), null, "creation") }
+        val call = AgentToolCall("create", "create_file", """{"path":"notes/new.txt","content":"saved"}""")
+        assertNull(gate.beforeMutation(call = call))
+        val result = AgentToolExecutor(SafAgentWorkspace(workspace)).prepare(call).execute()
+        assertFalse(result.content, result.error)
+        gate.afterMutation(call = call, result = result)
+
+        provider.afterChildQuery = { throw java.io.IOException("Provider disconnected after the write") }
+        try {
+            assertTrue((gate.finishTurnCheckpoint() as TurnCheckpointOutcome.Finished).hasChanges)
+        } finally {
+            provider.afterChildQuery = null
+        }
+        val checkpoint = requireNotNull(runtime.latestCheckpoint())
+        assertEquals(setOf("notes/new.txt"), checkpoint.after.orEmpty().filterValues { !it.directory }.keys -
+            checkpoint.before.keys)
+        assertEquals(MirrorSync.Ok, runtime.undoLastCheckpoint().state)
+        assertFalse(provider.nodes.values.any { it.name == "new.txt" || it.name == "notes" })
+        assertEquals("keep", String(bytes("original.txt")))
+    }
+
     @Test fun warmMirrorOnlyReadsTheChangedDocumentAsTheTreeGrows() = runBlocking {
         val reads = java.util.concurrent.atomic.AtomicInteger()
         provider.beforeOpenDocument = { _, mode -> if (mode == "r") reads.incrementAndGet() }
