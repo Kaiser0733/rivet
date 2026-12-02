@@ -131,6 +131,33 @@ class ChatViewModelTest {
         Dispatchers.resetMain()
     }
 
+    @Test fun switchingProjectsDiscardsTheClosedBrowser() = runBlocking {
+        val firstAuthority = "com.kaiser.rivet.browser-first"
+        val secondAuthority = "com.kaiser.rivet.browser-second"
+        val first = DocumentsContract.buildTreeDocumentUri(firstAuthority, "root")
+        val second = DocumentsContract.buildTreeDocumentUri(secondAuthority, "root")
+        projectDocuments(firstAuthority)
+        projectDocuments(secondAuthority)
+        WorkspaceSelection(app).select(first, projectGrantFlags)
+        val sessions = CodingSessions(app)
+        val id = sessions.create(first.toString()).id
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        awaitProject(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        val original = viewModel.browser
+        assertEquals(first.toString(), original.projectKey)
+
+        viewModel.selectProject(second, projectGrantFlags)
+        awaitProject(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
+        assertNull(original.bookmarkWriter)
+
+        viewModel.selectProject(first, projectGrantFlags)
+        awaitProject(viewModel) { !it.projectLoading && it.currentSessionId == id }
+        assertEquals(first.toString(), viewModel.browser.projectKey)
+        org.junit.Assert.assertNotSame(original, viewModel.browser)
+    }
+
     @Test fun eachConversationResumesItsSavedFolder() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()

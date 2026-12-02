@@ -545,6 +545,17 @@ class BrowserSession(
         armTeardownWatchdog()
     }
 
+    internal fun dispose() {
+        app.unregisterComponentCallbacks(this)
+        bookmarkWriter = null
+        endSession()
+        scope.launch {
+            teardownWatchdog?.join()
+            pendingGoneJob?.join()
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
     fun clearNotice() {
         _state.update { it.copy(notice = null, error = null, loadValveNotice = null) }
     }

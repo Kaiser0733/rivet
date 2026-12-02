@@ -836,7 +836,6 @@ class ChatViewModel internal constructor(
     }
 
     private fun attachRun(owner: SessionRun) {
-        runRegistry.show(visibility, owner.value.currentSessionId)
         showViewedProject(owner)
         selectedRun.value = owner
         wakeInbox(owner)
@@ -848,7 +847,9 @@ class ChatViewModel internal constructor(
             turnSupport("previous project terminal") { terminalSession.close() }
         }
         viewedTree.value = state.projectIdentity
-        turnSupport("conversation browser") { showBrowser(state.projectIdentity ?: state.currentSessionWorkspaceId) }
+        val browserProject = state.projectIdentity ?: state.currentSessionWorkspaceId
+        runRegistry.show(visibility, state.currentSessionId, browserProject)
+        turnSupport("conversation browser") { showBrowser(browserProject) }
     }
 
     private suspend fun accessibleProject(binding: String?): SafWorkspace? =
