@@ -33,6 +33,14 @@ The 5,100-file Create/Edit/Run/Undo fixture initially exceeded its existing 120-
 
 Standalone release-mode D8 and `dexdump` measured `AgentLoop.run` at 16 registers with a class peak of 47. `ChatViewModel.send` uses 9 registers, `startTurnNow` 20, and the turn's largest suspend method uses 200. No APK was built.
 
+### CI cancellation test follow-up
+
+The XML from runs `46722337529` and `46828655259` shows that `AgentLoopTest.cancelledCommandSyncStopsBeforeTheNextModelRequest` failed at `assertSame` on `2b5f2076`. `5574707e` applies the foreground deadline to the fixture even without a `TurnRunContext`. `AgentLoop.executePrepared` calls `withProjectDeadline`, which launches the command on `Dispatchers.IO` and awaits it on `Dispatchers.Default`. Coroutine stack-trace recovery can copy the `CancellationException` at that await boundary. Both CI failures show the same type and message on either side of the identity assertion.
+
+The unchanged test failed locally with `-ea` and passed with `-ea -Dkotlinx.coroutines.stacktrace.recovery=false`. The test now checks the cancellation message, that mirror sync started, and that the provider received exactly one request. Production code is unchanged.
+
+The full `AgentLoopTest` class passed in five consecutive local JVMs with `-ea`, 70 tests per run and zero failures. CI on the follow-up commit is unverified.
+
 ## Honest gaps
 
 - Gradle configured the lint task and completed resource processing. The local lint run timed out while compiling the app's Kotlin sources, so there is no lint result. The full JVM result came from the local JUnit and Robolectric runner.

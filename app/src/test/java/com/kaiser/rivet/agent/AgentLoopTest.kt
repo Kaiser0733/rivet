@@ -142,12 +142,11 @@ class AgentLoopTest {
         )
         try {
             loop.run(listOf(AgentMessage.user("Run a command")), emptyList())
-            assertTrue("The command fixture must reach mirror sync", syncStarted)
             throw AssertionError("The turn returned after its mirror sync was cancelled")
         } catch (found: kotlinx.coroutines.CancellationException) {
-            org.junit.Assert.assertSame(cancellation, found)
+            assertEquals(cancellation.message, found.message)
         }
-        assertTrue(syncStarted)
+        assertTrue("The command fixture must reach mirror sync", syncStarted)
         assertEquals(1, requests)
     }
 
