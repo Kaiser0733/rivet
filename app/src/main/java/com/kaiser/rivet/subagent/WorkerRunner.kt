@@ -55,6 +55,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Shared run-level dependencies passed from `ChatViewModel` (or tests) into
@@ -120,6 +121,7 @@ internal class WorkerRunner(
         apiKey: String,
         skill: Skill?,
         resuming: Boolean,
+        coordinatorContext: CoroutineContext,
         pauseSignal: () -> RunPauseReason?,
         stoppedByUser: () -> Boolean,
         onActivity: () -> Unit = {},
@@ -182,6 +184,7 @@ internal class WorkerRunner(
         } else null
 
         var activeSummary = loadedTranscript?.summary ?: currentWorker.summary
+        var browserLine = withContext(coordinatorContext) { services.browserContextLine() }
         val context = ContextPreparation(
             store = services.workerStore,
             sessionId = currentWorker.id,
@@ -192,8 +195,7 @@ internal class WorkerRunner(
             workspaceId = services.workspaceId,
             redactions = services.secretValues(),
         ) { messages, _ ->
-            val extra = TurnContext.environmentLine(
-                services.terminalStateLine(), services.browserContextLine())
+            val extra = TurnContext.environmentLine(services.terminalStateLine(), browserLine)
             val baseSystem = listOf(services.systemInstruction(true, config.model),
                 ToolGuidance.render(tools), extra).filter { it.isNotBlank() }.joinToString("\n\n")
             val wire = if (config.type == ProviderType.Local) {
@@ -253,6 +255,7 @@ internal class WorkerRunner(
             val loop = AgentLoop(
                 secretValues = services.secretValues(),
                 requestModel = { messages, _, onText ->
+                    browserLine = withContext(coordinatorContext) { services.browserContextLine() }
                     val request = context.requestFor(messages)
                     val response = client.streamAgent(
                         request = request,
@@ -333,12 +336,8 @@ internal class WorkerRunner(
                         if (call.name == "delete_path") {
                             services.checkpointGate.beginRunBoundary("Before deleting a file")
                         }
-                        val basePrepared = services.browserTools?.prepare(
-                            call = call,
-                            owner = currentWorker.id,
-                            lease = services.browserLease,
-                            visionSupport = { VisionCapability.assess(config) },
-                        ) ?: services.customPrepareTool?.invoke(currentWorker.id, call)
+                        val basePrepared = prepareBrowser(call, currentWorker.id, config, coordinatorContext)
+                            ?: services.customPrepareTool?.invoke(currentWorker.id, call)
                             ?: executor?.prepare(call)
                             ?: PreparedAgentTool(
                                 call,
@@ -524,6 +523,21 @@ internal class WorkerRunner(
             }
         } finally {
             services.approvals.cancel(initialWorker.id)
+        }
+    }
+
+    private suspend fun prepareBrowser(
+        call: AgentToolCall,
+        workerId: String,
+        config: ProviderConfig,
+        coordinatorContext: CoroutineContext,
+    ): PreparedAgentTool? {
+        val browser = services.browserTools ?: return null
+        if (call.name !in BrowserTools.NAMES) return null
+        return withContext(coordinatorContext) {
+            browser.prepare(call, workerId, services.browserLease) { VisionCapability.assess(config) }
+        }?.let { prepared ->
+            prepared.withExecute { withContext(coordinatorContext) { prepared.execute() } }
         }
     }
 

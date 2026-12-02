@@ -317,6 +317,7 @@ internal class SubagentSupervisor(
                         apiKey = apiKey,
                         skill = skill,
                         resuming = resuming,
+                        coordinatorContext = publisher,
                         pauseSignal = { currentPauseReason },
                         stoppedByUser = { userStoppedWorkers.contains(worker.id) },
                         onActivity = { events.trySend(Unit) },
