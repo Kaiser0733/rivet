@@ -302,7 +302,10 @@ class WorkspaceMirrorTest {
             val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")
             provider.nodes.getValue(id).bytes.writeText("fixture $index")
         }
-        val runtime = RuntimeController(app, selection)
+        val runtimeContext = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+        }
+        val runtime = RuntimeController(runtimeContext, selection)
         val gate = RunCheckpointGate(runtime)
         val identity = tree.toString()
         val executor = AgentToolExecutor(SafAgentWorkspace(workspace))
