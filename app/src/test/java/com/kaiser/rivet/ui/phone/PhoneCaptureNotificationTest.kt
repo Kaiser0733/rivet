@@ -2,6 +2,8 @@ package com.kaiser.rivet.ui.phone
 
 import android.app.Notification
 import android.app.Service
+import android.content.pm.ServiceInfo
+import android.os.Build
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -15,12 +17,17 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class PhoneCaptureNotificationTest {
+    @Config(sdk = [33, 35])
     @Test fun staleArmSatisfiesTheForegroundStartBeforeStopping() {
         val service = Robolectric.buildService(PhoneCaptureService::class.java).create().get()
         val intent = PhoneCaptureService.intent(service, PhoneCaptureService.ARM, "stale-request")
         assertEquals(Service.START_NOT_STICKY, service.onStartCommand(intent, 0, 1))
         val shadow = Shadows.shadowOf(service)
-        assertNotNull(shadow.lastForegroundNotification)
+        assertTrue(shadow.lastForegroundNotificationId > 0)
+        if (Build.VERSION.SDK_INT >= 34) {
+            assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE, service.foregroundServiceType)
+        }
+        assertTrue(shadow.isForegroundStopped)
         assertTrue(shadow.isStoppedBySelf)
     }
 
