@@ -38,11 +38,11 @@ and Clark Cooper; (C) 2001–2022 the Expat maintainers), **zlib** (above),
 **liblzma** from XZ Utils (public domain). None of these change the PSF
 terms above; their full texts ship with Python's own license file.
 
-**GPL source offer.** BusyBox and Git above are GPL-2.0. Their complete
-corresponding source — upstream tarball plus our patches and build
-recipes — is in this repository under `toolchain/`, which is the source
-distribution for the binaries in the APK. If any link or file is missing,
-open an issue and we will provide the source.
+**GPL corresponding source.** Each Rivet release ships
+`Rivet-toolchain-source.tar.gz` alongside the APK. It contains the complete
+corresponding source for BusyBox and Git, including the upstream archives,
+the sources of Git's statically linked dependencies, and the build scripts,
+patches and configuration used for the shipped binaries.
 
 ## Terminal emulator (from Termux)
 

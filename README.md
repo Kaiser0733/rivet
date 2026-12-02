@@ -98,7 +98,7 @@ Rivet is free. If it saved you time:
 
 ## License
 
-Apache-2.0. Parts we borrowed keep their own licenses — some are GPL,
-and their source is in this repo. See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Rivet is not part of
-Termux.
+Rivet is licensed under Apache-2.0. Each release includes
+`Rivet-toolchain-source.tar.gz` with the complete corresponding source for
+the GPL-licensed BusyBox and Git binaries. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the other components.
