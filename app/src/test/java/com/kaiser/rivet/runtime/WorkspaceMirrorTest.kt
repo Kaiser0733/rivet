@@ -316,8 +316,6 @@ class WorkspaceMirrorTest {
             assertEquals("First mutation must prepare the mirror once", 1, provider.childQueries - queries)
 
             val turnPack = File(files, "checkpoints").walkTopDown().single { it.extension == "pack" }
-            val runPack = File(files, "run-checkpoints").walkTopDown().single { it.extension == "pack" }
-            assertTrue("Run and turn must share their captured bytes", Files.isSameFile(turnPack.toPath(), runPack.toPath()))
             val result = executor.prepare(call).execute()
             assertFalse(result.content, result.error)
             gate.afterMutation(call = call, result = result)
@@ -335,6 +333,8 @@ class WorkspaceMirrorTest {
             gate.afterMutation(call = warm, result = null)
             gate.finishTurnCheckpoint()
             gate.finishRunCheckpoint()
+            val runPack = File(files, "run-checkpoints").walkTopDown().single { it.extension == "pack" }
+            assertTrue("Run and turn must share their captured bytes", Files.isSameFile(turnPack.toPath(), runPack.toPath()))
             val run = runtime.runCheckpointHistory(workspaceId = identity).single()
             assertEquals(5_100, run.before.size)
             assertEquals(setOf("note.txt"), run.after.orEmpty().keys - run.before.keys)

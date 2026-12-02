@@ -51,6 +51,7 @@ data class CheckpointRecord(
     val barDismissed: Boolean = false,
     val ignoresGoalProgress: Boolean = false,
     val objectArchive: Boolean = false,
+    val runObjects: Set<String> = emptySet(),
 )
 
 data class CheckpointChange(val path: String, val kind: String, val beforeSize: Long?, val afterSize: Long?)
@@ -70,12 +71,14 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         }
     }
 
-    internal suspend fun begin(base: MirrorCheckpointBase, runId: String?, sessionId: String?): String =
+    internal suspend fun begin(base: MirrorCheckpointBase, runId: String?, sessionId: String?,
+                               runEntries: Map<String, CheckpointEntry> = emptyMap()): String =
         withContext(Dispatchers.IO) {
             checkpointPhase("TurnCheckpoint.begin") {
                 val before = preparedEntries(base)
-                captureObjects(base.worktree, before)
-                publish(before, base.skipped, runId, sessionId)
+                val extra = runEntries - before.keys
+                captureObjects(base.worktree, before + extra)
+                publish(before, base.skipped, runId, sessionId, extra.values.mapNotNull(CheckpointEntry::sha256).toSet())
             }
         }
 
@@ -92,7 +95,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         return entries
     }
 
-    internal suspend fun captureObjects(worktree: File, entries: Map<String, CheckpointEntry>) {
+    private suspend fun captureObjects(worktree: File, entries: Map<String, CheckpointEntry>) {
         val context = currentCoroutineContext()
         val buffer = ByteArray(64 * 1024)
         objects.Capture().use { capture ->
@@ -107,14 +110,15 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
     internal suspend fun linkObjects(target: CheckpointObjects, entries: Collection<CheckpointEntry>) =
         objects.linkInto(target, entries)
 
-    private fun publish(before: Map<String, CheckpointEntry>, skipped: List<String>, runId: String?, sessionId: String?): String {
+    private fun publish(before: Map<String, CheckpointEntry>, skipped: List<String>, runId: String?, sessionId: String?,
+                        runObjects: Set<String> = emptySet()): String {
         val id = UUID.randomUUID().toString()
         val staging = File(directory, ".$id.tmp")
         if (!staging.mkdirs()) throw CheckpointFailure("storage")
         try {
             writeRecord(staging, CheckpointRecord(id, workspace, System.currentTimeMillis(), before,
                 skipped = skipped, runId = runId, sessionId = sessionId, ignoresGoalProgress = true,
-                objectArchive = true))
+                objectArchive = true, runObjects = runObjects))
             Files.move(staging.toPath(), File(directory, id).toPath(), StandardCopyOption.ATOMIC_MOVE)
             return id
         } catch (error: Exception) {
@@ -150,7 +154,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         prune()
         val live = directory.listFiles().orEmpty().asSequence().filter { it.isDirectory && !it.name.startsWith('.') }
             .mapNotNull { runCatching { readRecord(it) }.getOrNull() }.filter { it.objectArchive }
-            .flatMap { it.before.values.asSequence().mapNotNull(CheckpointEntry::sha256) }.toSet()
+            .flatMap { it.before.values.asSequence().mapNotNull(CheckpointEntry::sha256) + it.runObjects.asSequence() }.toSet()
         objects.discardUnreferenced(live)
         return true
     }
