@@ -106,24 +106,6 @@ private val ProtectedLightColors = lightColorScheme(
     onErrorContainer = Color(0xFF4A111A),
 )
 
-private val CanvasLight = Color(0xFFF4F5F3)
-private val PaperLight = Color(0xFFFBFCFA)
-private val InkLight = Color(0xFF182321)
-private val MutedLight = Color(0xFF495C57)
-private val SignalLight = Color(0xFF225F6B)
-private val LayerLight = Color(0xFFE9EDEB)
-private val RaisedLight = Color(0xFFE1E7E4)
-private val TopLight = Color(0xFFD6E0DC)
-
-private val CanvasDark = Color(0xFF1A2020)
-private val PaperDark = Color(0xFF212A29)
-private val InkDark = Color(0xFFF0F5F3)
-private val MutedDark = Color(0xFFBCD0CA)
-private val SignalDark = Color(0xFF91CBD2)
-private val LayerDark = Color(0xFF283230)
-private val RaisedDark = Color(0xFF303D3A)
-private val TopDark = Color(0xFF3A4945)
-
 internal fun rivetColors(themeMode: RivetThemeMode, dark: Boolean): ColorScheme =
     if (themeMode == RivetThemeMode.Light || (themeMode == RivetThemeMode.System && !dark)) {
         ProtectedLightColors
