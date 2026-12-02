@@ -32,7 +32,6 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -152,7 +151,7 @@ class ProvidersViewModelSubagentPoolTest {
             withTimeout(3_000) {
                 while (vm.subagentPoolError.value == null) delay(10)
             }
-            assertNotNull(vm.subagentPoolError.value)
+            assertEquals("Rivet couldn't save subagent settings.", vm.subagentPoolError.value)
             assertEquals(true, vm.subagentPoolState.value.allowAgentChoice)
             assertEquals(listOf(PoolEntry("a", "model-a"), PoolEntry("b", "model-b")), vm.subagentPoolState.value.entries)
         } finally {

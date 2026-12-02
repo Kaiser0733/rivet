@@ -188,7 +188,7 @@ class ProvidersViewModel private constructor(
                     throw e
                 } catch (_: Exception) {
                     _subagentPoolState.value = persistedSubagentPool
-                    _subagentPoolError.value = "Rivet couldn't save subagent settings. Please try again."
+                    _subagentPoolError.value = "Rivet couldn't save subagent settings."
                 } finally {
                     if (pendingSubagentSaves.decrementAndGet() == 0 && _subagentPoolError.value == null) {
                         _subagentPoolState.value = persistedSubagentPool
