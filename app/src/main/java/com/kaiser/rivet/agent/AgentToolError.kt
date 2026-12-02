@@ -17,7 +17,6 @@ internal object AgentToolError {
         "project_timeout" to "This operation timed out. Check the files or process before retrying.",
         "sync_required" to "Rivet could not safely reconcile project changes. Stop and review the project before retrying.",
         "workspace_unavailable" to "Choose the project again before retrying the command.",
-        "replace_too_large" to "Rivet kept the original file. Use a new filename for the replacement.",
         "workspace_changed" to "The selected project changed. Start a new request in the current project.",
         "runtime_unavailable" to "Rivet could not start the command runner. Try again.",
         "denied" to "The user denied this mutation. Do not retry it without a new request.",

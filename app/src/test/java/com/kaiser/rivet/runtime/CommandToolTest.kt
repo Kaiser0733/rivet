@@ -101,7 +101,8 @@ class CommandToolTest {
         assertEquals("3", value["exit_code"]!!.jsonPrimitive.content)
         assertEquals("failed", value["sync"]!!.jsonPrimitive.content)
         assertEquals("true", value["stdout_truncated"]!!.jsonPrimitive.content)
-        assertFalse(result.error)
+        assertTrue(result.error)
+        assertEquals("sync_failed", value["error"]!!.jsonPrimitive.content)
     }
 
     @Test fun invalidCwdNeverRequestsApprovalOrRunsCommand() = runTest {
