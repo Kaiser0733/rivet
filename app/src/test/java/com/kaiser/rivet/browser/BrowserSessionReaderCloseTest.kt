@@ -81,8 +81,8 @@ class BrowserSessionReaderCloseTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.setContentView(webView)
         session.userOpen()
-        session.attach(webView)
         session.newWindow()
+        session.attach(webView)
         val closingId = session.state.value.activeWindowId!!
         webView.webViewClient.onPageFinished(webView, "https://second.example/article")
 
