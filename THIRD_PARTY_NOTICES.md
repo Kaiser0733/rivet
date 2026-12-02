@@ -23,7 +23,7 @@ our patches are in `toolchain/git/patches/`, build script
 `toolchain/git/build.sh`, recipe `toolchain/git/git-recipe.md`. Git links the system zlib (zlib license,
 Copyright (C) 1995–2024 Jean-loup Gailly and Mark Adler).
 
-### Libraries linked into Git
+**Libraries linked into Git**
 
 **OpenSSL 3.3.2** uses Apache-2.0. The license text is in `LICENSE`.
 Copyright (c) 1998–2024 The OpenSSL Project Authors.

@@ -6,7 +6,7 @@ No laptop. Pick a project folder, pick a model, tell Rivet what to change.
 It reads your files, makes the edits, runs the commands — and asks first,
 if you want it to.
 
-[![Release](https://img.shields.io/badge/release-v1.1.1-brightgreen)](https://github.com/Kaiser0733/rivet/releases/latest)
+[![Release](https://img.shields.io/github/v/release/Kaiser0733/rivet)](https://github.com/Kaiser0733/rivet/releases/latest)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/Kaiser0733/rivet/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -56,13 +56,9 @@ Your key stays on your phone, encrypted. We never see it.
 
 ## Install
 
-Download the APK from [Releases](https://github.com/Kaiser0733/rivet/releases/latest) and open it.
+Download the APK from the [latest release](https://github.com/Kaiser0733/rivet/releases/latest) and open it.
 Android will ask if that's okay — it does that for every app outside the
 Play Store.
-
-If GitHub is slow or unreachable, the same file is mirrored at
-[vastraalabs.online/downloads](https://vastraalabs.online/downloads/Rivet-v1.1.1.apk).
-It is the identical signed app.
 
 ## Updates
 
