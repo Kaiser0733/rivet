@@ -139,18 +139,6 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
             .sortedBy { it.sequence }
     }
 
-    /** Pre-change bytes for non-git delta copies; null when the file was absent or git-backed. */
-    fun deltaBytes(record: RunCheckpointInfo, path: String): ByteArray? {
-        if (record.gitRef != null) return null
-        if (record.objectArchive) {
-            val entry = record.before[path]?.takeUnless { it.directory } ?: return null
-            if (path !in record.delta) return null
-            return objects.Reader().use { it.bytes(entry) }
-        }
-        val source = File(folder(record.id), "delta/$path")
-        return if (source.isFile) source.readBytes() else null
-    }
-
     /**
      * Builds a full replacement worktree for the mirror installer. Only paths Rivet
      * changed are touched; an external change on one of them is a conflict, never an

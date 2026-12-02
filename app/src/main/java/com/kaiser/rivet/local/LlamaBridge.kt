@@ -39,11 +39,6 @@ internal object LlamaBridge {
         if (available && handle != 0L) nativeStop(handle)
     }
 
-    fun chatTemplate(model: LlamaModel): String {
-        val handle = model.handle
-        return if (!available || handle == 0L) "" else nativeChatTemplate(handle)
-    }
-
     fun applyTemplate(model: LlamaModel, roles: List<String>, contents: List<String>,
                       addAssistant: Boolean): String {
         val handle = model.handle
@@ -72,7 +67,6 @@ internal object LlamaBridge {
     private external fun nativeLoadModel(path: String, contextTokens: Int, threads: Int): Long
     private external fun nativeFreeModel(handle: Long)
     private external fun nativeStop(handle: Long)
-    private external fun nativeChatTemplate(handle: Long): String
     private external fun nativeApplyTemplate(handle: Long, roles: Array<String>,
                                              contents: Array<String>, addAssistant: Boolean): String
     private external fun nativeTokenize(handle: Long, text: String, addSpecial: Boolean): IntArray

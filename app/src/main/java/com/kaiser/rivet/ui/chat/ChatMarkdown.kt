@@ -129,9 +129,8 @@ private fun parseBlocks(source: String): Pair<List<ChatMarkdownBlock>, IntArray>
  * can be absorbed by the block before it. Everything before that pair is fixed.
  *
  * The result is exactly the full parse's value — the same blocks, in the same order, with the same
- * text; `ChatMarkdownTest` checks that at every prefix of a set of documents and
- * `round3/markdown-incremental-check.py` exhaustively. Anything else (a shorter text, or a
- * different one, as a retry or an edit produces) falls back to a full parse.
+ * text. `ChatMarkdownTest` checks every prefix of its fixtures. Retries and edits can
+ * replace earlier text, so a changed prefix falls back to a full parse.
  */
 internal class MarkdownBlocks {
     private var source: String = ""

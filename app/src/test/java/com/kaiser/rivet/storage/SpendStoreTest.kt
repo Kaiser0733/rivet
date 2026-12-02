@@ -1,5 +1,9 @@
 package com.kaiser.rivet.storage
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
@@ -13,6 +17,38 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [28])
 class SpendStoreTest {
     private val context = org.robolectric.RuntimeEnvironment.getApplication()
+
+    @Test fun runTotalsCommitOffTheCallingThread() = runBlocking {
+        val caller = Thread.currentThread()
+        var writer: Thread? = null
+        val wrapped = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val preferences = super.getSharedPreferences(name, mode)
+                return object : SharedPreferences by preferences {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = preferences.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            override fun putString(key: String, value: String?): SharedPreferences.Editor = apply {
+                                editor.putString(key, value)
+                            }
+
+                            override fun commit(): Boolean {
+                                writer = Thread.currentThread()
+                                return editor.commit()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val store = SpendStore(wrapped)
+        store.saveRunTotals("run", 0.25, 400)
+        assertEquals(0.25 to 400L, store.runTotals("run"))
+        assertTrue(writer != null && writer !== caller)
+    }
 
     @Test fun optionalPriceAndMonthlyLedgerPersist() {
         val store = SpendStore(context)

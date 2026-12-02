@@ -131,6 +131,35 @@ class ChatViewModelTest {
         Dispatchers.resetMain()
     }
 
+    @Test fun switchingProjectsDiscardsTheClosedBrowser() = runBlocking {
+        val firstAuthority = "com.kaiser.rivet.browser-first"
+        val secondAuthority = "com.kaiser.rivet.browser-second"
+        val first = DocumentsContract.buildTreeDocumentUri(firstAuthority, "root")
+        val second = DocumentsContract.buildTreeDocumentUri(secondAuthority, "root")
+        projectDocuments(firstAuthority)
+        projectDocuments(secondAuthority)
+        val sessions = CodingSessions(app)
+        // Migrate the legacy chat before recording the selected folder.
+        val id = requireNotNull(sessions.create(first.toString()).id)
+        WorkspaceSelection(app).select(first, projectGrantFlags)
+        assertEquals(listOf(id), sessions.list().filter { it.workspaceId == first.toString() }.map { it.id })
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        awaitProject(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        val original = viewModel.browser
+        assertEquals(first.toString(), original.projectKey)
+
+        viewModel.selectProject(second, projectGrantFlags)
+        awaitProject(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
+        assertNull(original.bookmarkWriter)
+
+        viewModel.selectProject(first, projectGrantFlags)
+        awaitProject(viewModel) { !it.projectLoading && it.currentSessionId == id }
+        assertEquals(first.toString(), viewModel.browser.projectKey)
+        org.junit.Assert.assertNotSame(original, viewModel.browser)
+    }
+
     @Test fun eachConversationResumesItsSavedFolder() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
@@ -261,7 +290,7 @@ class ChatViewModelTest {
         assertEquals(listOf("B", "B done"), finished.messages.filter { it.role != AgentRole.Context }.map { it.text })
     }
 
-    @Test fun eachProjectKeepsItsOwnBrowserSession() = runBlocking {
+    @Test fun eachProjectKeepsItsOwnBrowserTabs() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val authority = "com.kaiser.rivet.browser-project"
@@ -289,6 +318,8 @@ class ChatViewModelTest {
         val first = awaitProject(viewModel) { it.projectName == "project" && !it.projectLoading }
         val firstBrowser = viewModel.browser
         assertEquals(tree.toString(), firstBrowser.projectKey)
+        firstBrowser.newWindow()
+        val firstTab = requireNotNull(firstBrowser.state.value.activeWindowId)
 
         viewModel.newSession()
         awaitProject(viewModel) { it.currentSessionId != first.currentSessionId }
@@ -298,11 +329,12 @@ class ChatViewModelTest {
         assertEquals("the second project must not move the first project's page",
             tree.toString(), firstBrowser.projectKey)
         assertEquals(other.toString(), viewModel.browser.projectKey)
+        assertTrue(viewModel.browser.state.value.windows.isEmpty())
 
         viewModel.resumeSession(first.currentSessionId!!)
         awaitProject(viewModel) { it.currentSessionId == first.currentSessionId }
-        assertSame("returning to a project restores its own browser", firstBrowser, viewModel.browser)
-        assertEquals(tree.toString(), firstBrowser.projectKey)
+        assertEquals(tree.toString(), viewModel.browser.projectKey)
+        assertEquals(listOf(firstTab), viewModel.browser.state.value.windows.map { it.id })
     }
     @Test fun oldBoundConversationStillSendsWhenItsFolderWasMoved() = runBlocking {
         app.deleteDatabase("coding-sessions.db")

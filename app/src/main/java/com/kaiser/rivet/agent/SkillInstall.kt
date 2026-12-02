@@ -77,15 +77,13 @@ internal fun isZipJunk(name: String): Boolean {
  * ponytail: a nested SKILL.md deeper than one level is still found because every entry
  * path is inspected; there is no depth limit to tune.
  */
-internal fun zipSkillRoots(entries: List<String>): List<String> {
-    val files = entries.filter { it.isNotEmpty() && !it.endsWith('/') && !isZipJunk(it) }
-    if ("SKILL.md" in files) return listOf("")
-    return files.asSequence()
-        .filter { it.endsWith("/SKILL.md") }
-        .map { it.removeSuffix("SKILL.md") }
-        .distinct()
-        .sorted()
-        .toList()
+internal fun zipSkillRoots(entries: Iterable<String>): List<String> {
+    val roots = sortedSetOf<String>()
+    for (entry in entries) {
+        if (entry == "SKILL.md") return listOf("")
+        if (entry.endsWith("/SKILL.md") && !isZipJunk(entry)) roots += entry.removeSuffix("SKILL.md")
+    }
+    return roots.toList()
 }
 
 /** The last folder in a skill path, or null when the path is a source root. */

@@ -1,5 +1,6 @@
 package com.kaiser.rivet.chat
 
+import com.kaiser.rivet.browser.BrowserRuntime
 import android.app.Application
 import com.kaiser.rivet.agent.AgentApprovalGate
 import com.kaiser.rivet.agent.AgentRunControl
@@ -26,7 +27,9 @@ internal class SessionRunRegistry(app: Application) {
     val history = MutableStateFlow<List<CodingSessionHeader>?>(null)
     var lastRun: SessionRun? = null
         private set
-    private val visible = mutableMapOf<Any, String?>()
+    private data class ViewedChat(val sessionId: String?, val project: String?)
+
+    private val visible = mutableMapOf<Any, ViewedChat>()
     val approvals = AgentApprovalGate()
 
     init {
@@ -59,8 +62,9 @@ internal class SessionRunRegistry(app: Application) {
         owner.pauseAction = null
         owner.checkpoints = null
         clearQueued(id)
-        if (id != null && id !in visible.values) unseen.value += id
+        if (id != null && visible.values.none { it.sessionId == id }) unseen.value += id
         if (active.value === owner) active.value = activeRuns.value.values.lastOrNull()
+        evictClosedBrowsers()
     }
 
     fun isActive(owner: SessionRun): Boolean = activeRuns.value.values.any { it === owner }
@@ -74,13 +78,25 @@ internal class SessionRunRegistry(app: Application) {
         if (sessionId != null) queued.value = queued.value - sessionId
     }
 
-    fun show(view: Any, sessionId: String?) {
-        visible[view] = sessionId
+    fun show(view: Any, sessionId: String?, project: String? = null) {
+        visible[view] = ViewedChat(sessionId, project)
         if (sessionId != null) unseen.value -= sessionId
+        evictClosedBrowsers()
     }
 
     fun detach(view: Any) {
         visible.remove(view)
+        evictClosedBrowsers()
+    }
+
+    private fun evictClosedBrowsers() {
+        BrowserRuntime.evictClosedProjects(buildSet {
+            visible.values.mapNotNullTo(this, ViewedChat::project)
+            for (run in activeRuns.value.values) {
+                run.value.currentSessionWorkspaceId?.let(::add)
+                run.runtimeContext?.workspaceId?.let(::add)
+            }
+        })
     }
 
     fun forget(id: String?) {

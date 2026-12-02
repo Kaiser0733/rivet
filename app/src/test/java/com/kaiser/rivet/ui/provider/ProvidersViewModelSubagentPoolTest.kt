@@ -10,12 +10,15 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.SubagentPoolStore
 import com.kaiser.rivet.subagent.PoolEntry
 import java.io.IOException
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.spec.SecretKeySpec
+import javax.crypto.SecretKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -26,9 +29,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -76,6 +79,37 @@ class ProvidersViewModelSubagentPoolTest {
         Dispatchers.resetMain()
     }
 
+    @Test fun apiKeyEncryptionRunsOffMainAndSaveCompletesOnMain() = runBlocking {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { ui ->
+            Dispatchers.setMain(ui)
+            val encryptionThread = CompletableDeferred<Thread>()
+            val secret = object : SecretKey by key {
+                override fun getEncoded(): ByteArray {
+                    encryptionThread.complete(Thread.currentThread())
+                    return key.encoded
+                }
+            }
+            val mainThread = withContext(ui) { Thread.currentThread() }
+            val vm = withContext(ui) { ProvidersViewModel(app, secret) }
+            try {
+                val saved = CompletableDeferred<Thread>()
+                withContext(ui) {
+                    vm.startNewProvider(ProviderType.Local)
+                    vm.updateConfig { it.copy(model = "test-model") }
+                    vm.setKeyInput("test-key")
+                    vm.save { saved.complete(Thread.currentThread()) }
+                }
+                withTimeout(5_000) {
+                    org.junit.Assert.assertNotSame(mainThread, encryptionThread.await())
+                    org.junit.Assert.assertSame(mainThread, saved.await())
+                }
+            } finally {
+                vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+                Dispatchers.resetMain()
+            }
+        }
+    }
+
     @Test
     fun rapidPoolUpdatesSerializeCleanlyWithoutOutOfOrderClobberAndSurfaceSaveErrors() = runBlocking {
         val cfgA = config("a", "model-a")
@@ -117,7 +151,7 @@ class ProvidersViewModelSubagentPoolTest {
             withTimeout(3_000) {
                 while (vm.subagentPoolError.value == null) delay(10)
             }
-            assertNotNull(vm.subagentPoolError.value)
+            assertEquals("Rivet couldn't save subagent settings.", vm.subagentPoolError.value)
             assertEquals(true, vm.subagentPoolState.value.allowAgentChoice)
             assertEquals(listOf(PoolEntry("a", "model-a"), PoolEntry("b", "model-b")), vm.subagentPoolState.value.entries)
         } finally {

@@ -27,5 +27,12 @@ object BrowserRuntime {
         }
     }
 
+    internal fun evictClosedProjects(open: Set<String>) {
+        val closed = synchronized(this) {
+            (projects.keys - open).mapNotNull(projects::remove)
+        }
+        closed.forEach(BrowserSession::dispose)
+    }
+
     fun peek(): BrowserSession? = current
 }

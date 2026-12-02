@@ -40,6 +40,7 @@ import com.kaiser.rivet.storage.SecretStore
 import com.kaiser.rivet.storage.SubagentPoolStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -187,7 +188,7 @@ class ProvidersViewModel private constructor(
                     throw e
                 } catch (_: Exception) {
                     _subagentPoolState.value = persistedSubagentPool
-                    _subagentPoolError.value = "Rivet couldn't save subagent settings. Please try again."
+                    _subagentPoolError.value = "Rivet couldn't save subagent settings."
                 } finally {
                     if (pendingSubagentSaves.decrementAndGet() == 0 && _subagentPoolError.value == null) {
                         _subagentPoolState.value = persistedSubagentPool
@@ -365,7 +366,7 @@ class ProvidersViewModel private constructor(
             val hadProviders = _listState.value.configs.isNotEmpty()
             val activate = !hadProviders
             val id = UUID.randomUUID().toString()
-            if (!secrets.saveApiKey(id, key)) {
+            if (!saveApiKey(id, key)) {
                 onError(res.getString(R.string.free_key_save_failed))
                 return@launch
             }
@@ -769,6 +770,9 @@ class ProvidersViewModel private constructor(
         }
     }
 
+    private suspend fun saveApiKey(providerId: String, key: String): Boolean =
+        withContext(Dispatchers.IO) { secrets.saveApiKey(providerId, key) }
+
     fun save(onSaved: () -> Unit) {
         if (!com.kaiser.rivet.provider.ChatGptSessionGuards.canStartSave(saveJob?.isActive == true)) return
         cancelEditorRequests()
@@ -792,7 +796,7 @@ class ProvidersViewModel private constructor(
                 return@launch
             }
             if (state.keyInput.isNotBlank() &&
-                !secrets.saveApiKey(config.id, state.keyInput.trim())
+                !saveApiKey(config.id, state.keyInput.trim())
             ) {
                 _editorState.update {
                     it.copy(test = TestUi(false, "Unable to store the API key securely."))

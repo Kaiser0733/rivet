@@ -545,6 +545,17 @@ class BrowserSession(
         armTeardownWatchdog()
     }
 
+    internal fun dispose() {
+        app.unregisterComponentCallbacks(this)
+        bookmarkWriter = null
+        endSession()
+        scope.launch {
+            teardownWatchdog?.join()
+            pendingGoneJob?.join()
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
     fun clearNotice() {
         _state.update { it.copy(notice = null, error = null, loadValveNotice = null) }
     }
@@ -939,11 +950,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Targeted renderer/session-rot recovery. Unlike browser_close this does not save
-     * stale page state for the next open; unlike clearBrowserData it never touches
-     * other projects, cookies/DOM storage (unless asked), or the domain trail.
-     */
     /** Non-destructive health probe. Never creates or attaches a renderer. */
     suspend fun status(): BrowserStatusResult {
         refreshBudget(publish = false)
@@ -3310,7 +3316,6 @@ class BrowserSession(
         }
     }
 
-    fun settingsSnapshot(): Pair<Boolean, Boolean> = _state.value.allowJs to _state.value.blockThirdParty
 }
 
 data class BrowserShot(val path: String, val width: Int, val height: Int)

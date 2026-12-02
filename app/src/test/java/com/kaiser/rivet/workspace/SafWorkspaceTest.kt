@@ -175,6 +175,23 @@ class SafWorkspaceTest {
             WorkspaceText.sha256(content))
         assertEquals(WorkspaceText.sha256(byteArrayOf(7)), replaced.sha256)
     }
+
+    @Test fun uncapturedLargeOriginalIsNeverTruncated() = runBlocking {
+        val entry = workspace.createFile(path("archive.bin"))
+        val original = ByteArray(8 * 1024 * 1024 + 1) { 42 }
+        val document = provider.nodes.getValue(entry.documentId).bytes
+        document.writeBytes(original)
+        val source = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("Source stopped")
+        }
+        try {
+            workspace.writeFileFrom(entry.path, source, WorkspaceText.sha256(original))
+            fail("Expected replacement to fail")
+        } catch (_: WorkspaceFailure) {
+            assertArrayEquals(original, document.readBytes())
+        }
+    }
+
     @Test fun uncorrectableCreateReturnsTheActualPathWithoutRetrying() = runBlocking {
         provider.normalizeAllFileNames = true
         provider.normalizeRenamedNames = true

@@ -22,17 +22,9 @@ rm -rf "$WORK"
 mkdir -p "$SRC" "$DEPS" "$OUT"
 cd "$SRC"
 
-fetch() {
-  local url="$1" file="$2"
-  curl -fsSL --retry 3 -o "$file" "$url"
-  sha256sum "$file"
-}
-
-fetch https://www.openssl.org/source/openssl-3.3.2.tar.gz openssl-3.3.2.tar.gz
-fetch https://curl.se/download/curl-8.23.0.tar.xz curl-8.23.0.tar.xz
-fetch https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.bz2 expat-2.10.0.tar.bz2
-fetch https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.bz2 pcre2-10.49.tar.bz2
-fetch https://www.kernel.org/pub/software/scm/git/git-2.56.0.tar.xz git-2.56.0.tar.xz
+for archive in openssl-3.3.2.tar.gz curl-8.23.0.tar.xz expat-2.10.0.tar.bz2 pcre2-10.49.tar.bz2 git-2.56.0.tar.xz; do
+  bash "$ROOT/toolchain/fetch-source-archive.sh" "$archive"
+done
 
 tar -xzf openssl-3.3.2.tar.gz
 tar -xJf curl-8.23.0.tar.xz

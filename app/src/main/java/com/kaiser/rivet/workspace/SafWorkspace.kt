@@ -210,7 +210,7 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             if (!entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
             val rollback = RollbackBuffer(entry.size, MAX_ROLLBACK_BYTES)
             if (stream(entry, rollback).sha256 != expectedSha256) fail(WorkspaceFailure.Reason.CONFLICT)
-            val original = rollback.take()
+            val original = rollback.take() ?: fail(WorkspaceFailure.Reason.REPLACE_TOO_LARGE)
             currentCoroutineContext().ensureActive()
             // Opening "rwt" truncates and SAF has no atomic replace, so keep the
             // previous bytes until the new content is verified.
@@ -707,14 +707,10 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
     private fun fail(reason: WorkspaceFailure.Reason): Nothing = throw WorkspaceFailure(reason)
 
     private companion object {
-        // A failed write can only be undone while the previous bytes are still
-        // in memory. Larger files are written without a rollback copy.
         const val MAX_ROLLBACK_BYTES = 8 * 1024 * 1024
     }
 }
 
-// Holds a document's previous bytes so a failed write can put them back. A file
-// over the cap is not held, and the write then runs without a rollback copy.
 private class RollbackBuffer(size: Long?, private val limit: Int) : OutputStream() {
     private val bytes = ByteArrayOutputStream(
         if (size != null && size in 0..limit.toLong()) size.toInt() else 0,

@@ -518,8 +518,6 @@ class ChatViewModel internal constructor(
 
     // The composer's "/" list: user-invocable skills of the current project. Filled from
     // the discovery cache when the sheet opens and at every turn start; never scanned here.
-    private val _userSkills = MutableStateFlow<List<Skill>>(emptyList())
-    val userSkills: StateFlow<List<Skill>> = _userSkills.asStateFlow()
 
     // The whole catalog for Settings -> Skills, including manual-only skills and the
     // error entries the chat path never loads.
@@ -546,7 +544,6 @@ class ChatViewModel internal constructor(
             return
         }
         _skillCatalog.value = catalog
-        _userSkills.value = catalog.skills.filter { it.userInvocable }
     }
 
     /** The bundled entries of a directory skill, read off-main; empty for flat-file skills. */
@@ -593,7 +590,6 @@ class ChatViewModel internal constructor(
         } catch (_: Exception) {
             return
         }
-        _userSkills.value = catalog.skills.filter { it.userInvocable }
     }
 
     @Volatile private var titleRenameRevision = 0L
@@ -836,7 +832,6 @@ class ChatViewModel internal constructor(
     }
 
     private fun attachRun(owner: SessionRun) {
-        runRegistry.show(visibility, owner.value.currentSessionId)
         showViewedProject(owner)
         selectedRun.value = owner
         wakeInbox(owner)
@@ -848,7 +843,9 @@ class ChatViewModel internal constructor(
             turnSupport("previous project terminal") { terminalSession.close() }
         }
         viewedTree.value = state.projectIdentity
-        turnSupport("conversation browser") { showBrowser(state.projectIdentity ?: state.currentSessionWorkspaceId) }
+        val browserProject = state.projectIdentity ?: state.currentSessionWorkspaceId
+        runRegistry.show(visibility, state.currentSessionId, browserProject)
+        turnSupport("conversation browser") { showBrowser(browserProject) }
     }
 
     private suspend fun accessibleProject(binding: String?): SafWorkspace? =
@@ -1078,7 +1075,6 @@ class ChatViewModel internal constructor(
                 }
                 if (selectedState === target) {
                     showViewedProject(target)
-                    _userSkills.value = emptyList()
                     _skillCatalog.value = null
                 }
                 target.job?.join()
@@ -1931,12 +1927,14 @@ class ChatViewModel internal constructor(
         } ?: false
     }
 
-    private fun SessionRun.recordSpend(config: ProviderConfig, usage: AgentUsage, estimated: Boolean) {
-        turnSupport("spend accounting") {
-            val result = spendLedger.record(config, usage, estimated)
-            spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.runSpendTokens) }
-            update { it.copy(spendLabel = result.label, spendFromEstimate = result.spendFromEstimate,
-                runSpendUsd = result.runSpendUsd) }
+    private suspend fun SessionRun.recordSpend(config: ProviderConfig, usage: AgentUsage, estimated: Boolean) {
+        withContext(Dispatchers.Main.immediate) {
+            turnSupport("spend accounting") {
+                val result = spendLedger.record(config, usage, estimated)
+                update { it.copy(spendLabel = result.label, spendFromEstimate = result.spendFromEstimate,
+                    runSpendUsd = result.runSpendUsd) }
+                spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.runSpendTokens) }
+            }
         }
     }
 
@@ -2164,13 +2162,6 @@ class ChatViewModel internal constructor(
             state.messages.any { it.role != AgentRole.Context }) return
         val brief = StarterBrief.pending(activeMessages, workspace) ?: return
         selectedState.startTurn(brief.content, retryingInterrupted = false, starterOpening = true)
-    }
-
-    private fun localTurnWaiting(owner: SessionRun): Boolean {
-        if (runRegistry.isActive(owner) || runRegistry.isQueued(owner.value.currentSessionId)) return false
-        val localActive = runRegistry.activeRuns.value.values.firstOrNull { !it.currentCloud } ?: return false
-        if (localActive === owner) return false
-        return !owner.currentCloud || activeProviderIsLocal
     }
 
     private fun enqueueLocalTurn(owner: SessionRun, prompt: String, retryingInterrupted: Boolean,
@@ -2408,7 +2399,6 @@ class ChatViewModel internal constructor(
             }
             if (skills != null) {
                 _skillCatalog.value = skills
-                _userSkills.value = skills.skills.filter { it.userInvocable }
             }
             // A `/name` gesture loads its skill for this turn; everything after the token
             // stays the task. Retries already carry the stripped task text.
@@ -3836,44 +3826,6 @@ class ChatViewModel internal constructor(
             } catch (e: Exception) {
                 owner.update { it.copy(undoing = false,
                     error = externalUndoFailureMessage(e)) }
-            }
-        }
-    }
-
-    fun clearChat() {
-        val ticket = ++generation
-        closeWorker()
-        selectedState.workers.value = emptyList()
-        val owner = selectedState
-        val sessionId = owner.value.currentSessionId
-        stopRun(owner)
-        viewModelScope.launch {
-            owner.job?.join()
-            if (ticket == generation) {
-                val store = sessions
-                val selected = if (store != null && sessionId != null) {
-                    store.clear(sessionId)
-                    store.load(sessionId)
-                } else {
-                    sessionStore.clear()
-                    sessionStore.load()
-                }
-                runRegistry.forget(sessionId)
-                activeMessages = selected.messages
-                activeSummary = selected.summary
-                val usage = selected.id?.let { sessions?.usage(it) }
-                val project = selectedState.value
-                selectedState.value = ChatUiState(ready = true, sessions = sessions?.list().orEmpty(),
-                    currentSessionId = selected.id, currentSessionTitle = selected.title,
-                    currentSessionWorkspaceId = selected.workspaceId, usage = usage,
-                    projectName = project.projectName, projectIdentity = project.projectIdentity,
-                    projectLoading = project.projectLoading, projectError = project.projectError,
-                    userPricePerMillionUsd = spendStore.userPricePerMillionUsd())
-                val restoredWorkspace = try { workspaceSelection.restore()?.first } catch (_: Exception) { null }
-                refreshGoalMemory(restoredWorkspace, selected.id)
-                // Clearing the transcript does not clear the project: a change this project
-                // can still undo must keep its row instead of becoming unreachable.
-                rehydrateUndo(selected.workspaceId)
             }
         }
     }

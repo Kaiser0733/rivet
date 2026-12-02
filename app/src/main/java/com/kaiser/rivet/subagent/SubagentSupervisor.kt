@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -28,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -306,21 +308,23 @@ internal class SubagentSupervisor(
                 }
                 val apiKey = (loaded as ProviderRuntimeResult.Ready).apiKey
                 val runner = WorkerRunner(services)
-                val finalRecord = runner.run(
-                    initialWorker = worker,
-                    brief = brief,
-                    config = entry.config,
-                    apiKey = apiKey,
-                    skill = skill,
-                    resuming = resuming,
-                    pauseSignal = { currentPauseReason },
-                    stoppedByUser = { userStoppedWorkers.contains(worker.id) },
-                    onActivity = { events.trySend(Unit) },
-                    idleFailure = idleFailure::get,
-                    onUpdate = { updated ->
-                        updateWorker(updated)
-                    },
-                )
+                val publisher = requireNotNull(coroutineContext[ContinuationInterceptor])
+                val finalRecord = withContext(Dispatchers.Default) {
+                    runner.run(
+                        initialWorker = worker,
+                        brief = brief,
+                        config = entry.config,
+                        apiKey = apiKey,
+                        skill = skill,
+                        resuming = resuming,
+                        coordinatorContext = publisher,
+                        pauseSignal = { currentPauseReason },
+                        stoppedByUser = { userStoppedWorkers.contains(worker.id) },
+                        onActivity = { events.trySend(Unit) },
+                        idleFailure = idleFailure::get,
+                        onUpdate = { updated -> withContext(publisher) { updateWorker(updated) } },
+                    )
+                }
                 updateWorker(finalRecord)
             } catch (e: CancellationException) {
                 throw e

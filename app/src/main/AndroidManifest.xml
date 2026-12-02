@@ -97,7 +97,7 @@
         <service
             android:name=".ui.phone.PhoneCaptureService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|shortService" />
         <service
             android:name=".local.ModelDownloadService"
             android:exported="false"

@@ -58,7 +58,7 @@ internal class PhoneCaptureService : Service() {
         when {
             intent?.action == ARM && id != null && captureId == null && coordinator.canArm(id) -> arm(id, intent)
             intent?.action == CANCEL && id != null && id == captureId -> finish(PhoneCaptureResult(error = "phone_shot_cancelled"))
-            captureId == null -> stopSelf(startId)
+            else -> finishUnusedStart(startId)
         }
         return START_NOT_STICKY
     }
@@ -90,21 +90,34 @@ internal class PhoneCaptureService : Service() {
         }
     }
 
-    private fun notification(id: String): Notification {
+    private fun finishUnusedStart(startId: Int) {
+        if (captureId != null) return
+        val notice = notification(null)
+        when {
+            Build.VERSION.SDK_INT >= 34 ->
+                startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE)
+            Build.VERSION.SDK_INT >= 29 ->
+                startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE)
+            else -> startForeground(NOTIFICATION_ID, notice)
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    private fun notification(id: String?): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Screen capture", NotificationManager.IMPORTANCE_DEFAULT))
-        fun action(name: String): PendingIntent = PendingIntent.getService(
-            this, 0, intent(this, name, id), PendingIntent.FLAG_IMMUTABLE,
-        )
-        val cancel = action(CANCEL)
-        return Notification.Builder(this, CHANNEL)
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Rivet is taking a screenshot")
-            .setOngoing(true)
+            .setContentTitle(if (id == null) "Screen capture ended" else "Rivet is taking a screenshot")
+            .setOngoing(id != null)
             .setForegroundServiceBehaviorCompat()
-            .setDeleteIntent(cancel)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancel).build())
-            .build()
+        if (id != null) {
+            val cancel = PendingIntent.getService(this, 0, intent(this, CANCEL, id), PendingIntent.FLAG_IMMUTABLE)
+            builder.setDeleteIntent(cancel)
+                .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancel).build())
+        }
+        return builder.build()
     }
 
     private fun Notification.Builder.setForegroundServiceBehaviorCompat(): Notification.Builder =

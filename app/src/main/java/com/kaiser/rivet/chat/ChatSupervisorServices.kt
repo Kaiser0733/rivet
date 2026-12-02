@@ -57,7 +57,7 @@ internal object ChatSupervisorServices {
         secretValues: () -> List<String> = { emptyList() },
         turnSessionId: () -> String?,
         sessions: () -> CodingSessions?,
-        recordSpend: (ProviderConfig, AgentUsage, Boolean) -> Unit,
+        recordSpend: suspend (ProviderConfig, AgentUsage, Boolean) -> Unit,
         readAutonomyMode: suspend () -> AutonomyMode,
         systemInstruction: (Boolean, String) -> String,
         activityFor: (String) -> String,

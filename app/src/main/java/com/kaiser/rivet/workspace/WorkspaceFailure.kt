@@ -12,6 +12,7 @@ class WorkspaceFailure(val reason: Reason) : Exception(reason.message) {
         ROOT("The workspace root cannot be deleted, renamed, or moved."),
         BINARY("Binary or non-UTF-8 content cannot be edited."),
         TOO_LARGE("This file exceeds the 16 MiB in-memory editor. Read it in pages and apply larger edits with the project terminal."),
+        REPLACE_TOO_LARGE("Rivet can't safely replace a file larger than 8 MiB through this folder. Use a new filename."),
         CONFLICT("The file changed outside this editor. Your changes were not saved. Reopen it to review the current version."),
         STALE_TARGET("This file or folder changed while approval was pending. Inspect it before requesting a new approval."),
         PATCH("Each patch must match exactly once. No changes were written."),

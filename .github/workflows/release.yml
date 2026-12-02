@@ -133,16 +133,21 @@ jobs:
           name: rivet-release-apk
           path: ${{ steps.stage.outputs.apk_path }}
 
+      - name: Bundle the corresponding toolchain source
+        if: inputs.release_tag != ''
+        run: bash scripts/bundle_toolchain_sources.sh release-artifacts/Rivet-toolchain-source.tar.gz
+
       - name: Create draft GitHub Release
         if: inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           STAGED_APK: ${{ steps.stage.outputs.apk_path }}
+          SOURCE_BUNDLE: release-artifacts/Rivet-toolchain-source.tar.gz
         run: |
           if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Release tag must use vMAJOR.MINOR.PATCH"
             exit 1
           fi
           gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" \
-            --title "Rivet $RELEASE_TAG" "$STAGED_APK"
+            --title "Rivet $RELEASE_TAG" "$STAGED_APK" "$SOURCE_BUNDLE"
