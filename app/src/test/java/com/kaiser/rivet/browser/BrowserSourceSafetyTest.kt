@@ -167,7 +167,7 @@ class BrowserSourceSafetyTest {
         assertFalse(screen.contains("runCatching { session.showReader() }"))
         val readerToggle = screen.substringAfter("session.showReader()").substringBefore("onBack()")
         assertTrue(readerToggle.contains("session.showError(error)"))
-        assertTrue(screen.contains("state.url.isBlank() || state.url == \"about:blank\""))
+        assertTrue(screen.contains("BrowserUrlPolicy.isBlankTab(state.url)"))
     }
 
     @Test fun rendererAttachDisablesHardwareLayerAndDropsSurfaceReattach() {
