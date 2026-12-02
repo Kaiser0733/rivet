@@ -3048,7 +3048,7 @@ class ChatViewModelTest {
             { _, _ -> sharedProvider ?: provider() })
         await(viewModel) { it.ready && !it.projectLoading }
         viewModel.selectProject(tree, flags)
-        await(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
+        awaitProject(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
         return UndoFixture(viewModel, documents, tree, sessions, config)
     }
 
@@ -3085,7 +3085,13 @@ class ChatViewModelTest {
         })
         documents = fixture.documents
         try {
-            val state = createFileTurn(fixture.viewModel)
+            fixture.viewModel.send("Create the note")
+            val approval = await(fixture.viewModel) { it.pendingApproval?.call?.id == "create-a" }
+            fixture.viewModel.approve(approval.pendingApproval!!.approvalToken)
+            val state = awaitProject(fixture.viewModel) {
+                !it.streaming && (it.undoCheckpointId != null || it.notice == "Undo is unavailable for this turn.")
+            }
+            assertNotNull(state.notice.orEmpty(), state.undoCheckpointId)
             assertEquals(listOf("notes/new.txt"), state.lastTurnFiles)
             assertTrue(state.messages.any { it.role == AgentRole.Assistant && it.text == "Created the note." })
             assertTrue(fixture.sessions.load().messages.any { it.text == "Created the note." })
