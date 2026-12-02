@@ -100,6 +100,7 @@ import com.kaiser.rivet.R
 import com.kaiser.rivet.browser.BrowserDriving
 import com.kaiser.rivet.browser.BrowserFailure
 import com.kaiser.rivet.browser.BrowserSession
+import com.kaiser.rivet.browser.BrowserUrlPolicy
 import com.kaiser.rivet.browser.ReaderBlock
 import com.kaiser.rivet.browser.ReaderBlockKind
 import com.kaiser.rivet.browser.ReaderBlocks
@@ -135,16 +136,18 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
         focusManager.clearFocus()
         keyboardController?.hide()
     }
-    val submitUrl: () -> Unit = {
+    val navigate: (String) -> Unit = { input ->
         clearUrlFocus()
-        if (address.text.isNotBlank()) scope.launch {
+        val target = BrowserUrlPolicy.addressTarget(input)
+        if (target != null) scope.launch {
             try {
-                session.openVisual(address.text, userInitiated = true)
+                session.openVisual(target, userInitiated = true)
             } catch (error: BrowserFailure) {
                 session.showError(error)
             }
         }
     }
+    val submitUrl: () -> Unit = { navigate(address.text) }
     var pageOptions by remember { mutableStateOf(false) }
     BackHandler(enabled = state.visible && pageOptions) { pageOptions = false }
     val context = LocalContext.current
@@ -253,7 +256,7 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                                             }
                                         }) { Text("Try again") }
                                     }
-                                    TextButton(onClick = onCloseSession) { Text("Close browser") }
+                                    TextButton(onClick = session::dismissError) { Text("Dismiss") }
                                 }
                             }
                             state.notice?.let {
@@ -280,11 +283,13 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                     ReaderPane(state.readerText, state.title, Modifier.fillMaxSize()) { url ->
                         scope.launch { runCatching { session.openVisual(url, userInitiated = true) } }
                     }
-                } else if (state.url.isBlank() || state.url == "about:blank") {
+                } else if (BrowserUrlPolicy.isBlankTab(state.url)) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
                         contentAlignment = Alignment.Center) {
-                        Text("Enter a web address to get started.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Enter a web address or search.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = { navigate(BrowserUrlPolicy.GOOGLE_HOME) }) { Text("Google") }
+                        }
                     }
                 } else if (state.rendererVisible && !state.pageReady) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),

@@ -26,6 +26,22 @@ class BrowserProjectScopeTest {
     @Before fun setUp() { Dispatchers.setMain(UnconfinedTestDispatcher()) }
     @After fun tearDown() { Dispatchers.resetMain() }
 
+    @Test fun blankTabsClearThePreviousErrorAndCanBeReopened() {
+        val session = BrowserSession(RuntimeEnvironment.getApplication(), models = null)
+        session.userOpen()
+        session.showError(BrowserFailure("browser_invalid_url", "That page has no host."))
+        session.newWindow()
+        org.junit.Assert.assertNull(session.state.value.error)
+        val blank = requireNotNull(session.state.value.activeWindowId)
+        session.newWindow()
+        session.selectWindow(blank)
+        session.close()
+        session.userOpen()
+        assertEquals("", session.state.value.url)
+        org.junit.Assert.assertNull(session.state.value.error)
+        assertTrue(session.state.value.visible)
+    }
+
     @Test fun bindingAnotherProjectClearsTransientStateAndSwapsSnapshotStores() {
         val app: Application = RuntimeEnvironment.getApplication()
         val root = File(app.filesDir, "browser-snapshots")

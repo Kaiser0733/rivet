@@ -418,7 +418,7 @@ class BrowserSession(
         lastActivityAt = System.currentTimeMillis()
         unparkRenderer()
         _state.update { it.copy(visible = true, readerMode = false, error = null) }
-        if (target.isNotBlank() &&
+        if (!BrowserUrlPolicy.isBlankTab(target) &&
             (renderer == null || _state.value.teardownRequested || _state.value.url != target)) {
             scope.launch {
                 runCatching { openVisual(target, userInitiated = true) }.onFailure { err ->
@@ -1745,6 +1745,10 @@ class BrowserSession(
         _state.update { it.copy(error = copy.text, errorRetry = copy.retry) }
     }
 
+    fun dismissError() {
+        _state.update { it.copy(error = null, errorRetry = false) }
+    }
+
     private data class PendingPaintRestart(val url: String, val snapshot: BrowserSnapshot?)
 
     private fun renderedHtmlScript(visibleOnly: Boolean): String {
@@ -2347,6 +2351,10 @@ class BrowserSession(
         if (id == activeWindowId) return
         val target = windows[id] ?: snapshots.load(id) ?: return
         windows[id] = target
+        if (BrowserUrlPolicy.isBlankTab(target.currentUrl.orEmpty())) {
+            showBlankTab(id)
+            return
+        }
         saveActiveSnapshot()
         activeWindowId = id
         activeUrl = target.currentUrl.orEmpty()
@@ -2363,12 +2371,23 @@ class BrowserSession(
         }
     }
 
-    fun newWindow() {
+    fun newWindow() = showBlankTab()
+
+    private fun showBlankTab(id: String? = null) {
+        if (renderer == null) saveActiveSnapshot() else requestRendererTeardown()
+        activeWindowId = id ?: createWindow("about:blank", publish = false)
+        activeUrl = ""
+        activeTitle = ""
         pendingSnapshotRestore = null
-        unparkRenderer()
-        val id = createWindow("about:blank")
-        activeWindowId = id
-        _state.update { it.copy(activeWindowId = id, windows = windowSummaries(), url = "", title = "") }
+        pendingRestart = null
+        pendingMainFrameError = null
+        pageLoading = false
+        reader = null
+        readerCache.navigate()
+        _state.update { it.copy(activeWindowId = activeWindowId, windows = windowSummaries(),
+            url = "", title = "", readerMode = false, rendererVisible = false, pageReady = false,
+            visualScreenshot = null, error = null, errorRetry = false, notice = null,
+            handoff = null, authNotice = null, loadValveNotice = null) }
     }
 
     fun closeWindow(id: String) {

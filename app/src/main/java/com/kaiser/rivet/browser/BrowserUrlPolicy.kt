@@ -1,10 +1,28 @@
 package com.kaiser.rivet.browser
 
+import java.net.URI
+import java.net.URLEncoder
 import java.util.Locale
 
 class BrowserFailure(val code: String, override val message: String = code) : Exception(message)
 
 object BrowserUrlPolicy {
+    internal const val GOOGLE_HOME = "https://www.google.com/"
+    private val scheme = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+
+    internal fun addressTarget(raw: String): String? {
+        val input = raw.trim()
+        if (isBlankTab(input)) return null
+        if (scheme.containsMatchIn(input)) return input
+        val host = runCatching { URI("https://$input").host }.getOrNull()
+        if (host != null && (host.contains('.') || host.equals("localhost", true) || host.startsWith('['))) {
+            return input
+        }
+        return "${GOOGLE_HOME}search?q=${URLEncoder.encode(input, Charsets.UTF_8.name())}"
+    }
+
+    internal fun isBlankTab(url: String): Boolean = url.isBlank() || url == "about:blank"
+
     /** Typed loopback URLs are normalized, wildcard hosts and cleartext are named. */
     fun normalize(raw: String): String = BrowserOpenPreflight.normalize(raw)
 
