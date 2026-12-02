@@ -245,15 +245,6 @@ Java_com_kaiser_rivet_local_LlamaBridge_nativeStop(JNIEnv*, jobject, jlong handl
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_kaiser_rivet_local_LlamaBridge_nativeChatTemplate(JNIEnv* env, jobject, jlong handle) {
-    std::shared_ptr<RivetModel> state = acquireHandle(handle);
-    if (!state || !state->model) return toJString(env, "");
-    std::lock_guard<std::mutex> lock(state->mutex);
-    const char* tmpl = llama_model_chat_template(state->model, nullptr);
-    return toJString(env, tmpl ? tmpl : "");
-}
-
-extern "C" JNIEXPORT jstring JNICALL
 Java_com_kaiser_rivet_local_LlamaBridge_nativeApplyTemplate(
     JNIEnv* env, jobject, jlong handle, jobjectArray roles, jobjectArray contents,
     jboolean add_assistant) {

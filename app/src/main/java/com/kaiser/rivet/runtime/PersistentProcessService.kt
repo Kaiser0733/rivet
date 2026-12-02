@@ -192,10 +192,7 @@ class PersistentProcessService : Service() {
         private const val REQUEST_OPEN = 111
         private const val REQUEST_STOP = 112
         private const val REQUEST_PAUSE = 113
-        private const val REQUEST_APPROVE = 114
-        private const val REQUEST_DENY = 115
         private const val EXTRA_TURN_TOKEN = "turn_token"
-        private const val EXTRA_APPROVAL_TOKEN = "approval_token"
         internal const val TURN_NOTIFICATION_TEXT = "Rivet is working — tap to return"
         internal const val ACTION_START = "com.kaiser.rivet.action.START_PROCESSES"
         internal const val ACTION_STOP_ALL = "com.kaiser.rivet.action.STOP_ALL_PROCESSES"

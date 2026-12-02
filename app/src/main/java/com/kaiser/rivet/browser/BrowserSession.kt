@@ -3321,7 +3321,6 @@ class BrowserSession(
         }
     }
 
-    fun settingsSnapshot(): Pair<Boolean, Boolean> = _state.value.allowJs to _state.value.blockThirdParty
 }
 
 data class BrowserShot(val path: String, val width: Int, val height: Int)
