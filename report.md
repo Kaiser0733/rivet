@@ -44,3 +44,11 @@
 - The source bundle was assembled locally. Draft publication, a native rebuild from the bundle, and a signed release build remain unverified.
 - H2 is a deliberate skip. The owner accepted the `startTurnNow` DEX risk for this release. Verification requires sending in an installed release build on a real device. B2 and L3, L5 and L6 were outside this batch.
 
+
+## Gate follow-up 46850148282
+
+The CI XML places the timeout at `ChatViewModelTest.kt:156`, while waiting for the fixture's original chat ID on the return to project A. The unchanged test reproduced that timeout twice in 20 repeats in one local JVM. The traced return reached a ready UI in A with loading cleared, a browser bound to A, and a different chat ID. `BrowserRuntime` removes the closed session before disposal. The renderer joins run in the browser's own coroutine, and project selection does not wait on them. The trace ended after the switch and disposal, so the timeout came from the test's ID predicate.
+
+The fixture saved a legacy workspace selection before the first database call. `CodingSessions.migrate` used that preference to insert `Previous conversation` in A, and `create` immediately added the explicit chat in A. `ChatViewModel.openProject` chooses the matching chat with the maximum `updatedAt`. A failing local trace recorded identical `updatedAt` values for both A chats and showed the migrated row winning the tie. The fixture now creates its chat before saving the folder preference and asserts that A contains exactly one chat. The test still checks that switching projects discards the original browser and reopening A creates a new instance.
+
+The corrected test passed all 20 repeated runs in one JVM with assertions enabled. `eachProjectKeepsItsOwnBrowserTabs` passed in the same run. This is a fixture-only fix. CI on the follow-up commit remains unverified.

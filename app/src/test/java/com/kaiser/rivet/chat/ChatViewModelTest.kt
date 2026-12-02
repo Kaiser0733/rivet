@@ -138,9 +138,11 @@ class ChatViewModelTest {
         val second = DocumentsContract.buildTreeDocumentUri(secondAuthority, "root")
         projectDocuments(firstAuthority)
         projectDocuments(secondAuthority)
-        WorkspaceSelection(app).select(first, projectGrantFlags)
         val sessions = CodingSessions(app)
-        val id = sessions.create(first.toString()).id
+        // Migrate the legacy chat before recording the selected folder.
+        val id = requireNotNull(sessions.create(first.toString()).id)
+        WorkspaceSelection(app).select(first, projectGrantFlags)
+        assertEquals(listOf(id), sessions.list().filter { it.workspaceId == first.toString() }.map { it.id })
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
             { _, _ -> QueueProvider(ArrayDeque()) })
