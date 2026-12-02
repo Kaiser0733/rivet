@@ -61,7 +61,7 @@ class SoulSurfaceTest(unittest.TestCase):
             ("local/ModelsScreen.kt", 'private fun DeviceCard(', "formatParams(ceiling.maxParamsB)"),
             ("provider/SettingsScreen.kt", 'private fun PhoneAccessDetail(', "Choose Rivet in the Android share sheet"),
             ("provider/SettingsScreen.kt", 'private fun PhoneAccessDetail(', "Rivet asks before each capture. After you allow it, tap Capture now in the notification."),
-            ("browser/BrowserScreen.kt", 'Text(', "Enter a web address to get started."),
+            ("browser/BrowserScreen.kt", 'Text(', "Enter a web address or search."),
         )
         for path, anchor, expected in cases:
             with self.subTest(path=path, copy=expected):
