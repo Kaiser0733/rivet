@@ -220,11 +220,6 @@ internal class CodingSessions(
         trimCompactedHistory(db, id)
     }
 
-    internal suspend fun appendApprovalReply(id: String, message: AgentMessage) = onDatabase { db ->
-        require(message.validatedContext()?.kind == CompactionNotice.APPROVAL_KIND)
-        insertTranscriptNotice(db, id, message)
-    }
-
     private fun insertTranscriptNotice(db: SQLiteDatabase, id: String, message: AgentMessage) {
         db.insertOrThrow("events", null, ContentValues().apply {
             put("session_id", id)

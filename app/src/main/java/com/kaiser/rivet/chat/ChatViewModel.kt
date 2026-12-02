@@ -3511,17 +3511,9 @@ class ChatViewModel internal constructor(
     fun deny(approvalToken: Long) = answerApproval(approvalToken, approved = false)
 
     private fun answerApproval(token: Long, approved: Boolean) {
-        val request = visibleApproval(token) ?: return
-        val owner = selectedState
+        if (visibleApproval(token) == null) return
         viewModelScope.launch {
-            val resolved = if (approved) approvals.grant(token) else approvals.resolve(token, approved = false)
-            if (!resolved) return@launch
-            val notice = InternalContext.approvalReply("$token:${request.call.id}", approved,
-                owner.value.currentSessionWorkspaceId)
-            turnSupport("approval reply") { request.sessionId?.let { sessions?.appendApprovalReply(it, notice) } }
-            owner.update { state ->
-                if (notice in state.messages) state else state.copy(messages = state.messages + notice)
-            }
+            if (approved) approvals.grant(token) else approvals.resolve(token, approved = false)
         }
     }
 

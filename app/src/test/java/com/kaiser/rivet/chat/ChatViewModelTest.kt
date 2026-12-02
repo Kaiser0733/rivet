@@ -624,10 +624,12 @@ class ChatViewModelTest {
         val pending = waitFor("approval") { it.pendingApproval != null }.pendingApproval!!
         vm.approve(pending.approvalToken)
         waitFor("reply") { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
-        waitFor("approval reply") { state -> state.messages.any { it.internalContext?.content == "Approved." } }
+        val approvalNotice = kotlinx.coroutines.withTimeoutOrNull(500) {
+            vm.uiState.first { state -> state.messages.any { it.internalContext?.kind == "approval_reply" } }
+        }
+        assertNull("Approving a card must not add a transcript line", approvalNotice)
         val saved = CodingSessions(app).recent(requireNotNull(vm.uiState.value.currentSessionId))
-        assertEquals(1, saved.count { it.internalContext?.content == "Approved." })
-        assertTrue(provider.requests[1].messages.none { it.internalContext?.content == "Approved." })
+        assertTrue(saved.none { it.internalContext?.kind == "approval_reply" })
         val result = provider.requests[1].messages.flatMap { it.toolResults }.single()
         assertTrue("the delete result should confirm its saved copy: ${result.content}",
             result.content.contains("\"undo_available\":true"))
@@ -1439,6 +1441,9 @@ class ChatViewModelTest {
         assertEquals(tree.toString(), awaiting.projectIdentity)
         assertEquals(1, provider.requests.size)
         viewModel.deny(awaiting.pendingApproval!!.approvalToken)
+        val declined = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "I didn't run the command" }
+        assertTrue(declined.messages.none { it.internalContext?.kind == "approval_reply" })
+        assertTrue(provider.requests.last().messages.flatMap { it.toolResults }.single().error)
     }
 
     @Test fun partialMultiFileSyncShowsSavedAndPendingChangesInChat() = runBlocking {
