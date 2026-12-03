@@ -2228,13 +2228,6 @@ class BrowserSession(
     fun bindProject(key: String) {
         val nextKey = key.ifBlank { "unbound" }
         if (nextKey == projectKey) return
-        // Keep the old project's tab even if the live snapshot callback cannot finish
-        // before the renderer is torn down and windows are swapped.
-        val oldId = activeWindowId
-        oldId?.let { id -> windows[id]?.let { snapshot ->
-            snapshots.save(snapshot.copy(title = activeTitle,
-                lastUsedAt = System.currentTimeMillis()))
-        } }
         saveActiveSnapshot()
         requestRendererTeardown()
         paintRecoveryJob?.cancel(); paintRecoveryJob = null
@@ -2257,9 +2250,13 @@ class BrowserSession(
         shotStore = BrowserShotStore(app.filesDir, nextKey)
         snapshots = snapshotStoreFor(nextKey)
         snapshots.loadAll().forEach { windows[it.id] = it }
+        val restored = snapshots.activeWindow()?.let(windows::get) ?: windows.values.firstOrNull()
+        activeWindowId = restored?.id
+        activeUrl = restored?.currentUrl.orEmpty().takeUnless(BrowserUrlPolicy::isBlankTab).orEmpty()
+        activeTitle = restored?.title.orEmpty()
         _state.update {
-            it.copy(activeWindowId = null, windows = windowSummaries(), domains = emptyList(),
-                url = "", title = "", readerText = "", readerMode = false,
+            it.copy(activeWindowId = activeWindowId, windows = windowSummaries(), domains = emptyList(),
+                url = activeUrl, title = activeTitle, readerText = "", readerMode = false,
                 chunkIndex = 0, chunkCount = 0, chunkAnchor = "",
                 rendererVisible = false, pageReady = false, visualScreenshot = null,
                 watchVisible = false, chatPage = null, chatBrowserWorking = false,
@@ -2372,6 +2369,7 @@ class BrowserSession(
         }
         saveActiveSnapshot()
         activeWindowId = id
+        snapshots.saveActiveWindow(id)
         activeUrl = target.currentUrl.orEmpty()
         activeTitle = target.title
         pendingSnapshotRestore = null
@@ -2391,6 +2389,7 @@ class BrowserSession(
     private fun showBlankTab(id: String? = null) {
         if (renderer == null) saveActiveSnapshot() else requestRendererTeardown()
         activeWindowId = id ?: createWindow("about:blank", publish = false)
+        snapshots.saveActiveWindow(activeWindowId)
         activeUrl = ""
         activeTitle = ""
         pendingSnapshotRestore = null
@@ -2423,6 +2422,7 @@ class BrowserSession(
         snapshots.delete(id)
         if (wasActive) {
             activeWindowId = target.activeId
+            snapshots.saveActiveWindow(activeWindowId)
             activeUrl = target.url
             activeTitle = target.title
             _state.update {
@@ -2506,6 +2506,8 @@ class BrowserSession(
         }
         windows[id] = BrowserSnapshot(id, historyUrls = listOf(url), historyIndex = 0)
         activeWindowId = id
+        snapshots.save(windows.getValue(id))
+        snapshots.saveActiveWindow(id)
         if (publish) _state.update { it.copy(activeWindowId = id, windows = windowSummaries()) }
         return id
     }
@@ -2527,48 +2529,36 @@ class BrowserSession(
         val targetStore = snapshots
         val id = activeWindowId ?: return
         val current = windows[id] ?: return
-        val titleSnapshot = activeTitle
-        val urlSnapshot = activeUrl
-        val view = renderer
-        if (view != null) {
-            view.evaluateJavascript(snapshotScript()) { raw ->
-                if (!windows.containsKey(id)) return@evaluateJavascript
-                val latest = windows[id] ?: current
-                val hasDomSnapshot = !raw.isNullOrBlank() && raw != "null" && raw != "undefined"
-                val saved = latest.copy(
-                    title = titleSnapshot,
-                    lastUsedAt = System.currentTimeMillis(),
-                    scrollY = if (hasDomSnapshot) parseScrollY(raw) else latest.scrollY,
-                    formFields = if (hasDomSnapshot) parseSafeFields(raw) else latest.formFields,
-                )
-                windows[id] = saved
-                targetStore.save(saved)
-            }
-            captureThumbnail(view, id)
-        } else {
-            // currentUrl is derived from historyUrls[historyIndex], not a stored
-            // field, so record a changed URL by appending to the history.
-            val newUrl = urlSnapshot.ifBlank { current.currentUrl.orEmpty() }
-            val urlChanged = newUrl.isNotBlank() && current.currentUrl != newUrl
-            val history = if (urlChanged) {
-                (current.historyUrls.take(current.historyIndex + 1) + newUrl).takeLast(50)
-            } else {
-                current.historyUrls
-            }
-            val saved = current.copy(
-                title = titleSnapshot,
-                historyUrls = history,
-                historyIndex = if (urlChanged) history.lastIndex.coerceAtLeast(0) else current.historyIndex,
-                lastUsedAt = System.currentTimeMillis(),
-            )
-            windows[id] = saved
-            targetStore.save(saved)
+        val url = activeUrl.ifBlank { current.currentUrl.orEmpty() }
+        val changed = url.isNotBlank() && current.currentUrl != url
+        val history = if (changed) (current.historyUrls.take(current.historyIndex + 1) + url).takeLast(50)
+            else current.historyUrls
+        val saved = current.copy(title = activeTitle, historyUrls = history,
+            historyIndex = if (changed) history.lastIndex else current.historyIndex,
+            lastUsedAt = System.currentTimeMillis())
+        windows[id] = saved
+        targetStore.save(saved)
+        targetStore.saveActiveWindow(id)
+        val view = renderer ?: return
+        view.evaluateJavascript(snapshotScript()) { raw ->
+            if (snapshots !== targetStore) return@evaluateJavascript
+            val latest = windows[id]?.takeIf { it.currentUrl == saved.currentUrl } ?: return@evaluateJavascript
+            if (raw.isNullOrBlank() || raw == "null" || raw == "undefined") return@evaluateJavascript
+            val updated = latest.copy(scrollY = parseScrollY(raw), formFields = parseSafeFields(raw))
+            windows[id] = updated
+            targetStore.save(updated)
         }
+        captureThumbnail(view, id)
     }
 
     private fun captureThumbnail(view: WebView, id: String) {
+        val targetStore = snapshots
         scope.launch {
             val shot = runCatching { captureScreenshot(view) }.getOrNull() ?: return@launch
+            if (snapshots !== targetStore) {
+                File(shot.path).delete()
+                return@launch
+            }
             val original = android.graphics.BitmapFactory.decodeFile(shot.path) ?: return@launch
             val thumb = try {
                 val targetWidth = 320.coerceAtMost(original.width)
