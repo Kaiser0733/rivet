@@ -329,7 +329,8 @@ class BrowserSession(
     private var lastOwnGrowthBytes = 0L
     private var observedBrowserBytes = 0L
     private var elementRefs: List<BrowserElementRef> = emptyList()
-    private var historyReplay: String? = null
+    private var historyView: WebView? = null
+    private var resetNativeHistoryOnFinish = false
     private var pendingSnapshotRestore: Pair<String, BrowserSnapshot>? = null
     private var idleJob: kotlinx.coroutines.Job? = null
     private val idleArming = BrowserIdleArming()
@@ -463,7 +464,8 @@ class BrowserSession(
 
     /** Closing the screen hides the chat card and lets the visual session idle-expire. */
     fun close() {
-        unparkRenderer()
+        pausePaintRecovery()
+        unparkRenderer(verifyPaint = false)
         _state.update { it.copy(visible = false, readerMode = false, watchVisible = false,
             chatPage = null, chatBrowserWorking = false) }
         idleArming.onHidden()
@@ -735,7 +737,7 @@ class BrowserSession(
     suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
             val url = BrowserUrlPolicy.normalize(rawUrl)
-            historyReplay = null
+            historyView = null
             startMemoryBudget()
             activeUrl = url
             elementRefs = emptyList()
@@ -774,7 +776,7 @@ class BrowserSession(
             idleJob?.cancel(); idleJob = null
             idleArming.onActivity()
             val url = BrowserUrlPolicy.normalize(rawUrl)
-            historyReplay = activeWindowId?.takeIf { !newWindow && windows[it]?.currentUrl == url }
+            historyView = null
             startMemoryBudget()
             activeUrl = url
             pendingMainFrameError = null
@@ -1940,46 +1942,46 @@ class BrowserSession(
     suspend fun back(): String = back(userInitiated = false)
 
     suspend fun back(userInitiated: Boolean): String = actionLock.withLock {
-        val current = activeWindowId?.let(windows::get)
-        val target = current?.backTarget()
-            ?: throw BrowserFailure("browser_no_back", "There is no previous page in this window.")
-        navigateHistory(current, target, userInitiated)
+        traverseHistory(back = true, userInitiated = userInitiated)
     }
 
     suspend fun forward(): String = actionLock.withLock {
-        val current = activeWindowId?.let(windows::get)
-            ?: throw BrowserFailure("browser_no_forward", "There is no forward page in this window.")
-        val index = current.historyIndex + 1
-        val url = current.historyUrls.getOrNull(index)
-            ?: throw BrowserFailure("browser_no_forward", "There is no forward page in this window.")
-        navigateHistory(current, BrowserBackTarget(url, index), userInitiated = false)
+        traverseHistory(back = false, userInitiated = false)
     }
 
-    private suspend fun navigateHistory(current: BrowserSnapshot, target: BrowserBackTarget,
-                                        userInitiated: Boolean): String {
-        val blank = BrowserUrlPolicy.isBlankTab(target.url)
-        val view = if (blank) null else {
-            unparkRenderer()
-            ensureRenderer(allowUserDriving = userInitiated, agentAction = !userInitiated)
-        }
-        if (blank) showBlankTab(current.id)
-        val updated = current.copy(historyIndex = target.historyIndex, lastUsedAt = System.currentTimeMillis())
-        windows[current.id] = updated
-        snapshots.save(updated)
-        activeUrl = if (blank) "" else target.url
-        _state.update { it.copy(url = activeUrl, windows = windowSummaries()) }
-        if (view != null) {
-            historyReplay = current.id
+    private suspend fun traverseHistory(back: Boolean, userInitiated: Boolean): String =
+        withContext(Dispatchers.Main) {
+            val unavailable = if (back) BrowserFailure("browser_no_back", "There is no previous page in this window.")
+                else BrowserFailure("browser_no_forward", "There is no forward page in this window.")
+            val view = renderer?.takeUnless { _state.value.teardownRequested || resetNativeHistoryOnFinish }
+                ?: throw unavailable
+            if (back && !view.canGoBack() || !back && !view.canGoForward()) throw unavailable
+            awaitBrowserControl(userInitiated)
+            if (renderer !== view || _state.value.teardownRequested || resetNativeHistoryOnFinish) throw unavailable
+
+            pausePaintRecovery()
+            unparkRenderer(verifyPaint = false)
+            historyView = view
             val ready = CompletableDeferred<Unit>()
             pageFinished = ready
-            withContext(Dispatchers.Main) { view.loadUrl(target.url) }
-            withTimeoutOrNull(10_000) { ready.await() }
+            try {
+                if (back) view.goBack() else view.goForward()
+                withTimeoutOrNull(3_000) { ready.await() }
+                activeUrl
+            } finally {
+                if (pageFinished === ready) pageFinished = null
+            }
         }
-        return activeUrl
+
+    private fun pausePaintRecovery() {
+        pendingRestart = null
+        paintRecoveryJob?.cancel()
+        paintWatchdogJob?.cancel()
     }
 
     /** Thin chrome action: reload the live page without changing its history. */
     suspend fun reload(): String = actionLock.withLock {
+        historyView = null
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
         _state.update { it.copy(pageReady = false) }
@@ -2001,6 +2003,10 @@ class BrowserSession(
 
     /** Attaches the sheet-hosted WebView. Called on the main thread. */
     fun attach(view: WebView) {
+        if (renderer !== view) {
+            historyView = null
+            resetNativeHistoryOnFinish = false
+        }
         if (renderer === view) return
         if (BrowserAttachPolicy.onAttach(renderer != null) == BrowserAttachAction.ReleaseFieldOnly) {
             android.util.Log.w("BrowserHost",
@@ -2211,7 +2217,7 @@ class BrowserSession(
     fun bindProject(key: String) {
         val nextKey = key.ifBlank { "unbound" }
         if (nextKey == projectKey) return
-        historyReplay = null
+        historyView = null
         saveActiveSnapshot()
         requestRendererTeardown()
         paintRecoveryJob?.cancel(); paintRecoveryJob = null
@@ -2346,7 +2352,7 @@ class BrowserSession(
     fun selectWindow(id: String) {
         if (id == activeWindowId) return
         val target = windows[id] ?: snapshots.load(id) ?: return
-        historyReplay = null
+        historyView = null
         windows[id] = target
         if (BrowserUrlPolicy.isBlankTab(target.currentUrl.orEmpty())) {
             showBlankTab(id)
@@ -2364,7 +2370,7 @@ class BrowserSession(
             fidelity = BrowserFidelity.Reloaded, windows = windowSummaries()) }
         val view = renderer
         if (view != null && activeUrl.isNotBlank()) {
-            historyReplay = id
+            resetNativeHistoryOnFinish = true
             pendingSnapshotRestore = id to target
             view.loadUrl(activeUrl)
         }
@@ -2373,7 +2379,7 @@ class BrowserSession(
     fun newWindow() = showBlankTab()
 
     private fun showBlankTab(id: String? = null) {
-        historyReplay = null
+        historyView = null
         if (renderer == null) saveActiveSnapshot() else requestRendererTeardown()
         activeWindowId = id ?: createWindow("about:blank", publish = false)
         snapshots.saveActiveWindow(activeWindowId)
@@ -2430,11 +2436,13 @@ class BrowserSession(
                     // Defer snapshot restoration to onPageFinished so closeWindow does not
                     // evaluate against the outgoing page or race the surviving tab's paint.
                     pendingSnapshotRestore = activeWindowId?.let { nextId -> next?.let { nextId to it } }
+                    resetNativeHistoryOnFinish = true
                     view.loadUrl(activeUrl)
                     view.requestLayout()
                     view.invalidate()
                 } else {
                     pendingSnapshotRestore = null
+                    resetNativeHistoryOnFinish = true
                     view.loadUrl("about:blank")
                 }
             }
@@ -2493,6 +2501,7 @@ class BrowserSession(
         }
         windows[id] = BrowserSnapshot(id, historyUrls = listOf(url), historyIndex = 0)
         activeWindowId = id
+        resetNativeHistoryOnFinish = renderer != null && !_state.value.teardownRequested
         snapshots.save(windows.getValue(id))
         snapshots.saveActiveWindow(id)
         if (publish) _state.update { it.copy(activeWindowId = id, windows = windowSummaries()) }
@@ -2502,17 +2511,8 @@ class BrowserSession(
     private fun updateActiveWindow(url: String, title: String, publish: Boolean = true) {
         val id = activeWindowId ?: createWindow(url, publish)
         val current = windows[id] ?: BrowserSnapshot(id)
-        val replacesCurrent = historyReplay == id && current.historyIndex in current.historyUrls.indices
-        val samePage = current.currentUrl == url
-        val history = when {
-            samePage -> current.historyUrls
-            replacesCurrent -> current.historyUrls.toMutableList().also { it[current.historyIndex] = url }
-            else -> (current.historyUrls.take(current.historyIndex + 1) + url).takeLast(50)
-        }
-        val updated = current.copy(title = title, historyUrls = history,
-            historyIndex = if (samePage || replacesCurrent) current.historyIndex else history.lastIndex,
-            lastUsedAt = System.currentTimeMillis(),
-            fidelity = BrowserFidelity.Full)
+        val updated = current.copy(title = title, historyUrls = listOf(url), historyIndex = 0,
+            lastUsedAt = System.currentTimeMillis(), fidelity = BrowserFidelity.Full)
         windows[id] = updated
         snapshots.save(updated)
         if (publish) _state.update { it.copy(windows = windowSummaries()) }
@@ -2523,11 +2523,7 @@ class BrowserSession(
         val id = activeWindowId ?: return
         val current = windows[id] ?: return
         val url = activeUrl.ifBlank { current.currentUrl.orEmpty() }
-        val changed = url.isNotBlank() && current.currentUrl != url
-        val history = if (changed) (current.historyUrls.take(current.historyIndex + 1) + url).takeLast(50)
-            else current.historyUrls
-        val saved = current.copy(title = activeTitle, historyUrls = history,
-            historyIndex = if (changed) history.lastIndex else current.historyIndex,
+        val saved = current.copy(title = activeTitle, historyUrls = listOf(url), historyIndex = 0,
             lastUsedAt = System.currentTimeMillis())
         windows[id] = saved
         targetStore.save(saved)
@@ -2635,13 +2631,22 @@ class BrowserSession(
     private fun clientFor(view: WebView): WebViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val target = request.url.toString()
-            if (request.isForMainFrame && !request.isRedirect) historyReplay = null
+            if (request.isForMainFrame && request.hasGesture() && !request.isRedirect) historyView = null
             if (BrowserAuthGuard.isAuthSurface(target)) {
                 stateHandoff(target, "identity")
                 return true
             }
             if (target.startsWith("http://") || target.startsWith("https://")) return false
             return true
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            if (view !== renderer || view !== historyView || _state.value.teardownRequested || url == null) return
+            activeUrl = url
+            updateActiveWindow(url, activeTitle, publish = false)
+            _state.update { it.copy(url = url, windows = windowSummaries()) }
+            pageFinished?.complete(Unit)
+            pageFinished = null
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
@@ -2657,7 +2662,11 @@ class BrowserSession(
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
-            if (_state.value.teardownRequested) return
+            if (view !== renderer || _state.value.teardownRequested) return
+            if (resetNativeHistoryOnFinish) {
+                resetNativeHistoryOnFinish = false
+                view.clearHistory()
+            }
             recordRenderProcess(view)
             pageLoading = false
             installConsoleErrorHook(view)
@@ -2705,7 +2714,7 @@ class BrowserSession(
                     restoreScroll(view, maxOf(windowScroll, rotationScroll.target))
                 }
             }
-            armPaintWatchdog(actual)
+            if (view !== historyView) armPaintWatchdog(actual)
             if (!BrowserAuthGuard.isLoopback(actual)) {
                 view.evaluateJavascript("document.querySelector('input[type=password]') !== null") { raw ->
                     if (raw.trim('"') == "true") stateHandoff(actual, "sign-in-wall")
@@ -2796,13 +2805,7 @@ class BrowserSession(
         }
     }
 
-    private suspend fun ensureRenderer(showWatch: Boolean = true,
-                                       allowUserDriving: Boolean = false,
-                                       agentAction: Boolean = true): WebView {
-        refreshBudget()
-        if (!BrowserGovernor.canOpenRenderer(budget.tier, interaction = true)) {
-            throw BrowserFailure("browser_renderer_blocked", BrowserGovernor.refusalReason(budget))
-        }
+    private suspend fun awaitBrowserControl(allowUserDriving: Boolean) {
         if (!allowUserDriving && _state.value.driving == BrowserDriving.User) {
             withTimeoutOrNull(2_000) {
                 while (_state.value.driving == BrowserDriving.User) kotlinx.coroutines.delay(200)
@@ -2816,6 +2819,16 @@ class BrowserSession(
             throw BrowserFailure("browser_handoff",
                 "Identity work moved to the phone's browser. Read-only pages still work; interactive agent actions are paused.")
         }
+    }
+
+    private suspend fun ensureRenderer(showWatch: Boolean = true,
+                                       allowUserDriving: Boolean = false,
+                                       agentAction: Boolean = true): WebView {
+        refreshBudget()
+        if (!BrowserGovernor.canOpenRenderer(budget.tier, interaction = true)) {
+            throw BrowserFailure("browser_renderer_blocked", BrowserGovernor.refusalReason(budget))
+        }
+        awaitBrowserControl(allowUserDriving)
         idleJob?.cancel()
         idleJob = null
         idleArming.onActivity()
@@ -3244,6 +3257,7 @@ class BrowserSession(
     }
 
     private fun finishRendererTeardown(failure: Throwable?) {
+        historyView = null
         teardownWatchdog?.cancel()
         teardownWatchdog = null
         android.util.Log.d("BrowserHost", "finishRendererTeardown failure=${failure != null}")

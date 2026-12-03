@@ -56,7 +56,14 @@ class BrowserSessionReaderCloseTest {
         val session = BrowserSession(app, models = null)
         val evaluatedScripts = CopyOnWriteArrayList<String>()
         val loadedUrls = CopyOnWriteArrayList<String>()
+        var historyResets = 0
         val webView = object : WebView(app) {
+            override fun clearHistory() {
+                historyResets++
+                super.clearHistory()
+            }
+
+
             override fun loadUrl(url: String) {
                 loadedUrls += url
                 super.loadUrl(url)
@@ -107,6 +114,7 @@ class BrowserSessionReaderCloseTest {
         )
 
         webView.webViewClient.onPageFinished(webView, "https://first.example/page")
+        assertEquals(1, historyResets)
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertTrue(session.state.value.pageReady)
         assertTrue(

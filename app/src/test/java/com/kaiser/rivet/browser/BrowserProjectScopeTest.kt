@@ -68,29 +68,25 @@ class BrowserProjectScopeTest {
         assertTrue(session.state.value.visible)
     }
 
-    @Test fun backUsesSavedHistoryBeforeClosingAndNeedsNoRendererAtTheStartPage() = runBlocking {
+    @Test fun savedTabWithoutALiveRendererClosesAtTheRoot() = runBlocking {
         val app: Application = RuntimeEnvironment.getApplication()
-        val project = "browser-back"
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(project.toByteArray())
-            .joinToString("") { "%02x".format(it) }.take(24)
-        val snapshots = BrowserSnapshotStore(File(app.filesDir, "browser-snapshots/$digest"))
-        val page = "https://example.invalid/page"
-        assertTrue(snapshots.save(BrowserSnapshot("tab", historyUrls = listOf("about:blank", page), historyIndex = 1)))
+        val store = projectSnapshots(app, "released-browser-back")
+        val page = "https://example.invalid/current"
+        store.save(BrowserSnapshot("tab", historyUrls = listOf("https://example.invalid/previous", page),
+            historyIndex = 1))
         val session = BrowserSession(app, models = null)
-        session.bindProject(project)
-        session.selectWindow("tab")
-        session.userOpen()
+        session.bindProject("released-browser-back")
         assertEquals(page, session.state.value.url)
-        assertEquals("", withTimeout(1_000) { session.back() })
-        assertTrue(session.state.value.visible)
+
         val failure = withTimeout(1_000) {
-            val error = runCatching { session.back() }.exceptionOrNull()
-            error as? BrowserFailure
+            runCatching { session.back(userInitiated = true) }.exceptionOrNull() as? BrowserFailure
         }
         assertEquals("browser_no_back", failure?.code)
+        assertFalse(session.state.value.rendererVisible)
+        org.junit.Assert.assertNull(session.state.value.error)
     }
 
-    @Test fun redirectedHistoryReplayCannotAddANewBackEntry() = runBlocking {
+    @Test fun backTraversesNativeHistoryWithoutLoadingSavedUrls() = runBlocking {
         val app: Application = RuntimeEnvironment.getApplication()
         val manager = requireNotNull(app.getSystemService(android.app.ActivityManager::class.java))
         org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowActivityManager>(manager)
@@ -98,29 +94,56 @@ class BrowserProjectScopeTest {
                 availMem = 4096L * 1024 * 1024
                 totalMem = 5120L * 1024 * 1024
             })
-        val project = "history-replay"
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(project.toByteArray())
-            .joinToString("") { "%02x".format(it) }.take(24)
+        val project = "native-history"
+        val store = projectSnapshots(app, project)
         val home = "https://www.google.com/"
-        val results = "https://www.google.com/search?q=cat"
+        val results = "https://www.google.com/search?q=cats"
+        val article = "https://example.invalid/"
         val redirectedHome = "https://www.google.com/?restored=1"
-        val store = BrowserSnapshotStore(File(app.filesDir, "browser-snapshots/$digest"))
-        store.save(BrowserSnapshot("tab", historyUrls = listOf(home, results, "https://example.invalid/"), historyIndex = 2))
+        store.save(BrowserSnapshot("tab", historyUrls = listOf(home, results, article), historyIndex = 2))
         val session = BrowserSession(app, models = null)
         session.bindProject(project)
-        session.selectWindow("tab")
+        val loads = mutableListOf<String>()
+        val stack = listOf(redirectedHome, results, article)
+        var position = stack.lastIndex
         val view = object : android.webkit.WebView(app) {
-            override fun canGoBack() = true
-            override fun goBack() = loadUrl(results)
+            override fun canGoBack() = position > 0
+            override fun canGoForward() = position < stack.lastIndex
+
+            override fun goBack() {
+                position--
+                webViewClient.doUpdateVisitedHistory(this, stack[position], false)
+                webViewClient.onPageFinished(this, stack[position])
+            }
+
+            override fun goForward() {
+                position++
+                webViewClient.doUpdateVisitedHistory(this, stack[position], false)
+            }
+
             override fun loadUrl(url: String) {
+                loads += url
                 webViewClient.onPageFinished(this, if (url == home) redirectedHome else url)
             }
         }
         session.attach(view)
         assertEquals(results, session.back(userInitiated = true))
         assertEquals(redirectedHome, session.back(userInitiated = true))
-        assertEquals(0, store.load("tab")?.historyIndex)
+        assertEquals(0, position)
+        assertTrue("Back must not issue a load", loads.isEmpty())
+        assertEquals(redirectedHome, store.load("tab")?.currentUrl)
         assertEquals("browser_no_back", (runCatching { session.back() }.exceptionOrNull() as? BrowserFailure)?.code)
+        assertEquals(results, session.forward())
+
+        session.requestRendererTeardown()
+        assertEquals("browser_no_back", (runCatching { session.back() }.exceptionOrNull() as? BrowserFailure)?.code)
+        org.junit.Assert.assertNull(session.state.value.error)
+    }
+
+    private fun projectSnapshots(app: Application, project: String): BrowserSnapshotStore {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(project.toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(24)
+        return BrowserSnapshotStore(File(app.filesDir, "browser-snapshots/$digest"))
     }
 
     @Test fun bindingAnotherProjectClearsTransientStateAndSwapsSnapshotStores() {
