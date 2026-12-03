@@ -83,9 +83,9 @@ private fun isExcludedPath(path: String, excluded: Set<String>): Boolean =
 
 private val emptyFile = MirrorEntry(false, 0, MessageDigest.getInstance("SHA-256").digest().toHex())
 
-/** One SAF tree has one private worktree. The baseline names bytes confirmed at the last sync. */
 private val mirrorLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
 
+/** One SAF tree has one private worktree. The baseline names bytes confirmed at the last sync. */
 class WorkspaceMirror(
     context: Context,
     private val workspace: SafWorkspace,
