@@ -199,6 +199,10 @@ class RuntimeController(
         var refusal = "workspace_unavailable"
         val plan = projectLock(active.workspaceIdentity).withLock {
             val identity = active.workspaceIdentity
+            if (currentCoroutineContext()[TurnRunContext] == null && selection.currentIdentity() != identity) {
+                refusal = "workspace_changed"
+                return@withLock null
+            }
             val readings = governor.readings()
             registry?.setActiveLimit(effectiveSlots(readings.thermalStatus))
             commandGate(commandTimeout, readings)?.let {
@@ -206,7 +210,7 @@ class RuntimeController(
                 return@withLock null
             }
             governor.commandStarted()
-            val ready = cold ?: try {
+            val ready = cold?.takeUnless { it.dirty } ?: try {
                 projectDeadline(COMMAND_WORKTREE_GRACE_MS) { shellWorktree(active, identity) }
             } catch (_: ProjectDeadlineExceeded) {
                 refusal = "project_timeout"

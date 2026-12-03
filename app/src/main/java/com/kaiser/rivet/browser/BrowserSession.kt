@@ -2650,7 +2650,7 @@ class BrowserSession(
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-            if (_state.value.teardownRequested) return
+            if (view !== renderer || _state.value.teardownRequested) return
             recordRenderProcess(view)
             resolvePageModal()
             pageLoading = true
