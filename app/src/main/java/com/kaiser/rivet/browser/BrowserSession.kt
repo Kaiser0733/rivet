@@ -794,7 +794,10 @@ class BrowserSession(
                 stateHandoff(url, "identity")
                 return@withLock BrowserOpenResult(url, "", 0, false, budget.tier, budget.capMb, handoff = true)
             }
-            if (newWindow || activeWindowId == null) createWindow(url, publish = userInitiated)
+            if (newWindow || activeWindowId == null) {
+                resetNativeHistoryOnFinish = renderer != null && !_state.value.teardownRequested
+                createWindow(url, publish = userInitiated)
+            }
             activeUrl = url
             reader = null
             unparkRenderer()
@@ -2501,7 +2504,6 @@ class BrowserSession(
         }
         windows[id] = BrowserSnapshot(id, historyUrls = listOf(url), historyIndex = 0)
         activeWindowId = id
-        resetNativeHistoryOnFinish = renderer != null && !_state.value.teardownRequested
         snapshots.save(windows.getValue(id))
         snapshots.saveActiveWindow(id)
         if (publish) _state.update { it.copy(activeWindowId = id, windows = windowSummaries()) }
