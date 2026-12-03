@@ -97,13 +97,15 @@ internal class CheckpointObjects(private val directory: File) {
     inner class Reader : AutoCloseable {
         private val open = LinkedHashMap<File, ZipFile>(8, 0.75f, true)
 
-        fun <T> read(entry: CheckpointEntry, from: (InputStream) -> T): T {
+        fun input(entry: CheckpointEntry): InputStream {
             val location = location(entry) ?: throw CheckpointFailure("corrupt")
             val archive = open.getOrPut(location.pack) { ZipFile(location.pack) }
             if (open.size > 8) open.remove(open.keys.first())?.close()
             val stored = archive.getEntry(entry.sha256) ?: throw CheckpointFailure("corrupt")
-            return archive.getInputStream(stored).use(from)
+            return archive.getInputStream(stored)
         }
+
+        fun <T> read(entry: CheckpointEntry, from: (InputStream) -> T): T = input(entry).use(from)
 
         fun bytes(entry: CheckpointEntry): ByteArray = read(entry) { input ->
             val bytes = input.readBytes()

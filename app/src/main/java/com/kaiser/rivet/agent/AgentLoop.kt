@@ -540,9 +540,7 @@ class AgentLoop(
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { "checkpoint_unavailable" }
                 } else null
-                // Undo is a convenience layer. If it cannot be prepared, run the
-                // operation without an undo row instead of refusing the work.
-                val mutationBlocker = checkpointBlocker?.takeUnless { it == "checkpoint_unavailable" }
+                val mutationBlocker = checkpointBlocker
                 val acquiredMutation = prepared.effect.requiresCheckpoint &&
                     checkpointBlocker == null
                 val executedResult = AtomicReference<AgentToolResult?>()

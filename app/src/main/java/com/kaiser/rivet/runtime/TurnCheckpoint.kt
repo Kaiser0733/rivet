@@ -52,6 +52,7 @@ data class CheckpointRecord(
     val ignoresGoalProgress: Boolean = false,
     val objectArchive: Boolean = false,
     val runObjects: Set<String> = emptySet(),
+    val scopedPaths: Set<String>? = null,
 )
 
 data class CheckpointChange(val path: String, val kind: String, val beforeSize: Long?, val afterSize: Long?)
@@ -61,6 +62,54 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
     private val directory = File(storage, sha256(workspace.toByteArray()))
     private val objects = CheckpointObjects(File(directory, ".objects"))
     private val fingerprints = FingerprintIndex(File(directory, ".fingerprints.json"))
+
+    internal suspend fun captureScope(workspace: com.kaiser.rivet.workspace.SafWorkspace, id: String?,
+                                      paths: Set<String>, runId: String?, sessionId: String?): String =
+        withContext(Dispatchers.IO) {
+            val previous = id?.let { readRecord(folder(it)) }
+            val existing = previous?.scopedPaths.orEmpty()
+            val snapshotRoot = java.nio.file.Files.createTempDirectory(directory.apply { mkdirs() }.toPath(), ".scope-").toFile()
+            try {
+                val current = safCheckpointEntries(workspace, paths, snapshotRoot) { !existing.coversCheckpointPath(it) }
+                val fresh = current.filterKeys { !existing.coversCheckpointPath(it) }
+                val before = previous?.before.orEmpty() + fresh
+                if (before.size > MAX_ENTRIES || before.values.sumOf { it.size } > MAX_CONTENT_BYTES) {
+                    throw CheckpointFailure("checkpoint_limit")
+                }
+                captureObjects(snapshotRoot, fresh)
+                val post = (previous?.after ?: previous?.before).orEmpty() + fresh
+                val checkpointId = previous?.id ?: UUID.randomUUID().toString()
+                val record = previous ?: CheckpointRecord(checkpointId, this@TurnCheckpoint.workspace,
+                    System.currentTimeMillis(), emptyMap(), runId = runId, sessionId = sessionId,
+                    ignoresGoalProgress = true, objectArchive = true)
+                val location = File(directory, checkpointId)
+                if (previous == null && !location.mkdirs()) throw CheckpointFailure("storage")
+                writeRecord(location, record.copy(before = before, after = post, scopedPaths = existing + paths))
+                checkpointId
+            } finally {
+                removeTree(snapshotRoot)
+            }
+        }
+
+    internal suspend fun recordScope(id: String, workspace: com.kaiser.rivet.workspace.SafWorkspace,
+                                    resultPaths: Set<String>) =
+        withContext(Dispatchers.IO) {
+            val location = folder(id)
+            val record = readRecord(location)
+            val paths = requireNotNull(record.scopedPaths) + resultPaths.filterNot {
+                it.isEmpty() || isRuntimeScratchPath(it) || isVcsPath(it) || isAppCheckpointPath(it)
+            }
+            if (record.complete) throw CheckpointFailure("checkpoint_closed")
+            writeRecord(location, record.copy(after = safCheckpointEntries(workspace, paths), scopedPaths = paths))
+        }
+
+    internal suspend fun undoScope(record: CheckpointRecord, workspace: com.kaiser.rivet.workspace.SafWorkspace) =
+        withContext(Dispatchers.IO) {
+            objects.Reader().use {
+                restoreSafCheckpoint(workspace, requireNotNull(record.scopedPaths), record.before,
+                    requireNotNull(record.after), it)
+            }
+        }
 
     suspend fun begin(worktree: File, runId: String? = null,
                       sessionId: String? = null): String = withContext(Dispatchers.IO) {

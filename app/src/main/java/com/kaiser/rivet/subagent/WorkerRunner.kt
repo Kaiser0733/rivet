@@ -333,9 +333,6 @@ internal class WorkerRunner(
                             )
                         }
                     } else {
-                        if (call.name == "delete_path") {
-                            services.checkpointGate.beginRunBoundary("Before deleting a file")
-                        }
                         val basePrepared = prepareBrowser(call, currentWorker.id, config, coordinatorContext)
                             ?: services.customPrepareTool?.invoke(currentWorker.id, call)
                             ?: executor?.prepare(call)

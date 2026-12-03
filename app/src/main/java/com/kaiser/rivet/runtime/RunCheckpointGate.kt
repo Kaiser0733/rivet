@@ -23,10 +23,15 @@ import kotlinx.coroutines.sync.withLock
 internal suspend fun <T> optionalRunCheckpoint(block: suspend () -> T): T? = withTimeoutOrNull(1_500) {
     try { block() }
     catch (e: CancellationException) { throw e }
-    catch (_: Exception) { null }
+    catch (_: Throwable) { null }
 }
 
 interface CheckpointBackend {
+    val usesScopedCheckpoints: Boolean get() = false
+    suspend fun captureMutation(workspaceId: String, id: String?, runId: String?, sessionId: String?,
+                                sequence: Int, runSummary: String?, paths: Set<String>,
+                                absent: Set<String>): Pair<String, String?> =
+        error("Scoped checkpoints unavailable")
     suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String
     suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
                                          sequence: Int, runSummary: String?): Pair<String, String?> {
@@ -66,6 +71,11 @@ interface CheckpointBackend {
 class RuntimeControllerCheckpointBackend(
     private val runtime: RuntimeController,
 ) : CheckpointBackend {
+    override val usesScopedCheckpoints get() = true
+
+    override suspend fun captureMutation(workspaceId: String, id: String?, runId: String?, sessionId: String?,
+                                        sequence: Int, runSummary: String?, paths: Set<String>, absent: Set<String>) =
+        runtime.captureMutation(workspaceId, id, runId, sessionId, sequence, runSummary, paths, absent)
     override suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String =
         runtime.beginCheckpoint(workspaceId, runId, sessionId)
 
@@ -307,23 +317,34 @@ class RunCheckpointGate(
                     boundaryRefreshPending = true
                 }
             }
-            if (checkpointBroken) {
-                // Keep the lease; afterMutation releases it. The mutation proceeds
-                // without an undo row.
-                return null
-            }
-            if (ws == null) {
+            if (ws == null || checkpointBroken) {
                 val refresh = boundaryRefreshPending
                 boundaryRefreshPending = false
                 writeLease.unlock()
                 locked = false
                 if (refresh) notifyBoundaryChanged()
-                return "workspace_unavailable"
+                return if (ws == null) "workspace_unavailable" else "checkpoint_unavailable"
             }
             val startingCheckpoint = turnCheckpointId == null
             try {
                 val id = turnCheckpointId
-                if (id == null) {
+                if (backend.usesScopedCheckpoints) {
+                    if (id != null && needsPostCheck && !backend.checkpointMatchesPost(ws, id)) {
+                        throw CheckpointFailure("undo_conflict")
+                    }
+                    val paths = checkpointPaths(call)
+                    val absent = when (call.name) {
+                        "create_file", "create_directory" -> paths.toSet()
+                        "rename_path", "move_path" -> paths.drop(1).toSet()
+                        else -> emptySet()
+                    }
+                    val (turn, run) = backend.captureMutation(ws, id, rId, sessionId, runCheckpointSequence,
+                        pendingRunSummary, paths.toSet(), absent)
+                    pendingRunSummary = null
+                    turnCheckpointId = turn
+                    if (run != null) runCheckpointId = run
+                    needsPostCheck = false
+                } else if (id == null) {
                     val summary = pendingRunSummary
                     pendingRunSummary = null
                     val (turn, run) = backend.beginMutationCheckpoints(ws, rId, sessionId, runCheckpointSequence, summary)
@@ -341,10 +362,20 @@ class RunCheckpointGate(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
-                // Undo cannot be prepared from this state. Keep the workspace
-                // mutation available and report the missing Undo at turn end.
-                checkpointBroken = true
+            } catch (failure: Throwable) {
+                writeLease.unlock()
+                locked = false
+                return when (failure) {
+                    is CheckpointFailure -> failure.code
+                    is MirrorFailure -> failure.code
+                    is com.kaiser.rivet.workspace.WorkspaceFailure -> failure.reason.name.lowercase()
+                    else -> "checkpoint_unavailable"
+                }
+            }
+            if (checkpointBroken) {
+                writeLease.unlock()
+                locked = false
+                return "undo_conflict"
             }
 
             val currentCheckpointId = turnCheckpointId
@@ -396,7 +427,9 @@ class RunCheckpointGate(
     }
 
     internal fun canUndoDelete(path: String): Boolean =
-        !checkpointBroken && turnBeforeManifest?.containsKey(path) == true
+        !checkpointBroken && (backend.usesScopedCheckpoints || turnBeforeManifest?.containsKey(path) == true)
+
+    internal fun commandCheckpointId(): String? = turnCheckpointId.takeIf { backend.usesScopedCheckpoints }
 
     suspend fun afterMutation(writer: String = COORDINATOR, call: AgentToolCall, result: AgentToolResult?) {
         var refresh = false
@@ -660,9 +693,20 @@ class RunCheckpointGate(
     }
 
     private fun touchedFiles(call: AgentToolCall, result: AgentToolResult?): Set<String>? {
-        if (call.name !in setOf("create_file", "write_file", "apply_patch") || result?.error != false) return null
+        val tools = if (backend.usesScopedCheckpoints) setOf("create_file", "create_directory", "write_file",
+            "apply_patch", "rename_path", "move_path", "download_file") else setOf("create_file", "write_file", "apply_patch")
+        if (call.name !in tools || result?.error != false) return null
         val path = (resultFields(result)?.get("path") as? JsonPrimitive)?.content ?: return null
         return setOf(path)
+    }
+
+    private fun checkpointPaths(call: AgentToolCall): List<String> {
+        val paths = FileScopeRegistry.mutationPaths(call).filterNot { it.isRoot }
+        if (call.name != "move_path" || paths.size < 2) return paths.map { it.value }
+        val destination = (runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }
+            .getOrNull()?.get("destination") as? JsonPrimitive)?.content ?: return paths.map { it.value }
+        val target = WorkspacePath.parse(destination).child(paths.first().name)
+        return listOf(paths.first().value, target.value).distinct()
     }
 
     private fun resultFields(result: AgentToolResult?): JsonObject? = result?.let {
@@ -676,6 +720,7 @@ class RunCheckpointGate(
             pendingRunSummary = summary
             return true
         }
+        if (backend.usesScopedCheckpoints) return false
         val old = runCheckpointId
         if (old != null) {
             optionalCheckpoint { backend.finishRunCheckpoint(ws, old) }

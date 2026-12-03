@@ -294,7 +294,7 @@ class WorkspaceMirrorTest {
         assertEquals(100, reads.get())
     }
 
-    @Test fun firstRunMutationUsesOneMirrorWalkAndOneArchive() = runBlocking {
+    @Test fun firstCreateWithARunDoesNotReadUntouchedSafDocuments() = runBlocking {
         val selection = com.kaiser.rivet.workspace.WorkspaceSelection(app)
         selection.select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
@@ -312,39 +312,86 @@ class WorkspaceMirrorTest {
         gate.startRun(identity, "run", "Create a note", resuming = false, deferCheckpoint = true)
         gate.beginTurn(identity, "run", "session")
 
+        var reads = 0
+        provider.beforeOpenDocument = { _, mode ->
+            if (mode == "r") {
+                reads++
+                Thread.sleep(5)
+            }
+        }
+        val call = AgentToolCall("create", "create_file", """{"path":"note.txt","content":"new note"}""")
         withTimeout(120_000) {
-            val call = AgentToolCall("create", "create_file", """{"path":"note.txt","content":"new note"}""")
-            val queries = provider.childQueries
             assertNull(gate.beforeMutation(call = call))
-            assertEquals("First mutation must prepare the mirror once", 1, provider.childQueries - queries)
-
-            val turnPack = File(files, "checkpoints").walkTopDown().single { it.extension == "pack" }
+            assertEquals("The checkpoint must leave unrelated SAF content alone", 0, reads)
             val result = executor.prepare(call).execute()
             assertFalse(result.content, result.error)
             gate.afterMutation(call = call, result = result)
             assertTrue((gate.finishTurnCheckpoint() as TurnCheckpointOutcome.Finished).hasChanges)
-            gate.beginTurn(identity, "run", "session")
-            val warm = AgentToolCall("warm", "create_file", """{"path":"warm.txt","content":"warm note"}""")
-            var reads = 0
-            provider.beforeOpenDocument = { _, mode -> if (mode == "r") reads++ }
-            assertNull(gate.beforeMutation(call = warm))
-            assertEquals("Warm preparation must reuse unchanged SAF fingerprints", 0, reads)
-            val objects = File(files, "checkpoints").walkTopDown().filter { it.extension == "pack" }.sumOf {
-                java.util.zip.ZipFile(it).use { pack -> pack.size() }
-            }
-            assertEquals("Only the previous turn's new file needs archiving", 5_101, objects)
-            gate.afterMutation(call = warm, result = null)
-            gate.finishTurnCheckpoint()
             gate.finishRunCheckpoint()
-            val runPack = File(files, "run-checkpoints").walkTopDown().single { it.extension == "pack" }
-            assertTrue("Run and turn must share their captured bytes", Files.isSameFile(turnPack.toPath(), runPack.toPath()))
-            val run = runtime.runCheckpointHistory(workspaceId = identity).single()
-            assertEquals(5_100, run.before.size)
-            assertEquals(setOf("note.txt"), run.after.orEmpty().keys - run.before.keys)
+            assertEquals(setOf("note.txt"), runtime.runCheckpointHistory(workspaceId = identity)
+                .single().after.orEmpty().keys)
             assertEquals(MirrorSync.Ok, runtime.undoLastCheckpoint().state)
             assertFalse(provider.nodes.values.any { it.name == "note.txt" })
-            assertEquals("fixture 5099", String(bytes("fixture-5099.txt")))
         }
+    }
+
+    @Test fun turnUndoDoesNotWaitForTheRunArchiveAndRestoreKeepsUnrelatedFiles() = runBlocking {
+        val selection = com.kaiser.rivet.workspace.WorkspaceSelection(app)
+        selection.select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        source("empty.txt", ByteArray(0))
+        val runtime = RuntimeController(app, selection)
+        val identity = tree.toString()
+        val gate = RunCheckpointGate(runtime)
+        gate.startRun(identity, "run", "Change two files", resuming = false, deferCheckpoint = true)
+        gate.beginTurn(identity, "run", "session")
+        val executor = AgentToolExecutor(SafAgentWorkspace(workspace))
+        val calls = listOf(
+            AgentToolCall("create", "create_file", """{"path":"note.txt","content":"note"}"""),
+            AgentToolCall("delete", "delete_path", """{"path":"empty.txt"}"""),
+        )
+        for (call in calls) {
+            assertNull(gate.beforeMutation(call = call))
+            val result = executor.prepare(call).execute()
+            assertFalse(result.content, result.error)
+            gate.afterMutation(call = call, result = result)
+        }
+        val archiveLock = RuntimeController::class.java.getDeclaredMethod("archiveLock", String::class.java)
+            .apply { isAccessible = true }.invoke(runtime, identity) as kotlinx.coroutines.sync.Mutex
+        archiveLock.lock()
+        try {
+            val outcome = kotlinx.coroutines.withTimeoutOrNull(2_000) { gate.finishTurnCheckpoint() }
+            assertTrue(outcome is TurnCheckpointOutcome.Finished && outcome.hasChanges)
+        } finally {
+            archiveLock.unlock()
+        }
+        gate.finishRunCheckpoint()
+        source("unrelated.txt", "Keep me".toByteArray())
+        val checkpoint = runtime.runCheckpointHistory(workspaceId = identity).single()
+        assertEquals(setOf("empty.txt", "note.txt"), runtime.restoreRunCheckpoint(checkpoint).restored.toSet())
+        assertEquals(0, bytes("empty.txt").size)
+        assertEquals("Keep me", String(bytes("unrelated.txt")))
+        assertFalse(provider.nodes.values.any { it.name == "note.txt" })
+    }
+
+    @Test fun interruptedColdMirrorReusesCompletedSafCopies() = runBlocking {
+        repeat(12) { source("file-$it.txt", "fixture $it".toByteArray()) }
+        val mirror = WorkspaceMirror(app, workspace) { true }
+        val read = mutableListOf<String>()
+        provider.beforeOpenDocument = { id, mode ->
+            if (mode == "r") {
+                if (read.size == 6) throw kotlinx.coroutines.CancellationException("Interrupted preparation")
+                read += id
+            }
+        }
+        val failure = runCatching { mirror.prepare() }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+        val first = read.toSet()
+        read.clear()
+        provider.beforeOpenDocument = { id, mode -> if (mode == "r") read += id }
+        assertFalse(mirror.prepare().dirty)
+        assertEquals(6, read.size)
+        assertTrue(first.intersect(read.toSet()).isEmpty())
     }
 
     @Test fun largeProjectCanCreateEditAndRunWithUndo() = runBlocking {
@@ -369,7 +416,9 @@ class WorkspaceMirrorTest {
             }
         }
         val checkpoints = RunCheckpointGate(runtime).apply { beginTurn(tree.toString(), null, "large") }
-        val executor = AgentToolExecutor(SafAgentWorkspace(workspace), runCommand = runtime::runCommand)
+        val executor = AgentToolExecutor(SafAgentWorkspace(workspace), runCommand = { command, cwd, timeout ->
+            runtime.runCheckpointedCommand(command, cwd, timeout, checkpoints.commandCheckpointId())
+        })
         val originalHash = WorkspaceText.sha256("first".toByteArray())
         val calls = listOf(
             AgentToolCall("create", "create_file", """{"path":"note.txt","content":"first"}"""),

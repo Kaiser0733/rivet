@@ -95,6 +95,7 @@ class WorkspaceMirror(
     private val base = File(context.filesDir, "runtime/workspaces/$id")
     private val current = File(base, "current")
     private val staging = File(base, "staging")
+    private val resumeMaterialization = File(staging, "resume-materialization")
     private val checkpointStaging = File(base, "checkpoint-stage")
     private val previous = File(base, "previous")
     private val partialCreateFile = File(current, "partial-create.json")
@@ -216,7 +217,7 @@ class WorkspaceMirror(
         }
     }
 
-    suspend fun sync(): MirrorSyncResult = withContext(Dispatchers.IO) {
+    suspend fun sync(beforeWrite: suspend (Set<String>) -> Unit = {}): MirrorSyncResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             selected()
             recover()
@@ -292,6 +293,7 @@ class WorkspaceMirror(
             }
             if (protected != null) return@withLock MirrorSyncResult(MirrorSync.Failed, protected, skipped,
                 failure = WorkspaceFailure.Reason.REPLACE_TOO_LARGE.name.lowercase())
+            beforeWrite(localChanged.filterNot { isExcludedPath(it, excluded) || it.isEmpty() }.toSet())
             try {
                 val removed = before.entries.keys.filter { it.isNotEmpty() &&
                     !isExcludedPath(it, excluded) &&
@@ -542,12 +544,17 @@ class WorkspaceMirror(
     private suspend fun materialize(discardPending: Boolean = false) = checkpointPhase("materialize") {
         selected()
         base.mkdirs()
-        removeStaging()
         val target = File(staging, "worktree")
-        if (!target.mkdirs()) throw MirrorFailure("storage")
+        if (discardPending || !resumeMaterialization.isFile) removeStaging()
+        if (Files.isSymbolicLink(target.toPath())) throw MirrorFailure("unsafe_entry")
+        if (!target.isDirectory && !target.mkdirs()) throw MirrorFailure("storage")
+        if (!discardPending) resumeMaterialization.writeText(workspace.tree.toString())
         try {
             val localIndex = localFingerprints.scan()
             val entries = safSnapshot(target, materializedFingerprints = localIndex)
+            target.walkBottomUp().filter { it != target && it.relativeTo(target).invariantSeparatorsPath !in entries }
+                .forEach { if (!it.delete()) throw MirrorFailure("materialize_failed") }
+            File(staging, "copying").delete()
             writeBaseline(staging, MirrorBaseline(workspace.tree.toString(), entries))
             if (discardPending) {
                 if (safSnapshot() != entries) throw MirrorFailure("conflict")
@@ -581,6 +588,7 @@ class WorkspaceMirror(
                 throw e
             }
             if (previous.exists()) removeTree(previous)
+            File(current, resumeMaterialization.name).delete()
             Files.deleteIfExists(File(current, "discard-previous").toPath())
         } catch (e: CancellationException) { throw e
         } catch (e: MirrorFailure) { throw e
@@ -705,8 +713,10 @@ class WorkspaceMirror(
                 if (path in entries) throw MirrorFailure("duplicate", path)
                 if (entry.documentId in ancestors) throw MirrorFailure("invalid_path", path)
                 val dest = target?.let { File(it, path) }
+                if (dest != null && (Files.isSymbolicLink(dest.toPath()) ||
+                        dest.exists() && dest.isDirectory != entry.directory)) removeTree(dest)
                 if (entry.directory) {
-                    if (dest != null && !dest.mkdir()) throw MirrorFailure("materialize_failed", path)
+                    if (dest != null && !dest.isDirectory && !dest.mkdir()) throw MirrorFailure("materialize_failed", path)
                     entries[path] = MirrorEntry(directory = true)
                     ancestors.add(entry.documentId)
                     visit(entry)
@@ -714,16 +724,22 @@ class WorkspaceMirror(
                 } else {
                     documents?.put(path, entry)
                     val stamp = entry.fingerprintStamp()
-                    val cached = if (dest == null) index.cached(path, stamp) else null
-                    if (cached != null) {
+                    val cached = index.cached(path, stamp)
+                    if (cached != null && (dest == null || dest.isFile && dest.length() == cached.size)) {
                         entries[path] = MirrorEntry(false, cached.size, cached.sha256)
+                        if (dest != null) materializedFingerprints?.record(path, localFingerprintStamp(dest.toPath()),
+                            cached.size, cached.sha256)
                         continue
                     }
                     val fingerprint = if (dest == null) workspace.fingerprint(entry, buffer)
                     else {
                         if (entry.size != null && entry.size > available) throw MirrorFailure("storage", path)
-                        FileOutputStream(dest).use { workspace.copyFileTo(entry, it, buffer) }
-                            .also { available -= it.size }
+                        val incoming = File(staging, "copying")
+                        FileOutputStream(incoming).use { workspace.copyFileTo(entry, it, buffer) }.also {
+                            Files.move(incoming.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                                StandardCopyOption.REPLACE_EXISTING)
+                            available -= it.size
+                        }
                     }
                     index.record(path, stamp, fingerprint.size, fingerprint.sha256)
                     if (dest != null) materializedFingerprints?.record(path, localFingerprintStamp(dest.toPath()),
@@ -732,7 +748,12 @@ class WorkspaceMirror(
                 }
             }
         }
-        visit(root)
+        try {
+            visit(root)
+        } catch (failure: Exception) {
+            if (target != null) index.finish(complete = false)
+            throw failure
+        }
         index.finish()
         entries
     }
@@ -816,7 +837,7 @@ class WorkspaceMirror(
             removeTree(previous)
         }
         if (discardInstalled) Files.delete(discardMarker.toPath())
-        removeStaging()
+        if (!resumeMaterialization.isFile) removeStaging()
     }
 
     private fun stripVcsDirs(root: File) {

@@ -159,15 +159,15 @@ class RunCheckpointGateTest {
     }
 
     @Test
-    fun aTurnCheckpointErrorStillAllowsTheMutationAndDisablesUndo() = runTest {
+    fun aTurnCheckpointErrorBlocksBeforeTakingTheMutationLease() = runTest {
         val backend = FakeCheckpointBackend().apply { throwOnBegin = StackOverflowError() }
-        val gate = RunCheckpointGate(backend)
+        val lease = kotlinx.coroutines.sync.Mutex()
+        val gate = RunCheckpointGate(backend, writeLease = lease)
         gate.beginTurn("ws-1", "run-1", "sess-1")
 
-        assertNull(gate.beforeMutation(call = call("c1")))
-        gate.afterMutation(call = call("c1"), result = ok("c1"))
-
-        assertEquals(TurnCheckpointOutcome.Broken, gate.finishTurnCheckpoint())
+        assertEquals("checkpoint_unavailable", gate.beforeMutation(call = call("c1")))
+        assertFalse(lease.isLocked)
+        assertEquals(TurnCheckpointOutcome.None, gate.finishTurnCheckpoint())
     }
 
     @Test
@@ -215,8 +215,7 @@ class RunCheckpointGateTest {
         // Untracked external edit changes the workspace without afterMutation updating post.
         backend.mirrorGeneration += 1
 
-        assertNull(gate.beforeMutation("worker-1", call("w1")))
-        gate.afterMutation("worker-1", call("w1"), ok("w1"))
+        assertEquals("undo_conflict", gate.beforeMutation("worker-1", call("w1")))
         assertTrue(gate.checkpointBroken)
         assertEquals(TurnCheckpointOutcome.Broken, gate.finishTurnCheckpoint())
     }

@@ -2492,7 +2492,9 @@ class ChatViewModel internal constructor(
                 val boundWorkspaceId = workspaceId ?: selectedWorkspace.tree.toString()
                 return AgentToolExecutor(
                     files,
-                    runCommand = if (coordinator) runtime::runCommand else null,
+                    runCommand = if (coordinator) { command, cwd, timeout ->
+                        runtime.runCheckpointedCommand(command, cwd, timeout, checkpoints?.commandCheckpointId())
+                    } else null,
                     gitStatus = runtime::gitStatus,
                     gitDiff = runtime::gitDiff,
                     managedProcesses = managedProcesses,
@@ -2807,9 +2809,6 @@ class ChatViewModel internal constructor(
                     }
                 },
                 prepareTool = { call ->
-                    if (call.name == "delete_path" && !externalMutation(call)) {
-                        checkpoints?.beginRunBoundary("Before deleting a file")
-                    }
                     val prepared = if (call.name == ArchiveRecall.TOOL && archive != null) {
                         PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
                             val queries = runCatching { Json.parseToJsonElement(call.arguments).jsonObject["queries"]

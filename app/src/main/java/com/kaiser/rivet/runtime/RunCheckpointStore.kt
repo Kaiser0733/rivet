@@ -41,6 +41,7 @@ data class RunCheckpointInfo(
     val delta: List<String> = emptyList(),
     val desynced: Boolean = false,
     val objectArchive: Boolean = false,
+    val scopedPaths: Set<String>? = null,
 )
 
 data class RunCheckpointRestore(
@@ -60,6 +61,39 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
     private val objects = CheckpointObjects(File(directory, ".objects"))
     private val fingerprints = FingerprintIndex(File(directory, ".fingerprints.json"))
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    internal suspend fun publishScope(record: CheckpointRecord, source: TurnCheckpoint, sequence: Int,
+                                      summary: String) = withContext(Dispatchers.IO) {
+        val run = record.runId ?: return@withContext
+        val after = record.after ?: return@withContext
+        if (record.before == after || record.desynced) return@withContext
+        val changed = changedPaths(record.before, after).filter { record.before[it]?.directory == false }
+        source.linkObjects(objects, changed.map(record.before::getValue))
+        val location = File(directory, record.id)
+        if (!location.mkdirs() && !location.isDirectory) throw CheckpointFailure("storage")
+        write(location, RunCheckpointInfo(record.id, run, workspace, record.createdAt, sequence,
+            summary.take(200), before = record.before, after = after, delta = changed,
+            objectArchive = true, scopedPaths = record.scopedPaths))
+        prune(after)
+    }
+
+    internal suspend fun restoreScopes(records: List<RunCheckpointInfo>,
+                                      workspace: com.kaiser.rivet.workspace.SafWorkspace): List<String> =
+        withContext(Dispatchers.IO) {
+            val paths = linkedSetOf<String>()
+            val before = mutableMapOf<String, CheckpointEntry>()
+            val after = mutableMapOf<String, CheckpointEntry>()
+            for (record in records.sortedWith(compareBy(RunCheckpointInfo::sequence, RunCheckpointInfo::createdAt))) {
+                val scope = requireNotNull(record.scopedPaths)
+                for ((path, entry) in record.before) {
+                    if (!paths.coversCheckpointPath(path)) before[path] = entry
+                }
+                after.keys.removeAll { scope.coversCheckpointPath(it) }
+                after.putAll(requireNotNull(record.after))
+                paths.addAll(scope)
+            }
+            objects.Reader().use { restoreSafCheckpoint(workspace, paths, before, after, it) }
+        }
 
     @Volatile var lastPruned: Int = try {
         File(directory, "pruned").readText().toInt()

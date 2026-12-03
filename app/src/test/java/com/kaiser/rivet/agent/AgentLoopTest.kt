@@ -1977,6 +1977,28 @@ class AgentLoopTest {
         assertEquals(3, result.messages.flatMap { it.toolResults }.size)
     }
 
+    @Test fun unavailableCheckpointStopsBeforeTheToolBody() = runTest {
+        val call = AgentToolCall("create", "create_file", """{"path":"note.txt"}""")
+        var requests = 0
+        var mutations = 0
+        val result = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (++requests == 1) AgentResponse(toolCalls = listOf(call)) else AgentResponse(text = "Done")
+            },
+            prepareTool = {
+                PreparedAgentTool(call, null, effect = AgentToolEffect.WorkspaceMutation) {
+                    mutations++
+                    AgentToolResult(call.id, call.name, "{}")
+                }
+            },
+            requestApproval = { true },
+            beforeMutation = { "checkpoint_unavailable" },
+        ).run(listOf(AgentMessage.user("Create a note")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
+
+        assertEquals(0, mutations)
+        assertTrue(result.messages.flatMap { it.toolResults }.single().content.contains("checkpoint_unavailable"))
+    }
+
     @Test fun runtimeFailureResultNoLongerEndsTheTurn() = runTest {
         val call = AgentToolCall("run", "run_command", """{"command":"echo hello"}""")
         var requests = 0

@@ -865,13 +865,7 @@ class ChatViewModelTest {
         val id = requireNotNull(registry.sessions.create(tree.toString()).id)
         val attempted = CompletableDeferred<Unit>()
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
-            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
-                                                          sequence: Int, runSummary: String?): Pair<String, String?> =
-                super<CheckpointBackend>.beginMutationCheckpoints(workspaceId, runId, sessionId, sequence, runSummary)
-
-            override suspend fun beginRunCheckpoint(
-                workspaceId: String, runId: String, sequence: Int, summary: String, allowDirty: Boolean,
-            ): String {
+            override suspend fun finishRunCheckpoint(workspaceId: String, id: String) {
                 attempted.complete(Unit)
                 throw OutOfMemoryError("checkpoint allocation")
             }
@@ -896,7 +890,7 @@ class ChatViewModelTest {
         val done = await(viewModel) { !it.streaming &&
             (it.error != null || it.messages.any { message -> message.text == "Answered" }) }
 
-        assertTrue(attempted.isCompleted)
+        withTimeout(5_000) { attempted.await() }
         assertNull(done.error)
         assertTrue(provider.requests.first().messages.any { it.text == "First prompt" })
         assertTrue(registry.sessions.load(id).messages.any { it.text == "Answered" })
@@ -914,8 +908,8 @@ class ChatViewModelTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
-            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
-                                                          sequence: Int, runSummary: String?): Pair<String, String?> = withContext(NonCancellable) {
+            override suspend fun captureMutation(workspaceId: String, id: String?, runId: String?, sessionId: String?,
+                                                sequence: Int, runSummary: String?, paths: Set<String>, absent: Set<String>): Pair<String, String?> = withContext(NonCancellable) {
                 entered.complete(Unit)
                 release.await()
                 "late-checkpoint" to null
@@ -943,7 +937,7 @@ class ChatViewModelTest {
 
     @Test fun turnClosesWhileItsRunCheckpointBackendIsHung() = checksTurnClosesWhileSealing(mirror = false)
 
-    @Test fun turnClosesWhileCheckpointMirrorIsHung() = checksTurnClosesWhileSealing(mirror = true)
+    @Test fun turnClosesWhileRunArchiveWriteIsHung() = checksTurnClosesWhileSealing(mirror = true)
 
     private fun checksTurnClosesWhileSealing(mirror: Boolean) = runBlocking {
         Dispatchers.setMain(Dispatchers.Unconfined)
@@ -961,11 +955,8 @@ class ChatViewModelTest {
         val backend = object : CheckpointBackend by real {
             override suspend fun finishRunCheckpoint(workspaceId: String, id: String) {
                 if (mirror) {
-                    documents.afterChildQuery = {
-                        entered.complete(Unit)
-                        mirrorRelease.await()
-                    }
-                    real.finishRunCheckpoint(workspaceId, id)
+                    entered.complete(Unit)
+                    mirrorRelease.await()
                 } else withContext(NonCancellable) {
                     entered.complete(Unit)
                     release.await()
@@ -1009,8 +1000,8 @@ class ChatViewModelTest {
         val registry = SessionRunRegistry(app)
         val id = requireNotNull(registry.sessions.create(tree.toString()).id)
         val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
-            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
-                                                          sequence: Int, runSummary: String?): Pair<String, String?> {
+            override suspend fun captureMutation(workspaceId: String, id: String?, runId: String?, sessionId: String?,
+                                                sequence: Int, runSummary: String?, paths: Set<String>, absent: Set<String>): Pair<String, String?> {
                 throw java.io.IOException("Fixture cannot prepare Undo")
             }
         }
@@ -1045,7 +1036,7 @@ class ChatViewModelTest {
         assertTrue(vm.uiState.value.notice.orEmpty().startsWith("Stopped."))
     }
 
-    @Test fun upgradedProjectFirstSendSurvivesSafSetupMirrorAndCheckpointFailures() = runBlocking {
+    @Test fun upgradedProjectFirstSendDoesNotReadAnUnrelatedUnavailableAsset() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         val authority = "com.kaiser.rivet.large-updated-project"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
@@ -1065,31 +1056,12 @@ class ChatViewModelTest {
         val id = requireNotNull(registry.sessions.create(tree.toString()).id)
         registry.sessions.rename(id, "New coding task")
         val instructionsRead = CompletableDeferred<Unit>()
-        val mirrorFailure = CompletableDeferred<String>()
-        val checkpointAttempted = CompletableDeferred<Unit>()
-        val runtime = RuntimeController(app)
-        val realBackend = RuntimeControllerCheckpointBackend(runtime)
-        val backend = object : CheckpointBackend by realBackend {
-            override suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
-                                                          sequence: Int, runSummary: String?): Pair<String, String?> {
-                try {
-                    realBackend.beginMutationCheckpoints(workspaceId, runId, sessionId, sequence, runSummary)
-                } catch (failure: MirrorFailure) {
-                    mirrorFailure.complete(failure.code)
-                }
-                checkpointAttempted.complete(Unit)
-                throw LinkageError("snapshot backend unavailable")
-            }
-        }
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
         val create = AgentToolCall("create", "create_file", """{"path":"created.txt","content":"proof"}""")
         val provider = QueueProvider(ArrayDeque(listOf(
             AgentResponse(toolCalls = listOf(create)), AgentResponse(text = "Hello back"),
         )))
         val viewModel = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
-            registry.active.value?.let { owner ->
-                if (owner.checkpoints == null) owner.checkpoints = RunCheckpointGate(backend)
-            }
             ProviderRuntimeResult.Ready(config, "key")
         }, { _, _ -> provider }, runRegistry = registry).also { models += it }
         await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
@@ -1097,9 +1069,7 @@ class ChatViewModelTest {
             if (document == "instructions" && mode == "r" && instructionsRead.complete(Unit)) {
                 throw AssertionError("SAF instruction cursor failed")
             }
-            if (document == "asset-0" && mode == "r") {
-                throw java.io.FileNotFoundException("SAF asset read failed")
-            }
+            if (document == "asset-0" && mode == "r") throw AssertionError("Checkpoint opened an unrelated asset")
         }
 
         assertTrue(viewModel.send("hey"))
@@ -1109,8 +1079,7 @@ class ChatViewModelTest {
             it.messages.lastOrNull()?.text == "Hello back") }
         assertTrue(instructionsRead.isCompleted)
         assertNull(done.error)
-        assertTrue(checkpointAttempted.isCompleted)
-        assertEquals("materialize_failed", withTimeout(5_000) { mirrorFailure.await() })
+        awaitProject(viewModel) { it.undoCheckpointId != null }
         assertTrue(provider.requests.first().messages.any {
             it.role == com.kaiser.rivet.agent.AgentRole.User && it.text == "hey"
         })
