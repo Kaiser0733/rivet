@@ -22,6 +22,16 @@ import org.robolectric.annotation.Config
 class ApprovalDialogStopTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun longDeleteDetailsCanBeReadWithoutMovingTheDecisionButtons() {
+        val request = AgentApprovalRequest(AgentToolCall("delete", "delete_path", "{}"),
+            "Delete existing file?", (1..40).joinToString("\n") { "Deletion detail $it" })
+        compose.setContent { ApprovalCard(request, onApprove = {}, onDeny = {}) }
+        compose.onNodeWithText("Read remaining details").performClick()
+        compose.onNodeWithText("Read remaining details").assertDoesNotExist()
+        compose.onNodeWithText("Delete", substring = false).assertExists()
+        compose.onNodeWithText("Cancel").assertExists()
+    }
+
     @Test fun stopTurnIsReachableAndClearsThePendingApproval() = runTest {
         val gate = AgentApprovalGate()
         val request = AgentApprovalRequest(AgentToolCall("one", "write_file", "{}"), "Edit", "index.html")

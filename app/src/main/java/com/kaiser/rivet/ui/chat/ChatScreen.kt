@@ -1728,7 +1728,10 @@ internal fun ApprovalCard(request: AgentApprovalRequest, onApprove: (Long) -> Un
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(displaySafeText(approvalTitle(request)), style = MaterialTheme.typography.titleSmall)
-            Column(Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState()),
+            val detailsScroll = rememberScrollState()
+            val scope = rememberCoroutineScope()
+            LaunchedEffect(request.approvalToken) { detailsScroll.scrollTo(0) }
+            Column(Modifier.heightIn(max = 160.dp).verticalScroll(detailsScroll),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 request.sessionTitle?.let { Text(displaySafeText("In $it"), style = MaterialTheme.typography.labelMedium) }
                     ?: request.requester?.let { Text(displaySafeText(it), style = MaterialTheme.typography.labelMedium) }
@@ -1736,6 +1739,11 @@ internal fun ApprovalCard(request: AgentApprovalRequest, onApprove: (Long) -> Un
                     fontFamily = if (command) FontFamily.Monospace else FontFamily.Default))
                 if (command) Text(COMMAND_APPROVAL_WARNING, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (detailsScroll.canScrollForward) {
+                TextButton(onClick = { scope.launch { detailsScroll.animateScrollTo(detailsScroll.maxValue) } }) {
+                    Text("Read remaining details")
+                }
             }
             FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { onStop(request.approvalToken) }) { Text("Stop turn") }
