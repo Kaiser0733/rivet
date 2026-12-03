@@ -97,11 +97,10 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         }
 
     internal suspend fun recordScope(id: String, workspace: com.kaiser.rivet.workspace.SafWorkspace,
-                                    resultPaths: Set<String>) =
+                                    touched: Set<String>) =
         withContext(Dispatchers.IO) {
             val location = folder(id)
             val record = readRecord(location)
-            val touched = includedScope(workspace, resultPaths.filter { it.isNotEmpty() }.toSet())
             if (record.complete) throw CheckpointFailure("checkpoint_closed")
             if (touched.isEmpty()) return@withContext
             val after = record.after.orEmpty().filterKeys { !touched.coversCheckpointPath(it) } +

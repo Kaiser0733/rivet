@@ -106,6 +106,8 @@ private data class ForegroundPlan(
     val checkpointId: String? = null,
 )
 
+private data class ScopedMutationPaths(val requested: Set<String>, val included: Set<String>)
+
 data class RunCheckpointRestoreResult(
     val restored: List<String>,
     val conflicts: List<String>,
@@ -136,7 +138,7 @@ class RuntimeController(
     private fun archiveLock(identity: String) = archiveLocks.computeIfAbsent(identity) { Mutex() }
     private val pendingRunArchives = java.util.concurrent.ConcurrentHashMap<String, Deferred<Boolean>>()
     private val scopedRunSeals = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, String>>()
-    private val pendingScopePaths = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+    private val pendingScopePaths = java.util.concurrent.ConcurrentHashMap<String, ScopedMutationPaths>()
     internal var commandProcess = CommandProcess()
     @Volatile private var mirror: WorkspaceMirror? = null
     private val mirrorIdentity get() = mirror?.workspaceIdentity
@@ -256,7 +258,7 @@ class RuntimeController(
                             val store = checkpoints(plan.identity)
                             val included = store.includedScope(project, paths)
                             store.captureScope(project, id, included, null, null)
-                            pendingScopePaths[id] = included
+                            pendingScopePaths[id] = ScopedMutationPaths(paths, included)
                         }
                     }
                     catch (e: CheckpointFailure) { MirrorSyncResult(MirrorSync.Failed, failure = e.code) }
@@ -445,7 +447,7 @@ class RuntimeController(
             val store = checkpoints(workspaceId)
             val scoped = store.includedScope(workspace, paths)
             val turn = store.captureScope(workspace, id, scoped, runId, sessionId)
-            pendingScopePaths[turn] = scoped
+            pendingScopePaths[turn] = ScopedMutationPaths(paths, scoped)
             val run = if (runId != null && runSummary != null) {
                 scopedRunSeals[turn] = sequence to runSummary
                 turn
@@ -495,7 +497,10 @@ class RuntimeController(
         projectLock(workspaceId).withLock {
             val store = checkpoints(workspaceId)
             if (store.record(id)?.scopedPaths != null) {
-                store.recordScope(id, safFor(workspaceId), pendingScopePaths.remove(id).orEmpty() + touched.orEmpty())
+                val workspace = safFor(workspaceId)
+                val planned = pendingScopePaths.remove(id)
+                val extra = store.includedScope(workspace, touched.orEmpty() - planned?.requested.orEmpty())
+                store.recordScope(id, workspace, planned?.included.orEmpty() + extra)
                 return@withLock
             }
             val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
