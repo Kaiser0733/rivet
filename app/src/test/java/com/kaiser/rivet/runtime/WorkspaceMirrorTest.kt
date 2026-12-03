@@ -1,5 +1,8 @@
 package com.kaiser.rivet.runtime
 
+import com.kaiser.rivet.agent.AgentToolEffect
+import com.kaiser.rivet.agent.CommandWorktreeBudget
+import com.kaiser.rivet.agent.withProjectDeadline
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -380,6 +383,99 @@ class WorkspaceMirrorTest {
         assertEquals(0, bytes("empty.txt").size)
         assertEquals("Keep me", String(bytes("unrelated.txt")))
         assertFalse(provider.nodes.values.any { it.name == "note.txt" })
+    }
+
+    @Test fun coldLargeCommandWaitsForOnePreparationAndRuns() = runBlocking {
+        val runtime = commandFixtureRuntime()
+        repeat(5_100) { index ->
+            val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")
+            provider.nodes.getValue(id).bytes.writeText("fixture $index")
+        }
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        provider.beforeOpenDocument = { _, mode ->
+            if (mode == "r") {
+                opens.incrementAndGet()
+                Thread.sleep(10)
+            }
+        }
+        val executed = java.util.concurrent.atomic.AtomicInteger()
+        runtime.commandProcess = testCommandProcess { cwd ->
+            assertTrue(File(cwd, "fixture-5099.txt").isFile)
+            executed.incrementAndGet()
+        }
+        val call = AgentToolCall("run", "run_command", """{"command":"true","timeout_ms":2000}""")
+        val result = withTimeout(180_000) {
+            withContext(TurnRunContext("cold-command", tree.toString()) + CommandWorktreeBudget) {
+                call.withProjectDeadline(AgentToolEffect.ForegroundCommand) {
+                    runtime.runCommand("true", "", 2_000)
+                }
+            }
+        }
+
+        assertNull(result.error)
+        assertEquals(0, result.exitCode)
+        assertEquals(1, executed.get())
+        assertEquals("Each SAF document should be opened once", 5_100, opens.get())
+    }
+
+    @Test fun cancellingACommandWaitKeepsTheProjectCopyForTheNextCaller() = runBlocking {
+        val runtime = commandFixtureRuntime()
+        repeat(20) { index ->
+            val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")
+            provider.nodes.getValue(id).bytes.writeText("fixture $index")
+        }
+        val firstOpen = CompletableDeferred<Unit>()
+        val copyingAfterCancellation = CompletableDeferred<Unit>()
+        val releaseOpen = java.util.concurrent.CountDownLatch(1)
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        provider.beforeOpenDocument = { _, mode ->
+            if (mode == "r") {
+                when (opens.incrementAndGet()) {
+                    1 -> {
+                        firstOpen.complete(Unit)
+                        assertTrue(releaseOpen.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    10 -> copyingAfterCancellation.complete(Unit)
+                }
+                Thread.sleep(10)
+            }
+        }
+        val executed = java.util.concurrent.atomic.AtomicInteger()
+        runtime.commandProcess = testCommandProcess { executed.incrementAndGet() }
+
+        val abandoned = async { runtime.runCommand("true", "", 2_000) }
+        try {
+            withTimeout(10_000) { firstOpen.await() }
+            abandoned.cancelAndJoin()
+        } finally {
+            releaseOpen.countDown()
+        }
+        withTimeout(10_000) { copyingAfterCancellation.await() }
+        val result = withTimeout(10_000) { runtime.runCommand("true", "", 2_000) }
+
+        assertNull(result.error)
+        assertEquals(1, executed.get())
+        assertEquals(20, opens.get())
+    }
+
+    private fun commandFixtureRuntime(): RuntimeController {
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+        }
+        val selection = com.kaiser.rivet.workspace.WorkspaceSelection(context)
+        selection.select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        return RuntimeController(context, selection)
+    }
+
+    private fun testCommandProcess(execute: (String) -> Unit): CommandProcess = object : CommandProcess() {
+        override suspend fun run(command: String, cwd: String, environment: Array<String>, timeoutMs: Long?,
+            onOutput: ((String, String) -> Unit)?, memoryCapBytes: Long?,
+            onChunk: ((Boolean, ByteArray, Int) -> Unit)?, onStarted: () -> Unit): CommandOutput {
+            onStarted()
+            execute(cwd)
+            return CommandOutput(0, "ran", "", false, false, false)
+        }
     }
 
     @Test fun interruptedColdMirrorReusesCompletedSafCopies() = runBlocking {

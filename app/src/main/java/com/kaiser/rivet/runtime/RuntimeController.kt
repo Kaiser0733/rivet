@@ -85,7 +85,7 @@ data class ProcessOutputSnapshot(
 /** A project sync is a UI-blocking prerequisite for the terminal; it must never hold
  * the pane forever. On expiry the existing worktree is used and the terminal starts. */
 internal const val WORKSPACE_SYNC_TIMEOUT_MS = 15_000L
-internal const val COMMAND_PREPARE_TIMEOUT_MS = 45_000L
+private const val COMMAND_WORKTREE_GRACE_MS = 45_000L
 
 private data class BackgroundPlan(
     val identity: String,
@@ -123,6 +123,7 @@ class RuntimeController(
     private val outputCache = CommandOutputCache(File(app.cacheDir, "command-outputs"))
     private val backgroundScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val coldWorktrees = java.util.concurrent.ConcurrentHashMap<String, Deferred<MirrorReady>>()
     private val backgroundRings = java.util.concurrent.ConcurrentHashMap<String, ProcessLogRing>()
     private val drainedRings = java.util.concurrent.ConcurrentHashMap<String, ProcessLogRing>()
     private val drainedOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -161,11 +162,41 @@ class RuntimeController(
 
     internal suspend fun runCheckpointedCommand(command: String, cwd: String, timeoutMs: Long,
                                                 checkpointId: String?, onOutput: ((String, String) -> Unit)? = null): RuntimeCommandResult {
-        val registry = managedProcesses
+        val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "workspace_unavailable")
         val commandTimeout = foregroundCommandTimeout(timeoutMs)
+        val cold = if (!active.worktree.isDirectory || coldWorktrees.containsKey(active.workspaceIdentity)) {
+            commandGate(commandTimeout, governor.readings())?.let {
+                return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = it)
+            }
+            prepareColdWorktree(active)
+        } else null
+        val execute: suspend () -> RuntimeCommandResult = {
+            runForeground(active, cold, command, cwd, commandTimeout, checkpointId, onOutput)
+        }
+        return if (currentCoroutineContext()[com.kaiser.rivet.agent.CommandWorktreeBudget] != null) {
+            projectDeadline(COMMAND_WORKTREE_GRACE_MS + commandTimeout, execute)
+        } else execute()
+    }
+
+    private suspend fun prepareColdWorktree(active: WorkspaceMirror): MirrorReady {
+        val identity = active.workspaceIdentity
+        val copy = backgroundScope.async(start = CoroutineStart.LAZY) { active.prepare() }
+        val existing = coldWorktrees.putIfAbsent(identity, copy)
+        if (existing != null) {
+            copy.cancel()
+            return existing.await()
+        }
+        copy.invokeOnCompletion { coldWorktrees.remove(identity, copy) }
+        copy.start()
+        return copy.await()
+    }
+
+    private suspend fun runForeground(active: WorkspaceMirror, cold: MirrorReady?, command: String, cwd: String,
+                                      commandTimeout: Long, checkpointId: String?,
+                                      onOutput: ((String, String) -> Unit)?): RuntimeCommandResult {
+        val registry = managedProcesses
         var processId: String? = null
         var refusal = "workspace_unavailable"
-        val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = refusal)
         val plan = projectLock(active.workspaceIdentity).withLock {
             val identity = active.workspaceIdentity
             val readings = governor.readings()
@@ -175,10 +206,10 @@ class RuntimeController(
                 return@withLock null
             }
             governor.commandStarted()
-            val ready = try {
-                projectDeadline(COMMAND_PREPARE_TIMEOUT_MS) { shellWorktree(active, identity) }
+            val ready = cold ?: try {
+                projectDeadline(COMMAND_WORKTREE_GRACE_MS) { shellWorktree(active, identity) }
             } catch (_: ProjectDeadlineExceeded) {
-                refusal = "mirror_preparing"
+                refusal = "project_timeout"
                 return@withLock null
             }
             val warning = toolchain.ensurePrepared()

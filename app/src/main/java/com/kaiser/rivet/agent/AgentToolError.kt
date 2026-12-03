@@ -15,7 +15,6 @@ internal object AgentToolError {
     }
     private val actions = workspaceActions + mapOf(
         "project_timeout" to "This operation timed out. Check the files or process before retrying.",
-        "mirror_preparing" to "The project copy is still being prepared. Retry the command to continue from the saved files.",
         "sync_required" to "Rivet could not safely reconcile project changes. Stop and review the project before retrying.",
         "workspace_unavailable" to "Choose the project again before retrying the command.",
         "workspace_changed" to "The selected project changed. Start a new request in the current project.",

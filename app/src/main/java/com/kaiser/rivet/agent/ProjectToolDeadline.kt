@@ -1,7 +1,6 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.runtime.CHECKPOINT_TIMEOUT_MS
-import com.kaiser.rivet.runtime.COMMAND_PREPARE_TIMEOUT_MS
 import com.kaiser.rivet.runtime.checkpointDeadline
 import com.kaiser.rivet.runtime.projectDeadline
 import com.kaiser.rivet.runtime.TurnRunContext
@@ -31,10 +30,8 @@ internal suspend fun <T> AgentToolCall.withProjectDeadline(
         val requested = runCatching {
             Json.parseToJsonElement(arguments).jsonObject["timeout_ms"]?.jsonPrimitive?.longOrNull
         }.getOrNull()?.takeIf { it > 0 }
-        val prepare = if (name == "run_command" && currentCoroutineContext()[CommandWorktreeBudget] != null) {
-            COMMAND_PREPARE_TIMEOUT_MS
-        } else 0L
-        return projectDeadline(prepare + foregroundCommandTimeout(requested), work)
+        if (name == "run_command" && currentCoroutineContext()[CommandWorktreeBudget] != null) return work()
+        return projectDeadline(foregroundCommandTimeout(requested), work)
     }
     if (name !in projectTools || currentCoroutineContext()[TurnRunContext] == null) return work()
     return projectDeadline(if (execution == null) 5_000L else 30_000L, work)

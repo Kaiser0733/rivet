@@ -84,6 +84,8 @@ private fun isExcludedPath(path: String, excluded: Set<String>): Boolean =
 private val emptyFile = MirrorEntry(false, 0, MessageDigest.getInstance("SHA-256").digest().toHex())
 
 /** One SAF tree has one private worktree. The baseline names bytes confirmed at the last sync. */
+private val mirrorLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
 class WorkspaceMirror(
     context: Context,
     private val workspace: SafWorkspace,
@@ -100,7 +102,7 @@ class WorkspaceMirror(
     private val previous = File(base, "previous")
     private val partialCreateFile = File(current, "partial-create.json")
     private val vcsCarry = File(base, "vcs-carry")
-    private val mutex = Mutex()
+    private val mutex = mirrorLocks.computeIfAbsent(base.absolutePath) { Mutex() }
     private val localFingerprints = FingerprintIndex(File(base, "local-fingerprints.json"))
     private val safFingerprints = FingerprintIndex(File(base, "saf-fingerprints.json"))
     val worktree: File get() = File(current, "worktree")
