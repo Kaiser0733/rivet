@@ -478,6 +478,76 @@ class WorkspaceMirrorTest {
         }
     }
 
+    @Test fun retainedLargeCommandRebuildsUnreadableSafIndexAndRuns() = runBlocking {
+        val runtime = commandFixtureRuntime()
+        val documents = List(5_100) { index ->
+            val id = provider.createDocument("root", "text/plain", "fixture-$index.txt")
+            provider.nodes.getValue(id).bytes.apply { writeText("fixture $index") }
+        }
+        val installed = WorkspaceMirror(app, workspace) { true }.prepare()
+        val fingerprints = installed.worktree.parentFile!!.parentFile!!.resolve("saf-fingerprints.json")
+        assertTrue(fingerprints.isFile)
+        fingerprints.writeText("{")
+        documents.first().writeText("updated 0")
+        documents.take(5_000).forEach { assertTrue(it.setLastModified(0L)) }
+
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        val distinct = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        provider.beforeOpenDocument = { id, mode ->
+            if (mode == "r") {
+                opens.incrementAndGet()
+                distinct.add(id)
+                Thread.sleep(10)
+            }
+        }
+        val executed = java.util.concurrent.atomic.AtomicInteger()
+        runtime.commandProcess = testCommandProcess { cwd ->
+            assertEquals("updated 0", File(cwd, "fixture-0.txt").readText())
+            executed.incrementAndGet()
+        }
+        val call = AgentToolCall("run", "run_command", """{"command":"ls","timeout_ms":2000}""")
+        val result = withTimeout(180_000) {
+            withContext(TurnRunContext("retained-command", tree.toString()) + CommandWorktreeBudget) {
+                call.withProjectDeadline(AgentToolEffect.ForegroundCommand) {
+                    runtime.runCommand("ls", "", 2_000)
+                }
+            }
+        }
+
+        assertNull(result.error)
+        assertEquals(0, result.exitCode)
+        assertEquals("ran", result.stdout)
+        assertEquals("no_changes", result.sync)
+        assertEquals(1, executed.get())
+        assertEquals(5_100, distinct.size)
+        assertTrue("Unexpected repeated SAF opens: ${opens.get()}", opens.get() in 5_100..5_103)
+        assertTrue(fingerprints.readText().contains("fixture-5099.txt"))
+    }
+
+    @Test fun interruptedWarmValidationPersistsCompletedFingerprints() = runBlocking {
+        repeat(12) { source("file-$it.txt", "fixture $it".toByteArray()) }
+        val installed = WorkspaceMirror(app, workspace) { true }.prepare()
+        val fingerprints = installed.worktree.parentFile!!.parentFile!!.resolve("saf-fingerprints.json")
+        fingerprints.writeText("{")
+
+        val opens = mutableListOf<String>()
+        provider.beforeOpenDocument = { id, mode ->
+            if (mode == "r") {
+                if (opens.size == 6) throw kotlinx.coroutines.CancellationException("Interrupted validation")
+                opens += id
+            }
+        }
+        val interrupted = runCatching { WorkspaceMirror(app, workspace) { true }.prepare() }
+        assertTrue(interrupted.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        val completed = opens.toSet()
+        opens.clear()
+
+        provider.beforeOpenDocument = { id, mode -> if (mode == "r") opens += id }
+        assertFalse(WorkspaceMirror(app, workspace) { true }.prepare().dirty)
+        assertEquals(6, opens.size)
+        assertTrue(completed.intersect(opens.toSet()).isEmpty())
+    }
+
     @Test fun interruptedColdMirrorReusesCompletedSafCopies() = runBlocking {
         repeat(12) { source("file-$it.txt", "fixture $it".toByteArray()) }
         val mirror = WorkspaceMirror(app, workspace) { true }

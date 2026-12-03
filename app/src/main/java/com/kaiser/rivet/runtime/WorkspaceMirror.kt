@@ -219,7 +219,8 @@ class WorkspaceMirror(
         }
     }
 
-    suspend fun sync(beforeWrite: suspend (Set<String>) -> Unit = {}): MirrorSyncResult = withContext(Dispatchers.IO) {
+    suspend fun sync(refreshWhenUnchanged: Boolean = true,
+                     beforeWrite: suspend (Set<String>) -> Unit = {}): MirrorSyncResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             selected()
             recover()
@@ -235,6 +236,7 @@ class WorkspaceMirror(
                     if (local[pendingCreate.path] == null) clearPartialCreate()
                     return@withLock MirrorSyncResult(MirrorSync.Conflict, pendingCreate.path, skipped)
                 }
+                if (!refreshWhenUnchanged) return@withLock MirrorSyncResult(MirrorSync.NoChanges, skipped = skipped)
                 val adopted = refreshExternalChanges(before)
                 return@withLock MirrorSyncResult(if (adopted != null) MirrorSync.Ok else MirrorSync.NoChanges,
                     skipped = skipped)
@@ -753,7 +755,7 @@ class WorkspaceMirror(
         try {
             visit(root)
         } catch (failure: Exception) {
-            if (target != null) index.finish(complete = false)
+            index.finish(complete = false)
             throw failure
         }
         index.finish()

@@ -85,7 +85,7 @@ data class ProcessOutputSnapshot(
 /** A project sync is a UI-blocking prerequisite for the terminal; it must never hold
  * the pane forever. On expiry the existing worktree is used and the terminal starts. */
 internal const val WORKSPACE_SYNC_TIMEOUT_MS = 15_000L
-private const val COMMAND_WORKTREE_GRACE_MS = 45_000L
+private const val COMMAND_COMPLETION_GRACE_MS = 45_000L
 
 private data class BackgroundPlan(
     val identity: String,
@@ -123,7 +123,7 @@ class RuntimeController(
     private val outputCache = CommandOutputCache(File(app.cacheDir, "command-outputs"))
     private val backgroundScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
-    private val coldWorktrees = java.util.concurrent.ConcurrentHashMap<String, Deferred<MirrorReady>>()
+    private val worktreePreparations = java.util.concurrent.ConcurrentHashMap<String, Deferred<MirrorReady>>()
     private val backgroundRings = java.util.concurrent.ConcurrentHashMap<String, ProcessLogRing>()
     private val drainedRings = java.util.concurrent.ConcurrentHashMap<String, ProcessLogRing>()
     private val drainedOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -164,34 +164,37 @@ class RuntimeController(
                                                 checkpointId: String?, onOutput: ((String, String) -> Unit)? = null): RuntimeCommandResult {
         val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "workspace_unavailable")
         val commandTimeout = foregroundCommandTimeout(timeoutMs)
-        val cold = if (!active.worktree.isDirectory || coldWorktrees.containsKey(active.workspaceIdentity)) {
-            commandGate(commandTimeout, governor.readings())?.let {
-                return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = it)
-            }
-            prepareColdWorktree(active)
-        } else null
+        val readings = governor.readings()
+        managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
+        commandGate(commandTimeout, readings)?.let {
+            return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = it)
+        }
+        val ready = prepareCommandWorktree(active)
         val execute: suspend () -> RuntimeCommandResult = {
-            runForeground(active, cold, command, cwd, commandTimeout, checkpointId, onOutput)
+            runForeground(active, ready, command, cwd, commandTimeout, checkpointId, onOutput)
         }
         return if (currentCoroutineContext()[com.kaiser.rivet.agent.CommandWorktreeBudget] != null) {
-            projectDeadline(COMMAND_WORKTREE_GRACE_MS + commandTimeout, execute)
+            projectDeadline(COMMAND_COMPLETION_GRACE_MS + commandTimeout, execute)
         } else execute()
     }
 
-    private suspend fun prepareColdWorktree(active: WorkspaceMirror): MirrorReady {
+    private suspend fun prepareCommandWorktree(active: WorkspaceMirror): MirrorReady {
         val identity = active.workspaceIdentity
-        val copy = backgroundScope.async(start = CoroutineStart.LAZY) { active.prepare() }
-        val existing = coldWorktrees.putIfAbsent(identity, copy)
-        if (existing != null) {
-            copy.cancel()
-            return existing.await()
+        val preparation = projectLock(identity).withLock {
+            if (hasCommandIn(identity)) return MirrorReady(active.worktree, dirty = false)
+            worktreePreparations[identity] ?: backgroundScope.async(start = CoroutineStart.LAZY) {
+                active.prepare()
+            }.also { pending ->
+                worktreePreparations[identity] = pending
+                pending.invokeOnCompletion { worktreePreparations.remove(identity, pending) }
+            }
         }
-        copy.invokeOnCompletion { coldWorktrees.remove(identity, copy) }
-        copy.start()
-        return copy.await()
+        val ready = preparation.await()
+        if (!ready.dirty) return ready
+        return projectLock(identity).withLock { shellWorktree(active, identity, ready) }
     }
 
-    private suspend fun runForeground(active: WorkspaceMirror, cold: MirrorReady?, command: String, cwd: String,
+    private suspend fun runForeground(active: WorkspaceMirror, ready: MirrorReady, command: String, cwd: String,
                                       commandTimeout: Long, checkpointId: String?,
                                       onOutput: ((String, String) -> Unit)?): RuntimeCommandResult {
         val registry = managedProcesses
@@ -210,12 +213,6 @@ class RuntimeController(
                 return@withLock null
             }
             governor.commandStarted()
-            val ready = cold?.takeUnless { it.dirty } ?: try {
-                projectDeadline(COMMAND_WORKTREE_GRACE_MS) { shellWorktree(active, identity) }
-            } catch (_: ProjectDeadlineExceeded) {
-                refusal = "project_timeout"
-                return@withLock null
-            }
             val warning = toolchain.ensurePrepared()
             val directory = runtimeDirectory(ready.worktree, cwd)
             val environment = environment(active, directory)
@@ -265,9 +262,9 @@ class RuntimeController(
         return checkNotNull(result)
     }
 
-    private suspend fun shellWorktree(active: WorkspaceMirror, identity: String): MirrorReady {
+    private suspend fun shellWorktree(active: WorkspaceMirror, identity: String, prepared: MirrorReady? = null): MirrorReady {
         if (hasCommandIn(identity)) return MirrorReady(active.worktree, dirty = false)
-        val ready = active.prepare()
+        val ready = prepared ?: worktreePreparations[identity]?.await() ?: active.prepare()
         if (!ready.dirty) return ready
         try { active.sync() } catch (e: CancellationException) { throw e }
         catch (_: Exception) { }
@@ -287,7 +284,7 @@ class RuntimeController(
                     }
                     if (!sync || hasCommandIn(plan.identity)) null
                     else try {
-                        plan.mirror.sync { paths ->
+                        plan.mirror.sync(refreshWhenUnchanged = false) { paths ->
                             val id = plan.checkpointId ?: return@sync
                             val project = safFor(plan.identity)
                             val store = checkpoints(plan.identity)
