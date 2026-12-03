@@ -735,7 +735,7 @@ class BrowserSession(
     suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
             val url = BrowserUrlPolicy.normalize(rawUrl)
-            historyReplay = activeWindowId?.takeIf { windows[it]?.currentUrl == url }
+            historyReplay = null
             startMemoryBudget()
             activeUrl = url
             elementRefs = emptyList()
@@ -774,6 +774,7 @@ class BrowserSession(
             idleJob?.cancel(); idleJob = null
             idleArming.onActivity()
             val url = BrowserUrlPolicy.normalize(rawUrl)
+            historyReplay = activeWindowId?.takeIf { !newWindow && windows[it]?.currentUrl == url }
             startMemoryBudget()
             activeUrl = url
             pendingMainFrameError = null
@@ -2363,6 +2364,7 @@ class BrowserSession(
             fidelity = BrowserFidelity.Reloaded, windows = windowSummaries()) }
         val view = renderer
         if (view != null && activeUrl.isNotBlank()) {
+            historyReplay = id
             pendingSnapshotRestore = id to target
             view.loadUrl(activeUrl)
         }
@@ -2501,7 +2503,6 @@ class BrowserSession(
         val id = activeWindowId ?: createWindow(url, publish)
         val current = windows[id] ?: BrowserSnapshot(id)
         val replacesCurrent = historyReplay == id && current.historyIndex in current.historyUrls.indices
-        if (replacesCurrent) historyReplay = null
         val samePage = current.currentUrl == url
         val history = when {
             samePage -> current.historyUrls
@@ -2634,6 +2635,7 @@ class BrowserSession(
     private fun clientFor(view: WebView): WebViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val target = request.url.toString()
+            if (request.isForMainFrame && !request.isRedirect) historyReplay = null
             if (BrowserAuthGuard.isAuthSurface(target)) {
                 stateHandoff(target, "identity")
                 return true
