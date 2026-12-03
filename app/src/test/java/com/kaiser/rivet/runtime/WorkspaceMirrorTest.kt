@@ -458,7 +458,7 @@ class WorkspaceMirrorTest {
         assertEquals(20, opens.get())
     }
 
-    private fun commandFixtureRuntime(): RuntimeController {
+    private suspend fun commandFixtureRuntime(): RuntimeController {
         val context = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
         }
