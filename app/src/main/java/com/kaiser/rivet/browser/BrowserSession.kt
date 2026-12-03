@@ -329,6 +329,7 @@ class BrowserSession(
     private var lastOwnGrowthBytes = 0L
     private var observedBrowserBytes = 0L
     private var elementRefs: List<BrowserElementRef> = emptyList()
+    private var historyReplay: String? = null
     private var pendingSnapshotRestore: Pair<String, BrowserSnapshot>? = null
     private var idleJob: kotlinx.coroutines.Job? = null
     private val idleArming = BrowserIdleArming()
@@ -734,6 +735,7 @@ class BrowserSession(
     suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
             val url = BrowserUrlPolicy.normalize(rawUrl)
+            historyReplay = activeWindowId?.takeIf { windows[it]?.currentUrl == url }
             startMemoryBudget()
             activeUrl = url
             elementRefs = emptyList()
@@ -1937,62 +1939,42 @@ class BrowserSession(
     suspend fun back(): String = back(userInitiated = false)
 
     suspend fun back(userInitiated: Boolean): String = actionLock.withLock {
-        val windowId = activeWindowId
-        val current = windowId?.let { windows[it] }
+        val current = activeWindowId?.let(windows::get)
         val target = current?.backTarget()
-        val live = renderer?.takeUnless { _state.value.teardownRequested }
-        val webBack = live != null && withContext(Dispatchers.Main) { live.canGoBack() }
-        if (target == null && !webBack) {
-            throw BrowserFailure("browser_no_back", "There is no previous page in this window.")
+            ?: throw BrowserFailure("browser_no_back", "There is no previous page in this window.")
+        navigateHistory(current, target, userInitiated)
+    }
+
+    suspend fun forward(): String = actionLock.withLock {
+        val current = activeWindowId?.let(windows::get)
+            ?: throw BrowserFailure("browser_no_forward", "There is no forward page in this window.")
+        val index = current.historyIndex + 1
+        val url = current.historyUrls.getOrNull(index)
+            ?: throw BrowserFailure("browser_no_forward", "There is no forward page in this window.")
+        navigateHistory(current, BrowserBackTarget(url, index), userInitiated = false)
+    }
+
+    private suspend fun navigateHistory(current: BrowserSnapshot, target: BrowserBackTarget,
+                                        userInitiated: Boolean): String {
+        val blank = BrowserUrlPolicy.isBlankTab(target.url)
+        val view = if (blank) null else {
+            unparkRenderer()
+            ensureRenderer(allowUserDriving = userInitiated, agentAction = !userInitiated)
         }
-        if (target != null && current != null && BrowserUrlPolicy.isBlankTab(target.url)) {
-            showBlankTab(current.id)
-            val updated = current.copy(historyIndex = target.historyIndex, lastUsedAt = System.currentTimeMillis())
-            windows[current.id] = updated
-            snapshots.save(updated)
-            _state.update { it.copy(windows = windowSummaries()) }
-            return@withLock ""
-        }
-        unparkRenderer()
-        val view = ensureRenderer(allowUserDriving = userInitiated, agentAction = !userInitiated)
-        if (webBack) {
-            val ready = CompletableDeferred<Unit>()
-            pageFinished = ready
-            withContext(Dispatchers.Main) { view.goBack() }
-            withTimeoutOrNull(10_000) { ready.await() }
-            activeUrl = view.url ?: activeUrl
-        } else {
-            if (windowId == null || current == null || target == null) {
-                throw BrowserFailure("browser_no_back", "There is no previous page in this window.")
-            }
-            windows[windowId] = current.copy(historyIndex = target.historyIndex,
-                lastUsedAt = System.currentTimeMillis(), fidelity = BrowserFidelity.Reloaded)
-            activeUrl = target.url
+        if (blank) showBlankTab(current.id)
+        val updated = current.copy(historyIndex = target.historyIndex, lastUsedAt = System.currentTimeMillis())
+        windows[current.id] = updated
+        snapshots.save(updated)
+        activeUrl = if (blank) "" else target.url
+        _state.update { it.copy(url = activeUrl, windows = windowSummaries()) }
+        if (view != null) {
+            historyReplay = current.id
             val ready = CompletableDeferred<Unit>()
             pageFinished = ready
             withContext(Dispatchers.Main) { view.loadUrl(target.url) }
             withTimeoutOrNull(10_000) { ready.await() }
-            activeUrl = view.url ?: target.url
-            _state.update {
-                it.copy(url = activeUrl, mode = BrowserMode.Renderer,
-                    rendererVisible = true, fidelity = BrowserFidelity.Reloaded)
-            }
         }
-        activeUrl
-    }
-
-    /** Thin chrome action: forward through the WebView's own history. */
-    suspend fun forward(): String = actionLock.withLock {
-        val view = ensureRenderer()
-        loadForInteraction(view, activeUrl)
-        val moved = withContext(Dispatchers.Main) {
-            if (view.canGoForward()) {
-                view.goForward()
-                true
-            } else false
-        }
-        if (!moved) throw BrowserFailure("browser_no_forward", "There is no forward page in this window.")
-        activeUrl
+        return activeUrl
     }
 
     /** Thin chrome action: reload the live page without changing its history. */
@@ -2228,6 +2210,7 @@ class BrowserSession(
     fun bindProject(key: String) {
         val nextKey = key.ifBlank { "unbound" }
         if (nextKey == projectKey) return
+        historyReplay = null
         saveActiveSnapshot()
         requestRendererTeardown()
         paintRecoveryJob?.cancel(); paintRecoveryJob = null
@@ -2362,6 +2345,7 @@ class BrowserSession(
     fun selectWindow(id: String) {
         if (id == activeWindowId) return
         val target = windows[id] ?: snapshots.load(id) ?: return
+        historyReplay = null
         windows[id] = target
         if (BrowserUrlPolicy.isBlankTab(target.currentUrl.orEmpty())) {
             showBlankTab(id)
@@ -2387,6 +2371,7 @@ class BrowserSession(
     fun newWindow() = showBlankTab()
 
     private fun showBlankTab(id: String? = null) {
+        historyReplay = null
         if (renderer == null) saveActiveSnapshot() else requestRendererTeardown()
         activeWindowId = id ?: createWindow("about:blank", publish = false)
         snapshots.saveActiveWindow(activeWindowId)
@@ -2515,10 +2500,17 @@ class BrowserSession(
     private fun updateActiveWindow(url: String, title: String, publish: Boolean = true) {
         val id = activeWindowId ?: createWindow(url, publish)
         val current = windows[id] ?: BrowserSnapshot(id)
-        val history = if (current.currentUrl == url) current.historyUrls
-        else (current.historyUrls.take(current.historyIndex + 1) + url).takeLast(50)
+        val replacesCurrent = historyReplay == id && current.historyIndex in current.historyUrls.indices
+        if (replacesCurrent) historyReplay = null
+        val samePage = current.currentUrl == url
+        val history = when {
+            samePage -> current.historyUrls
+            replacesCurrent -> current.historyUrls.toMutableList().also { it[current.historyIndex] = url }
+            else -> (current.historyUrls.take(current.historyIndex + 1) + url).takeLast(50)
+        }
         val updated = current.copy(title = title, historyUrls = history,
-            historyIndex = history.lastIndex.coerceAtLeast(0), lastUsedAt = System.currentTimeMillis(),
+            historyIndex = if (samePage || replacesCurrent) current.historyIndex else history.lastIndex,
+            lastUsedAt = System.currentTimeMillis(),
             fidelity = BrowserFidelity.Full)
         windows[id] = updated
         snapshots.save(updated)

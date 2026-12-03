@@ -90,6 +90,39 @@ class BrowserProjectScopeTest {
         assertEquals("browser_no_back", failure?.code)
     }
 
+    @Test fun redirectedHistoryReplayCannotAddANewBackEntry() = runBlocking {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val manager = requireNotNull(app.getSystemService(android.app.ActivityManager::class.java))
+        org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowActivityManager>(manager)
+            .setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+                availMem = 4096L * 1024 * 1024
+                totalMem = 5120L * 1024 * 1024
+            })
+        val project = "history-replay"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(project.toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(24)
+        val home = "https://www.google.com/"
+        val results = "https://www.google.com/search?q=cat"
+        val redirectedHome = "https://www.google.com/?restored=1"
+        val store = BrowserSnapshotStore(File(app.filesDir, "browser-snapshots/$digest"))
+        store.save(BrowserSnapshot("tab", historyUrls = listOf(home, results, "https://example.invalid/"), historyIndex = 2))
+        val session = BrowserSession(app, models = null)
+        session.bindProject(project)
+        session.selectWindow("tab")
+        val view = object : android.webkit.WebView(app) {
+            override fun canGoBack() = true
+            override fun goBack() = loadUrl(results)
+            override fun loadUrl(url: String) {
+                webViewClient.onPageFinished(this, if (url == home) redirectedHome else url)
+            }
+        }
+        session.attach(view)
+        assertEquals(results, session.back(userInitiated = true))
+        assertEquals(redirectedHome, session.back(userInitiated = true))
+        assertEquals(0, store.load("tab")?.historyIndex)
+        assertEquals("browser_no_back", (runCatching { session.back() }.exceptionOrNull() as? BrowserFailure)?.code)
+    }
+
     @Test fun bindingAnotherProjectClearsTransientStateAndSwapsSnapshotStores() {
         val app: Application = RuntimeEnvironment.getApplication()
         val root = File(app.filesDir, "browser-snapshots")
