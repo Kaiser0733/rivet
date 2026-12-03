@@ -561,6 +561,9 @@ class RuntimeController(
         return record.after ?: record.before
     }
 
+    internal suspend fun checkpointBeforeManifest(workspaceId: String, id: String): Map<String, CheckpointEntry>? =
+        checkpoints(workspaceId).record(id)?.before
+
     internal suspend fun readWorktreeFileBytes(
         workspaceId: String,
         relativePath: String,

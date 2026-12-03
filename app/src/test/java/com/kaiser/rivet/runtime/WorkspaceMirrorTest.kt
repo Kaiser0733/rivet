@@ -365,6 +365,7 @@ class WorkspaceMirrorTest {
         }
         val archiveLock = RuntimeController::class.java.getDeclaredMethod("archiveLock", String::class.java)
             .apply { isAccessible = true }.invoke(runtime, identity) as kotlinx.coroutines.sync.Mutex
+        assertTrue(gate.canUndoDelete("empty.txt"))
         archiveLock.lock()
         try {
             val outcome = kotlinx.coroutines.withTimeoutOrNull(2_000) { gate.finishTurnCheckpoint() }

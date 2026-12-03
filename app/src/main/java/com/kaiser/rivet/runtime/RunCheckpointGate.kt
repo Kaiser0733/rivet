@@ -32,6 +32,8 @@ interface CheckpointBackend {
                                 sequence: Int, runSummary: String?, paths: Set<String>,
                                 absent: Set<String>): Pair<String, String?> =
         error("Scoped checkpoints unavailable")
+    suspend fun readBeforeManifest(workspaceId: String, id: String): Map<String, CheckpointEntry>? =
+        readManifest(workspaceId, id, scanLive = false)
     suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String
     suspend fun beginMutationCheckpoints(workspaceId: String, runId: String?, sessionId: String?,
                                          sequence: Int, runSummary: String?): Pair<String, String?> {
@@ -76,6 +78,9 @@ class RuntimeControllerCheckpointBackend(
     override suspend fun captureMutation(workspaceId: String, id: String?, runId: String?, sessionId: String?,
                                         sequence: Int, runSummary: String?, paths: Set<String>, absent: Set<String>) =
         runtime.captureMutation(workspaceId, id, runId, sessionId, sequence, runSummary, paths, absent)
+
+    override suspend fun readBeforeManifest(workspaceId: String, id: String) =
+        runtime.checkpointBeforeManifest(workspaceId, id)
     override suspend fun beginCheckpoint(workspaceId: String, runId: String?, sessionId: String?): String =
         runtime.beginCheckpoint(workspaceId, runId, sessionId)
 
@@ -379,7 +384,9 @@ class RunCheckpointGate(
             val preManifest = currentCheckpointId?.let {
                 optionalCheckpoint { backend.readManifest(ws, it, scanLive = false) }
             }
-            if (startingCheckpoint) turnBeforeManifest = preManifest
+            if (backend.usesScopedCheckpoints && currentCheckpointId != null) {
+                turnBeforeManifest = optionalCheckpoint { backend.readBeforeManifest(ws, currentCheckpointId) }
+            } else if (startingCheckpoint) turnBeforeManifest = preManifest
             activePreManifest = preManifest
 
             if (call.name != "run_command" && call.name != "create_directory") {
@@ -424,8 +431,7 @@ class RunCheckpointGate(
     }
 
     internal fun canUndoDelete(path: String): Boolean =
-        !checkpointBroken && (if (backend.usesScopedCheckpoints) activePreManifest else turnBeforeManifest)
-            ?.containsKey(path) == true
+        !checkpointBroken && turnBeforeManifest?.containsKey(path) == true
 
     internal fun commandCheckpointId(): String? = turnCheckpointId.takeIf { backend.usesScopedCheckpoints }
 
