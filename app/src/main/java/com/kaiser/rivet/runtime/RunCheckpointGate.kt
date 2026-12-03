@@ -329,9 +329,6 @@ class RunCheckpointGate(
             try {
                 val id = turnCheckpointId
                 if (backend.usesScopedCheckpoints) {
-                    if (id != null && needsPostCheck && !backend.checkpointMatchesPost(ws, id)) {
-                        throw CheckpointFailure("undo_conflict")
-                    }
                     val paths = checkpointPaths(call)
                     val absent = when (call.name) {
                         "create_file", "create_directory" -> paths.toSet()

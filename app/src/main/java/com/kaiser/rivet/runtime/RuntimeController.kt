@@ -136,6 +136,7 @@ class RuntimeController(
     private fun archiveLock(identity: String) = archiveLocks.computeIfAbsent(identity) { Mutex() }
     private val pendingRunArchives = java.util.concurrent.ConcurrentHashMap<String, Deferred<Boolean>>()
     private val scopedRunSeals = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, String>>()
+    private val pendingScopePaths = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
     internal var commandProcess = CommandProcess()
     @Volatile private var mirror: WorkspaceMirror? = null
     private val mirrorIdentity get() = mirror?.workspaceIdentity
@@ -252,6 +253,7 @@ class RuntimeController(
                         plan.mirror.sync { paths ->
                             val id = plan.checkpointId ?: return@sync
                             checkpoints(plan.identity).captureScope(safFor(plan.identity), id, paths, null, null)
+                            pendingScopePaths[id] = paths
                         }
                     }
                     catch (e: CheckpointFailure) { MirrorSyncResult(MirrorSync.Failed, failure = e.code) }
@@ -439,6 +441,7 @@ class RuntimeController(
             }
             val scoped = paths.filterNot { isRuntimeScratchPath(it) || isVcsPath(it) || isAppCheckpointPath(it) }.toSet()
             val turn = checkpoints(workspaceId).captureScope(workspace, id, scoped, runId, sessionId)
+            pendingScopePaths[turn] = scoped
             val run = if (runId != null && runSummary != null) {
                 scopedRunSeals[turn] = sequence to runSummary
                 turn
@@ -488,7 +491,7 @@ class RuntimeController(
         projectLock(workspaceId).withLock {
             val store = checkpoints(workspaceId)
             if (store.record(id)?.scopedPaths != null) {
-                store.recordScope(id, safFor(workspaceId), touched.orEmpty())
+                store.recordScope(id, safFor(workspaceId), pendingScopePaths.remove(id).orEmpty() + touched.orEmpty())
                 return@withLock
             }
             val active = mirrorFor(workspaceId) ?: throw MirrorFailure("workspace_unavailable")
@@ -631,6 +634,7 @@ class RuntimeController(
     }
 
     suspend fun markCheckpointDesynced(workspaceId: String, id: String) {
+        pendingScopePaths.remove(id)
         checkpoints(workspaceId).markDesynced(id)
     }
 

@@ -71,13 +71,18 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
             val snapshotRoot = java.nio.file.Files.createTempDirectory(directory.apply { mkdirs() }.toPath(), ".scope-").toFile()
             try {
                 val current = safCheckpointEntries(workspace, paths, snapshotRoot) { !existing.coversCheckpointPath(it) }
+                val priorPost = (previous?.after ?: previous?.before).orEmpty()
+                val overlap = priorPost.filterKeys { paths.coversCheckpointPath(it) && existing.coversCheckpointPath(it) }
+                if (current.filterKeys { existing.coversCheckpointPath(it) } != overlap) {
+                    throw CheckpointFailure("undo_conflict")
+                }
                 val fresh = current.filterKeys { !existing.coversCheckpointPath(it) }
                 val before = previous?.before.orEmpty() + fresh
                 if (before.size > MAX_ENTRIES || before.values.sumOf { it.size } > MAX_CONTENT_BYTES) {
                     throw CheckpointFailure("checkpoint_limit")
                 }
                 captureObjects(snapshotRoot, fresh)
-                val post = (previous?.after ?: previous?.before).orEmpty() + fresh
+                val post = priorPost + fresh
                 val checkpointId = previous?.id ?: UUID.randomUUID().toString()
                 val record = previous ?: CheckpointRecord(checkpointId, this@TurnCheckpoint.workspace,
                     System.currentTimeMillis(), emptyMap(), runId = runId, sessionId = sessionId,
@@ -96,11 +101,14 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         withContext(Dispatchers.IO) {
             val location = folder(id)
             val record = readRecord(location)
-            val paths = requireNotNull(record.scopedPaths) + resultPaths.filterNot {
+            val touched = resultPaths.filterNot {
                 it.isEmpty() || isRuntimeScratchPath(it) || isVcsPath(it) || isAppCheckpointPath(it)
-            }
+            }.toSet()
             if (record.complete) throw CheckpointFailure("checkpoint_closed")
-            writeRecord(location, record.copy(after = safCheckpointEntries(workspace, paths), scopedPaths = paths))
+            if (touched.isEmpty()) return@withContext
+            val after = record.after.orEmpty().filterKeys { !touched.coversCheckpointPath(it) } +
+                safCheckpointEntries(workspace, touched)
+            writeRecord(location, record.copy(after = after, scopedPaths = requireNotNull(record.scopedPaths) + touched))
         }
 
     internal suspend fun undoScope(record: CheckpointRecord, workspace: com.kaiser.rivet.workspace.SafWorkspace) =
