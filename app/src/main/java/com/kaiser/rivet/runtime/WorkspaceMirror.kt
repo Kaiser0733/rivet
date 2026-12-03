@@ -219,8 +219,11 @@ class WorkspaceMirror(
         }
     }
 
-    suspend fun sync(refreshWhenUnchanged: Boolean = true,
-                     beforeWrite: suspend (Set<String>) -> Unit = {}): MirrorSyncResult = withContext(Dispatchers.IO) {
+    suspend fun sync(beforeWrite: suspend (Set<String>) -> Unit = {}): MirrorSyncResult =
+        sync(refreshWhenUnchanged = true, beforeWrite)
+
+    internal suspend fun sync(refreshWhenUnchanged: Boolean,
+                              beforeWrite: suspend (Set<String>) -> Unit): MirrorSyncResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             selected()
             recover()
