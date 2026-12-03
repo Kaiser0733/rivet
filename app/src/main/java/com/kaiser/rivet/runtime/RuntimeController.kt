@@ -252,8 +252,11 @@ class RuntimeController(
                     else try {
                         plan.mirror.sync { paths ->
                             val id = plan.checkpointId ?: return@sync
-                            checkpoints(plan.identity).captureScope(safFor(plan.identity), id, paths, null, null)
-                            pendingScopePaths[id] = paths
+                            val project = safFor(plan.identity)
+                            val store = checkpoints(plan.identity)
+                            val included = store.includedScope(project, paths)
+                            store.captureScope(project, id, included, null, null)
+                            pendingScopePaths[id] = included
                         }
                     }
                     catch (e: CheckpointFailure) { MirrorSyncResult(MirrorSync.Failed, failure = e.code) }
@@ -439,8 +442,9 @@ class RuntimeController(
                     throw WorkspaceFailure(WorkspaceFailure.Reason.DUPLICATE)
                 }
             }
-            val scoped = paths.filterNot { isRuntimeScratchPath(it) || isVcsPath(it) || isAppCheckpointPath(it) }.toSet()
-            val turn = checkpoints(workspaceId).captureScope(workspace, id, scoped, runId, sessionId)
+            val store = checkpoints(workspaceId)
+            val scoped = store.includedScope(workspace, paths)
+            val turn = store.captureScope(workspace, id, scoped, runId, sessionId)
             pendingScopePaths[turn] = scoped
             val run = if (runId != null && runSummary != null) {
                 scopedRunSeals[turn] = sequence to runSummary

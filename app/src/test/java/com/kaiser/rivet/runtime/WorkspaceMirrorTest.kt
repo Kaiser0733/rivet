@@ -448,7 +448,7 @@ class WorkspaceMirrorTest {
             afterMutation = { call, result -> checkpoints.afterMutation(call = call, result = result) },
         )
         withTimeout(120_000) {
-            withContext(TurnRunContext("large", tree.toString())) {
+            withContext(TurnRunContext("large", tree.toString()) + com.kaiser.rivet.agent.CommandWorktreeBudget) {
                 loop.run(listOf(AgentMessage.user("Create, edit, and copy the note")), emptyList())
             }
             assertTrue(failures.toString(), failures.isEmpty())

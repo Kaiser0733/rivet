@@ -101,9 +101,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         withContext(Dispatchers.IO) {
             val location = folder(id)
             val record = readRecord(location)
-            val touched = resultPaths.filterNot {
-                it.isEmpty() || isRuntimeScratchPath(it) || isVcsPath(it) || isAppCheckpointPath(it)
-            }.toSet()
+            val touched = includedScope(workspace, resultPaths.filter { it.isNotEmpty() }.toSet())
             if (record.complete) throw CheckpointFailure("checkpoint_closed")
             if (touched.isEmpty()) return@withContext
             val after = record.after.orEmpty().filterKeys { !touched.coversCheckpointPath(it) } +
@@ -419,20 +417,36 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
     // Deliberately small: directory patterns only, no negation, no `**`. That covers
     // the generated trees (node_modules, build, dist, .gradle, target) that push a
     // project past the entry cap, without a parser subtle enough to skip real source.
-    private fun ignoredDirectories(root: File): List<String> {
-        val patterns = mutableListOf<String>()
-        listOf(".rivetignore", ".gitignore").forEach { name ->
-            val file = File(root, name)
-            if (!file.isFile) return@forEach
-            file.readLines().forEach { raw ->
-                val line = raw.trim()
-                if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) return@forEach
-                val cleaned = line.trimStart('/').trimEnd('/')
-                if (cleaned.isEmpty() || cleaned.contains("**")) return@forEach
-                patterns += cleaned
-            }
+    private fun ignoredDirectories(root: File): List<String> = ignorePatterns(
+        listOf(".rivetignore", ".gitignore").flatMap { name ->
+            File(root, name).takeIf { it.isFile }?.readLines().orEmpty()
+        },
+    )
+
+    private fun ignorePatterns(lines: List<String>): List<String> = lines.mapNotNull { raw ->
+        val line = raw.trim()
+        if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) return@mapNotNull null
+        line.trimStart('/').trimEnd('/').takeUnless { it.isEmpty() || it.contains("**") }
+    }
+
+    internal suspend fun includedScope(workspace: com.kaiser.rivet.workspace.SafWorkspace,
+                                       paths: Set<String>): Set<String> {
+        if (paths.isEmpty()) return paths
+        val rules = ignorePatterns(listOf(".rivetignore", ".gitignore").flatMap { name ->
+            val path = com.kaiser.rivet.workspace.WorkspacePath.parse(name)
+            val document = workspace.checkpointStat(path)
+            if (document == null || document.directory) emptyList()
+            else workspace.readProjectInstruction(path, 256 * 1024).lines()
+        })
+        val included = linkedSetOf<String>()
+        for (path in paths) {
+            if (isRuntimeScratchPath(path) || isVcsPath(path) || isAppCheckpointPath(path) ||
+                isIgnored(path.substringBeforeLast('/', ""), rules)) continue
+            if (isIgnored(path, rules) &&
+                workspace.checkpointStat(com.kaiser.rivet.workspace.WorkspacePath.parse(path))?.directory == true) continue
+            included += path
         }
-        return patterns
+        return included
     }
 
     private fun isIgnored(path: String, patterns: List<String>): Boolean {

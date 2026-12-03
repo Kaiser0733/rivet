@@ -360,7 +360,7 @@ class AgentLoopTest {
 
 
 
-    @Test fun undoUnavailableDoesNotBlockMutation() = runTest {
+    @Test fun undoUnavailableBlocksYoloMutation() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
         var executions = 0
         var checkpoints = 0
@@ -382,8 +382,8 @@ class AgentLoopTest {
 
         assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals(1, checkpoints)
-        assertEquals(1, executions)
-        assertFalse(result.messages.flatMap { it.toolResults }.single().error)
+        assertEquals(0, executions)
+        assertTrue(result.messages.flatMap { it.toolResults }.single().content.contains("checkpoint_unavailable"))
     }
 
     @Test fun unavailableCommandStopsBeforeApprovalExecutionOrFalseSuccess() = runTest {
@@ -890,7 +890,7 @@ class AgentLoopTest {
     }
 
     @Test
-    fun checkpointFailureRunsApprovedMutationWithoutUndo() = runTest {
+    fun checkpointFailureBlocksApprovedMutationWithCorrelatedResult() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
         var executions = 0
         var requests = 0
@@ -910,10 +910,11 @@ class AgentLoopTest {
 
         val result = loop.run(listOf(AgentMessage.user("edit")), emptyList())
         assertEquals(AgentStopReason.Completed, result.stopReason)
-        assertEquals(1, executions)
+        assertEquals(0, executions)
         val correlated = result.messages.flatMap { it.toolResults }.single()
         assertEquals("edit", correlated.callId)
-        assertFalse(correlated.error)
+        assertTrue(correlated.error)
+        assertTrue(correlated.content.contains("checkpoint_unavailable"))
     }
 
     @Test
@@ -1975,28 +1976,6 @@ class AgentLoopTest {
             it.internalContext?.content?.contains("repeating the exact same tool call") == true
         })
         assertEquals(3, result.messages.flatMap { it.toolResults }.size)
-    }
-
-    @Test fun unavailableCheckpointStopsBeforeTheToolBody() = runTest {
-        val call = AgentToolCall("create", "create_file", """{"path":"note.txt"}""")
-        var requests = 0
-        var mutations = 0
-        val result = AgentLoop(
-            requestModel = { _, _, _ ->
-                if (++requests == 1) AgentResponse(toolCalls = listOf(call)) else AgentResponse(text = "Done")
-            },
-            prepareTool = {
-                PreparedAgentTool(call, null, effect = AgentToolEffect.WorkspaceMutation) {
-                    mutations++
-                    AgentToolResult(call.id, call.name, "{}")
-                }
-            },
-            requestApproval = { true },
-            beforeMutation = { "checkpoint_unavailable" },
-        ).run(listOf(AgentMessage.user("Create a note")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
-
-        assertEquals(0, mutations)
-        assertTrue(result.messages.flatMap { it.toolResults }.single().content.contains("checkpoint_unavailable"))
     }
 
     @Test fun runtimeFailureResultNoLongerEndsTheTurn() = runTest {

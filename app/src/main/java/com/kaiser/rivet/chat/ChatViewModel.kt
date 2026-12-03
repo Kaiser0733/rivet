@@ -2211,7 +2211,7 @@ class ChatViewModel internal constructor(
         userCancelled = false
         pauseRequested = false
         pauseAction = { reason -> pauseRun(this, reason) }
-        val runtime = TurnRunContext(value.currentSessionId, value.currentSessionWorkspaceId)
+        val runtime = TurnRunContext(value.currentSessionId, value.currentSessionWorkspaceId) + com.kaiser.rivet.agent.CommandWorktreeBudget
         runtimeContext = runtime
         reserveTurn(true)
         runRegistry.begin(this)

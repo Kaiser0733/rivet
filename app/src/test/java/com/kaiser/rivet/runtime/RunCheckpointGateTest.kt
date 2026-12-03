@@ -245,8 +245,7 @@ class RunCheckpointGateTest {
         // write lease through afterMutation, so the next writer is not wedged.
         gate.beginTurn("ws-1", "run-1", "sess-2")
         backend.throwOnBegin = MirrorFailure("sync_required")
-        assertNull(gate.beforeMutation(RunCheckpointGate.COORDINATOR, call("c2")))
-        gate.afterMutation(RunCheckpointGate.COORDINATOR, call("c2"), ok("c2"))
+        assertEquals("sync_required", gate.beforeMutation(RunCheckpointGate.COORDINATOR, call("c2")))
         backend.throwOnBegin = null
         assertNull(gate.beforeMutation("worker-1", call("w2")))
         gate.afterMutation("worker-1", call("w2"), ok("w2"))

@@ -424,7 +424,8 @@ class RunCheckpointGate(
     }
 
     internal fun canUndoDelete(path: String): Boolean =
-        !checkpointBroken && (backend.usesScopedCheckpoints || turnBeforeManifest?.containsKey(path) == true)
+        !checkpointBroken && (if (backend.usesScopedCheckpoints) activePreManifest else turnBeforeManifest)
+            ?.containsKey(path) == true
 
     internal fun commandCheckpointId(): String? = turnCheckpointId.takeIf { backend.usesScopedCheckpoints }
 
