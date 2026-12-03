@@ -1,0 +1,25 @@
+# Round 12 plan
+
+Base `9945a03e`. Scope is improvement items 31 and 32.
+
+## 31. Cold command worktree
+
+`RuntimeController.runCheckpointedCommand` wraps `shellWorktree` in a 45-second `projectDeadline` at line 179. That calls `WorkspaceMirror.prepare` and, on a cold project, `materialize` at line 543. At the deadline `ProjectDeadline.kt:17–27` cancels the copy task. The caller gets `mirror_preparing` and `sync: not_started`. The command process has yet to start. `ProjectToolDeadline.kt:26–38` also wraps the entire tool in a command-time allowance plus 45 seconds. A longer process timeout leaves the inner preparation limit in place.
+
+The retry code does preserve completed copies when the provider supplies usable stamps. `WorkspaceMirror.kt:726–757` records completed copies and persists the partial index on cancellation. `recover` retains the marked staging tree. `FingerprintIndex.kt:60–64` requires a valid modified time and size. A cancelled copy without those stamps needs fresh content reads on retry.
+
+The parent probe used 5,100 files, a real mirror and SAF test provider, and a 10 ms delay per content open. The first call ended at 45.093 s after 4,015 opens. The retry reused the staging tree and completed in 13.595 s, opening 1,085 new documents and rereading the interrupted one. That is about 59 seconds of caller time across the two phases with a fake process. The phone reported failed 167 s and 128 s turns plus a failed sleep turn. Those are turn durations. They establish repeated preparation failures and leave the device's uninterrupted copy time and stamp coverage unknown.
+
+Move the cold copy into a project-owned task in `RuntimeController`. One caller starts it and later callers join it. Cancellation of a tool stops its wait while the copy keeps its owner. Serialize access to the same mirror directory through `WorkspaceMirror` so preparation can run outside the runtime project lock. After the task returns a ready worktree, the waiting call enters the normal command path. Give the runtime the foreground deadline after preparation and retain the subprocess's requested timeout. Keep the existing on-disk partial-copy recovery for actual worktree interruption. Update `ProjectToolDeadline` and the obsolete preparation-error copy.
+
+JiTTests in `WorkspaceMirrorTest`. Run one real cold `run_command` over a 5,100-file counted provider with a 10 ms cost per open. Use the normal command deadline and assert that this call reaches the fake process, reports success and opens each source document once. Cancel a separate caller mid-copy, then prove the next caller joins the same copy and can start the process.
+
+## 32. Browser Back
+
+`BrowserSession.navigateHistory` at lines 1958–1978 moves a saved cursor, calls `ensureRenderer`, and then calls `view.loadUrl(target.url)`. This is an app-initiated load. It does not move WebView's own back/forward cursor. Selecting the saved target again can therefore repeat the same Google navigation or redirect each time. The replay marker relies on page callbacks while the native list is independently changing. Android provides `canGoBack` and `goBack` on the live view for this exact operation. [Android WebView API](https://developer.android.com/reference/android/webkit/WebView)
+
+The banner has one writer, `BrowserSession.restartRenderer` at lines 3289–3297. A page completion calls `armPaintWatchdog`. Paint recovery can schedule a renderer replacement through teardown, and the replacement calls `openVisual` again. The saved-cursor Back unnecessarily enters the ordinary page-load and paint-recovery path, including when no live renderer exists. The device report does not identify which paint recovery branch scheduled the failing restart. WebView also reports redirects through its client. Allowing the view to continue the navigation avoids issuing a fresh load for the same URL. [Android WebViewClient API](https://developer.android.com/reference/android/webkit/WebViewClient)
+
+Use the active live WebView's native Back and Forward methods on Main. Root or unavailable native history yields the existing `browser_no_back` result so `BrowserScreen` closes to chat. Back does not request a renderer or arm replacement for the history visit. Update current-page state from native callbacks, including same-document history events. Keep the persisted active tab and URL. Old snapshot lists remain readable for the current URL. They stop driving history. When switching tabs in a reused renderer, clear the outgoing tab's native history once the incoming page is in place. A fresh renderer starts with the restored active URL as its root.
+
+JiTTests in `BrowserProjectScopeTest`. Use a live WebView fixture whose native cursor steps through a home page, a redirecting search and another page. Verify native Back is invoked, no new load is issued, and Back reaches the root even after a renderer is released. Add a no-renderer case with a legacy saved cursor and verify Back never requests a restart. Keep the overlay close test and update the old tests that expected synthetic Back from persisted URLs.
