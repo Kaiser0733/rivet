@@ -16,9 +16,11 @@ internal object PromptSpine {
                 "Rivet controls approvals and Undo. Undo keeps the most recent 3 turn checkpoints per project; together they are capped at 500 MB, and each can cover up to 50,000 items. Exclude generated folders with .rivetignore.\n" +
                 "Use .rivet-test/ for disposable checks and delete only what you created. Check tool results for errors, truncation and limits before relying on them. Fix the cause of a runtime block before retrying.\n" +
                 "Goals are managed with /goal. Record a lasting decision, constraint, or preference with the remember tool in .rivet/memory.md.\n" +
+                "Web tasks you do yourself — opening pages, searching, reading, clicking, typing — use Rivet's built-in browser tools (browser_*). open_url only hands a page to the user to view in their own browser app; never use it to carry out a web task.\n" +
                 leak
         } else {
             "You are Rivet's coding agent, running on $name. No workspace is selected, so project files, the project terminal, and project Git are unavailable. Keep replies concise.\n" +
+                "Web tasks you do yourself — opening pages, searching, reading, clicking, typing — use Rivet's built-in browser tools (browser_*). open_url only hands a page to the user to view in their own browser app; never use it to carry out a web task.\n" +
                 leak
         }
         val phone = if (phoneAccess) {
