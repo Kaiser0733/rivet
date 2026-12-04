@@ -12,4 +12,23 @@ The pinned Compose UI 1.7.8 source supplies the missing link. `AndroidView.andro
 
 Commit `6911a6d3` removed the explicit keyboard hide on page interaction. The owner-wide focus clear remained at `BrowserScreen.kt:140`. The remaining explicit hides belong to browser visibility and chrome actions (`BrowserScreen.kt:129–142,208`). A test that spies on `SoftwareKeyboardController.hide()` alone can pass while the page loses native focus.
 
-`BrowserUrlFieldUiTest.pageTouchKeepsNativeEditorFocusAfterAddressEditing` reproduced the focus loss against production sources at `244ee95d` on Robolectric API 28. It focused the address editor, requested focus on the attached WebView, and sent the WebView an `ACTION_DOWN`. The assertion expected the WebView to own native focus. It found `AndroidComposeView` instead. Robolectric can test the host focus handoff. The physical IME window and the owner's WebView input connection require a device check.
+`BrowserUrlFieldUiTest.pageTouchKeepsNativeEditorFocusAfterAddressEditing` reproduced the focus loss against production sources at `244ee95d` on Robolectric API 28. It focused the address editor, requested focus on the attached WebView, and sent the WebView an `ACTION_DOWN`. The WebView lost native focus. The fixture routes WebView layout and focus requests through Android's superclass methods, as Chromium does. Robolectric's default provider stub skips those calls. The assertion reads the WebView's actual Android focus state.
+
+## Fix
+
+Commit `099e1fc3` makes `BrowserHost.kt` request native focus on a page touch when the WebView lacks focus. The listener leaves the touch available to Chromium. The focus-gain listener and the page-to-screen focus clear are gone. `BrowserScreen.kt` hosts the WebView directly, and `RivetApp.kt` uses that same path. Address submit and browser close still clear chrome focus and dismiss the keyboard.
+
+The WebView handoff tests replace the synthetic page callback tests in `BrowserUrlFieldUiTest.kt`. They exercise a native focus request, a page touch from the address editor, address selection after the next tap, and the absence of an explicit keyboard hide. That coverage supersedes `BrowserPageKeyboardWiringTest.kt`. `BrowserSourceSafetyTest.kt` follows the direct host path and retains its check that touching the page does not take over an agent browser run.
+
+## Verification
+
+| JiTTest in `BrowserUrlFieldUiTest` | `244ee95d` | `099e1fc3` |
+| --- | --- | --- |
+| `pageTouchKeepsNativeEditorFocusAfterAddressEditing` | Failed on the WebView focus assertion | Passed, including address blur and select-all on re-entry |
+| `pageTouchTakesFocusFromTheAddressFieldWithoutHidingTheKeyboard` | Failed to focus the WebView | Passed, including zero explicit keyboard hides |
+
+The local JUnit/Robolectric runner executed 263 browser tests across 71 classes with zero failures. Two additional `ChatViewModelTest` checks passed, `switchingProjectsDiscardsTheClosedBrowser` and `eachProjectKeepsItsOwnBrowserTabs`. The runner used the project's cached dependencies and the changed main sources. The browser suite used IPv4 loopback. Without that JVM setting, the loopback and reader-network tests also failed on the parent.
+
+## Honest gaps
+
+The tests verify Android view focus and address-field behavior. They do not run a Chromium page input connection or show the system IME. A live phone was unavailable. On the owner's device, the acceptance check is to tap a field in Google and YouTube pages, see the keyboard appear, and type into each page. The address bar should still select the URL on the first tap after returning from the page. No APK was built.
