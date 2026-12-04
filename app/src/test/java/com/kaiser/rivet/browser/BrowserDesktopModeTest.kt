@@ -1,6 +1,5 @@
 package com.kaiser.rivet.browser
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,11 +10,9 @@ class BrowserDesktopModeTest {
         assertTrue(BrowserDesktopMode.DESKTOP_USER_AGENT.contains("Chrome/"))
     }
 
-    @Test fun textReaderHasNoDesktopUserAgentPath() {
-        val source = listOf(java.io.File("src/main/java/com/kaiser/rivet/browser/ReaderService.kt"),
-            java.io.File("app/src/main/java/com/kaiser/rivet/browser/ReaderService.kt"))
-            .first { it.isFile }.readText()
-        assertTrue(source.isNotEmpty())
-        assertEquals(false, source.contains("userAgent"))
+    @Test fun textReaderUsesARealAndroidBrowserUserAgent() {
+        assertTrue(BrowserDesktopMode.READER_USER_AGENT.contains("Android"))
+        assertTrue(BrowserDesktopMode.READER_USER_AGENT.contains("Chrome/"))
+        assertTrue(BrowserDesktopMode.READER_USER_AGENT.contains("Mobile"))
     }
 }

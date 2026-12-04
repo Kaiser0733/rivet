@@ -4,6 +4,10 @@ import android.app.Application
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
@@ -17,6 +21,7 @@ import com.kaiser.rivet.ui.browser.BrowserScreen
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -131,6 +136,36 @@ class BrowserUrlFieldUiTest {
         compose.waitForIdle()
         tapUrl()
         assertEquals(TextRange(0, url.length), selection())
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test fun pageInteractionDoesNotHideThePageKeyboard() {
+        val session = sessionAt("https://example.org/")
+        val interaction = AtomicReference<(() -> Unit)?>(null)
+        val keyboard = RecordingKeyboardController()
+        compose.setContent {
+            CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
+                BrowserScreen(
+                    session = session,
+                    onClose = {},
+                    hostContent = { modifier, onPageInteraction ->
+                        interaction.set(onPageInteraction)
+                        Box(modifier)
+                    },
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.runOnIdle { interaction.get()!!.invoke() }
+        assertFalse("page interaction must not dismiss the WebView IME", keyboard.hidden)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    private class RecordingKeyboardController : SoftwareKeyboardController {
+        var hidden = false
+        override fun show() = Unit
+        override fun hide() { hidden = true }
     }
 
     @Test fun secondTapWhileFocusedCollapsesToACaret() {

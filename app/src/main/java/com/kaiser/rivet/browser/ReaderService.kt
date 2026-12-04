@@ -18,7 +18,10 @@ data class ReaderPage(
     val hasCanvas: Boolean,
 )
 
-/** Renderer-free fetching and extraction. Never sets a User-Agent. */
+/**
+ * Renderer-free fetching and extraction. Sends a browser UA because sites
+ * such as Wikimedia refuse requests that arrive with a library/no UA.
+ */
 class ReaderService(private val client: OkHttpClient = defaultClient()) {
     suspend fun fetch(url: String): ReaderDocument = fetchPage(url).document
 
@@ -29,6 +32,7 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
             val request = Request.Builder()
                 .url(target)
                 .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1")
+                .header("User-Agent", BrowserDesktopMode.READER_USER_AGENT)
                 .get().build()
             val response = try { client.newCall(request).execute() }
             catch (_: IOException) { throw BrowserFailure("browser_network", "Rivet couldn't reach that page. Check the address and connection.") }

@@ -11,13 +11,16 @@ class BrowserSourceSafetyTest {
             File("app/src/main/java/com/kaiser/rivet/browser/$name"))
             .first { it.isFile }.readText()
 
-    @Test fun onlyTheVisualDesktopPathSetsAUserAgent() {
+    @Test fun readerAndVisualBrowserSetTheirOwnUserAgents() {
         val files = listOf(File("src/main/java/com/kaiser/rivet/browser"),
             File("app/src/main/java/com/kaiser/rivet/browser")).first { it.isDirectory }
             .walkTopDown().filter { it.extension == "kt" }
         assertTrue(files.toList().isNotEmpty())
         val readers = files.filter { it.name == "ReaderService.kt" }
-        assertTrue(readers.none { it.readText().contains("userAgent") })
+        assertTrue(readers.count() == 1)
+        val reader = readers.single().readText()
+        assertTrue(reader.contains("READER_USER_AGENT"))
+        assertTrue(reader.contains("header(\"User-Agent\""))
     }
 
     @Test fun evalIsRegisteredOnlyAsBoundedSameOriginToolAndNoFileOpen() {
@@ -100,8 +103,8 @@ class BrowserSourceSafetyTest {
         // The toolbar's Go key runs the same submit, which clears focus first.
         assertTrue(screen.contains("KeyboardActions(onGo = { onSubmit() })"))
         assertTrue(screen.contains("onSubmit = submitUrl"))
-        // Page interaction (the host's touch callback) clears the URL field's focus.
-        assertTrue(screen.contains("hostContent(Modifier.fillMaxSize(), clearUrlFocus)"))
+        // Page interaction clears the URL field's focus without hiding the page IME.
+        assertTrue(screen.contains("hostContent(Modifier.fillMaxSize(), clearPageFocus)"))
         assertTrue(screen.contains("LaunchedEffect(state.visible)"))
         assertTrue(screen.contains("if (!state.visible)"))
         assertFalse(screen.contains("UrlFieldSelection.Controller"))

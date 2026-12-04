@@ -25,13 +25,13 @@ class CoordinatorBudgetTest {
         assertTrue(tools.size >= 45)
     }
 
-    // Foreground timeout and delete Undo copy add 103 bytes to the request.
+    // The browser-routing rule and open_url guidance add 232 tokens to the request.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_413)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_645)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_399)
+        assertEmptyCloudProjectBaseline("test-model", 7_631)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {
@@ -58,7 +58,7 @@ class CoordinatorBudgetTest {
         assertEquals(baseline, reading.usedTokens)
         assertEquals(expectedTokens, reading.usedTokens)
         assertEquals(16_000, reading.contextWindow)
-        assertEquals(46, reading.percent)
+        assertEquals(48, reading.percent)
         println("Empty cloud project: ${tools.size} tools, system=$systemBytes B, tools=$toolBytes B, " +
             "estimated framing=$framingBytes B, model=$modelBytes B, history=$historyBytes B, estimate=$baseline")
     }
