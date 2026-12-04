@@ -1,7 +1,9 @@
 package com.kaiser.rivet.browser
 
+import android.app.ActivityManager
 import android.app.Application
 import android.graphics.Rect
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -9,16 +11,19 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextRange
@@ -33,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -54,6 +60,52 @@ class BrowserUrlFieldUiTest {
         assertTrue(session.state.value.visible)
     }
 
+    @Test fun googleLoadsFromTheStartPage() {
+        lateinit var root: View
+        val session = sessionAt("", rendererVisible = true)
+        compose.setContent {
+            root = LocalView.current
+            BrowserScreen(session = session, onClose = {})
+        }
+
+        compose.onNodeWithText("Google").performClick()
+
+        assertWebViewLoads(root, session, BrowserUrlPolicy.GOOGLE_HOME)
+    }
+
+    @Test fun searchLoadsInTheNextSessionWhenTheScreenStaysMounted() {
+        lateinit var root: View
+        val current = mutableStateOf(sessionAt("", rendererVisible = true))
+        val next = sessionAt("", rendererVisible = true)
+        compose.setContent {
+            root = LocalView.current
+            BrowserScreen(session = current.value, onClose = {})
+        }
+        compose.runOnIdle { checkNotNull(findWebView(root)) }
+
+        compose.runOnIdle { current.value = next }
+        tapUrl()
+        compose.onNode(hasSetTextAction()).performTextInput("rivet browser")
+        compose.onNode(hasSetTextAction()).performImeAction()
+
+        assertWebViewLoads(root, next, "https://www.google.com/search?q=rivet+browser")
+    }
+
+    private fun assertWebViewLoads(root: View, session: BrowserSession, url: String) {
+        fun loadedUrl() = findWebView(root)?.let { shadowOf(it).lastLoadedUrl }
+        compose.waitForIdle()
+        try {
+            compose.waitUntil(timeoutMillis = 3_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                loadedUrl() == url
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            val state = session.state.value
+            throw AssertionError("Expected WebView to load $url, saw ${loadedUrl()}. " +
+                "Session URL: ${state.url}, renderer requested: ${state.rendererVisible}, error: ${state.error}", timeout)
+        }
+    }
+
     @Test fun systemBackAtTheStartPageClosesTheBrowserThroughItsCaller() {
         val dispatcher = AtomicReference<OnBackPressedDispatcher>()
         val session = sessionAt("")
@@ -68,6 +120,12 @@ class BrowserUrlFieldUiTest {
 
     private fun sessionAt(url: String, rendererVisible: Boolean = false): BrowserSession {
         val app: Application = RuntimeEnvironment.getApplication()
+        shadowOf(app.getSystemService(ActivityManager::class.java)).setMemoryInfo(
+            ActivityManager.MemoryInfo().apply {
+                availMem = 2L * 1024 * 1024 * 1024
+                totalMem = 2 * availMem
+            },
+        )
         val session = BrowserSession(app, models = null)
         val field = BrowserSession::class.java.getDeclaredField("_state")
         field.isAccessible = true

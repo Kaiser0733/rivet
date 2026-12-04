@@ -110,7 +110,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                   onCloseSession: () -> Unit = { session.endSession() },
-                  modifier: Modifier = Modifier) {
+                  modifier: Modifier = Modifier,
+                  hostContent: @Composable (Modifier) -> Unit = { BrowserHost(session, it) }) {
     val state by session.state.collectAsState()
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
@@ -283,7 +284,7 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            BrowserHost(session, Modifier.fillMaxSize())
+            hostContent(Modifier.fillMaxSize())
             if (state.visible && !pageOptions) {
                 if (state.readerMode) {
                     ReaderPane(state.readerText, state.title, Modifier.fillMaxSize()) { url ->
