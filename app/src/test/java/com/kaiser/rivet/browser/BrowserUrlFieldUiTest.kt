@@ -1,11 +1,16 @@
 package com.kaiser.rivet.browser
 
 import android.app.Application
+import android.graphics.Rect
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
-import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -29,6 +34,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadows.ShadowWebView
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -57,7 +66,7 @@ class BrowserUrlFieldUiTest {
         compose.runOnIdle { assertTrue(closed) }
     }
 
-    private fun sessionAt(url: String): BrowserSession {
+    private fun sessionAt(url: String, rendererVisible: Boolean = false): BrowserSession {
         val app: Application = RuntimeEnvironment.getApplication()
         val session = BrowserSession(app, models = null)
         val field = BrowserSession::class.java.getDeclaredField("_state")
@@ -68,6 +77,7 @@ class BrowserUrlFieldUiTest {
             visible = true,
             url = url,
             pageReady = true,
+            rendererVisible = rendererVisible,
             activeWindowId = "test-window",
         )
         return session
@@ -76,23 +86,6 @@ class BrowserUrlFieldUiTest {
     private fun show(session: BrowserSession) {
         compose.setContent {
             BrowserScreen(session = session, onClose = {})
-        }
-        compose.waitForIdle()
-    }
-
-    private fun showWithInteraction(
-        session: BrowserSession,
-        onPageInteraction: AtomicReference<(() -> Unit)?>,
-    ) {
-        compose.setContent {
-            BrowserScreen(
-                session = session,
-                onClose = {},
-                hostContent = { modifier, interaction ->
-                    onPageInteraction.set(interaction)
-                    Box(modifier)
-                },
-            )
         }
         compose.waitForIdle()
     }
@@ -110,6 +103,50 @@ class BrowserUrlFieldUiTest {
         compose.waitForIdle()
     }
 
+    @Config(shadows = [WebViewWithNativeFocus::class])
+    @Test fun pageTouchKeepsNativeEditorFocusAfterAddressEditing() {
+        val url = "https://example.com/help"
+        val session = sessionAt(url, rendererVisible = true)
+        lateinit var root: View
+        compose.setContent {
+            root = LocalView.current
+            BrowserScreen(session = session, onClose = {})
+        }
+        tapUrl()
+        assertEquals(TextRange(0, url.length), selection())
+        assertTrue(compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.Focused])
+
+        compose.runOnIdle {
+            val web = checkNotNull(findWebView(root))
+            assertTrue(web.width > 0)
+            web.requestFocus()
+            touchPage(web)
+            assertTrue("the WebView lost native focus during the page touch", web.isFocused)
+        }
+
+        assertFalse(compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.Focused])
+        tapUrl()
+        assertEquals(TextRange(0, url.length), selection())
+    }
+
+    private fun touchPage(web: WebView) {
+        val down = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 5f, 5f, 0)
+        try {
+            web.dispatchTouchEvent(down)
+        } finally {
+            down.recycle()
+        }
+    }
+
+    private fun findWebView(view: View): WebView? {
+        if (view is WebView) return view
+        if (view !is ViewGroup) return null
+        for (index in 0 until view.childCount) {
+            findWebView(view.getChildAt(index))?.let { return it }
+        }
+        return null
+    }
+
     @Test fun unfocusedMidStringTapSelectsTheWholeUrlAndTypingReplacesIt() {
         val url = "https://example.org/"
         val session = sessionAt(url)
@@ -123,41 +160,26 @@ class BrowserUrlFieldUiTest {
         assertEquals("abc", editableText())
     }
 
-    @Test fun pageInteractionClearsFocusSoTheNextTapSelectsAllAgain() {
-        val url = "https://example.org/"
-        val session = sessionAt(url)
-        val interaction = AtomicReference<(() -> Unit)?>(null)
-        showWithInteraction(session, interaction)
-
-        tapUrl()
-        assertEquals(TextRange(0, url.length), selection())
-
-        compose.runOnIdle { interaction.get()!!.invoke() }
-        compose.waitForIdle()
-        tapUrl()
-        assertEquals(TextRange(0, url.length), selection())
-    }
-
     @OptIn(ExperimentalComposeUiApi::class)
-    @Test fun pageInteractionDoesNotHideThePageKeyboard() {
-        val session = sessionAt("https://example.org/")
-        val interaction = AtomicReference<(() -> Unit)?>(null)
+    @Config(shadows = [WebViewWithNativeFocus::class])
+    @Test fun pageTouchTakesFocusFromTheAddressFieldWithoutHidingTheKeyboard() {
+        val session = sessionAt("https://example.org/", rendererVisible = true)
         val keyboard = RecordingKeyboardController()
+        lateinit var root: View
         compose.setContent {
+            root = LocalView.current
             CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
-                BrowserScreen(
-                    session = session,
-                    onClose = {},
-                    hostContent = { modifier, onPageInteraction ->
-                        interaction.set(onPageInteraction)
-                        Box(modifier)
-                    },
-                )
+                BrowserScreen(session = session, onClose = {})
             }
         }
-        compose.waitForIdle()
+        tapUrl()
 
-        compose.runOnIdle { interaction.get()!!.invoke() }
+        compose.runOnIdle {
+            val web = checkNotNull(findWebView(root))
+            assertFalse(web.hasFocus())
+            touchPage(web)
+            assertTrue("the page touch did not focus the WebView", web.isFocused)
+        }
         assertFalse("page interaction must not dismiss the WebView IME", keyboard.hidden)
     }
 
@@ -166,6 +188,29 @@ class BrowserUrlFieldUiTest {
         var hidden = false
         override fun show() = Unit
         override fun hide() { hidden = true }
+    }
+
+    @Implements(WebView::class)
+    class WebViewWithNativeFocus : ShadowWebView() {
+        @RealObject private lateinit var web: WebView
+
+        // The stub provider skips the View superclass calls that Chromium makes.
+        private val access by lazy {
+            Class.forName("android.webkit.WebView\$PrivateAccess")
+                .getDeclaredConstructor(WebView::class.java).newInstance(web)
+        }
+
+        @Implementation
+        protected fun setFrame(left: Int, top: Int, right: Int, bottom: Int): Boolean {
+            val int = Int::class.javaPrimitiveType
+            return access.javaClass.getMethod("super_setFrame", int, int, int, int)
+                .invoke(access, left, top, right, bottom) as Boolean
+        }
+
+        @Implementation
+        protected fun requestFocus(direction: Int, previousRect: Rect?): Boolean =
+            access.javaClass.getMethod("super_requestFocus", Int::class.javaPrimitiveType, Rect::class.java)
+                .invoke(access, direction, previousRect) as Boolean
     }
 
     @Test fun secondTapWhileFocusedCollapsesToACaret() {

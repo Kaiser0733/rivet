@@ -25,7 +25,6 @@ private class HeldWebView {
 fun BrowserHost(
     session: BrowserSession,
     modifier: Modifier = Modifier,
-    onPageInteraction: () -> Unit = {},
 ) {
     val state by session.state.collectAsState()
     if (!state.rendererVisible || state.teardownRequested) return
@@ -35,12 +34,11 @@ fun BrowserHost(
             val frame = FrameLayout(context)
             val web = WebView(context)
             held.view = web
-            web.setOnTouchListener { _, event ->
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) onPageInteraction()
+            web.setOnTouchListener { view, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && !view.hasFocus()) {
+                    view.requestFocus()
+                }
                 false
-            }
-            web.setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus) onPageInteraction()
             }
             frame.addView(web, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
