@@ -76,7 +76,8 @@ class BrowserSourceSafetyTest {
 
         val screen = listOf(File("src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt"),
             File("app/src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt")).first { it.isFile }.readText()
-        assertTrue(screen.contains("BrowserHost(session, Modifier.fillMaxSize())"))
+        assertTrue(app.contains("BrowserHost(chatViewModel.browser, hostModifier)"))
+        assertTrue(screen.contains("hostContent(Modifier.fillMaxSize())"))
         assertTrue(screen.contains("BrowserDrivingPolicy.bannerVisible("))
         assertTrue(screen.contains("state.agentRunActive, state.agentVisualActive, state.driving"))
         assertTrue(screen.contains("session.takeControl()"))

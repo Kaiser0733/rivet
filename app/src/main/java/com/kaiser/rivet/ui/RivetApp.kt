@@ -48,6 +48,7 @@ import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.local.ModelsViewModel
 import com.kaiser.rivet.storage.AutonomyStore
+import com.kaiser.rivet.ui.browser.BrowserHost
 import com.kaiser.rivet.ui.browser.BrowserScreen
 import com.kaiser.rivet.ui.browser.findActivity
 import com.kaiser.rivet.ui.terminal.TerminalPane
@@ -492,6 +493,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                     modifier = Modifier.fillMaxSize()
                         .then(if (browserState.visible) Modifier.pageEntry(progress, offset) else Modifier)
                         .zIndex(if (browserState.visible) 2f else -1f),
+                    hostContent = { hostModifier -> BrowserHost(chatViewModel.browser, hostModifier) },
                 )
             }
 
