@@ -110,10 +110,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                   onCloseSession: () -> Unit = { session.endSession() },
-                  modifier: Modifier = Modifier,
-                  hostContent: @Composable (Modifier, () -> Unit) -> Unit = { hostModifier, onPageInteraction ->
-                      BrowserHost(session, hostModifier, onPageInteraction)
-                  }) {
+                  modifier: Modifier = Modifier) {
     val state by session.state.collectAsState()
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
@@ -136,8 +133,6 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
         focusManager.clearFocus()
         keyboardController?.hide()
     }
-    // Page touches must leave the WebView's own IME request intact.
-    val clearPageFocus: () -> Unit = { focusManager.clearFocus() }
     val navigate: (String) -> Unit = { input ->
         clearUrlFocus()
         val target = BrowserUrlPolicy.addressTarget(input)
@@ -288,7 +283,7 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            hostContent(Modifier.fillMaxSize(), clearPageFocus)
+            BrowserHost(session, Modifier.fillMaxSize())
             if (state.visible && !pageOptions) {
                 if (state.readerMode) {
                     ReaderPane(state.readerText, state.title, Modifier.fillMaxSize()) { url ->

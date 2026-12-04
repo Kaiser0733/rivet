@@ -57,7 +57,6 @@ class BrowserSourceSafetyTest {
         val app = listOf(File("src/main/java/com/kaiser/rivet/ui/RivetApp.kt"),
             File("app/src/main/java/com/kaiser/rivet/ui/RivetApp.kt")).first { it.isFile }.readText()
         assertTrue(app.contains("BrowserScreen"))
-        assertTrue(app.contains("BrowserHost"))
         assertFalse(app.contains("BrowserSheet"))
     }
 
@@ -74,10 +73,10 @@ class BrowserSourceSafetyTest {
         // The screen is composed for the agent's renderer even before the user opens it,
         // and it hosts the same live session the agent is driving.
         assertTrue(app.contains("browserState.rendererVisible && !browserState.teardownRequested"))
-        assertTrue(app.contains("BrowserHost(chatViewModel.browser, hostModifier, onPageInteraction)"))
 
         val screen = listOf(File("src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt"),
             File("app/src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt")).first { it.isFile }.readText()
+        assertTrue(screen.contains("BrowserHost(session, Modifier.fillMaxSize())"))
         assertTrue(screen.contains("BrowserDrivingPolicy.bannerVisible("))
         assertTrue(screen.contains("state.agentRunActive, state.agentVisualActive, state.driving"))
         assertTrue(screen.contains("session.takeControl()"))
@@ -97,14 +96,11 @@ class BrowserSourceSafetyTest {
         assertTrue(screen.contains("clearAndSetSemantics"))
         assertTrue(screen.contains("focusRequester.requestFocus()"))
         assertTrue(screen.contains("focusManager.clearFocus()"))
-        assertTrue(screen.contains("onPageInteraction"))
         val submit = screen.substringAfter("val submitUrl: () -> Unit = {").substringBefore("val pageOptions")
         assertTrue(submit.contains("clearUrlFocus()"))
         // The toolbar's Go key runs the same submit, which clears focus first.
         assertTrue(screen.contains("KeyboardActions(onGo = { onSubmit() })"))
         assertTrue(screen.contains("onSubmit = submitUrl"))
-        // Page interaction clears the URL field's focus without hiding the page IME.
-        assertTrue(screen.contains("hostContent(Modifier.fillMaxSize(), clearPageFocus)"))
         assertTrue(screen.contains("LaunchedEffect(state.visible)"))
         assertTrue(screen.contains("if (!state.visible)"))
         assertFalse(screen.contains("UrlFieldSelection.Controller"))
@@ -112,12 +108,12 @@ class BrowserSourceSafetyTest {
         assertFalse(screen.contains("pendingSelectAllOnTap"))
     }
 
-    @Test fun pageTouchCanClearFocusWithoutStartingTakeover() {
+    @Test fun pageTouchDoesNotTakeOverTheBrowser() {
         val host = listOf(File("src/main/java/com/kaiser/rivet/ui/browser/BrowserHost.kt"),
             File("app/src/main/java/com/kaiser/rivet/ui/browser/BrowserHost.kt")).first { it.isFile }.readText()
         assertTrue(host.contains("setOnTouchListener"))
         assertTrue(host.contains("MotionEvent.ACTION_DOWN"))
-        assertTrue(host.contains("onPageInteraction()"))
+        assertTrue(host.contains("view.requestFocus()"))
         assertFalse(host.contains("setDriving"))
     }
 
