@@ -39,7 +39,9 @@ PROVIDER_KEYS = {
     "amazon-bedrock",
 }
 OUTPUT = Path("app/src/main/resources/model-limits.tsv")
-Row = tuple[str, str, int, int | None, bool | None]
+INPUTS = ("image", "text", "audio", "video", "pdf")
+Inputs = tuple[bool | None, ...]
+Row = tuple[str, str, int, int | None, Inputs]
 
 
 def text_model(model: dict[str, Any]) -> bool:
@@ -57,11 +59,12 @@ def positive(value: Any) -> int | None:
     return None
 
 
-def vision_input(model: dict[str, Any]) -> bool | None:
+def model_inputs(model: dict[str, Any]) -> Inputs:
     modalities = model.get("modalities")
     if not isinstance(modalities, dict):
-        return None
-    return "image" in (modalities.get("input") or [])
+        return (None,) * len(INPUTS)
+    inputs = modalities.get("input") or []
+    return tuple(name in inputs for name in INPUTS)
 
 
 # Keep this in step with ModelIdNormalizer.normalize for cloud models.
@@ -81,15 +84,18 @@ def normalized_id(raw: str) -> str:
     return model.replace(".", "-").replace("_", "-").strip("-")
 
 
-def agreed_vision(votes: set[bool | None]) -> bool | None:
-    return next(iter(votes)) if len(votes) == 1 else None
+def agreed_inputs(votes: list[Inputs]) -> Inputs:
+    return tuple(
+        choices.pop() if len(choices) == 1 else None
+        for choices in ({vote[index] for vote in votes} for index in range(len(INPUTS)))
+    )
 
 
 def collect(document: dict[str, Any], previous: Path | None = None) -> list[Row]:
     rows: dict[tuple[str, str], Row] = {}
     canonical: dict[str, list[tuple[int, int | None]]] = {}
-    vision: dict[tuple[str, str], bool | None] = {}
-    votes: dict[str, set[bool | None]] = {}
+    scoped_inputs: dict[tuple[str, str], Inputs] = {}
+    votes: dict[str, list[Inputs]] = {}
     for provider, payload in document.items():
         models = (payload or {}).get("models") or {}
         if not isinstance(models, dict):
@@ -97,9 +103,9 @@ def collect(document: dict[str, Any], previous: Path | None = None) -> list[Row]
         for model_id, model in models.items():
             if not isinstance(model, dict):
                 continue
-            supports_vision = vision_input(model)
-            vision[provider, model_id] = supports_vision
-            votes.setdefault(normalized_id(model_id), set()).add(supports_vision)
+            inputs = model_inputs(model)
+            scoped_inputs[provider, model_id] = inputs
+            votes.setdefault(normalized_id(model_id), []).append(inputs)
             if not text_model(model):
                 continue
             limit = model.get("limit") or {}
@@ -109,22 +115,25 @@ def collect(document: dict[str, Any], previous: Path | None = None) -> list[Row]
             output = positive(limit.get("output"))
             canonical.setdefault(model_id, []).append((context, output))
             if provider in PROVIDER_KEYS:
-                rows[provider, model_id] = (provider, model_id, context, output, supports_vision)
+                rows[provider, model_id] = (provider, model_id, context, output, inputs)
     for model_id, values in canonical.items():
         context = min(value[0] for value in values)
         outputs = [value[1] for value in values if value[1] is not None]
         output = min(outputs) if outputs else None
-        rows["*", model_id] = ("*", model_id, context, output, agreed_vision(votes[normalized_id(model_id)]))
+        rows["*", model_id] = ("*", model_id, context, output, agreed_inputs(votes[normalized_id(model_id)]))
     if previous:
         for line in previous.read_text().splitlines():
             if not line or line.startswith("#"):
                 continue
-            provider, model_id, context, output, *_ = line.split("\t")
-            supports_vision = (
-                agreed_vision(votes.get(normalized_id(model_id), set())) if provider == "*"
-                else vision.get((provider, model_id))
+            provider, model_id, context, output, *old_inputs = line.split("\t")
+            inputs = (
+                agreed_inputs(votes.get(normalized_id(model_id), [])) if provider == "*"
+                else scoped_inputs.get((provider, model_id), (None,) * len(INPUTS))
             )
-            rows[provider, model_id] = (provider, model_id, int(context), int(output) if output else None, supports_vision)
+            old_image = {"1": True, "0": False}.get(old_inputs[0]) if old_inputs else None
+            rows[provider, model_id] = (
+                provider, model_id, int(context), int(output) if output else None, (old_image, *inputs[1:]),
+            )
     return sorted(rows.values(), key=lambda row: (row[0] != "*", row[0], row[1].lower(), row[1]))
 
 
@@ -134,13 +143,12 @@ def render(rows: list[Row], generated: str) -> str:
         f"# source: {SOURCE_URL}",
         f"# generated: {generated}",
         "# licence: MIT (models.dev); see licenses/models.dev-MIT.txt",
-        "# provider\tmodel\tcontext\toutput\tvision",
+        "# provider\tmodel\tcontext\toutput\timage\ttext\taudio\tvideo\tpdf",
     ]
-    for provider, model_id, context, output, vision in rows:
+    for provider, model_id, context, output, inputs in rows:
         fields = [provider, model_id, str(context), "" if output is None else str(output)]
-        if vision is not None:
-            fields.append(str(int(vision)))
-        lines.append("\t".join(fields))
+        extra = ["\t" + ("" if support is None else str(int(support))) for support in inputs]
+        lines.append("\t".join(fields) + "".join(extra).rstrip("\t"))
     return "\n".join(lines) + "\n"
 
 

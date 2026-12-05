@@ -78,7 +78,10 @@ class ProviderStore(
             if (idx >= 0) {
                 val saved = current[idx]
                 current[idx] = if (saved.baseUrl == protected.baseUrl && saved.type == protected.type) {
-                    protected.copy(visionLearning = protected.visionLearning + saved.visionLearning)
+                    protected.copy(
+                        visionLearning = protected.visionLearning + saved.visionLearning,
+                        inputLearning = protected.inputLearning + saved.inputLearning,
+                    )
                 } else protected
             } else current.add(protected)
             prefs[configsKey] = json.encodeToString(ListSerializer(ProviderConfig.serializer()), current)

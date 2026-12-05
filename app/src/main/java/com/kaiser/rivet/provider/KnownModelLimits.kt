@@ -2,7 +2,10 @@ package com.kaiser.rivet.provider
 
 import java.util.Locale
 
-data class KnownModelLimit(val contextTokens: Int, val outputTokens: Int?, val supportsVision: Boolean? = null)
+data class KnownModelLimit(
+    val contextTokens: Int, val outputTokens: Int?, val supportsVision: Boolean? = null,
+    val inputModalities: Map<InputModality, Boolean> = emptyMap(),
+)
 
 /**
  * Bundled, offline known-model data. The resource is generated from
@@ -16,6 +19,9 @@ interface KnownModelLimits {
     fun lookup(model: String, providerKey: String?): KnownModelLimit?
     fun lookupVision(model: String, providerKey: String?): Boolean? =
         lookup(model, providerKey)?.supportsVision
+    fun lookupInput(model: String, providerKey: String?, input: InputModality): Boolean? =
+        if (input == InputModality.Image) lookupVision(model, providerKey)
+        else lookup(model, providerKey)?.inputModalities?.get(input)
 
     companion object {
         val bundled: KnownModelLimits by lazy { BundledModelLimits.load() }
@@ -29,6 +35,7 @@ internal class BundledModelLimits private constructor(
     private val rows: Map<String, Map<String, KnownModelLimit>>,
     private val ambiguous: Set<String>,
     private val canonicalVision: Map<String, Boolean>,
+    private val canonicalInputs: Map<String, Map<InputModality, Boolean>>,
 ) : KnownModelLimits {
 
     override fun lookup(model: String, providerKey: String?): KnownModelLimit? {
@@ -36,13 +43,22 @@ internal class BundledModelLimits private constructor(
         val normalized = ModelIdNormalizer.normalize(model)
         val scoped = providerRow(exactKey, normalized, providerKey)
         val vision = scoped?.supportsVision ?: canonicalVision[normalized]
-        return (scoped ?: canonicalRow(exactKey, normalized))?.copy(supportsVision = vision)
+        val inputs = canonicalInputs[normalized].orEmpty() + scoped?.inputModalities.orEmpty()
+        return (scoped ?: canonicalRow(exactKey, normalized))?.copy(supportsVision = vision, inputModalities = inputs)
     }
 
     override fun lookupVision(model: String, providerKey: String?): Boolean? {
         val exactKey = model.trim().lowercase(Locale.ROOT)
         val normalized = ModelIdNormalizer.normalize(model)
         return providerRow(exactKey, normalized, providerKey)?.supportsVision ?: canonicalVision[normalized]
+    }
+
+    override fun lookupInput(model: String, providerKey: String?, input: InputModality): Boolean? {
+        if (input == InputModality.Image) return lookupVision(model, providerKey)
+        val exactKey = model.trim().lowercase(Locale.ROOT)
+        val normalized = ModelIdNormalizer.normalize(model)
+        return providerRow(exactKey, normalized, providerKey)?.inputModalities?.get(input)
+            ?: canonicalInputs[normalized]?.get(input)
     }
 
     private fun providerRow(exactKey: String, normalized: String, providerKey: String?): KnownModelLimit? {
@@ -74,6 +90,7 @@ internal class BundledModelLimits private constructor(
             val rows = linkedMapOf<String, MutableMap<String, KnownModelLimit>>()
             val normalizedValues = mutableMapOf<String, MutableSet<Pair<Int, Int?>>>()
             val visionVotes = mutableMapOf<String, MutableSet<Boolean?>>()
+            val inputVotes = mutableMapOf<String, MutableMap<InputModality, MutableSet<Boolean?>>>()
             val canonicalIds = mutableSetOf<String>()
             for (line in lines) {
                 if (line.isBlank() || line.startsWith("#")) continue
@@ -89,9 +106,21 @@ internal class BundledModelLimits private constructor(
                     "0" -> false
                     else -> null
                 }
-                rows.getOrPut(provider) { linkedMapOf() }[model] = KnownModelLimit(context, output, vision)
+                val inputs = listOf(InputModality.Text, InputModality.Audio, InputModality.Video, InputModality.Pdf)
+                    .mapIndexedNotNull { index, input ->
+                        when (parts.getOrNull(index + 5)?.trim()) {
+                            "1" -> input to true
+                            "0" -> input to false
+                            else -> null
+                        }
+                    }.toMap()
+                rows.getOrPut(provider) { linkedMapOf() }[model] = KnownModelLimit(context, output, vision, inputs)
                 val normalized = ModelIdNormalizer.normalize(model)
                 if (normalized.isEmpty()) continue
+                val byInput = inputVotes.getOrPut(normalized) { mutableMapOf() }
+                for (input in InputModality.entries) {
+                    if (input != InputModality.Image) byInput.getOrPut(input) { mutableSetOf() }.add(inputs[input])
+                }
                 visionVotes.getOrPut(normalized) { mutableSetOf() }.add(vision)
                 if (provider == "*") {
                     canonicalIds.add(normalized)
@@ -105,7 +134,10 @@ internal class BundledModelLimits private constructor(
             val canonicalVision = canonicalIds.mapNotNull { model ->
                 visionVotes[model]?.singleOrNull()?.let { model to it }
             }.toMap()
-            return BundledModelLimits(rows, ambiguous, canonicalVision)
+            val canonicalInputs = inputVotes.filterKeys { it in canonicalIds }.mapValues { (_, votes) ->
+                votes.mapNotNull { (input, values) -> values.singleOrNull()?.let { input to it } }.toMap()
+            }
+            return BundledModelLimits(rows, ambiguous, canonicalVision, canonicalInputs)
         }
     }
 }
