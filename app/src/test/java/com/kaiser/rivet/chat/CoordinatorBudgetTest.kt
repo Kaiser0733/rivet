@@ -25,13 +25,13 @@ class CoordinatorBudgetTest {
         assertTrue(tools.size >= 45)
     }
 
-    // The browser-routing rule and open_url guidance add 232 tokens to the request.
+    // read_video adds 90 tokens to the coordinator request.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_645)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_735)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_631)
+        assertEmptyCloudProjectBaseline("test-model", 7_721)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {
