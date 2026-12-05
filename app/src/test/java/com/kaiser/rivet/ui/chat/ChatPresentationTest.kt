@@ -5,9 +5,12 @@ import com.kaiser.rivet.agent.AgentActivityProjection
 import com.kaiser.rivet.agent.AgentConversationItem
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolLifecycle
+import com.kaiser.rivet.agent.AgentToolLifecycleStage
 import com.kaiser.rivet.agent.AgentToolResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,8 +39,11 @@ class ChatPresentationTest {
             "Run command", "./gradlew test", dangerous = true)
         val deletion = AgentApprovalRequest(AgentToolCall("id", "delete_path", "{}"),
             "Delete existing file?", "old-config.json", dangerous = true)
+        val question = AgentApprovalRequest(AgentToolCall("id", "spawn_subagents", "{}"),
+            "Allow subagents in this chat?", "", dangerous = false)
         assertEquals("Run a project command?", approvalTitle(command))
         assertEquals("Delete existing file?", approvalTitle(deletion))
+        assertEquals("Allow subagents in this chat?", approvalTitle(question))
         assertTrue(COMMAND_APPROVAL_WARNING.contains("Rivet's saved data"))
         assertTrue(COMMAND_APPROVAL_WARNING.contains("read, change, or delete project files"))
         assertTrue(COMMAND_APPROVAL_WARNING.contains("network"))
@@ -69,4 +75,40 @@ class ChatPresentationTest {
         assertEquals("model", displayModelName("model"))
         assertEquals("", displayModelName(""))
     }
+    @Test fun projectedOperationsCarryTheToolNameAndDriveProcessClassification() {
+        val call = AgentToolCall("projected-id", "run_command", "{\"command\":\"gradlew test\"}")
+        val timeline = AgentActivityProjection.conversation(
+            listOf(AgentMessage.assistant("", listOf(call))),
+            liveEvents = listOf(
+                AgentToolLifecycle(
+                    correlationKey = AgentToolLifecycle.keyFor(call.id),
+                    stage = AgentToolLifecycleStage.Started,
+                )
+            ),
+        )
+        val group = timeline.filterIsInstance<AgentConversationItem.Activity>().single().group
+        val operation = group.operations.single()
+        assertEquals("run_command", operation.toolName)
+        val item = processCallItems(listOf(operation)).single()
+        assertEquals("run_command", item.name)
+        assertEquals(ProcessActivityKind.Commands, item.kind)
+
+        val summary = processGroupSummary(listOf(operation), closed = false)
+        assertEquals(ProcessActivityKind.Commands, summary.running)
+        assertEquals("Running commands · gradlew test", summary.liveLabel())
+
+    }
+
+    @Test fun visibleAssistantTextWithToolsProjectsReasoningIntoTheActivityStep() {
+        val call = AgentToolCall("reasoning-call", "read_file", "{\"path\":\"src/App.kt\"}")
+        val message = AgentMessage.assistant("I checked the file.", listOf(call))
+        val timeline = AgentActivityProjection.conversation(listOf(message))
+        assertEquals(2, timeline.size)
+        assertTrue(timeline[0] is AgentConversationItem.Message)
+        assertTrue(timeline[1] is AgentConversationItem.Activity)
+        val owned = splitMessageReasoning(message, "Inspecting the call site")
+        assertEquals("Inspecting the call site", owned.forActivity)
+        assertNull(owned.forAnswer)
+    }
+
 }

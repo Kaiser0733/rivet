@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from runtime_manifest import (
     ALLOWED_PERMISSIONS,
@@ -55,6 +56,80 @@ RELEASE_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/re
             android:permission="android.permission.DUMP" android:exported="true" />
     </application>
 </manifest>"""
+
+DEBUG_FILE_PROVIDER = """    E: provider
+      A: android:name(0x01010003)="androidx.core.content.FileProvider" (Raw: "androidx.core.content.FileProvider")
+      A: android:exported(0x01010010)=(type 0x12)0x00000000
+      A: android:grantUriPermissions(0x0101001b)=(type 0x12)0xffffffff
+      A: android:authorities(0x01010018)="com.kaiser.rivet.shared-files" (Raw: "com.kaiser.rivet.shared-files")
+"""
+
+DEBUG_FILE_PROVIDER_WITH_METADATA = """    E: provider
+      A: android:name(0x01010003)="androidx.core.content.FileProvider" (Raw: "androidx.core.content.FileProvider")
+      A: android:exported(0x01010010)=(type 0x12)0x00000000
+      A: android:grantUriPermissions(0x0101001b)=(type 0x12)0xffffffff
+      A: android:authorities(0x01010018)="com.kaiser.rivet.shared-files" (Raw: "com.kaiser.rivet.shared-files")
+      E: meta-data
+        A: android:name(0x01010003)="android.support.FILE_PROVIDER_PATHS" (Raw: "android.support.FILE_PROVIDER_PATHS")
+        A: android:resource(0x01010025)=@xml/shared_file_paths (Raw: "@xml/shared_file_paths")
+"""
+
+RELEASE_STARTUP_PROVIDER = (
+    '        <provider android:name="androidx.startup.InitializationProvider" android:exported="false" />'
+)
+RELEASE_FILE_PROVIDER = """        <provider android:name="androidx.core.content.FileProvider"
+            android:exported="false" android:grantUriPermissions="true"
+            android:authorities="com.kaiser.rivet.shared-files" />"""
+
+
+def release_with_provider(provider: str) -> str:
+    return RELEASE_MANIFEST.replace(
+        RELEASE_STARTUP_PROVIDER, RELEASE_STARTUP_PROVIDER + "\n" + provider)
+
+
+DEBUG_PHONE_CAPTURE_SERVICE = """    E: service
+      A: android:name(0x01010003)="com.kaiser.rivet.ui.phone.PhoneCaptureService"
+      A: android:exported(0x01010010)=(type 0x12)0x00000000
+      A: android:foregroundServiceType(0x010105e9)=(type 0x11)0x00000020
+"""
+
+RELEASE_PHONE_CAPTURE_SERVICE = """        <service android:name=".ui.phone.PhoneCaptureService"
+            android:exported="false" android:foregroundServiceType="mediaProjection" />"""
+
+RELEASE_PHONE_PERMISSIONS = (
+    '    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />\n'
+    '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />'
+)
+
+DEBUG_QUERIES = """  E: queries
+    E: intent
+      E: action
+        A: android:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
+    E: package
+      A: android:name(0x01010003)="com.termux" (Raw: "com.termux")
+"""
+
+RELEASE_QUERIES = """    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <package android:name="com.termux" />
+    </queries>"""
+
+
+def release_with_queries(queries: str) -> str:
+    return RELEASE_MANIFEST.replace("<application>", queries + "\n    <application>")
+
+
+def release_with_capture(service: str) -> str:
+    return RELEASE_MANIFEST.replace(
+        RELEASE_STARTUP_PROVIDER, service + "\n" + RELEASE_STARTUP_PROVIDER)
+
+
+def release_with_phone_permissions() -> str:
+    return RELEASE_MANIFEST.replace(
+        "<application>", RELEASE_PHONE_PERMISSIONS + "\n    <application>")
 
 
 class RuntimeManifestTest(unittest.TestCase):
@@ -113,6 +188,164 @@ class RuntimeManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "unexpected release permissions"):
             verify_release_runtime_manifest(RELEASE_MANIFEST.replace("<application>",
                 '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" /><application>'))
+
+    def test_debug_apk_allows_locked_down_file_provider(self):
+        verify_apk_runtime_manifest(DEBUG_TREE + DEBUG_FILE_PROVIDER, ALLOWED_PERMISSIONS)
+
+    def test_debug_apk_allows_file_provider_with_nested_metadata(self):
+        verify_apk_runtime_manifest(
+            DEBUG_TREE + DEBUG_FILE_PROVIDER_WITH_METADATA, ALLOWED_PERMISSIONS)
+
+    def test_debug_apk_rejects_file_provider_property_regressions(self):
+        exported = DEBUG_FILE_PROVIDER_WITH_METADATA.replace(
+            'A: android:exported(0x01010010)=(type 0x12)0x00000000',
+            'A: android:exported(0x01010010)=(type 0x12)0xffffffff')
+        with self.assertRaisesRegex(AssertionError, "non-exported"):
+            verify_apk_runtime_manifest(DEBUG_TREE + exported, ALLOWED_PERMISSIONS)
+
+        wrong_authority = DEBUG_FILE_PROVIDER_WITH_METADATA.replace(".shared-files", ".other-files")
+        with self.assertRaisesRegex(AssertionError, "authorities"):
+            verify_apk_runtime_manifest(DEBUG_TREE + wrong_authority, ALLOWED_PERMISSIONS)
+
+        grant_false = DEBUG_FILE_PROVIDER_WITH_METADATA.replace(
+            'A: android:grantUriPermissions(0x0101001b)=(type 0x12)0xffffffff',
+            'A: android:grantUriPermissions(0x0101001b)=(type 0x12)0x00000000')
+        with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
+            verify_apk_runtime_manifest(DEBUG_TREE + grant_false, ALLOWED_PERMISSIONS)
+
+        no_grant = DEBUG_FILE_PROVIDER_WITH_METADATA.replace(
+            '      A: android:grantUriPermissions(0x0101001b)=(type 0x12)0xffffffff\n', "")
+        with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
+            verify_apk_runtime_manifest(DEBUG_TREE + no_grant, ALLOWED_PERMISSIONS)
+
+    def test_release_merged_manifest_allows_locked_down_file_provider(self):
+        verify_release_runtime_manifest(release_with_provider(RELEASE_FILE_PROVIDER))
+
+    def test_release_merged_manifest_rejects_file_provider_property_regressions(self):
+        exported = RELEASE_FILE_PROVIDER.replace('android:exported="false"', 'android:exported="true"')
+        with self.assertRaisesRegex(AssertionError, "non-exported"):
+            verify_release_runtime_manifest(release_with_provider(exported))
+
+        wrong_authority = RELEASE_FILE_PROVIDER.replace(".shared-files", ".other-files")
+        with self.assertRaisesRegex(AssertionError, "authorities"):
+            verify_release_runtime_manifest(release_with_provider(wrong_authority))
+
+        grant_false = RELEASE_FILE_PROVIDER.replace(
+            'android:grantUriPermissions="true"', 'android:grantUriPermissions="false"')
+        with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
+            verify_release_runtime_manifest(release_with_provider(grant_false))
+
+        no_grant = RELEASE_FILE_PROVIDER.replace(' android:grantUriPermissions="true"', "")
+        with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
+            verify_release_runtime_manifest(release_with_provider(no_grant))
+
+    def test_debug_apk_allows_phone_projection_and_termux_permissions(self):
+        self.assertIn("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION", ALLOWED_PERMISSIONS)
+        self.assertIn("com.termux.permission.RUN_COMMAND", ALLOWED_PERMISSIONS)
+        verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS)
+
+    def test_debug_apk_rejects_third_unexpected_permission(self):
+        with self.assertRaisesRegex(AssertionError, "unexpected APK permissions"):
+            verify_apk_runtime_manifest(DEBUG_TREE,
+                ALLOWED_PERMISSIONS | {"android.permission.CAMERA"})
+
+    def test_verify_apk_permission_gate_uses_the_shared_allowlist(self):
+        source = (Path(__file__).resolve().parent / "verify_apk.py").read_text()
+        self.assertIn("requested <= ALLOWED_PERMISSIONS", source)
+        self.assertNotIn("allowed_permissions = {", source)
+
+    def test_release_merged_manifest_allows_phone_permissions(self):
+        verify_release_runtime_manifest(release_with_phone_permissions())
+
+    def test_release_merged_manifest_rejects_third_unexpected_permission(self):
+        extra = '<uses-permission android:name="android.permission.CAMERA" />'
+        with self.assertRaisesRegex(AssertionError, "unexpected release permissions"):
+            verify_release_runtime_manifest(release_with_phone_permissions().replace(
+                "<application>", extra + "<application>"))
+
+    def test_debug_apk_allows_locked_down_phone_capture_service(self):
+        verify_apk_runtime_manifest(DEBUG_TREE + DEBUG_PHONE_CAPTURE_SERVICE, ALLOWED_PERMISSIONS)
+
+    def test_debug_apk_allows_projection_with_short_service(self):
+        for value in ('(type 0x11)0x00000820', '"shortService|mediaProjection"'):
+            with self.subTest(value=value):
+                capture = DEBUG_PHONE_CAPTURE_SERVICE.replace('(type 0x11)0x00000020', value)
+                verify_apk_runtime_manifest(DEBUG_TREE + capture, ALLOWED_PERMISSIONS)
+
+    def test_debug_apk_rejects_phone_capture_service_regressions(self):
+        exported = DEBUG_PHONE_CAPTURE_SERVICE.replace(
+            "A: android:exported(0x01010010)=(type 0x12)0x00000000",
+            "A: android:exported(0x01010010)=(type 0x12)0xffffffff")
+        with self.assertRaisesRegex(AssertionError, "non-exported"):
+            verify_apk_runtime_manifest(DEBUG_TREE + exported, ALLOWED_PERMISSIONS)
+
+        for mask in ("0x00000021", "0x00000800", "0x00000821"):
+            with self.subTest(mask=mask):
+                wrong_type = DEBUG_PHONE_CAPTURE_SERVICE.replace("0x00000020", mask)
+                with self.assertRaisesRegex(AssertionError, "mediaProjection"):
+                    verify_apk_runtime_manifest(DEBUG_TREE + wrong_type, ALLOWED_PERMISSIONS)
+
+        wrong_name = DEBUG_PHONE_CAPTURE_SERVICE.replace(
+            "com.kaiser.rivet.ui.phone.PhoneCaptureService", "example.UnexpectedCaptureService")
+        with self.assertRaisesRegex(AssertionError, "phone-capture services"):
+            verify_apk_runtime_manifest(DEBUG_TREE + wrong_name, ALLOWED_PERMISSIONS)
+
+    def test_debug_apk_rejects_unexpected_third_service(self):
+        extra = '    E: service\n      A: android:name(0x01010003)="example.UnexpectedService"\n'
+        with self.assertRaisesRegex(AssertionError, "phone-capture services"):
+            verify_apk_runtime_manifest(DEBUG_TREE + extra, ALLOWED_PERMISSIONS)
+
+    def test_release_merged_manifest_allows_locked_down_phone_capture_service(self):
+        verify_release_runtime_manifest(release_with_capture(RELEASE_PHONE_CAPTURE_SERVICE))
+
+    def test_release_merged_manifest_allows_projection_with_short_service(self):
+        capture = RELEASE_PHONE_CAPTURE_SERVICE.replace("mediaProjection", "mediaProjection|shortService")
+        verify_release_runtime_manifest(release_with_capture(capture))
+
+    def test_release_merged_manifest_allows_full_phone_surface(self):
+        manifest = release_with_capture(RELEASE_PHONE_CAPTURE_SERVICE).replace(
+            "<application>", RELEASE_PHONE_PERMISSIONS + "\n    <application>")
+        verify_release_runtime_manifest(manifest)
+
+    def test_release_merged_manifest_rejects_phone_capture_service_regressions(self):
+        exported = RELEASE_PHONE_CAPTURE_SERVICE.replace(
+            'android:exported="false"', 'android:exported="true"')
+        with self.assertRaisesRegex(AssertionError, "non-exported"):
+            verify_release_runtime_manifest(release_with_capture(exported))
+
+        for value in ("dataSync", "shortService", "mediaProjection|shortService|dataSync"):
+            with self.subTest(value=value):
+                wrong_type = RELEASE_PHONE_CAPTURE_SERVICE.replace("mediaProjection", value)
+                with self.assertRaisesRegex(AssertionError, "mediaProjection"):
+                    verify_release_runtime_manifest(release_with_capture(wrong_type))
+
+        wrong_name = RELEASE_PHONE_CAPTURE_SERVICE.replace(
+            '.ui.phone.PhoneCaptureService', '.ui.phone.OtherCaptureService')
+        with self.assertRaisesRegex(AssertionError, "phone-capture services"):
+            verify_release_runtime_manifest(release_with_capture(wrong_name))
+
+    def test_queries_allow_only_the_termux_package(self):
+        verify_apk_runtime_manifest(DEBUG_TREE + DEBUG_QUERIES, ALLOWED_PERMISSIONS)
+        verify_release_runtime_manifest(release_with_queries(RELEASE_QUERIES))
+
+    def test_queries_reject_undeclared_or_duplicate_packages(self):
+        extra = DEBUG_QUERIES + (
+            '    E: package\n'
+            '      A: android:name(0x01010003)="com.example.other" (Raw: "com.example.other")\n')
+        with self.assertRaisesRegex(AssertionError, "only the Termux package"):
+            verify_apk_runtime_manifest(DEBUG_TREE + extra, ALLOWED_PERMISSIONS)
+        wrong = DEBUG_QUERIES.replace('"com.termux"', '"com.example.other"')
+        with self.assertRaisesRegex(AssertionError, "only the Termux package"):
+            verify_apk_runtime_manifest(DEBUG_TREE + wrong, ALLOWED_PERMISSIONS)
+
+        release_extra = RELEASE_QUERIES.replace(
+            '<package android:name="com.termux" />',
+            '<package android:name="com.termux" />\n        <package android:name="com.example.other" />')
+        with self.assertRaisesRegex(AssertionError, "only the Termux package"):
+            verify_release_runtime_manifest(release_with_queries(release_extra))
+        release_wrong = RELEASE_QUERIES.replace('com.termux', 'com.example.other')
+        with self.assertRaisesRegex(AssertionError, "only the Termux package"):
+            verify_release_runtime_manifest(release_with_queries(release_wrong))
 
 
 if __name__ == "__main__":

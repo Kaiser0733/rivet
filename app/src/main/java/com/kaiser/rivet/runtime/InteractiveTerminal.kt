@@ -25,9 +25,20 @@ internal data class TerminalLaunch(
     val workspaceIdentity: String = "",
     val memoryCapBytes: Long? = null,
     val error: String? = null,
+    val notice: String? = null,
 )
 
 internal const val TERMINAL_RESIZE_DEBOUNCE_MS = 150L
+
+/** The filesystem identity of a live cwd; a renamed-and-replaced path gets a new key. */
+internal fun worktreeCwdKey(path: String): String? = try {
+    java.nio.file.Files.readAttributes(
+        File(path).toPath(),
+        java.nio.file.attribute.BasicFileAttributes::class.java,
+    ).fileKey()?.toString()
+} catch (_: Exception) {
+    null
+}
 
 internal data class InteractiveTerminalState(
     val running: Boolean = false,
@@ -36,6 +47,7 @@ internal data class InteractiveTerminalState(
     val error: String? = null,
     val exitCode: Int? = null,
     val pid: Int = 0,
+    val notice: String? = null,
 )
 
 /** The small surface the lifecycle owner needs from a PTY, fakeable in JVM tests. */
@@ -43,9 +55,14 @@ internal interface TerminalEngine {
     val pid: Int
     val emulator: TerminalEmulator?
     fun write(text: String)
+    fun interrupt() = Unit
+    fun rawInputMode(): Boolean = false
     fun resize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int)
     fun close()
 }
+
+/** Canonical mode is the shell's line editor; raw/cbreak means the program owns the keys. */
+internal fun immediateTerminalInput(canonical: Int): Boolean = canonical == 0
 
 internal interface TerminalObserver {
     fun changed()
@@ -73,7 +90,7 @@ internal class InteractiveTerminalSession(
     private val onNaturalExit: (String, Int) -> Unit = { _, _ -> },
     private val onClosed: (String) -> Unit = {},
     private val onStopRecorded: (String) -> Unit = {},
-    private val onSync: suspend (String) -> Unit = {},
+    private val onSync: suspend (String) -> MirrorSyncResult? = { null },
     private val engineFactory: TerminalEngineFactory = PtyTerminalEngineFactory,
     private val treeWatcher: TerminalTreeWatcher = DefaultTerminalTreeWatcher,
     private val killGroup: (Int) -> Unit = { pid ->
@@ -94,12 +111,15 @@ internal class InteractiveTerminalSession(
 
     private var engine: TerminalEngine? = null
     private var launch: TerminalLaunch? = null
+    private var launchCwdKey: String? = null
     private var sessionJob: Job? = null
     private var watcherJob: Job? = null
     private var requested = false
     private var starting = false
     private var finished = false
     private var generation = 0L
+    // A restore notice has to survive the async start that replaces the session state.
+    private var restartNotice: String? = null
     private var columns = 80
     private var rows = 24
     private var cellWidthPx = 1
@@ -122,14 +142,24 @@ internal class InteractiveTerminalSession(
         // a dead cwd is unusable, so close that shell and let ensureStarted launch a
         // fresh one in the current worktree.
         val liveCwd = launch?.cwd
-        if (engine != null && !liveCwd.isNullOrEmpty() && !File(liveCwd).isDirectory) {
-            closeInternal(markEnded = false)
-            finished = false
-            requested = true
-        }
         val existing = launch?.workspaceIdentity
-        if (engine != null && projectIdentity != null && existing != null &&
-            existing != projectIdentity) close()
+        val cwdCurrent = liveCwd.isNullOrEmpty() || (
+            File(liveCwd).isDirectory &&
+                (launchCwdKey == null || worktreeCwdKey(liveCwd) == launchCwdKey)
+            )
+        when (TerminalStartGate.decideOpenReset(
+            hasLiveEngine = engine != null,
+            isStarting = starting,
+            liveCwd = liveCwd,
+            cwdExists = cwdCurrent,
+            projectIdentity = projectIdentity,
+            existingIdentity = existing,
+            jobCancelled = sessionJob?.isCancelled == true,
+        )) {
+            TerminalOpenReset.CLOSE_SILENT -> closeInternal(markEnded = false)
+            TerminalOpenReset.CLOSE_ENDED -> close()
+            TerminalOpenReset.NONE -> Unit
+        }
         if (finished) {
             finished = false
             mutableState.update { it.copy(ended = false, error = null, exitCode = null) }
@@ -157,19 +187,35 @@ internal class InteractiveTerminalSession(
         val job = Job()
         sessionJob = job
         job.invokeOnCompletion {
-            // A stop from the Processes surface cancels this job.
-            if (ticket == generation && !finished) closeInternal(markEnded = true)
+            // A stop from the Processes surface cancels this job from its caller's thread.
+            // Hop cleanup onto scope so engine creation/close stay serialized on the session owner.
+            scope.launch {
+                if (ticket == generation && !finished) {
+                    if (starting) failStart("session_closing", launch?.managedId)
+                    else closeInternal(markEnded = true)
+                }
+            }
         }
         scope.launch {
             val launch = try {
                 launchFactory(job)
             } catch (e: CancellationException) {
+                if (ticket == generation && !finished) failStart("session_closing", null)
                 throw e
             } catch (_: Exception) {
                 TerminalLaunch(error = "runtime_unavailable")
             }
-            if (ticket != generation || !requested) {
+            if (!TerminalStartGate.canCompleteLaunch(
+                    ticket = ticket,
+                    currentGeneration = generation,
+                    finished = finished,
+                    requested = requested,
+                    jobActive = job.isActive,
+                )) {
                 launch.managedId?.let(onClosed)
+                if (ticket == generation && !finished && !job.isActive) {
+                    failStart("session_closing", null)
+                }
                 return@launch
             }
             if (launch.error != null) {
@@ -177,12 +223,30 @@ internal class InteractiveTerminalSession(
                 return@launch
             }
             this@InteractiveTerminalSession.launch = launch
+            launchCwdKey = worktreeCwdKey(launch.cwd)
             val created = try {
                 engineFactory.create(launch, observer)
             } catch (e: CancellationException) {
+                if (ticket == generation && !finished) failStart("session_closing", launch.managedId)
                 throw e
             } catch (_: Exception) {
                 null
+            }
+            if (!TerminalStartGate.canAcceptCreatedEngine(
+                    ticket = ticket,
+                    currentGeneration = generation,
+                    finished = finished,
+                    requested = requested,
+                    jobActive = job.isActive,
+                )) {
+                if (created != null) {
+                    created.close()
+                    killSession(created.pid)
+                }
+                if (ticket == generation && !finished) {
+                    failStart("session_closing", launch.managedId)
+                }
+                return@launch
             }
             if (created == null) {
                 failStart("runtime_unavailable", launch.managedId)
@@ -208,8 +272,10 @@ internal class InteractiveTerminalSession(
                 if (!finished) closeInternal(markEnded = true)
                 return@launch
             }
+            val restoredNotice = restartNotice
+            restartNotice = null
             mutableState.update { it.copy(running = true, starting = false, ended = false,
-                error = null, pid = created.pid) }
+                error = null, notice = restoredNotice ?: launch.notice, pid = created.pid) }
             // The shell may already have exited between the state update and this line.
             if (!finished && created.pid > 0) {
                 watcherJob = scope.launch { watchTree(ticket, created, launch) }
@@ -218,8 +284,17 @@ internal class InteractiveTerminalSession(
     }
 
     fun write(text: String) {
-        if (text.isNotEmpty()) engine?.write(text)
+        if (text.isNotEmpty()) {
+            if (mutableState.value.notice != null) mutableState.update { it.copy(notice = null) }
+            engine?.write(text)
+        }
     }
+
+    fun interrupt() {
+        if (!finished) engine?.interrupt()
+    }
+
+    fun rawInputMode(): Boolean = engine?.rawInputMode() ?: false
 
     fun resize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
         this.columns = columns.coerceAtLeast(2)
@@ -273,11 +348,26 @@ internal class InteractiveTerminalSession(
 
     fun close() = closeInternal(markEnded = true)
 
-    fun restart() {
+    fun restart(notice: String? = null) {
+        restartNotice = notice
         closeInternal(markEnded = false)
         finished = false
         requested = true
         ensureStarted(columns, rows, cellWidthPx, cellHeightPx)
+    }
+
+    /**
+     * A checkpoint restore replaces the worktree under a live shell, so its cwd can
+     * point at a deleted directory even though the path exists again. Recreate the
+     * shell in the current worktree instead of trying to cd out of a dead inode.
+     * Returns whether a session was actually replaced, so the caller can say so.
+     */
+    fun recoverAfterRestore(): Boolean {
+        if (!requested && engine == null) return false
+        val notice = com.kaiser.rivet.agent.CompactionNotice.RESTORE_TEXT
+        restart(notice)
+        mutableState.update { it.copy(notice = notice) }
+        return true
     }
 
     private val observer = object : TerminalObserver {
@@ -305,6 +395,7 @@ internal class InteractiveTerminalSession(
     private fun failStart(error: String, managedId: String?) {
         starting = false
         finished = true
+        launch = null
         val job = sessionJob
         sessionJob = null
         job?.cancel()
@@ -326,6 +417,8 @@ internal class InteractiveTerminalSession(
         val ended = engine
         engine = null
         val previous = launch
+        launch = null
+        launchCwdKey = null
         val pid = ended?.pid ?: 0
         ended?.close()
         killSession(pid)
@@ -335,7 +428,7 @@ internal class InteractiveTerminalSession(
             error = null, exitCode = exitCode, pid = 0) }
         previous?.managedId?.let { onNaturalExit(it, exitCode) }
         val identity = previous?.workspaceIdentity
-        if (!identity.isNullOrEmpty()) scope.launch { onSync(identity) }
+        if (!identity.isNullOrEmpty()) syncClosedTerminal(identity)
     }
 
     private fun closeInternal(markEnded: Boolean) {
@@ -351,6 +444,8 @@ internal class InteractiveTerminalSession(
         val ended = engine
         engine = null
         val previous = launch
+        launch = null
+        launchCwdKey = null
         val pid = ended?.pid ?: 0
         ended?.close()
         killSession(pid)
@@ -361,7 +456,20 @@ internal class InteractiveTerminalSession(
             ended = markEnded, exitCode = null, pid = 0) }
         previous?.managedId?.let(onClosed)
         val identity = previous?.workspaceIdentity
-        if (!identity.isNullOrEmpty() && markEnded) scope.launch { onSync(identity) }
+        if (!identity.isNullOrEmpty() && markEnded) syncClosedTerminal(identity)
+    }
+
+    private fun syncClosedTerminal(identity: String) {
+        val closedGeneration = generation
+        scope.launch {
+            val result = onSync(identity) ?: return@launch
+            if (closedGeneration != generation || !finished) return@launch
+            val notice = when (result.state) {
+                MirrorSync.Failed, MirrorSync.Conflict -> terminalSyncNotice(result)
+                MirrorSync.NoChanges, MirrorSync.Ok -> null
+            }
+            if (notice != null) mutableState.update { it.copy(notice = notice) }
+        }
     }
 
     private fun killSession(pid: Int) {
@@ -428,8 +536,12 @@ internal class PtyTerminalEngine(
 
     override fun write(text: String) {
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
-        session.write(bytes, 0, bytes.size)
+        // Input comes from Compose's main thread; never park it on a full 4 KiB queue.
+        session.writeNonBlocking(bytes, 0, bytes.size)
     }
+
+    override fun interrupt() = session.interrupt()
+    override fun rawInputMode() = immediateTerminalInput(session.ptyCanonical())
 
     override fun resize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
         session.updateSize(columns, rows, cellWidthPx, cellHeightPx)

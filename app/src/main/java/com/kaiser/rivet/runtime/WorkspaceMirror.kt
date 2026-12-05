@@ -1,7 +1,10 @@
 package com.kaiser.rivet.runtime
 
 import android.content.Context
+import com.kaiser.rivet.workspace.SAF_ROLLBACK_BYTES
+import com.kaiser.rivet.workspace.SafWorkspace.BinaryFingerprint
 import com.kaiser.rivet.workspace.SafWorkspace
+import com.kaiser.rivet.workspace.WorkspaceEntry
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.io.File
@@ -36,13 +39,25 @@ val MirrorSync.code: String get() = when (this) {
 }
 data class MirrorSyncResult(val state: MirrorSync, val path: String? = null,
                             val skipped: List<String> = emptyList(),
-                            val conflicts: List<String> = emptyList())
+                            val conflicts: List<String> = emptyList(),
+                            val failure: String? = null)
+
+internal fun terminalSyncNotice(result: MirrorSyncResult): String =
+    result.path?.let { "Project changes for $it are still pending." }
+        ?: "Some terminal changes are still pending in the project."
 
 // One conflicted file must not read as "the whole project is dirty", so every
 // comparison drops the paths the baseline recorded as unresolvable.
 private fun Map<String, MirrorEntry>.withoutExcluded(excluded: Set<String>): Map<String, MirrorEntry> =
     if (excluded.isEmpty()) this else filterKeys { it !in excluded }
 data class MirrorReady(val worktree: File, val dirty: Boolean)
+
+internal data class MirrorCheckpointBase(
+    val worktree: File,
+    val dirty: Boolean,
+    val entries: Map<String, CheckpointEntry>,
+    val skipped: List<String>,
+)
 
 @Serializable
 private data class MirrorEntry(val directory: Boolean, val size: Long? = null, val sha256: String? = null)
@@ -60,17 +75,15 @@ private data class PartialCreate(
     val path: String,
     val documentId: String,
     val target: MirrorEntry,
+    val actualPath: String? = null,
 )
+
+private fun isExcludedPath(path: String, excluded: Set<String>): Boolean =
+    path in excluded || excluded.any { path.startsWith("$it/") || it.startsWith("$path/") }
 
 private val emptyFile = MirrorEntry(false, 0, MessageDigest.getInstance("SHA-256").digest().toHex())
 
-// A project that becomes a git repository must not mirror its object database
-// through SAF. It is large, changes constantly, and has no user-visible copy value.
-private val VCS_DIRECTORIES = setOf(".git", ".hg", ".svn", ".jj", "_darcs")
-
-/** True for a VCS metadata path at any depth; `.gitignore` is not VCS metadata. */
-internal fun isVcsPath(path: String): Boolean =
-    path.split('/').any { it in VCS_DIRECTORIES }
+private val mirrorLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
 
 /** One SAF tree has one private worktree. The baseline names bytes confirmed at the last sync. */
 class WorkspaceMirror(
@@ -78,31 +91,121 @@ class WorkspaceMirror(
     private val workspace: SafWorkspace,
     private val isSelected: suspend () -> Boolean,
 ) {
+    internal val workspaceIdentity = workspace.tree.toString()
     private val id = MessageDigest.getInstance("SHA-256")
-        .digest(workspace.tree.toString().toByteArray()).toHex()
+        .digest(workspaceIdentity.toByteArray()).toHex()
     private val base = File(context.filesDir, "runtime/workspaces/$id")
     private val current = File(base, "current")
     private val staging = File(base, "staging")
+    private val resumeMaterialization = File(staging, "resume-materialization")
     private val checkpointStaging = File(base, "checkpoint-stage")
     private val previous = File(base, "previous")
     private val partialCreateFile = File(current, "partial-create.json")
-    private val mutex = Mutex()
+    private val vcsCarry = File(base, "vcs-carry")
+    private val mutex = mirrorLocks.computeIfAbsent(base.absolutePath) { Mutex() }
+    private val localFingerprints = FingerprintIndex(File(base, "local-fingerprints.json"))
+    private val safFingerprints = FingerprintIndex(File(base, "saf-fingerprints.json"))
     val worktree: File get() = File(current, "worktree")
     val home: File get() = File(base, "home")
     val temporary: File get() = File(base, "tmp")
 
-    suspend fun prepare(): MirrorReady = withContext(Dispatchers.IO) {
+    suspend fun prepare(refreshExternal: Boolean = true): MirrorReady = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            MirrorReady(worktree, prepareLocked(refreshExternal).first)
+        }
+    }
+
+    internal suspend fun prepareCheckpoint(refreshExternal: Boolean): MirrorCheckpointBase = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val skipped = mutableListOf<String>()
+            val (dirty, entries) = prepareLocked(refreshExternal, skipped)
+            checkpointBase(entries, dirty, skipped)
+        }
+    }
+
+    internal suspend fun syncedCheckpointBase(): MirrorCheckpointBase? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            selected()
+            if (!current.exists() || readPartialCreate() != null) return@withLock null
+            val base = baseline()
+            if (base.excluded.isNotEmpty()) null else checkpointBase(base.entries, dirty = false)
+        }
+    }
+
+    private fun checkpointBase(entries: Map<String, MirrorEntry>, dirty: Boolean,
+                               skipped: List<String> = emptyList()): MirrorCheckpointBase =
+        MirrorCheckpointBase(worktree, dirty, entries.filterKeys { it.isNotEmpty() }.mapValues { (_, entry) ->
+            CheckpointEntry(entry.directory, entry.size ?: 0, entry.sha256)
+        }, skipped)
+
+    private suspend fun prepareLocked(
+        refreshExternal: Boolean,
+        skipped: MutableList<String>? = null,
+    ): Pair<Boolean, Map<String, MirrorEntry>> {
+        selected()
+        recover()
+        if (!current.exists()) {
+            materialize()
+            return false to baseline().entries
+        }
+        val baseline = baseline()
+        val local = localSnapshot(skipped = skipped)
+        val dirty = local.withoutExcluded(baseline.excluded) !=
+            baseline.entries.withoutExcluded(baseline.excluded) || readPartialCreate() != null
+        val external = if (refreshExternal && !dirty) refreshExternalChanges(baseline) else null
+        val entries = if (external == null) local else
+            external.withoutExcluded(baseline.excluded) + local.filterKeys { isExcludedPath(it, baseline.excluded) }
+        return dirty to entries
+    }
+
+    internal suspend fun refreshTouchedFiles(paths: Set<String>): MirrorReady = withContext(Dispatchers.IO) {
         mutex.withLock {
             selected()
             recover()
-            if (!current.exists()) materialize()
-            val baseline = baseline()
-            val local = localSnapshot()
-            val dirty = local.withoutExcluded(baseline.excluded) !=
-                baseline.entries.withoutExcluded(baseline.excluded) || readPartialCreate() != null
-            if (!dirty && safSnapshot().withoutExcluded(baseline.excluded) !=
-                baseline.entries.withoutExcluded(baseline.excluded)) materialize()
-            MirrorReady(worktree, dirty)
+            if (!current.exists()) throw MirrorFailure("mirror_missing")
+            if (readPartialCreate() != null) return@withLock MirrorReady(worktree, dirty = true)
+            val before = baseline()
+            val updated = before.entries.toMutableMap()
+            val documents = mutableMapOf<String, WorkspaceEntry>()
+            val localIndex = localFingerprints.scan()
+            val safIndex = safFingerprints.scan()
+            val context = currentCoroutineContext()
+            val buffer = ByteArray(64 * 1024)
+            for (raw in paths) {
+                val path = WorkspacePath.parse(raw)
+                if (path.isRoot || isVcsPath(raw) || isRuntimeScratchPath(raw) ||
+                    isExcludedPath(raw, before.excluded)) continue
+                requireNoSymlinkParents(raw)
+                val file = File(worktree, raw)
+                val existing = when {
+                    Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) -> {
+                        val fingerprint = localIndex.fingerprintLocal(worktree, raw, buffer, context::ensureActive)
+                        MirrorEntry(false, fingerprint.size, fingerprint.sha256)
+                    }
+                    Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS) ->
+                        return@withLock MirrorReady(worktree, dirty = true)
+                    else -> null
+                }
+                if (existing != before.entries[raw]) return@withLock MirrorReady(worktree, dirty = true)
+                val entry = workspace.stat(path)
+                if (entry.directory) throw MirrorFailure("conflict", raw)
+                val fingerprint = workspace.fingerprint(entry, buffer)
+                safIndex.record(raw, entry.fingerprintStamp(), fingerprint.size, fingerprint.sha256)
+                updated[raw] = MirrorEntry(false, fingerprint.size, fingerprint.sha256)
+                documents[raw] = entry
+                var parent = path.parent()
+                while (!parent.isRoot) {
+                    updated[parent.value] = MirrorEntry(directory = true)
+                    parent = parent.parent()
+                }
+            }
+            localIndex.finish(complete = false)
+            if (updated != before.entries) {
+                adoptExternalOnly(updated, before.entries, emptySet(), before.excluded, documents)
+                writeBaseline(current, before.copy(entries = updated))
+            }
+            safIndex.finish(complete = false)
+            MirrorReady(worktree, dirty = false)
         }
     }
 
@@ -116,7 +219,11 @@ class WorkspaceMirror(
         }
     }
 
-    suspend fun sync(): MirrorSyncResult = withContext(Dispatchers.IO) {
+    suspend fun sync(beforeWrite: suspend (Set<String>) -> Unit = {}): MirrorSyncResult =
+        sync(refreshWhenUnchanged = true, beforeWrite)
+
+    internal suspend fun sync(refreshWhenUnchanged: Boolean,
+                              beforeWrite: suspend (Set<String>) -> Unit): MirrorSyncResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             selected()
             recover()
@@ -129,35 +236,41 @@ class WorkspaceMirror(
             // through the full pass below so it is re-checked and can clear.
             if (before.excluded.isEmpty() && local == before.entries) {
                 if (pendingCreate != null) {
-                    clearPartialCreate()
+                    if (local[pendingCreate.path] == null) clearPartialCreate()
                     return@withLock MirrorSyncResult(MirrorSync.Conflict, pendingCreate.path, skipped)
                 }
-                val externalOnly = safSnapshot()
-                if (externalOnly == before.entries) {
-                    return@withLock MirrorSyncResult(MirrorSync.NoChanges, skipped = skipped)
-                }
-                // No pending mirror work: SAF is authoritative. Adopt external
-                // changes wholesale instead of reporting a conflict that has no
-                // overlapping local edit.
-                materialize()
-                return@withLock MirrorSyncResult(MirrorSync.Ok, skipped = skipped)
+                if (!refreshWhenUnchanged) return@withLock MirrorSyncResult(MirrorSync.NoChanges, skipped = skipped)
+                val adopted = refreshExternalChanges(before)
+                return@withLock MirrorSyncResult(if (adopted != null) MirrorSync.Ok else MirrorSync.NoChanges,
+                    skipped = skipped)
             }
             val external = safSnapshot()
             var partial = pendingCreate
             if (partial != null) {
                 val path = partial.path
-                val sameDocument = try {
-                    workspace.stat(WorkspacePath.parse(path)).documentId == partial.documentId
-                } catch (e: CancellationException) { throw e
-                } catch (_: Exception) { false }
-                if (!sameDocument || before.entries[path] != null || local[path] != partial.target ||
-                    (external[path] != emptyFile && external[path] != partial.target)) {
-                    clearPartialCreate()
-                    return@withLock MirrorSyncResult(MirrorSync.Conflict, path)
-                }
-                if (external[path] == partial.target) {
-                    clearPartialCreate()
-                    partial = null
+                if (partial.actualPath != null) {
+                    if (local[path] == null) {
+                        clearPartialCreate()
+                        partial = null
+                    } else {
+                        // The provider normalized the created filename earlier; keep the
+                        // receipt intact so subsequent syncs do not create duplicates.
+                        return@withLock MirrorSyncResult(MirrorSync.Conflict, path, skipped)
+                    }
+                } else {
+                    val sameDocument = try {
+                        workspace.stat(WorkspacePath.parse(path)).documentId == partial.documentId
+                    } catch (e: CancellationException) { throw e
+                    } catch (_: Exception) { false }
+                    if (!sameDocument || before.entries[path] != null || local[path] != partial.target ||
+                        (external[path] != emptyFile && external[path] != partial.target)) {
+                        clearPartialCreate()
+                        return@withLock MirrorSyncResult(MirrorSync.Conflict, path, skipped)
+                    }
+                    if (external[path] == partial.target) {
+                        clearPartialCreate()
+                        partial = null
+                    }
                 }
             }
             // A path is a true overlap only when BOTH sides moved away from the
@@ -179,32 +292,64 @@ class WorkspaceMirror(
                 external[it] != local[it] &&
                     !(it == partial?.path && external[it] == emptyFile)
             })
+            val protected = localChanged.firstOrNull { path ->
+                val original = external[path]
+                val proposed = local[path]
+                original?.directory == false && (original.size ?: 0) > SAF_ROLLBACK_BYTES &&
+                    proposed != null && proposed != original && !isExcludedPath(path, excluded)
+            }
+            if (protected != null) return@withLock MirrorSyncResult(MirrorSync.Failed, protected, skipped,
+                failure = WorkspaceFailure.Reason.REPLACE_TOO_LARGE.name.lowercase())
+            beforeWrite(localChanged.filterNot { isExcludedPath(it, excluded) || it.isEmpty() }.toSet())
             try {
                 val removed = before.entries.keys.filter { it.isNotEmpty() &&
-                    it !in excluded &&
+                    !isExcludedPath(it, excluded) &&
                     (it !in local || local[it]?.directory != before.entries[it]?.directory) }
                     .sortedByDescending { it.count { char -> char == '/' } }
                 for (path in removed) {
+                    if (isExcludedPath(path, excluded)) continue
                     selected()
                     if (external[path] == null) continue
                     val old = before.entries[path]!!
-                    workspace.deleteIfUnchanged(WorkspacePath.parse(path),
-                        if (old.directory) null else SafWorkspace.BinaryFingerprint(
-                            old.size ?: throw MirrorFailure("baseline_invalid", path),
-                            old.sha256 ?: throw MirrorFailure("baseline_invalid", path)))
+                    try {
+                        workspace.deleteIfUnchanged(WorkspacePath.parse(path),
+                            if (old.directory) null else SafWorkspace.BinaryFingerprint(
+                                old.size ?: throw MirrorFailure("baseline_invalid", path),
+                                old.sha256 ?: throw MirrorFailure("baseline_invalid", path)))
+                    } catch (failure: WorkspaceFailure) {
+                        if (failure.reason == WorkspaceFailure.Reason.CONFLICT) {
+                            excluded += path
+                        } else {
+                            return@withLock MirrorSyncResult(MirrorSync.Failed, path, skipped)
+                        }
+                    }
                 }
                 val addedDirs = local.filter { (path, entry) -> path.isNotEmpty() && entry.directory &&
-                    path !in excluded && before.entries[path] != entry }
+                    !isExcludedPath(path, excluded) && before.entries[path] != entry }
                     .keys.sortedBy { it.count { char -> char == '/' } }
                 for (path in addedDirs) {
+                    if (isExcludedPath(path, excluded)) continue
                     selected()
                     if (external[path]?.directory == true) continue
-                    val created = workspace.createDirectory(WorkspacePath.parse(path))
-                    if (created.path.value != path) return@withLock MirrorSyncResult(MirrorSync.Failed, created.path.value)
+                    if (external[path]?.directory == false) {
+                        excluded += path
+                        continue
+                    }
+                    try {
+                        val created = workspace.createDirectory(WorkspacePath.parse(path))
+                        if (created.path.value != path) return@withLock MirrorSyncResult(MirrorSync.Failed, created.path.value, skipped)
+                    } catch (failure: WorkspaceFailure) {
+                        if (failure.reason == WorkspaceFailure.Reason.CONFLICT) {
+                            excluded += path
+                        } else {
+                            return@withLock MirrorSyncResult(MirrorSync.Failed, path, skipped)
+                        }
+                    }
                 }
                 val changedFiles = local.filter { (path, entry) -> !entry.directory &&
-                    path !in excluded && entry != before.entries[path] }.keys.sorted()
+                    !isExcludedPath(path, excluded) && entry != before.entries[path] }.keys.sorted()
                 for (path in changedFiles) {
+                    if (isExcludedPath(path, excluded)) continue
                     selected()
                     if (external[path] == local[path]) continue
                     val relative = WorkspacePath.parse(path)
@@ -215,18 +360,39 @@ class WorkspaceMirror(
                         if (partial?.path == path) {
                             emptyFile.sha256!!
                         } else {
-                            val created = workspace.createFile(relative)
+                            val target = local.getValue(path)
+                            val publishedFingerprint = BinaryFingerprint(requireNotNull(target.size), requireNotNull(target.sha256))
+                            try {
+                                if (FileInputStream(file).use { workspace.publishNewFile(relative, it, publishedFingerprint) }) {
+                                    continue
+                                }
+                            } catch (failure: WorkspaceFailure) {
+                                if (failure.reason in setOf(WorkspaceFailure.Reason.DUPLICATE, WorkspaceFailure.Reason.CONFLICT)) {
+                                    excluded += path
+                                    continue
+                                }
+                                return@withLock MirrorSyncResult(MirrorSync.Failed, path, skipped)
+                            }
+                            val created = try {
+                                workspace.createFile(relative)
+                            } catch (failure: WorkspaceFailure) {
+                                if (failure.reason == WorkspaceFailure.Reason.CONFLICT) {
+                                    excluded += path
+                                    continue
+                                }
+                                return@withLock MirrorSyncResult(MirrorSync.Failed, path, skipped)
+                            }
                             if (created.path.value != path) {
                                 // The provider gave the document a different name, so this
                                 // path can never be written. Keep the receipt: it is what
                                 // stops the next sync creating a second copy of it.
                                 writePartialCreate(PartialCreate(workspace.tree.toString(), path,
-                                    created.documentId, local[path]!!))
-                                return@withLock MirrorSyncResult(MirrorSync.Failed, created.path.value)
+                                    created.documentId, local[path]!!, actualPath = created.path.value))
+                                return@withLock MirrorSyncResult(MirrorSync.Failed, created.path.value, skipped)
                             }
                             val fingerprint = workspace.fingerprint(created.path)
                             if (fingerprint.size != emptyFile.size || fingerprint.sha256 != emptyFile.sha256) {
-                                return@withLock MirrorSyncResult(MirrorSync.Conflict, path)
+                                return@withLock MirrorSyncResult(MirrorSync.Conflict, path, skipped)
                             }
                             partial = PartialCreate(workspace.tree.toString(), path, created.documentId, local[path]!!)
                             writePartialCreate(partial)
@@ -239,11 +405,12 @@ class WorkspaceMirror(
                     } catch (failure: WorkspaceFailure) {
                         if (failure.reason == WorkspaceFailure.Reason.CONFLICT) {
                             if (createdId != null) clearPartialCreate()
-                            return@withLock MirrorSyncResult(MirrorSync.Conflict, path)
+                            return@withLock MirrorSyncResult(MirrorSync.Conflict, path, skipped)
                         }
                         // Name the file that could not be written; a bare "failed" tells
                         // the user nothing about which path needs attention.
-                        return@withLock MirrorSyncResult(MirrorSync.Failed, path)
+                        return@withLock MirrorSyncResult(MirrorSync.Failed, path, skipped,
+                            failure = failure.reason.name.lowercase())
                     }
                     if (partial?.path == path) {
                         clearPartialCreate()
@@ -256,18 +423,19 @@ class WorkspaceMirror(
                 // change would be baselined but left stale in the mirror forever.
                 adoptExternalOnly(external, before.entries, localChanged, excluded)
                 val verified = safSnapshot()
-                val updatedLocal = localSnapshot(skipped = skipped)
+                val finalSkipped = mutableListOf<String>()
+                val updatedLocal = localSnapshot(skipped = finalSkipped)
                 val mismatch = (verified.keys + updatedLocal.keys).firstOrNull {
-                    it !in excluded && verified[it] != updatedLocal[it]
+                    !isExcludedPath(it, excluded) && verified[it] != updatedLocal[it]
                 }
-                if (mismatch != null) return@withLock MirrorSyncResult(MirrorSync.Failed, mismatch, skipped)
+                if (mismatch != null) return@withLock MirrorSyncResult(MirrorSync.Failed, mismatch, finalSkipped)
                 writeBaseline(current, MirrorBaseline(workspace.tree.toString(), verified,
                     excluded.toSet()))
                 clearPartialCreate()
                 MirrorSyncResult(
                     if (excluded.isEmpty()) MirrorSync.Ok else MirrorSync.Conflict,
                     excluded.sorted().firstOrNull(),
-                    skipped,
+                    finalSkipped,
                     excluded.sorted(),
                 )
             } catch (e: CancellationException) { throw e
@@ -292,13 +460,16 @@ class WorkspaceMirror(
             selected()
             recover()
             if (!replacement.isDirectory || Files.isSymbolicLink(replacement.toPath())) throw MirrorFailure("unsafe_entry")
+            stripVcsDirs(replacement)
             val before = baseline()
             if (localSnapshot().withoutExcluded(before.excluded) !=
                 before.entries.withoutExcluded(before.excluded)) throw MirrorFailure("mirror_dirty")
             if (safSnapshot().withoutExcluded(before.excluded) !=
                 before.entries.withoutExcluded(before.excluded)) throw MirrorFailure("conflict")
             if (!checkpointStaging.mkdirs()) throw MirrorFailure("storage")
+            var carried = 0
             try {
+                carried = WorktreeVcsCarry(vcsCarry).take(worktree)
                 Files.move(replacement.toPath(), File(checkpointStaging, "worktree").toPath(),
                     StandardCopyOption.ATOMIC_MOVE)
                 writeBaseline(checkpointStaging, before)
@@ -309,10 +480,14 @@ class WorkspaceMirror(
                     Files.move(previous.toPath(), current.toPath(), StandardCopyOption.ATOMIC_MOVE)
                     throw error
                 }
+                if (carried > 0) WorktreeVcsCarry(vcsCarry).restore(worktree)
                 if (previous.exists()) removeTree(previous)
             } catch (error: CancellationException) { throw error
             } catch (error: MirrorFailure) { throw error
             } catch (_: Exception) { throw MirrorFailure("restore_failed") }
+            finally {
+                if (carried > 0) runCatching { WorktreeVcsCarry(vcsCarry).restore(worktree) }
+            }
         }
     }
 
@@ -331,8 +506,8 @@ class WorkspaceMirror(
         // A baseline written by an older build may still list .git. Ignore those
         // entries instead of reporting a permanent dirty tree after the exclusion.
         return value.copy(
-            entries = value.entries.filterKeys { !isVcsPath(it) },
-            excluded = value.excluded.filterNot(::isVcsPath).toSet(),
+            entries = value.entries.filterKeys { !isVcsPath(it) && !isRuntimeScratchPath(it) },
+            excluded = value.excluded.filterNot { isVcsPath(it) || isRuntimeScratchPath(it) }.toSet(),
         )
     }
 
@@ -373,14 +548,20 @@ class WorkspaceMirror(
         Files.deleteIfExists(partialCreateFile.toPath())
     }
 
-    private suspend fun materialize(discardPending: Boolean = false) {
+    private suspend fun materialize(discardPending: Boolean = false) = checkpointPhase("materialize") {
         selected()
         base.mkdirs()
-        removeStaging()
         val target = File(staging, "worktree")
-        if (!target.mkdirs()) throw MirrorFailure("storage")
+        if (discardPending || !resumeMaterialization.isFile) removeStaging()
+        if (Files.isSymbolicLink(target.toPath())) throw MirrorFailure("unsafe_entry")
+        if (!target.isDirectory && !target.mkdirs()) throw MirrorFailure("storage")
+        if (!discardPending) resumeMaterialization.writeText(workspace.tree.toString())
         try {
-            val entries = safSnapshot(target)
+            val localIndex = localFingerprints.scan()
+            val entries = safSnapshot(target, materializedFingerprints = localIndex)
+            target.walkBottomUp().filter { it != target && it.relativeTo(target).invariantSeparatorsPath !in entries }
+                .forEach { if (!it.delete()) throw MirrorFailure("materialize_failed") }
+            File(staging, "copying").delete()
             writeBaseline(staging, MirrorBaseline(workspace.tree.toString(), entries))
             if (discardPending) {
                 if (safSnapshot() != entries) throw MirrorFailure("conflict")
@@ -392,24 +573,42 @@ class WorkspaceMirror(
                 }
             }
             selected()
-            if (current.exists()) {
+            var carried = 0
+            val hadCurrent = current.exists()
+            if (hadCurrent) {
                 val local = localSnapshot()
                 val before = baseline()
                 if (!discardPending && local.withoutExcluded(before.excluded) !=
                     before.entries.withoutExcluded(before.excluded)) throw MirrorFailure("mirror_dirty")
-                Files.move(current.toPath(), previous.toPath(), StandardCopyOption.ATOMIC_MOVE)
             }
             try {
+                if (hadCurrent) {
+                    carried = WorktreeVcsCarry(vcsCarry).take(worktree)
+                    Files.move(current.toPath(), previous.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                }
                 Files.move(staging.toPath(), current.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                if (carried > 0) WorktreeVcsCarry(vcsCarry).restore(worktree)
+                localIndex.finish()
             } catch (e: Exception) {
                 if (previous.exists()) Files.move(previous.toPath(), current.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                if (carried > 0) runCatching { WorktreeVcsCarry(vcsCarry).restore(worktree) }
                 throw e
             }
             if (previous.exists()) removeTree(previous)
+            File(current, resumeMaterialization.name).delete()
             Files.deleteIfExists(File(current, "discard-previous").toPath())
         } catch (e: CancellationException) { throw e
         } catch (e: MirrorFailure) { throw e
         } catch (_: Exception) { throw MirrorFailure("materialize_failed") }
+    }
+
+    private suspend fun refreshExternalChanges(before: MirrorBaseline): Map<String, MirrorEntry>? {
+        val documents = mutableMapOf<String, WorkspaceEntry>()
+        val external = safSnapshot(documents = documents)
+        if (external.withoutExcluded(before.excluded) == before.entries.withoutExcluded(before.excluded)) return null
+        adoptExternalOnly(external, before.entries, emptySet(), before.excluded, documents)
+        writeBaseline(current, before.copy(entries = external))
+        return external
     }
 
     /** Replace only unchanged-in-the-mirror paths with SAF's newer version. */
@@ -418,10 +617,11 @@ class WorkspaceMirror(
         before: Map<String, MirrorEntry>,
         localChanged: Set<String>,
         excluded: Set<String>,
+        documents: Map<String, WorkspaceEntry> = emptyMap(),
     ) {
         val paths = (external.keys + before.keys).filter { path ->
             path.isNotEmpty() && external[path] != before[path] &&
-                path !in localChanged && path !in excluded
+                !isExcludedPath(path, localChanged) && !isExcludedPath(path, excluded)
         }
         // Deletions first, deepest first, so a missing external directory cannot
         // be recreated by a later child write.
@@ -437,7 +637,6 @@ class WorkspaceMirror(
                 Files.deleteIfExists(target.toPath())
             }
         }
-        // Directories before files.
         for (path in paths.filter { external[it]?.directory == true }
             .sortedBy { it.count { ch -> ch == '/' } }) {
             selected()
@@ -453,6 +652,7 @@ class WorkspaceMirror(
                 throw MirrorFailure("materialize_failed", path)
             }
         }
+        val localIndex = localFingerprints.scan()
         for (path in paths.filter { external[it]?.directory == false }.sorted()) {
             selected()
             requireNoSymlinkParents(path)
@@ -464,18 +664,31 @@ class WorkspaceMirror(
                     throw MirrorFailure("materialize_failed", path)
                 }
             }
+            val temporary = File.createTempFile(".rivet-mirror-", ".tmp", target.parentFile)
             try {
-                FileOutputStream(target).use {
-                    workspace.copyFileTo(WorkspacePath.parse(path), it)
+                val fingerprint = FileOutputStream(temporary).use { output ->
+                    val entry = documents[path]
+                    if (entry == null) workspace.copyFileTo(WorkspacePath.parse(path), output)
+                    else workspace.copyFileTo(entry, output, ByteArray(64 * 1024))
                 }
+                val expected = external.getValue(path)
+                if (fingerprint.sha256 != expected.sha256 || fingerprint.size != expected.size) {
+                    throw MirrorFailure("conflict", path)
+                }
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING)
+                localIndex.record(path, localFingerprintStamp(target.toPath()), fingerprint.size, fingerprint.sha256)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: MirrorFailure) {
                 throw e
             } catch (_: Exception) {
                 throw MirrorFailure("materialize_failed", path)
+            } finally {
+                temporary.delete()
             }
         }
+        localIndex.finish(complete = false)
     }
 
     private fun requireNoSymlinkParents(path: String) {
@@ -487,52 +700,97 @@ class WorkspaceMirror(
         }
     }
 
-    private suspend fun safSnapshot(target: File? = null): Map<String, MirrorEntry> {
+    private suspend fun safSnapshot(
+        target: File? = null,
+        documents: MutableMap<String, WorkspaceEntry>? = null,
+        materializedFingerprints: FingerprintIndex.Scan? = null,
+    ): Map<String, MirrorEntry> = checkpointPhase("safSnapshot") {
+        val index = safFingerprints.scan()
         val entries = linkedMapOf("" to MirrorEntry(directory = true))
-        suspend fun visit(parent: WorkspacePath) {
+        val root = workspace.stat(WorkspacePath.ROOT)
+        val ancestors = mutableSetOf(root.documentId)
+        val buffer = ByteArray(64 * 1024)
+        var available = target?.usableSpace?.minus(8L * 1024 * 1024) ?: Long.MAX_VALUE
+        suspend fun visit(parent: WorkspaceEntry) {
             selected()
             for (entry in workspace.listDirectory(parent)) {
                 selected()
                 val path = entry.path.value
-                if (isVcsPath(path)) continue
+                if (isVcsPath(path) || isRuntimeScratchPath(path)) continue
                 if (path in entries) throw MirrorFailure("duplicate", path)
+                if (entry.documentId in ancestors) throw MirrorFailure("invalid_path", path)
                 val dest = target?.let { File(it, path) }
+                if (dest != null && (Files.isSymbolicLink(dest.toPath()) ||
+                        dest.exists() && dest.isDirectory != entry.directory)) removeTree(dest)
                 if (entry.directory) {
-                    if (dest != null && !dest.mkdir()) throw MirrorFailure("materialize_failed", path)
+                    if (dest != null && !dest.isDirectory && !dest.mkdir()) throw MirrorFailure("materialize_failed", path)
                     entries[path] = MirrorEntry(directory = true)
-                    visit(entry.path)
+                    ancestors.add(entry.documentId)
+                    visit(entry)
+                    ancestors.remove(entry.documentId)
                 } else {
-                    val fingerprint = if (dest == null) workspace.fingerprint(entry.path)
-                    else {
-                        if (entry.size != null && entry.size > dest.parentFile!!.usableSpace - 8L * 1024 * 1024) {
-                            throw MirrorFailure("storage", path)
-                        }
-                        FileOutputStream(dest).use { workspace.copyFileTo(entry.path, it) }
+                    documents?.put(path, entry)
+                    val stamp = entry.fingerprintStamp()
+                    val cached = index.cached(path, stamp)
+                    if (cached != null && (dest == null || dest.isFile && dest.length() == cached.size)) {
+                        entries[path] = MirrorEntry(false, cached.size, cached.sha256)
+                        if (dest != null) materializedFingerprints?.record(path, localFingerprintStamp(dest.toPath()),
+                            cached.size, cached.sha256)
+                        continue
                     }
+                    val fingerprint = if (dest == null) workspace.fingerprint(entry, buffer)
+                    else {
+                        if (entry.size != null && entry.size > available) throw MirrorFailure("storage", path)
+                        val incoming = File(staging, "copying")
+                        FileOutputStream(incoming).use { workspace.copyFileTo(entry, it, buffer) }.also {
+                            Files.move(incoming.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                                StandardCopyOption.REPLACE_EXISTING)
+                            available -= it.size
+                        }
+                    }
+                    index.record(path, stamp, fingerprint.size, fingerprint.sha256)
+                    if (dest != null) materializedFingerprints?.record(path, localFingerprintStamp(dest.toPath()),
+                        fingerprint.size, fingerprint.sha256)
                     entries[path] = MirrorEntry(false, fingerprint.size, fingerprint.sha256)
                 }
             }
         }
-        visit(WorkspacePath.ROOT)
-        return entries
+        try {
+            visit(root)
+        } catch (failure: Exception) {
+            index.finish(complete = false)
+            throw failure
+        }
+        index.finish()
+        entries
     }
 
     // Symlinks and special files are not project content Rivet can mirror: commands
     // create them (node_modules/.bin, venv/bin). Skipping the entry instead of
     // throwing keeps the rest of the tree syncable; the caller reports the paths.
     private suspend fun localSnapshot(root: File = worktree,
-                                      skipped: MutableList<String>? = null): Map<String, MirrorEntry> {
+                                      skipped: MutableList<String>? = null): Map<String, MirrorEntry> = checkpointPhase("localSnapshot") {
         if (Files.isSymbolicLink(root.toPath())) throw MirrorFailure("unsafe_entry")
         if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)) throw MirrorFailure("mirror_missing")
+        val index = localFingerprints.scan()
+        val buffer = ByteArray(64 * 1024)
+        val context = currentCoroutineContext()
         val entries = linkedMapOf("" to MirrorEntry(directory = true))
         suspend fun visit(parent: Path, relative: WorkspacePath) {
             Files.newDirectoryStream(parent).use { children ->
                 for (child in children) {
                     selected()
-                    val path = relative.child(child.fileName.toString())
-                    val name = path.value
+                    val childName = child.fileName.toString()
+                    val rawPath = if (relative.isRoot) childName else "${relative.value}/$childName"
                     // Terminal-run git commands create this at the worktree root.
-                    if (isVcsPath(name)) continue
+                    if (isVcsPath(rawPath) || isRuntimeScratchPath(rawPath)) continue
+                    val path = try {
+                        relative.child(childName)
+                    } catch (_: WorkspaceFailure) {
+                        skipped?.add(rawPath)
+                        continue
+                    }
+                    val name = path.value
                     when {
                         Files.isSymbolicLink(child) -> skipped?.add(name)
                         Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS) -> {
@@ -540,19 +798,8 @@ class WorkspaceMirror(
                             visit(child, path)
                         }
                         Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS) -> {
-                            val digest = MessageDigest.getInstance("SHA-256")
-                            var length = 0L
-                            FileInputStream(child.toFile()).use { input ->
-                                val bytes = ByteArray(64 * 1024)
-                                while (true) {
-                                    selected()
-                                    val count = input.read(bytes)
-                                    if (count < 0) break
-                                    digest.update(bytes, 0, count)
-                                    length += count
-                                }
-                            }
-                            entries[name] = MirrorEntry(false, length, digest.digest().toHex())
+                            val fingerprint = index.fingerprintLocal(root, name, buffer, context::ensureActive)
+                            entries[name] = MirrorEntry(false, fingerprint.size, fingerprint.sha256)
                         }
                         else -> skipped?.add(name)
                     }
@@ -560,7 +807,8 @@ class WorkspaceMirror(
             }
         }
         visit(root.toPath(), WorkspacePath.ROOT)
-        return entries
+        index.finish()
+        entries
     }
 
     private suspend fun recover() {
@@ -568,7 +816,7 @@ class WorkspaceMirror(
         // Commands share the app UID; refuse a substituted runtime directory
         // before opening metadata or removing a private tree.
         listOf(base.parentFile!!.parentFile!!, base.parentFile!!, base, current,
-            previous, staging, checkpointStaging).forEach { directory ->
+            previous, staging, checkpointStaging, vcsCarry).forEach { directory ->
             if (Files.exists(directory.toPath(), LinkOption.NOFOLLOW_LINKS) &&
                 (!Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS) ||
                     Files.isSymbolicLink(directory.toPath()))) throw MirrorFailure("unsafe_entry")
@@ -576,6 +824,9 @@ class WorkspaceMirror(
         if (!base.isDirectory && !base.mkdirs()) throw MirrorFailure("storage")
         if (!current.exists() && previous.exists()) {
             Files.move(previous.toPath(), current.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        }
+        if (vcsCarry.isDirectory && current.isDirectory) {
+            WorktreeVcsCarry(vcsCarry).restore(worktree)
         }
         val discardMarker = File(current, "discard-previous")
         val discardInstalled = Files.exists(discardMarker.toPath(), LinkOption.NOFOLLOW_LINKS)
@@ -593,7 +844,14 @@ class WorkspaceMirror(
             removeTree(previous)
         }
         if (discardInstalled) Files.delete(discardMarker.toPath())
-        removeStaging()
+        if (!resumeMaterialization.isFile) removeStaging()
+    }
+
+    private fun stripVcsDirs(root: File) {
+        for (name in VCS_DIRECTORIES) {
+            val directory = File(root, name)
+            if (Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) removeTree(directory)
+        }
     }
 
     private fun removeStaging() {

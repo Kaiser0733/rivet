@@ -15,7 +15,7 @@ class ProjectBindingTest {
     }
 
     @Test fun differentExactIdentityIsMismatchEvenIfDisplayNamesMightMatch() {
-        assertEquals(ProjectBindingState.Mismatch,
+        assertEquals(ProjectBindingState.AccessLost,
             projectBindingState("session", "content://provider/tree/one", "content://other/tree/one", false))
     }
 
@@ -29,8 +29,8 @@ class ProjectBindingTest {
             projectBindingState("session", null, null, false))
     }
 
-    @Test fun unboundSessionDoesNotSilentlyAttachToSelectedProject() {
-        assertEquals(ProjectBindingState.Mismatch,
+    @Test fun unboundSessionCanUseTheSelectedProject() {
+        assertEquals(ProjectBindingState.None,
             projectBindingState("session", null, "content://provider/tree/one", false))
     }
 }

@@ -20,7 +20,17 @@ class SkillInstallTest {
         Write the notes down.
     """.trimIndent()
 
-    // ------------------------------------------------------------ GitHub links
+    @Test fun zipEntryLimitAppliesBeforeChoosingOrReadingASkill() {
+        val entries = listOf("notes/SKILL.md" to notesMarkdown) +
+            List(4_096) { "unrelated-$it/" to "" }
+        val zip = zipOf("many-entries.zip", entries)
+        val scan = assertThrows(SkillInstallFailure::class.java) { runBlocking { zipSkillCandidates(zip) } }
+        val read = assertThrows(SkillInstallFailure::class.java) {
+            runBlocking { readZipSkill(zip, "notes/", "many-entries.zip") }
+        }
+        assertEquals("That zip has too many entries.", scan.message)
+        assertEquals(scan.message, read.message)
+    }
 
     @Test fun repoLinkParses() {
         assertEquals(GitHubSource("o", "r", null, ""), parseGitHubLink("https://github.com/o/r"))
@@ -50,8 +60,6 @@ class SkillInstallTest {
         ).forEach { assertNull(it, parseGitHubLink(it)) }
     }
 
-    // ------------------------------------------------------------ zip paths
-
     @Test fun nestedZipPathsAreAccepted() {
         assertTrue(zipEntryIsSafe("SKILL.md"))
         assertTrue(zipEntryIsSafe("scripts/run.sh"))
@@ -76,8 +84,6 @@ class SkillInstallTest {
         assertTrue(exceedsInstallCap(MAX_SKILL_INSTALL_BYTES + 1))
     }
 
-    // ------------------------------------------------------------ zip discovery
-
     @Test fun rootSkillMdMakesTheZipOneSkill() {
         assertEquals(listOf(""), zipSkillRoots(listOf(
             "SKILL.md", "scripts/run.sh", "skills/other/SKILL.md")))
@@ -100,8 +106,6 @@ class SkillInstallTest {
             "__MACOSX/skills/notes/._SKILL.md", "skills/notes/.DS_Store")).isEmpty())
     }
 
-    // ------------------------------------------------------------ folder + conflict
-
     @Test fun folderNameMustMatchTheDeclaredName() {
         assertEquals("notes", installFolderName("skills/notes/"))
         assertNull(installFolderName(""))
@@ -117,8 +121,6 @@ class SkillInstallTest {
         File(root, "notes").mkdirs()
         assertTrue(installConflict(root, "notes"))
     }
-
-    // ------------------------------------------------------------ zip round trip
 
     private fun zipOf(name: String, entries: List<Pair<String, String>>): File {
         val zip = temp.newFile(name)
@@ -169,8 +171,6 @@ class SkillInstallTest {
         assertTrue(error.message.orEmpty().contains("The folder is named other"))
     }
 
-    // ------------------------------------------------------------ install write
-
     @Test fun installWritesAndReplacesTheFolder() = runBlocking {
         val root = temp.newFolder("skills")
         val skill = (parseSkill(notesMarkdown) as SkillParseResult.Parsed).skill
@@ -189,5 +189,18 @@ class SkillInstallTest {
 
         assertEquals(replaced, File(installed, "SKILL.md").readText())
         assertFalse(File(installed, "scripts/run.sh").exists())
+    }
+
+    @Test fun failedInstallRenameRestoresTheInstalledSkill() = runBlocking {
+        val root = temp.newFolder("skills")
+        val skill = (parseSkill(notesMarkdown) as SkillParseResult.Parsed).skill
+        val installed = File(root, "notes").apply { mkdir() }
+        val markdown = File(installed, "SKILL.md").apply { writeText(notesMarkdown) }
+
+        assertThrows(SkillInstallFailure::class.java) {
+            runBlocking { installSkill(SkillPayload(skill, emptyList(), "notes.zip"), root) }
+        }
+        assertEquals(notesMarkdown, markdown.readText())
+        assertFalse(File(root, ".notes.previous").exists())
     }
 }

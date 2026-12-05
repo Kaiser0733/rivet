@@ -1,17 +1,11 @@
 package com.kaiser.rivet.provider
 
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.Request
 import java.net.URLEncoder
-import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.security.Signature
-import java.security.spec.RSAPublicKeySpec
 import java.util.Base64
 
 // Sign in with ChatGPT (SIWC) auth core: dynamic client registration + PKCE
@@ -49,19 +43,6 @@ fun resolveSignInClientId(bundleClientId: String?, pendingClientId: String?): St
     else if (!pendingClientId.isNullOrBlank()) pendingClientId
     else CHATGPT_DYNAMIC_CLIENT_ID
 
-// Error codes from the SIWC errors-and-recovery doc that mean the refresh
-// token is dead: clear local tokens and re-run OAuth with the saved client id.
-internal val CHATGPT_DEAD_REFRESH_ERRORS = setOf(
-    "invalid_grant",
-    "invalid_refresh_token",
-    "token_expired",
-    "refresh_token_expired",
-    "refresh_token_invalidated",
-    "refresh_token_reused",
-)
-
-// --- PKCE / random tokens -------------------------------------------------
-
 /** 64 random bytes, base64url no-pad: 86 chars, inside the 43-128 range. */
 fun generateCodeVerifier(): String {
     val bytes = ByteArray(64)
@@ -82,8 +63,6 @@ fun randomToken(byteCount: Int = 32): String {
     SecureRandom().nextBytes(bytes)
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }
-
-// --- Authorize URL --------------------------------------------------------
 
 /**
  * Builds the SIWC authorize URL. [clientId] is "dynamic_agent_client" on first
@@ -122,8 +101,6 @@ fun buildAuthorizeUrl(
 
 private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-// --- Credential record ----------------------------------------------------
-
 @Serializable
 data class ChatGptBundle(
     val clientId: String,
@@ -160,42 +137,10 @@ sealed interface ChatGptSignInResult {
     data class ServerRejected(val code: String) : ChatGptSignInResult
 }
 
-sealed interface TokenResult {
-    data class Ok(
-        val accessToken: String,
-        val refreshToken: String,
-        val idToken: String,
-        val expiresInSec: Long,
-        val scope: String,
-    ) : TokenResult
-    data class Failed(val error: String) : TokenResult
-    data object NetworkFailed : TokenResult
-}
-
-// --- Token endpoint -------------------------------------------------------
-
-/** Parses a token-endpoint JSON body into a TokenResult. Pure; unit-testable. */
-internal fun parseTokenResponse(body: String): TokenResult {
-    val obj = parseJsonObject(body) ?: return TokenResult.Failed("invalid_response")
-    val error = obj["error"]?.str()
-    if (error != null) return TokenResult.Failed(error)
-    val access = obj["access_token"]?.str()
-    val refresh = obj["refresh_token"]?.str()
-    val id = obj["id_token"]?.str()
-    if (access == null || refresh == null || id == null) {
-        return TokenResult.Failed("invalid_response")
-    }
-    val expiresIn = (obj["expires_in"]?.jsonPrimitive?.content?.toLongOrNull()) ?: 3600L
-    return TokenResult.Ok(
-        accessToken = access,
-        refreshToken = refresh,
-        idToken = id,
-        expiresInSec = expiresIn,
-        scope = obj["scope"]?.str().orEmpty(),
-    )
-}
-
-private suspend fun postTokenForm(form: FormBody): TokenResult {
+private suspend fun postTokenForm(
+    form: FormBody,
+    requireIdToken: Boolean = true,
+): TokenResult {
     val request = Request.Builder()
         .url(CHATGPT_TOKEN_URL)
         .post(form)
@@ -212,7 +157,7 @@ private suspend fun postTokenForm(form: FormBody): TokenResult {
         } catch (e: Exception) {
             null
         } ?: return TokenResult.Failed("invalid_response")
-        return parseTokenResponse(body)
+        return parseTokenResponse(body, requireIdToken = requireIdToken)
     }
 }
 
@@ -234,6 +179,7 @@ suspend fun exchangeCode(
         .add("client_id", clientId)
         .add("resource", CHATGPT_RESOURCE)
         .build(),
+    requireIdToken = true,
 )
 
 /**
@@ -249,13 +195,12 @@ suspend fun refreshTokens(clientId: String, refreshToken: String): TokenResult =
             .add("refresh_token", refreshToken)
             .add("resource", CHATGPT_RESOURCE)
             .build(),
+        requireIdToken = false,
     )
 
 /** True when the granted scope string includes plan usage. */
 fun hasPlanScope(grantedScope: String): Boolean =
     grantedScope.split(' ').any { it == CHATGPT_REQUIRED_SCOPE }
-
-// --- ID-token validation --------------------------------------------------
 
 /**
  * Fetches the JWKS JSON from the SIWC OpenID configuration. Null on any failure.
@@ -263,21 +208,19 @@ fun hasPlanScope(grantedScope: String): Boolean =
 suspend fun fetchJwks(): String? {
     val configBody = try {
         val req = requestBuilder(CHATGPT_OPENID_CONFIG_URL).get().build()
-        http.quick().await(req).use { it.readBoundedBody() }
+        http.quick().await(req).use { if (it.isSuccessful) it.readBoundedBody() else null }
     } catch (e: Exception) {
         null
     } ?: return null
     val jwksUri = parseJsonObject(configBody)?.get("jwks_uri")?.str() ?: return null
+    if (!ChatGptIdTokenValidator.isPinnedHttpsEndpoint(jwksUri)) return null
     return try {
         val req = requestBuilder(jwksUri).get().build()
-        http.quick().await(req).use { it.readBoundedBody() }
+        http.quick().await(req).use { if (it.isSuccessful) it.readBoundedBody() else null }
     } catch (e: Exception) {
         null
     }
 }
-
-private fun b64UrlDecode(s: String): ByteArray =
-    Base64.getUrlDecoder().decode(s)
 
 /**
  * Validates an ID token per the SIWC spec: RS256 signature against the JWKS,
@@ -290,67 +233,22 @@ fun validateIdToken(
     expectedNonce: String,
     jwksJson: String,
     nowMs: Long = System.currentTimeMillis(),
-): String? {
-    val parts = idToken.split('.')
-    if (parts.size != 3) return null
-    val header = try {
-        parseJsonObject(String(b64UrlDecode(parts[0]), Charsets.UTF_8))
-    } catch (e: IllegalArgumentException) {
-        null
-    } ?: return null
-    if (header["alg"]?.str() != "RS256") return null
-    val kid = header["kid"]?.str() ?: return null
-
-    val jwk = parseJsonObject(jwksJson)?.get("keys")?.let { keys ->
-        (keys as? JsonArray)
-            ?.mapNotNull { it.obj() }
-            ?.firstOrNull { it["kid"]?.str() == kid }
-    } ?: return null
-    val n = try { b64UrlDecode(jwk["n"]?.str() ?: return null) } catch (e: IllegalArgumentException) { return null }
-    val e = try { b64UrlDecode(jwk["e"]?.str() ?: return null) } catch (e: IllegalArgumentException) { return null }
-
-    // RS256 signature over "header.payload".
-    val signatureValid = try {
-        val keySpec = RSAPublicKeySpec(
-            java.math.BigInteger(1, n),
-            java.math.BigInteger(1, e),
-        )
-        val publicKey = KeyFactory.getInstance("RSA").generatePublic(keySpec)
-        val sig = Signature.getInstance("SHA256withRSA")
-        sig.initVerify(publicKey)
-        sig.update("${parts[0]}.${parts[1]}".toByteArray(Charsets.US_ASCII))
-        sig.verify(b64UrlDecode(parts[2]))
-    } catch (ex: Exception) {
-        false
-    }
-    if (!signatureValid) return null
-
-    val claims = try {
-        parseJsonObject(String(b64UrlDecode(parts[1]), Charsets.UTF_8))
-    } catch (ex: IllegalArgumentException) {
-        null
-    } ?: return null
-    if (claims["iss"]?.str() != CHATGPT_ISSUER) return null
-    val audOk = when (val aud = claims["aud"]) {
-        is JsonPrimitive ->
-            aud.takeIf { it.isString }?.content == expectedClientId
-        is JsonArray ->
-            aud.mapNotNull { it.str() }.size == 1 && aud[0].str() == expectedClientId
-        else -> false
-    }
-    if (!audOk) return null
-    val expSec = claims["exp"]?.jsonPrimitive?.content?.toLongOrNull() ?: return null
-    if (expSec <= nowMs / 1000 - 60) return null // 60s clock tolerance
-    if (claims["nonce"]?.str() != expectedNonce) return null
-    return claims["sub"]?.str()
-}
+): String? = ChatGptIdTokenValidator.validateIdToken(
+    idToken = idToken,
+    expectedIssuer = CHATGPT_ISSUER,
+    expectedClientId = expectedClientId,
+    expectedNonce = expectedNonce,
+    jwksJson = jwksJson,
+    nowMs = nowMs,
+)
 
 /** Best-effort revoke of a ChatGPT refresh token. Returns false on any failure. */
 suspend fun revokeChatGptRefreshToken(clientId: String, refreshToken: String): Boolean {
     return try {
         val configBody = http.quick().await(requestBuilder(CHATGPT_OPENID_CONFIG_URL).get().build())
-            .use { it.readBoundedBody() } ?: return false
+            .use { if (it.isSuccessful) it.readBoundedBody() else null } ?: return false
         val endpoint = parseJsonObject(configBody)?.get("revocation_endpoint")?.str() ?: return false
+        if (!ChatGptIdTokenValidator.isPinnedHttpsEndpoint(endpoint)) return false
         val request = Request.Builder()
             .url(endpoint)
             .post(
@@ -369,13 +267,5 @@ suspend fun revokeChatGptRefreshToken(clientId: String, refreshToken: String): B
 }
 
 /** Best-effort `email` claim from an ID token payload; null when absent. */
-fun idTokenEmail(idToken: String): String? {
-    val parts = idToken.split('.')
-    if (parts.size != 3) return null
-    return try {
-        parseJsonObject(String(b64UrlDecode(parts[1]), Charsets.UTF_8))
-            ?.get("email")?.str()
-    } catch (e: IllegalArgumentException) {
-        null
-    }
-}
+fun idTokenEmail(idToken: String): String? =
+    ChatGptIdTokenValidator.idTokenEmail(idToken)

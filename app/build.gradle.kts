@@ -29,12 +29,16 @@ android {
         applicationId = "com.kaiser.rivet"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.4.2"
+        versionCode = 36
+        versionName = "2.0.0"
     }
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 
     signingConfigs {
@@ -106,6 +110,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // DnsOverHttps for the update client's secure-DNS fallback; the core artifact does not carry it.
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
@@ -114,8 +119,12 @@ dependencies {
     implementation("org.eclipse.jgit:org.eclipse.jgit:6.10.1.202505221210-r")
     // Reader-mode HTML extraction. Jsoup is small, maintained, and Android-safe.
     implementation("org.jsoup:jsoup:1.18.3")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    debugImplementation(composeBom)
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

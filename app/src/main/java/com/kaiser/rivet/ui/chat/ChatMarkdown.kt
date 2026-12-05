@@ -7,6 +7,7 @@ internal sealed interface ChatMarkdownBlock {
     data class ListItems(val ordered: Boolean, val start: Int, val items: List<String>) : ChatMarkdownBlock
     data class Code(val language: String, val text: String) : ChatMarkdownBlock
     data class Image(val alt: String, val source: String) : ChatMarkdownBlock
+    data class Table(val header: List<String>, val rows: List<List<String>>) : ChatMarkdownBlock
 }
 
 internal data class InlineRun(
@@ -77,6 +78,13 @@ private fun parseBlocks(source: String): Pair<List<ChatMarkdownBlock>, IntArray>
             blocks += ChatMarkdownBlock.Quote(quote.joinToString("\n"))
             continue
         }
+        val table = tableBlock(lines, line)
+        if (table != null) {
+            blockStarts += lineStarts[line]
+            blocks += table.first
+            line = table.second
+            continue
+        }
         val firstItem = listItem(trimmed)
         if (firstItem != null) {
             blockStarts += lineStarts[line]
@@ -97,7 +105,8 @@ private fun parseBlocks(source: String): Pair<List<ChatMarkdownBlock>, IntArray>
         while (line < lines.size && lines[line].isNotBlank()) {
             val value = lines[line].trimStart()
             if (paragraph.isNotEmpty() && (value.startsWith("```") || heading(value) != null ||
-                    value.startsWith(">") || listItem(value) != null || image(value) != null)) break
+                    value.startsWith(">") || listItem(value) != null || image(value) != null ||
+                    tableBlock(lines, line) != null)) break
             paragraph += lines[line]
             line++
         }
@@ -120,9 +129,8 @@ private fun parseBlocks(source: String): Pair<List<ChatMarkdownBlock>, IntArray>
  * can be absorbed by the block before it. Everything before that pair is fixed.
  *
  * The result is exactly the full parse's value — the same blocks, in the same order, with the same
- * text; `ChatMarkdownTest` checks that at every prefix of a set of documents and
- * `round3/markdown-incremental-check.py` exhaustively. Anything else (a shorter text, or a
- * different one, as a retry or an edit produces) falls back to a full parse.
+ * text. `ChatMarkdownTest` checks every prefix of its fixtures. Retries and edits can
+ * replace earlier text, so a changed prefix falls back to a full parse.
  */
 internal class MarkdownBlocks {
     private var source: String = ""
@@ -156,14 +164,36 @@ internal class MarkdownBlocks {
     }
 }
 
-/** A standalone screenshot line is an attachment, not raw markdown in a paragraph. */
-private fun image(line: String): ChatMarkdownBlock.Image? {
-    if (!line.startsWith("![")) return null
-    val close = line.indexOf("](")
-    if (close <= 1 || !line.endsWith(")")) return null
-    val source = line.substring(close + 2, line.length - 1).trim()
-    if (source.isBlank() || source.any { it.isWhitespace() }) return null
-    return ChatMarkdownBlock.Image(line.substring(2, close), source)
+private val imageSyntax = Regex("""!\[([^\]\r\n]*)]\((<[^<>\r\n]+>|[^\s()]+)\)""")
+private val unfinishedImageSyntax = Regex("""!\[[^\]\r\n]*(?:](?:\((?:<[^<>\r\n]*>?|[^\s()]*))?)?\z""")
+
+internal fun streamingAssistantText(text: String): String =
+    unfinishedImageSyntax.replace(imageSyntax.replace(text, ""), "").removeSuffix("!")
+
+private fun image(line: String): ChatMarkdownBlock.Image? =
+    imageSyntax.matchEntire(line.trim())?.let(::imageReference)
+
+private fun imageReference(match: MatchResult): ChatMarkdownBlock.Image =
+    ChatMarkdownBlock.Image(match.groupValues[1], match.groupValues[2].removeSurrounding("<", ">"))
+
+internal fun splitParagraphImages(text: String): List<ChatMarkdownBlock> {
+    if ("![" !in text) return listOf(ChatMarkdownBlock.Paragraph(text))
+    val code = pairSpans(text, "`", InlineStyle.Code)
+    var from = 0
+    return buildList {
+        for (match in imageSyntax.findAll(text)) {
+            val start = match.range.first
+            if (text.getOrNull(start - 1) == '\\' ||
+                code.any { start in it.openStart..it.closeStart }) continue
+            val before = text.substring(from, start).trim()
+            if (before.isNotEmpty()) add(ChatMarkdownBlock.Paragraph(before))
+            add(imageReference(match))
+            from = match.range.last + 1
+        }
+        if (from == 0) add(ChatMarkdownBlock.Paragraph(text))
+        else text.substring(from).trim().takeIf(String::isNotEmpty)
+            ?.let { add(ChatMarkdownBlock.Paragraph(it)) }
+    }
 }
 
 private fun heading(line: String): ChatMarkdownBlock.Heading? {
@@ -171,6 +201,32 @@ private fun heading(line: String): ChatMarkdownBlock.Heading? {
     return if (level in 1..3 && line.length > level && line[level].isWhitespace()) {
         ChatMarkdownBlock.Heading(level, line.drop(level).trimStart())
     } else null
+}
+
+private val TABLE_SEPARATOR = Regex("^:?-{3,}:?$")
+
+private fun tableCells(line: String): List<String>? {
+    if ('|' !in line) return null
+    val body = line.trim().removePrefix("|").removeSuffix("|")
+    return body.split('|').map { it.trim() }
+}
+
+private fun tableBlock(lines: List<String>, start: Int): Pair<ChatMarkdownBlock.Table, Int>? {
+    if (start + 1 >= lines.size) return null
+    val header = tableCells(lines[start]) ?: return null
+    val separator = tableCells(lines[start + 1]) ?: return null
+    if (header.size != separator.size || header.isEmpty()) return null
+    if (separator.any { !TABLE_SEPARATOR.matches(it) }) return null
+    val rows = ArrayList<List<String>>()
+    var line = start + 2
+    while (line < lines.size) {
+        if (lines[line].isBlank()) break
+        val row = tableCells(lines[line]) ?: break
+        if (row.size != header.size) break
+        rows += row
+        line++
+    }
+    return ChatMarkdownBlock.Table(header, rows) to line
 }
 
 private data class ListMarker(val ordered: Boolean, val number: Int, val text: String)

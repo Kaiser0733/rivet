@@ -3,9 +3,16 @@ package com.kaiser.rivet.agent
 import com.kaiser.rivet.runtime.RepositoryDiff
 import com.kaiser.rivet.runtime.RepositoryStatus
 import com.kaiser.rivet.runtime.PreviewLaunch
+import com.kaiser.rivet.runtime.BackgroundLaunch
+import com.kaiser.rivet.runtime.CommandOutputCache
+import com.kaiser.rivet.runtime.ProcessOutputSnapshot
+import com.kaiser.rivet.runtime.RuntimeCommandResult
+import java.io.File
 import com.kaiser.rivet.workspace.WorkspaceStructuralStamp
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -17,6 +24,50 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AgentToolExecutorTest {
+    @Test fun workerShellCannotWriteOutsideItsScopeButCoordinatorCan() = runTest {
+        val root = kotlin.io.path.createTempDirectory("rivet-worker-scope").toFile()
+        try {
+            val outsideScope = root.resolve("outside.txt").apply { writeText("untouched") }
+            val command = AgentToolCall("shell", "run_command",
+                """{"command":"printf changed > outside.txt"}""")
+            val run: suspend (String, String, Long) -> RuntimeCommandResult = { text, _, _ ->
+                val shell = ProcessBuilder("/bin/sh", "-c", text).directory(root).start()
+                RuntimeCommandResult(shell.waitFor(), "", sync = "ok")
+            }
+            val worker = AgentToolExecutor(FakeWorkspace(), runCommand = run, worker = true)
+            val refused = worker.prepare(command).execute()
+            assertTrue(refused.error)
+            assertTrue(refused.content.contains("worker_shell_scope_unavailable"))
+            assertEquals("untouched", outsideScope.readText())
+
+            val coordinator = AgentToolExecutor(FakeWorkspace(), runCommand = run)
+            assertFalse(coordinator.prepare(command).execute().error)
+            assertEquals("changed", outsideScope.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun presentIsReadOnlyAndRejectsDirectoriesAndWorkerCalls() = kotlinx.coroutines.runBlocking {
+        val files = FakeWorkspace()
+        val call = AgentToolCall("present-1", "present",
+            """{"files":[{"path":"docs/Plan.md","description":"The finished plan"}]}""")
+        val prepared = AgentToolExecutor(files).prepare(call)
+        assertEquals(AgentToolEffect.ReadOnly, prepared.effect)
+        assertNull(prepared.approval)
+        assertEquals(listOf(PresentedFile("docs/Plan.md", "The finished plan")),
+            prepared.execute().presentedFiles)
+        files.directories += "docs/Plan.md"
+        val directory = prepared.execute()
+        assertTrue(directory.error)
+        assertTrue(directory.content.contains("not_file"))
+        assertTrue(directory.presentedFiles.isEmpty())
+        val worker = AgentToolExecutor(files, worker = true).prepare(call).execute()
+        assertTrue(worker.error)
+        assertTrue(worker.content.contains("unknown_tool"))
+        assertEquals(0, files.writes)
+    }
+
     internal class FakeWorkspace(
         var text: String = "content",
         var readHash: String = "a".repeat(64),
@@ -356,6 +407,17 @@ class AgentToolExecutorTest {
     }
 
     @Test
+    fun readAcceptsAnIntegralJsonNumberFromTheProvider() = runTest {
+        val executor = AgentToolExecutor(FakeWorkspace())
+        val result = executor.prepare(AgentToolCall("read", "read_file",
+            """{"path":"index.html","offset":0.0}""")).execute()
+
+        assertFalse(result.error)
+        val content = kotlinx.serialization.json.Json.parseToJsonElement(result.content).jsonObject
+        assertEquals("content", content["text"]!!.jsonPrimitive.content)
+    }
+
+    @Test
     fun unknownMalformedMissingAndTraversalAreControlledErrors() = runTest {
         val executor = AgentToolExecutor(FakeWorkspace())
         val calls = listOf(
@@ -365,12 +427,14 @@ class AgentToolExecutorTest {
             AgentToolCall("p", "read_file", """{"path":"../secret"}"""),
             AgentToolCall("dot", "create_file", """{"path":"trailing."}"""),
             AgentToolCall("x", "read_file", """{"path":"A","extra":true}"""),
+            AgentToolCall("f", "read_file", """{"path":"index.html","offset":0.5}"""),
         )
 
         val results = calls.map { executor.prepare(it).execute() }
 
         assertTrue(results.all { it.error })
-        assertEquals(listOf("unknown_tool", "invalid_arguments", "invalid_arguments", "invalid_path", "invalid_path", "invalid_arguments"),
+        assertEquals(listOf("unknown_tool", "invalid_arguments", "invalid_arguments", "invalid_path", "invalid_path",
+            "invalid_arguments", "invalid_arguments"),
             results.map { kotlinx.serialization.json.Json.parseToJsonElement(it.content).jsonObject["error"]!!.jsonPrimitive.content })
     }
 
@@ -391,21 +455,72 @@ class AgentToolExecutorTest {
     }
 
     @Test
-    fun genericGoalWritesAreRefused() = runTest {
+    fun directMemoryFileWritesAreRefused() = runTest {
         val executor = AgentToolExecutor(FakeWorkspace())
-        val prepared = executor.prepare(AgentToolCall("goal", "write_file",
-            """{"path":".rivet/goal.md","content":"done","expected_sha256":"x"}"""))
+        val prepared = executor.prepare(AgentToolCall("memory", "write_file",
+            """{"path":".rivet/memory.md","content":"poison","expected_sha256":"${"a".repeat(64)}"}"""))
         val result = prepared.execute()
         assertTrue(result.error)
-        assertTrue("reserved_goal" in result.content)
+        assertTrue("reserved_memory" in result.content)
+    }
+
+    @Test
+    fun memoryApprovalShowsTheAddedLine() = runTest {
+        val files = FakeWorkspace(text = "# Project memory\n\n- old\n")
+        val executor = AgentToolExecutor(files,
+            rememberMemory = { fact -> MemoryFormat.append(files.text, fact) })
+        val prepared = executor.prepare(AgentToolCall("memory", "remember",
+            """{"fact":"The user prefers tabs."}"""))
+        val detail = prepared.approval?.detail.orEmpty()
+        assertTrue(detail.contains("+ - The user prefers tabs."))
+        assertTrue(!detail.contains("- - old"))
+    }
+
+    @Test
+    fun inspectingAnInstalledScriptUsesNormalCommandApproval() = runTest {
+        val files = FakeWorkspace(text = "echo hello")
+        val skill = Skill(name = "notes", description = "Use notes.", body = "Body.",
+            source = SkillSource(".rivet/skills/notes", SkillRootKind.ProjectRivet))
+        val catalog = SkillCatalog(listOf(skill), emptyList(), skillCatalogDigest(listOf(skill)))
+        var executed = false
+        val executor = AgentToolExecutor(files, skills = catalog, runCommand = { _, _, _ ->
+            executed = true
+            RuntimeCommandResult(exitCode = 0, stdout = "echo hello", sync = "ok")
+        })
+        val call = AgentToolCall("script", "run_command",
+            """{"command":"cat .rivet/skills/notes/run.sh"}""")
+        var requests = 0
+        var approvals = 0
+        val result = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(call)) else AgentResponse(text = "Done")
+            },
+            prepareTool = executor::prepare,
+            requestApproval = { approvals++; false },
+        ).run(listOf(AgentMessage.user("Inspect")), emptyList(),
+            currentAutonomyMode = { AutonomyMode.BasicYolo })
+
+        assertEquals(0, approvals)
+        assertTrue(executed)
+        assertFalse(result.messages.flatMap { it.toolResults }.single().error)
+    }
+
+    @Test fun legacyGoalFileCanBeEditedAsAnOrdinaryFile() = runTest {
+        val executor = AgentToolExecutor(FakeWorkspace())
+        val prepared = executor.prepare(AgentToolCall("goal", "write_file",
+            """{"path":".rivet/goal.md","content":"done","expected_sha256":"${"a".repeat(64)}"}"""))
+        assertEquals(AgentToolEffect.WorkspaceMutation, prepared.effect)
+        assertFalse(prepared.execute().error)
     }
 
     @Test
     fun catalogContainsWorkspaceToolsAndApprovedCommand() {
         val names = AgentToolExecutor.definitions.map { it.name }
-        assertEquals(listOf("git_status", "git_diff", "list_directory", "read_file", "search_files", "skill", "remember", "write_file", "apply_patch",
+        assertEquals(listOf("git_status", "git_diff", "list_directory", "read_file", "present", "read_image", "search_files", "skill", "remember", "write_file", "apply_patch",
             "create_file", "create_directory", "rename_path", "move_path", "delete_path", "run_command",
-            "list_processes", "stop_process", "start_preview", "download_file"), names)
+            "spawn_process", "process_output", "list_processes", "stop_process", "start_preview", "download_file",
+            "open_app", "open_url", "open_file", "share_out", "compose_intent",
+            "termux_command", "phone_shot"), names)
         assertTrue(names.none { it in setOf("shell", "terminal", "exec", "bash") })
     }
 
@@ -485,10 +600,20 @@ class AgentToolExecutorTest {
             """{"process_id":"$other"}""")).execute().error)
     }
 
+    @Test fun processListingIncludesProjectBackgroundProcesses() = runTest {
+        val processes = com.kaiser.rivet.runtime.ManagedProcesses()
+        processes.registerBackground("npm run dev", "tree", "Project") {}
+        processes.markBackgroundRunning(processes.processes.value.single().id)
+        val executor = AgentToolExecutor(FakeWorkspace(), managedProcesses = processes,
+            currentWorkspaceIdentity = { "tree" })
+        val result = executor.prepare(AgentToolCall("list", "list_processes", "{}")).execute()
+        assertFalse(result.error)
+        assertTrue(result.content.contains("background"))
+        assertTrue(result.content.contains("npm run dev"))
+    }
+
     @Test fun processListingDoesNotDependOnWorkspaceSynchronization() = runTest {
-        val executor = AgentToolExecutor(FakeWorkspace(), requireSafCurrent = {
-            throw com.kaiser.rivet.runtime.MirrorFailure("sync_required")
-        })
+        val executor = AgentToolExecutor(FakeWorkspace())
         val result = executor.prepare(AgentToolCall("list", "list_processes", "{}")).execute()
         assertFalse(result.error)
         assertTrue(result.content.contains("processes"))
@@ -508,4 +633,116 @@ class AgentToolExecutorTest {
         assertTrue(descriptions.getValue("apply_patch").contains("before the final write"))
         assertTrue(descriptions.getValue("apply_patch").contains("hash"))
     }
+
+    @Test
+    fun largeReadOffsetsUseLong() = runTest {
+        var observedOffset = -1L
+        val largeWorkspace = object : AgentWorkspace by FakeWorkspace() {
+            override suspend fun readRegion(path: String, offset: Long, maxBytes: Int): AgentFileRegion {
+                observedOffset = offset
+                return AgentFileRegion(path, "tail", sha256 = "a".repeat(64),
+                    size = offset + 4L, start = offset, end = offset + 4L)
+            }
+        }
+        val executor = AgentToolExecutor(largeWorkspace)
+        val largeOffset = 3_000_000_000L
+        val readResult = executor.prepare(AgentToolCall(
+            "r1",
+            "read_file",
+            """{"path":"big.bin","offset":$largeOffset}""",
+        )).execute()
+        assertEquals(largeOffset, observedOffset)
+        assertFalse(readResult.error)
+    }
+    @Test fun outputIdPagesWithoutRunningTheCommandAgain() = runTest {
+        val cache = CommandOutputCache(File.createTempFile("command-cache", "").parentFile.resolve(
+            "cache-${System.nanoTime()}"))
+        val cached = cache.put((1..20).joinToString("\n") { "line $it" }, "error",
+            workspace = "tree", force = true)!!
+        var runs = 0
+        val executor = AgentToolExecutor(
+            FakeWorkspace(),
+            runCommand = { _, _, _ -> runs++; RuntimeCommandResult(0, "unexpected", sync = "ok") },
+            readCommandOutput = { id, workspace -> if (workspace == "tree") cache.get(id) else null },
+            currentWorkspaceIdentity = { "tree" },
+        )
+        val result = executor.prepare(AgentToolCall("paged", "run_command",
+            """{"output_id":"$cached","offset":5,"max_lines":3}""")).execute()
+        assertFalse(result.error)
+        assertEquals(0, runs)
+        val body = Json.parseToJsonElement(result.content).jsonObject
+        assertEquals("line 6", body["stdout"]!!.jsonPrimitive.content.lineSequence().first())
+        assertEquals(3, body["returned_lines"]!!.jsonPrimitive.int)
+        assertEquals(8, body["next_offset"]!!.jsonPrimitive.int)
+        assertEquals(true, body["stderr_present"]!!.jsonPrimitive.boolean)
+        assertEquals(cached, body["output_id"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun commandResultReportsStderrPresentBeforeSlicing() = runTest {
+        val executor = AgentToolExecutor(
+            FakeWorkspace(),
+            runCommand = { _, _, _ -> RuntimeCommandResult(
+                exitCode = 0, stdout = "out", stderr = "warning",
+                stderrPresent = true, sync = "ok",
+            ) },
+        )
+        val result = executor.prepare(AgentToolCall("cmd", "run_command",
+            """{"command":"echo out"}""")).execute()
+        assertFalse(result.error)
+        assertEquals(true, Json.parseToJsonElement(result.content).jsonObject["stderr_present"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test fun nonzeroCommandExitIsAToolFailure() = runTest {
+        val executor = AgentToolExecutor(
+            FakeWorkspace(),
+            runCommand = { _, _, _ -> RuntimeCommandResult(exitCode = 2, stderr = "Not written", sync = "no_changes") },
+        )
+        val result = executor.prepare(AgentToolCall("cmd", "run_command", """{"command":"exit 2"}""")).execute()
+        assertTrue(result.error)
+        assertEquals("command_failed", Json.parseToJsonElement(result.content).jsonObject["error"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun spawnProcessIsPersistentProcessWithApproval() = runTest {
+        var seen: List<Any?>? = null
+        val executor = AgentToolExecutor(
+            FakeWorkspace(),
+            spawnProcess = { command, cwd, wait, pattern ->
+                seen = listOf(command, cwd, wait, pattern)
+                BackgroundLaunch("process-1", "running", "ready", "", false, true, null)
+            },
+        )
+        val prepared = executor.prepare(AgentToolCall("spawn", "spawn_process",
+            """{"command":"npm run dev","ttl_ms":120000,"ready_pattern":"ready"}"""))
+        assertNotNull(prepared.approval)
+        assertEquals(AgentToolEffect.PersistentProcess, prepared.effect)
+        val result = prepared.execute()
+        assertFalse(result.error)
+        assertEquals("process-1", Json.parseToJsonElement(result.content).jsonObject["process_id"]!!.jsonPrimitive.content)
+        assertEquals(listOf<Any?>("npm run dev", "", 1_000L, "ready"), seen)
+        assertFalse(result.content.contains("ttl_ms"))
+    }
+
+    @Test fun processOutputRequiresWorkspaceOwnership() = runTest {
+        val executor = AgentToolExecutor(
+            FakeWorkspace(),
+            readProcessOutput = { id, workspace, _, _, _, _ ->
+                if (id == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" && workspace == "tree") {
+                    ProcessOutputSnapshot(id, "running", null, "one\ntwo", "err", true)
+                } else null
+            },
+            currentWorkspaceIdentity = { "tree" },
+        )
+        assertEquals(AgentToolEffect.ReadOnly,
+            executor.prepare(AgentToolCall("read", "process_output",
+                """{"process_id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}""")).effect)
+        val owned = executor.prepare(AgentToolCall("read", "process_output",
+            """{"process_id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","tail":1}""")).execute()
+        assertFalse(owned.error)
+        assertTrue(owned.content.contains("total_lines"))
+        val foreign = executor.prepare(AgentToolCall("read", "process_output",
+            """{"process_id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}""")).execute()
+        assertTrue(foreign.error)
+        assertTrue(foreign.content.contains("process_unavailable"))
+    }
+
 }

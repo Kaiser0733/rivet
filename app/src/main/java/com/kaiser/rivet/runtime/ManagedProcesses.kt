@@ -3,8 +3,10 @@ package com.kaiser.rivet.runtime
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import com.kaiser.rivet.RivetApplication
 import com.kaiser.rivet.agent.AgentApprovalRequest
+import com.kaiser.rivet.agent.RunPauseReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -17,20 +19,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 import java.util.WeakHashMap
 
-enum class ManagedProcessKind { Command, Preview }
+enum class ManagedProcessKind { Command, Preview, Background }
 enum class ManagedProcessStatus { Starting, Running, Stopping, Completed, Failed, Stopped }
 
 internal data class ForegroundServiceState(
     val activeTurns: Int = 0,
     val activePreviews: Int = 0,
+    val activeBackgrounds: Int = 0,
     val runTitle: String? = null,
     val runAction: String? = null,
     val runStartedAt: Long = 0L,
     val approvalTitle: String? = null,
     val approvalToken: Long? = null,
     val approvalDangerous: Boolean = false,
+    val activeTurnToken: String? = null,
 ) {
-    val hasActiveWork: Boolean get() = activeTurns > 0 || activePreviews > 0
+    val hasActiveWork: Boolean get() = activeTurns > 0 || activePreviews > 0 || activeBackgrounds > 0
 }
 
 data class ManagedProcessInfo(
@@ -44,6 +48,11 @@ data class ManagedProcessInfo(
     val output: String = "",
     val exitCode: Int? = null,
     val finishedAtMillis: Long? = null,
+    val rootPath: String? = null,
+    val entryPath: String? = null,
+    val commandForDisplay: String? = null,
+    val projectSync: MirrorSyncResult? = null,
+    val outputId: String? = null,
 )
 
 /** App-process ownership for live commands, loopback previews, and active agent turns. */
@@ -51,7 +60,7 @@ class ManagedProcesses {
     private data class Entry(
         var info: ManagedProcessInfo,
         val workspaceIdentity: String,
-        val persistent: Boolean,
+        var persistent: Boolean,
         val stop: () -> Unit,
     )
 
@@ -62,7 +71,8 @@ class ManagedProcesses {
     @Volatile private var activeLimit = MAX_ACTIVE_PROCESSES
 
     private val entries = linkedMapOf<String, Entry>()
-    private val activeTurns = linkedMapOf<String, () -> Unit>()
+    private data class TurnControl(val title: String?, val stop: () -> Unit, val pause: (RunPauseReason) -> Unit)
+    private val activeTurns = linkedMapOf<String, TurnControl>()
     private var serviceStarted = false
     private var serviceWaiter: CompletableDeferred<Boolean>? = null
     private var runTitle: String? = null
@@ -83,6 +93,7 @@ class ManagedProcesses {
         projectName: String?,
         job: Job,
     ): String? = synchronized(lock) {
+        if (!TerminalStartGate.canAcceptManagedRegistration(job.isActive)) return@synchronized null
         if (entries.values.count { it.info.status in ACTIVE && it.persistent } >= MAX_PERSISTENT_PROCESSES ||
             entries.values.count { it.info.status in ACTIVE } >= activeLimit) return null
         val id = UUID.randomUUID().toString()
@@ -91,7 +102,7 @@ class ManagedProcesses {
         val entry = Entry(
             ManagedProcessInfo(id, ManagedProcessKind.Command, projectName?.take(100) ?: "Selected project",
                 (safeCommand + suffix).take(MAX_LABEL_CHARS), ManagedProcessStatus.Running,
-                System.currentTimeMillis()),
+                System.currentTimeMillis(), commandForDisplay = CommandRedactor.redact(command, oneLine = false)),
             workspaceIdentity,
             persistent = false,
         ) { job.cancel(CancellationException("Stopped from Processes")) }
@@ -105,10 +116,11 @@ class ManagedProcesses {
         val entry = entries[id] ?: return@synchronized
         val status = when {
             entry.info.status == ManagedProcessStatus.Stopping -> ManagedProcessStatus.Stopped
-            result.error != null || result.exitCode != 0 -> ManagedProcessStatus.Failed
+            result.timedOut || result.error != null || result.exitCode != 0 ||
+                result.memoryLimit || result.tooManyChildren -> ManagedProcessStatus.Failed
             else -> ManagedProcessStatus.Completed
         }
-        entry.info = entry.info.copy(status = status, exitCode = result.exitCode,
+        entry.info = entry.info.copy(status = status, exitCode = result.exitCode, outputId = result.outputId,
             output = boundedOutput(result.stdout, result.stderr),
             finishedAtMillis = entry.info.finishedAtMillis ?: System.currentTimeMillis())
         trimCompletedLocked()
@@ -143,6 +155,10 @@ class ManagedProcesses {
         canStartPersistentLocked() && entries.values.count { it.info.status in ACTIVE } < activeLimit
     }
 
+    fun canStartBackground(): Boolean = synchronized(lock) {
+        canStartPersistentLocked() && entries.values.count { it.info.status in ACTIVE } < activeLimit
+    }
+
     fun canStartCommand(): Boolean = synchronized(lock) {
         entries.values.count { it.info.status in ACTIVE } < activeLimit
     }
@@ -158,8 +174,11 @@ class ManagedProcesses {
 
     fun stopDescription(id: String): String? = synchronized(lock) {
         val info = entries[id]?.info?.takeIf { it.status in ACTIVE } ?: return@synchronized null
-        if (info.kind == ManagedProcessKind.Preview) "Local preview for ${info.projectName}"
-        else "Project command for ${info.projectName}"
+        when (info.kind) {
+            ManagedProcessKind.Preview -> "Local preview for ${info.projectName}"
+            ManagedProcessKind.Background -> "Background command for ${info.projectName}"
+            ManagedProcessKind.Command -> "Project command for ${info.projectName}"
+        }
     }
 
     fun activeForWorkspace(identity: String?): List<ManagedProcessInfo> = synchronized(lock) {
@@ -172,8 +191,11 @@ class ManagedProcesses {
         val entry = entries[id]?.takeIf { it.workspaceIdentity == workspaceIdentity }
             ?: return@synchronized null
         entry.info.takeIf { it.status in ACTIVE }?.let {
-            if (it.kind == ManagedProcessKind.Preview) "Local preview for ${it.projectName}"
-            else "Project command for ${it.projectName}"
+            when (it.kind) {
+                ManagedProcessKind.Preview -> "Local preview for ${it.projectName}"
+                ManagedProcessKind.Background -> "Background command for ${it.projectName}"
+                ManagedProcessKind.Command -> "Project command for ${it.projectName}"
+            }
         }
     }
 
@@ -187,6 +209,7 @@ class ManagedProcesses {
         projectName: String?,
         entryPath: String,
         url: String,
+        rootPath: String = "",
         stop: () -> Unit,
     ): String? = synchronized(lock) {
         if (!canStartPersistentLocked() || entries.values.count { it.info.status in ACTIVE } >= activeLimit) return null
@@ -194,7 +217,8 @@ class ManagedProcesses {
         entries[id] = Entry(
             ManagedProcessInfo(id, ManagedProcessKind.Preview,
                 projectName?.take(100) ?: "Selected project", entryPath.take(MAX_LABEL_CHARS),
-                ManagedProcessStatus.Starting, System.currentTimeMillis(), url = url.take(160)),
+                ManagedProcessStatus.Starting, System.currentTimeMillis(), url = url.take(160),
+                rootPath = rootPath, entryPath = entryPath),
             workspaceIdentity,
             persistent = true,
             stop = stop,
@@ -213,6 +237,103 @@ class ManagedProcesses {
         }
     }
 
+    fun previewFor(workspaceIdentity: String, rootPath: String): ManagedProcessInfo? = synchronized(lock) {
+        entries.values.firstOrNull {
+            it.workspaceIdentity == workspaceIdentity && it.info.kind == ManagedProcessKind.Preview &&
+                it.info.status == ManagedProcessStatus.Running && it.info.rootPath == rootPath
+        }?.info
+    }
+
+    fun info(id: String, workspaceIdentity: String): ManagedProcessInfo? = synchronized(lock) {
+        entries[id]?.takeIf { it.workspaceIdentity == workspaceIdentity }?.info
+    }
+
+    internal fun registerBackground(
+        label: String,
+        workspaceIdentity: String,
+        projectName: String?,
+        stop: () -> Unit,
+    ): String? = synchronized(lock) {
+        if (!canStartPersistentLocked() || entries.values.count { it.info.status in ACTIVE } >= activeLimit) {
+            return@synchronized null
+        }
+        val id = UUID.randomUUID().toString()
+        entries[id] = Entry(
+            ManagedProcessInfo(id, ManagedProcessKind.Background,
+                projectName?.take(100) ?: "Selected project",
+                redactCommand(label).take(MAX_LABEL_CHARS),
+                ManagedProcessStatus.Starting, System.currentTimeMillis(),
+                commandForDisplay = CommandRedactor.redact(label, oneLine = false)),
+            workspaceIdentity,
+            persistent = true,
+            stop = stop,
+        )
+        trimCompletedLocked()
+        publishLocked()
+        id
+    }
+
+    internal fun markBackgroundRunning(id: String) = synchronized(lock) {
+        entries[id]?.let { entry ->
+            if (entry.info.status == ManagedProcessStatus.Starting) {
+                entry.info = entry.info.copy(status = ManagedProcessStatus.Running)
+                publishLocked()
+            }
+        }
+    }
+
+    internal fun updateBackgroundOutput(id: String, stdout: String, stderr: String) = synchronized(lock) {
+        val entry = entries[id]?.takeIf {
+            it.info.kind == ManagedProcessKind.Background && it.info.status in ACTIVE
+        } ?: return@synchronized
+        entry.info = entry.info.copy(output = boundedOutput(stdout, stderr))
+        publishLocked()
+    }
+
+    internal fun setProjectSync(id: String, sync: MirrorSyncResult) = synchronized(lock) {
+        val entry = entries[id] ?: return@synchronized
+        entry.info = entry.info.copy(projectSync = sync)
+        publishLocked()
+    }
+
+    internal fun finishBackground(id: String, status: ManagedProcessStatus, exitCode: Int?) = synchronized(lock) {
+        val entry = entries[id] ?: return@synchronized
+        entry.info = entry.info.copy(
+            status = if (entry.info.status in setOf(
+                    ManagedProcessStatus.Stopping, ManagedProcessStatus.Stopped)) {
+                ManagedProcessStatus.Stopped
+            } else status,
+            exitCode = exitCode,
+            finishedAtMillis = System.currentTimeMillis(),
+        )
+        trimCompletedLocked()
+        publishLocked()
+    }
+
+    fun stopForWorkspace(workspaceIdentity: String) {
+        stopMatching { it.workspaceIdentity == workspaceIdentity && it.info.kind in setOf(
+            ManagedProcessKind.Preview, ManagedProcessKind.Background) }
+    }
+
+    fun stopForOtherWorkspaces(workspaceIdentity: String) {
+        stopMatching { it.workspaceIdentity != workspaceIdentity && it.info.kind == ManagedProcessKind.Preview }
+    }
+
+    internal fun stopPreviewsForWorkspace(workspaceIdentity: String) {
+        stopMatching {
+            it.workspaceIdentity == workspaceIdentity && it.info.kind == ManagedProcessKind.Preview
+        }
+    }
+
+    private fun stopMatching(predicate: (Entry) -> Boolean) {
+        val ids = synchronized(lock) {
+            entries.values.filter { predicate(it) && it.info.status in setOf(
+                ManagedProcessStatus.Starting, ManagedProcessStatus.Running) }
+                .map { it.info.id }
+        }
+        ids.forEach { stop(it) }
+    }
+
     fun stop(id: String): Boolean {
         val stopAndKind = synchronized(lock) {
             val entry = entries[id] ?: return false
@@ -226,8 +347,14 @@ class ManagedProcesses {
             if (stopAndKind.second) finishPreview(id)
             true
         } catch (e: CancellationException) {
+            if (ForegroundStartPolicy.shouldFinishPersistentOnStopError(stopAndKind.second, threw = true)) {
+                finishPreview(id, failed = true)
+            }
             throw e
         } catch (_: Exception) {
+            if (ForegroundStartPolicy.shouldFinishPersistentOnStopError(stopAndKind.second, threw = true)) {
+                finishPreview(id, failed = true)
+            }
             false
         }
     }
@@ -240,7 +367,7 @@ class ManagedProcesses {
                 entry.info = entry.info.copy(status = ManagedProcessStatus.Stopping)
                 Triple(id, entry.stop, entry.persistent)
             }
-            val turns = activeTurns.values.toList()
+            val turns = activeTurns.values.map { it.stop }
             activeTurns.clear()
             publishLocked()
             activeEntries to turns
@@ -255,15 +382,29 @@ class ManagedProcesses {
                 stop()
                 if (persistent) finishPreview(id)
             }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { /* Other owned processes still need their stop signal. */ }
+            catch (e: CancellationException) {
+                if (ForegroundStartPolicy.shouldFinishPersistentOnStopError(persistent, threw = true)) {
+                    finishPreview(id, failed = true)
+                }
+                throw e
+            }
+            catch (_: Exception) {
+                if (ForegroundStartPolicy.shouldFinishPersistentOnStopError(persistent, threw = true)) {
+                    finishPreview(id, failed = true)
+                }
+            }
         }
     }
 
-    fun startTurn(context: Context? = null, stop: () -> Unit = {}): String {
+    fun startTurn(context: Context? = null, stop: () -> Unit = {}): String =
+        startTurn(context, null, stop, {})
+
+    fun startTurn(context: Context?, title: String?, stop: () -> Unit,
+                  pause: (RunPauseReason) -> Unit): String {
         val (id, shouldStartService) = synchronized(lock) {
             val id = UUID.randomUUID().toString()
-            activeTurns[id] = stop
+            activeTurns[id] = TurnControl(title?.take(160), stop, pause)
+            if (title != null) runTitle = title.take(160)
             // Start the clock as soon as the turn exists. updateRunStatus normally
             // supplies the run's own timestamp a moment later, but a notification
             // must never lose elapsed time if that update is delayed or skipped.
@@ -280,12 +421,22 @@ class ManagedProcesses {
                 else appContext.startService(intent)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // On Android 12+, starting a foreground service while backgrounded may be rejected;
-                // the turn still runs in-process.
+            } catch (failure: Throwable) {
+                // The turn token still belongs to the in-process run if Android rejects promotion.
+                Log.w("RivetChat", "Turn notification dispatch failed: ${failure.javaClass.name}: ${failure.message}")
             }
         }
         return id
+    }
+
+    fun stopTurn(id: String) {
+        val control = synchronized(lock) { activeTurns[id] }
+        control?.stop?.invoke()
+    }
+
+    fun pauseTurn(id: String, reason: RunPauseReason) {
+        val control = synchronized(lock) { activeTurns[id] }
+        control?.pause?.invoke(reason)
     }
 
     fun finishTurn(id: String) = synchronized(lock) {
@@ -366,12 +517,13 @@ class ManagedProcesses {
             synchronized(lock) { if (serviceWaiter === waiter) serviceWaiter = null }
             return@withLock false
         }
-        val started = withTimeoutOrNull(SERVICE_START_TIMEOUT_MS) { waiter.await() } ?: false
+        val awaited = withTimeoutOrNull(SERVICE_START_TIMEOUT_MS) { waiter.await() }
         synchronized(lock) {
             if (serviceWaiter === waiter) serviceWaiter = null
-            serviceStarted = started
+            val resolved = ForegroundStartPolicy.reconcileServiceStarted(awaited, serviceStarted)
+            serviceStarted = resolved
+            resolved
         }
-        started
     }
 
     internal fun onForegroundServiceStarted(started: Boolean) = synchronized(lock) {
@@ -415,8 +567,14 @@ class ManagedProcesses {
         mutableProcesses.value = entries.values.map { it.info }.sortedByDescending { it.startedAtMillis }
         mutableForegroundState.value = ForegroundServiceState(
             activeTurns = activeTurns.size,
-            activePreviews = activePersistentCountLocked(),
-            runTitle = runTitle,
+            activeTurnToken = activeTurns.keys.lastOrNull(),
+            activePreviews = entries.values.count {
+                it.info.kind == ManagedProcessKind.Preview && it.info.status in ACTIVE
+            },
+            activeBackgrounds = entries.values.count {
+                it.info.kind == ManagedProcessKind.Background && it.info.status in ACTIVE
+            },
+            runTitle = runTitle ?: activeTurns.values.lastOrNull()?.title,
             runAction = runAction,
             runStartedAt = runStartedAt,
             approvalTitle = approvalTitle,
@@ -444,13 +602,7 @@ class ManagedProcesses {
             .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]"), "�")
     }
 
-    private fun redactCommand(command: String): String = command
-        .replace(Regex("(?i)(api[_-]?key|token|password|secret)(\\s*[:=]\\s*)[^\\s]+"), "$1$2[redacted]")
-        .replace(Regex("(?i)(https?://)[^/@\\s]+@"), "$1[redacted]@")
-        .replace(Regex("(?i)(?:--user(?:name)?|--password)(\\s+)[^\\s]+"), "$1[redacted]")
-        .replace(Regex("(?i)(?:^|\\s)-u(\\s+)[^\\s]+"), " -u$1[redacted]")
-        .replace(Regex("(?i)(authorization\\s*[:=]\\s*)(?:bearer\\s+)?[^\\s]+"), "$1[redacted]")
-        .replace(Regex("[\\r\\n\\u0000-\\u001f]"), " ")
+    private fun redactCommand(command: String): String = CommandRedactor.redact(command)
 
     companion object {
         const val MAX_PERSISTENT_PROCESSES = 4

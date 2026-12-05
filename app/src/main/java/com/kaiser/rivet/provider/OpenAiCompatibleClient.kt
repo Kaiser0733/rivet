@@ -5,6 +5,8 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -35,7 +37,11 @@ internal class OpenAiCompatibleClient(
                 val id = model["id"]?.str() ?: return@mapNotNull null
                 val inputLimit = extractModelContextWindow(model)
                 val outputLimit = extractModelOutputLimit(model)
-                ModelInfo(id, id, inputLimit, outputLimitTokens = outputLimit)
+                ModelInfo(
+                    id, id, inputLimit,
+                    outputLimitTokens = outputLimit,
+                    supportsVision = VisionCapability.openAiVisionSupport(model),
+                )
             }.take(MAX_RETAINED_MODELS).sortedBy { it.id.lowercase() }.toList()
         }
     }
@@ -60,10 +66,16 @@ internal class OpenAiCompatibleClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
+        val source = modelMessages(request.messages)
+        val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
+            withContext(Dispatchers.IO) {
+                ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
+            }
+        } else source to emptyMap()
         val body = buildJsonObject {
             put("model", request.model)
             put("stream", true)
-            (config.resolvedManualMaxOutputTokens(request.model) ?: config.openRouterOutputCeiling())?.let {
+            config.requestOutputLimit(request.model)?.let {
                 put("max_completion_tokens", it)
             }
             if (config.type == ProviderType.OpenAi || config.type == ProviderType.OpenRouter) {
@@ -74,7 +86,7 @@ internal class OpenAiCompatibleClient(
                     put("role", "system")
                     put("content", request.system)
                 })
-                modelMessages(request.messages).forEach { message -> openAiMessages(message).forEach(::add) }
+                messages.forEach { message -> openAiMessages(message, images).forEach(::add) }
             })
             if (request.tools.isNotEmpty()) put("tools", buildJsonArray {
                 request.tools.forEach { tool -> add(buildJsonObject {
@@ -97,8 +109,11 @@ internal class OpenAiCompatibleClient(
             onDelta = onDelta,
             documentedCacheWrites = config.type == ProviderType.OpenRouter,
         )
-        val completed = http.sse(httpRequest) { payload ->
-            stream.accept(payload)
+        val completed = try {
+            http.sse(httpRequest) { payload -> stream.accept(payload) }
+        } catch (e: ProviderError) {
+            VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw it }
+            throw e
         }
         return stream.response(completed)
     }
@@ -111,9 +126,24 @@ internal class OpenAiCompatibleClient(
     }
 }
 
-private fun openAiMessages(message: AgentMessage): List<JsonObject> = when (message.role) {
+internal fun openAiMessages(
+    message: AgentMessage,
+    images: Map<String, EncodedImage> = emptyMap(),
+): List<JsonObject> = when (message.role) {
     AgentRole.Context -> throw ProviderError.InvalidResponse("unprojected internal context")
-    AgentRole.User -> listOf(buildJsonObject { put("role", "user"); put("content", message.text) })
+    AgentRole.User -> listOf(buildJsonObject {
+        put("role", "user")
+        val attachments = ProviderVisionAttachments.userImages(message, images)
+        if (attachments.isEmpty()) put("content", message.text) else put("content", buildJsonArray {
+            add(buildJsonObject { put("type", "text"); put("text", message.text) })
+            attachments.forEach { image ->
+                add(buildJsonObject {
+                    put("type", "image_url")
+                    put("image_url", buildJsonObject { put("url", "data:${image.mime};base64,${image.base64}") })
+                })
+            }
+        })
+    })
     AgentRole.Assistant -> listOf(buildJsonObject {
         put("role", "assistant"); put("content", message.text)
         if (message.toolCalls.isNotEmpty()) put("tool_calls", buildJsonArray {
@@ -123,9 +153,26 @@ private fun openAiMessages(message: AgentMessage): List<JsonObject> = when (mess
             }) }
         })
     })
-    AgentRole.Tool -> message.toolResults.map { result -> buildJsonObject {
-        put("role", "tool"); put("tool_call_id", result.callId); put("content", result.content)
-    } }
+    AgentRole.Tool -> buildList {
+        message.toolResults.forEach { result -> add(buildJsonObject {
+            put("role", "tool"); put("tool_call_id", result.callId); put("content", result.content)
+        }) }
+        val attached = message.toolResults.flatMap { ProviderVisionAttachments.toolImages(it, images) }
+        if (attached.isNotEmpty()) add(buildJsonObject {
+            put("role", "user")
+            put("content", buildJsonArray {
+                attached.forEach { (label, image) ->
+                    add(buildJsonObject { put("type", "text"); put("text", label) })
+                    add(buildJsonObject {
+                        put("type", "image_url")
+                        put("image_url", buildJsonObject {
+                            put("url", "data:${image.mime};base64,${image.base64}")
+                        })
+                    })
+                }
+            })
+        })
+    }
 }
 
 internal class OpenAiAgentStream(
@@ -166,7 +213,7 @@ internal class OpenAiAgentStream(
             val index = value["index"]?.jsonPrimitive?.intOrNull
                 ?: throw ProviderError.InvalidResponse("tool index missing")
             val pending = tools.getOrPut(index) { Pending() }
-            value["id"]?.str()?.let { pending.id = it }
+            value["id"]?.str()?.takeIf { it.isNotBlank() }?.let { pending.id = it }
             value["function"]?.obj()?.let { function ->
                 function["name"]?.str()?.let(pending.name::append)
                 function["arguments"]?.str()?.let(pending.arguments::append)
@@ -247,6 +294,7 @@ internal fun extractModelContextWindow(model: JsonObject): Int? =
         model["top_provider"]?.obj()?.get("context_length").positiveInt(),
     ).minOrNull()
         ?: model["context_window"].positiveInt()
+        ?: model["contextLength"].positiveInt()
         ?: model["max_context_length"].positiveInt()
         ?: model["max_model_len"].positiveInt()
         ?: model["max_input_tokens"].positiveInt()
@@ -262,6 +310,9 @@ internal fun extractModelOutputLimit(model: JsonObject): Int? =
     model["top_provider"]?.obj()?.get("max_completion_tokens").positiveInt()
         ?: model["max_completion_tokens"].positiveInt()
         ?: model["max_output_tokens"].positiveInt()
+        ?: model["maxOutputTokens"].positiveInt()
+        ?: model["maxCompletionTokens"].positiveInt()
+        ?: model["outputTokenLimit"].positiveInt()
         ?: model["output_token_limit"].positiveInt()
         ?: model["max_tokens"].positiveInt()
         ?: model["limits"]?.obj()?.let { limits ->

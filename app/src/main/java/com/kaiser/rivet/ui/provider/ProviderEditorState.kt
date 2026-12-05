@@ -5,6 +5,7 @@ import com.kaiser.rivet.provider.ModelInfo
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.manualContextWindowForModel
+import com.kaiser.rivet.provider.withEndpoint
 import com.kaiser.rivet.provider.resolvedManualMaxOutputTokens
 import java.util.Locale
 
@@ -89,16 +90,21 @@ data class TestUi(val ok: Boolean, val message: String)
 internal fun ProviderEditorState.withConfigUpdate(
     transform: (ProviderConfig) -> ProviderConfig,
 ): ProviderEditorState {
-    val next = transform(config)
-    val endpointChanged = next.type != config.type || next.baseUrl != config.baseUrl
+    val transformed = transform(config)
+    val endpointChanged = transformed.type != config.type || transformed.baseUrl != config.baseUrl
+    val next = if (endpointChanged) transformed.withEndpoint(transformed.type, transformed.baseUrl)
+        else transformed
     val modelChanged = next.model != config.model
+    val enteringModelFromBlank = config.model.isBlank() && next.model.isNotBlank()
     return copy(
         config = next,
         contextWindowInput = if (modelChanged) {
-            next.manualContextWindowForModel()?.toString().orEmpty()
+            next.manualContextWindowForModel()?.toString()
+                ?: if (enteringModelFromBlank) contextWindowInput else ""
         } else contextWindowInput,
         maxOutputTokensInput = if (modelChanged) {
-            next.resolvedManualMaxOutputTokens()?.toString().orEmpty()
+            next.resolvedManualMaxOutputTokens()?.toString()
+                ?: if (enteringModelFromBlank) maxOutputTokensInput else ""
         } else maxOutputTokensInput,
         test = null,
         fetchError = null,

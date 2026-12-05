@@ -5,13 +5,17 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.kaiser.rivet.agent.StarterBrief
+import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentToolError
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.AgentToolDefinition
+import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.provider.ProviderType
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -41,6 +45,64 @@ class CodingSessionsTest {
         AgentSessionStore(app).clear()
     }
 
+    @Test fun archiveCanFindRawFactsAndOldCheckpointLayers() = runBlocking {
+        val store = CodingSessions(app)
+        store.load()
+        val id = store.create(null).id!!
+        val first = AgentMessage.user("The code word is monsoon-42 and the number is 5000.")
+        val second = AgentMessage.user("Tell a story.")
+        val history = listOf(first, AgentMessage.assistant("Got it."), second)
+        store.save(history, false)
+        val compacted = store.compact(history, listOf(second), "Banyan is the old topic.", null, id)
+        store.compact(compacted, listOf(second), "Cedar is the new topic.", null, id)
+        val reopened = CodingSessions(app)
+        val hits = reopened.searchArchive(id, listOf("code word"))
+        assertEquals(1, hits.first().turn)
+        assertTrue(hits.first().match.contains("monsoon-42"))
+        assertTrue(hits.first().match.contains("5000"))
+        assertTrue(hits.first().nearby.any { it.contains("Tell a story") })
+        assertEquals("Checkpoint", reopened.searchArchive(id, listOf("banyan")).single().source)
+        assertEquals("Checkpoint", reopened.searchArchive(id, listOf("cedar")).single().source)
+        reopened.pinArchive(id, hits)
+        assertTrue(CodingSessions(app).archiveTail(id).contains("monsoon-42"))
+        val another = reopened.create(null).id!!
+        assertTrue(reopened.searchArchive(another, listOf("code word")).isEmpty())
+    }
+
+    @Test fun meterAnchorsACompactedProjectionToTheLastMatchingReport() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val full = listOf(AgentMessage.user("x".repeat(6000)), AgentMessage.assistant("Done"))
+        val compacted = listOf(AgentMessage.user("Short checkpoint"), full.last())
+        val before = com.kaiser.rivet.provider.AgentRequest("m", full, "system", com.kaiser.rivet.provider.ReasoningLevel.Default, emptyList())
+        val after = before.copy(messages = compacted)
+        val budget = com.kaiser.rivet.agent.ContextBudget
+        sessions.recordUsage(id, "normal", "p", "m", AgentUsage(inputTokens = 4000), full,
+            "system", endpoint = "same")
+        sessions.recordUsage(id, "compaction-1", "p", "m", AgentUsage(inputTokens = 8000), full,
+            "system", endpoint = "same")
+
+        assertEquals(4000L, sessions.contextMeterTokens(id, "p", "same", before))
+        assertEquals(4000 + budget.estimateRequestTokens(after) - budget.estimateRequestTokens(before),
+            sessions.contextMeterTokens(id, "p", "same", after))
+        assertEquals(budget.estimateRequestTokens(after), sessions.contextMeterTokens(id, "p", "other", after))
+    }
+
+    @Test fun starterSessionKeepsItsBriefOffTheReloadedTranscript() = runBlocking {
+        val store = CodingSessions(app)
+        store.load()
+        val workspace = "content://example/tree/starter"
+        val brief = "Ask which problem the user wants to solve."
+        val event = StarterBrief.event(workspace, brief)
+        val session = store.create(workspace, "Find a billion-dollar idea", event)
+
+        val reopened = CodingSessions(app)
+        val selected = reopened.select(requireNotNull(session.id))
+        assertEquals(listOf(event), selected.messages)
+        assertEquals(emptyList<AgentMessage>(), reopened.recent(requireNotNull(session.id)))
+        assertTrue(modelMessages(selected.messages, workspace, enforceWorkspace = true).single().text.contains(brief))
+    }
+
     @Test fun automaticTitleEligibilityIsNewSessionOnlyAndConsumedOnceAcrossRestart() = runBlocking {
         val sessions = CodingSessions(app)
         val legacy = sessions.load().id!!
@@ -65,6 +127,41 @@ class CodingSessionsTest {
         assertFalse(sessions.claimAutoTitle(existing))
     }
 
+
+    @Test fun promotedWorkerTranscriptAppearsExactlyOnceAndKeepsItsSummary() = runBlocking {
+        val sessions = CodingSessions(app)
+        val workspace = "tree"
+        val events = listOf(
+            AgentMessage.user("Inspect the parser"),
+            AgentMessage.assistant("I found the null branch."),
+        )
+        val id = sessions.importSession(
+            workspaceId = workspace,
+            title = "Subagent · Inspect the parser",
+            events = events,
+            active = events,
+            summary = "Worker compacted notes",
+        )
+        assertEquals(1, sessions.list().count { it.id == id })
+        val promoted = sessions.select(id)
+        assertEquals("Subagent · Inspect the parser", promoted.title)
+        assertEquals(events, promoted.messages)
+        assertEquals("Worker compacted notes", promoted.summary)
+        assertEquals(events.size, sessions.fullEventCount(id))
+        assertFalse(sessions.claimAutoTitle(id))
+    }
+
+    @Test fun turnDurationsSurviveReloadAndFallBackToStoredTimestamps() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.create("tree").id!!
+        sessions.recordTurnMetric(id, turnIndex = 0, durationMs = 4200L, startedAt = null, endedAt = null)
+        sessions.recordTurnMetric(id, turnIndex = 1, durationMs = null,
+            startedAt = 10_000L, endedAt = 16_500L)
+        sessions.recordTurnMetric(id, turnIndex = 2, durationMs = null,
+            startedAt = 20_000L, endedAt = 20_500L)
+        assertEquals(mapOf(0 to 4200L, 1 to 6500L, 2 to 500L), CodingSessions(app).turnDurations(id))
+    }
+
     @Test fun titleUsageCountsButCannotReplaceCodingContextAnchor() = runBlocking {
         val sessions = CodingSessions(app)
         val id = sessions.create(null).id!!
@@ -78,6 +175,23 @@ class CodingSessionsTest {
         assertTrue(sessions.usage(id).diagnostics().contains("Title-generation requests: 1"))
         assertEquals(messages, sessions.load().messages)
         assertEquals(1, sessions.fullEventCount(id))
+    }
+
+    @Test fun workerUsageCountsInTotalsButCannotHijackAnchorOrLatest() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.create(null).id!!
+        val messages = listOf(AgentMessage.user("Fix it"))
+        sessions.save(messages, false)
+        sessions.recordUsage(id, "turn", "p", "m", AgentUsage(4000, 4), messages, "system")
+        sessions.recordUsage(id, "worker-w1-1", "p", "m", AgentUsage(120, 15), messages, "system")
+
+        assertEquals(4000L, sessions.contextEstimate(id, "p", "m", messages, "system").tokens)
+        val usage = sessions.usage(id)
+        assertEquals(4000L, usage.latestInputTokens)
+        assertEquals(4000L, usage.latestUsage?.inputTokens)
+        assertEquals(4120L, usage.reportedInputTokens)
+        assertEquals(19L, usage.reportedOutputTokens)
+        assertEquals(2, usage.reportedRequests)
     }
 
     @Test fun contextEventsSurviveReloadAndDoNotOccupyVisibleHistory() = runBlocking {
@@ -209,6 +323,61 @@ class CodingSessionsTest {
             .getValue("AGENTS.md").content)
         assertEquals(full.size, sessions.fullEventCount(id))
         assertEquals(restored.messages, CodingSessions(app).load().messages)
+    }
+
+    @Test fun compactionDropsRawEventsBeyondThePerSessionBudget() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = listOf(
+            AgentMessage.user("old question"),
+            AgentMessage.assistant("old answer"),
+            AgentMessage.user("new question"),
+            AgentMessage.assistant("new answer"),
+        )
+        sessions.save(history, false)
+        sessions.maxEventsPerSession = 3
+
+        val projected = sessions.compact(history, history.takeLast(1), "Kept summary", null, id)
+
+        assertTrue(sessions.fullEventCount(id) <= 3)
+        assertEquals(projected, CodingSessions(app).load().messages)
+    }
+
+    @Test fun queuedPromptsSurviveReopenAndConsumeWithTheTranscript() = runBlocking {
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.load().id)
+        val original = listOf(AgentMessage.user("First"), AgentMessage.assistant("First answer"))
+        store.save(original, interrupted = false, expectedSessionId = id)
+        val queued = AgentMessage.user("Next")
+        val inboxId = store.enqueueComposerMessage(id, queued)
+
+        val reopened = CodingSessions(app)
+        assertEquals(listOf(ComposerInboxItem(inboxId, queued)), reopened.composerInbox(id))
+        assertEquals(original, reopened.recent(id))
+        try {
+            reopened.save(listOf(queued), interrupted = true, expectedSessionId = id, inboxItemId = inboxId)
+            throw AssertionError("Changed transcript prefix must fail")
+        } catch (_: IllegalStateException) { }
+        assertEquals(listOf(ComposerInboxItem(inboxId, queued)), reopened.composerInbox(id))
+
+        reopened.save(original + queued, interrupted = true, expectedSessionId = id, inboxItemId = inboxId)
+        assertEquals(original + queued, reopened.recent(id))
+        assertTrue(reopened.composerInbox(id).isEmpty())
+        assertTrue(CodingSessions(app).load(id).interrupted)
+    }
+
+    @Test fun storageThresholdWarnsWithoutDeletingAnyConversation() = runBlocking {
+        var notice: String? = null
+        val sessions = CodingSessions(app) { notice = it }
+        sessions.load()
+        sessions.create(null)
+        sessions.create(null)
+        sessions.maxDatabaseBytes = 1
+
+        sessions.list()
+
+        assertEquals(3, sessions.list().size)
+        assertTrue(notice.orEmpty(), notice.orEmpty().contains("History"))
     }
 
     @Test fun reportedZeroAndUnavailableUsageStayDistinguishable() = runBlocking {
@@ -363,8 +532,12 @@ class CodingSessionsTest {
         assertTrue(firstLoad.interrupted)
         assertEquals("Keep the earlier objective", firstLoad.summary)
         assertEquals("Keep the earlier objective", secondLoad.summary)
-        assertEquals(nearLimit.dropLast(1), secondLoad.messages)
-        assertEquals(1, sessions.recent(id).last().toolResults.count { it.callId == call.id })
+        assertEquals("summary", secondLoad.messages.first().internalContext?.kind)
+        assertEquals(call.id, secondLoad.messages.last().toolResults.single().callId)
+        assertTrue("the active projection keeps the user turn it can fit",
+            secondLoad.messages.any { it.role == AgentRole.User && it.text.startsWith("x") })
+        assertEquals("the pending call gets exactly one recovered result",
+            1, sessions.recent(id).last().toolResults.count { it.callId == call.id })
         assertEquals(6, sessions.fullEventCount(id))
     }
 
@@ -376,6 +549,23 @@ class CodingSessionsTest {
         assertEquals(call.id, migrated.messages.last().toolResults.single().callId)
         assertTrue(migrated.messages.last().toolResults.single().error)
         assertEquals(3, CodingSessions(app).fullEventCount(migrated.id!!))
+    }
+
+    @Test fun newChatReusesTheEmptyDraftWithoutPublishingItToRecents() = runBlocking {
+        val sessions = CodingSessions(app)
+        val existing = sessions.load().id!!
+        sessions.save(listOf(AgentMessage.user("keep this chat")), interrupted = false)
+        val draft = sessions.create("tree", reuseEmpty = true).id!!
+        val localDrafts = com.kaiser.rivet.chat.withDraft(emptyMap(), draft, "unsent work")
+        assertEquals(draft, sessions.create("tree", reuseEmpty = true).id)
+        assertEquals(listOf(existing), sessions.list().filter { it.hasMessages }.map { it.id })
+        sessions.select(existing)
+        val reopened = sessions.create("tree", reuseEmpty = true).id
+        assertEquals(draft, reopened)
+        assertEquals("unsent work", com.kaiser.rivet.chat.draftFor(localDrafts, reopened))
+        sessions.save(listOf(AgentMessage.user("first message")), interrupted = false)
+        assertEquals(setOf(existing, draft), sessions.list().filter { it.hasMessages }.map { it.id }.toSet())
+        assertNotEquals(draft, sessions.create("tree", reuseEmpty = true).id)
     }
 
     @Test fun sessionsResumeIndependentlyAndDeletionIsIsolated() = runBlocking {
@@ -464,16 +654,27 @@ class CodingSessionsTest {
         assertEquals(good, sessions.load().id)
     }
 
-    @Test fun failedMigrationLeavesOriginalAndCanRetry() = runBlocking {
-        val oversized = "[\"" + "x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES) + "\"]"
-        app.chatData.edit { it[stringPreferencesKey("agent_messages")] = oversized }
+    @Test fun longSqliteProjectionKeepsTheCorrelatedReceiptOnRecovery() = runBlocking {
         val sessions = CodingSessions(app)
-        try { sessions.load(); throw AssertionError("Expected limit") }
-        catch (_: AgentSessionLimitException) { Unit }
-        assertEquals(oversized, app.chatData.data.first()[stringPreferencesKey("agent_messages")])
+        val history = List(28) { AgentMessage.user("x".repeat(20_000)) }
+        val call = AgentToolCall("pending", "write_file", "{}")
+        val pending = history + AgentMessage.assistant("", listOf(call))
 
-        AgentSessionStore(app).save(listOf(AgentMessage.user("safe")), interrupted = false)
-        assertEquals("safe", sessions.load().messages.single().text)
+        sessions.save(pending, interrupted = true)
+
+        val reopened = CodingSessions(app).load()
+        assertEquals(pending, reopened.messages.dropLast(1))
+        val receipt = reopened.messages.last().toolResults.single()
+        assertEquals(call.id, receipt.callId)
+        assertTrue(receipt.error)
+    }
+
+    @Test fun oversizedLegacySessionMigratesToSqlite() = runBlocking {
+        val text = "x".repeat(512 * 1024)
+        val original = Json.encodeToString(AgentMessage.serializer(), AgentMessage.user(text))
+        app.chatData.edit { it[stringPreferencesKey("agent_messages")] = "[$original]" }
+        val sessions = CodingSessions(app)
+        assertEquals(text, sessions.load().messages.single().text)
         assertEquals(1, sessions.list().size)
     }
 
@@ -513,6 +714,9 @@ class CodingSessionsTest {
             db.execSQL("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, payload TEXT NOT NULL)")
             db.execSQL("CREATE TABLE active_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, payload TEXT NOT NULL)")
             db.execSQL("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE usage (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, " +
+                "turn_id TEXT NOT NULL, provider_id TEXT NOT NULL, model TEXT NOT NULL, source TEXT NOT NULL, " +
+                "context_input_tokens INTEGER, system_hash TEXT)")
             db.execSQL("CREATE TABLE compactions (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, " +
                 "through_event_id INTEGER NOT NULL, summary TEXT NOT NULL, before_count INTEGER NOT NULL, " +
                 "after_count INTEGER NOT NULL, created_at INTEGER NOT NULL, prefix_hash TEXT, active_hash TEXT, summary_hash TEXT)")
@@ -819,7 +1023,7 @@ class CodingSessionsTest {
             }
         }
         assertEquals(compacted, CodingSessions(app).load().messages)
-        assertEquals(history, sessions.recent(id))
+        assertEquals(history + InternalContext.compactionNotice(null, 4_000), sessions.recent(id))
         repeat(65) { index ->
             sessions.recordContextFailure(id, ContextAttempt("overflow", "estimated", index.toLong(),
                 null, "provider", "model", failure = "context_headroom_unavailable"))
@@ -832,7 +1036,21 @@ class CodingSessionsTest {
         }
     }
 
-    @Test fun compactionCannotApplyToAnotherSelectedSessionWithMatchingMessages() = runBlocking {
+    @Test fun committedCompactionIsVisibleAfterReopenBeforeAnyOtherSave() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = listOf(AgentMessage.user("Original task"), AgentMessage.assistant("Done"),
+            AgentMessage.user("Continue"))
+        sessions.save(history, interrupted = true)
+        val projected = sessions.compact(history, listOf(history.last()), "task state",
+            ContextAttempt("storage_pressure", "estimated", 12_000, 4_000, "provider", "model"))
+
+        val reopened = CodingSessions(app)
+        assertEquals(projected, reopened.load().messages)
+        assertEquals(history + InternalContext.compactionNotice(null, 4_000), reopened.recent(id))
+    }
+
+    @Test fun explicitWritesStayWithTheirConversationAfterSelectionChanges() = runBlocking {
         val sessions = CodingSessions(app)
         val first = sessions.load().id!!
         val history = listOf(AgentMessage.user("Same task"), AgentMessage.assistant("Done"))
@@ -840,15 +1058,20 @@ class CodingSessionsTest {
         val second = sessions.create(null).id!!
         sessions.save(history, interrupted = false)
 
-        try {
-            sessions.compact(history, listOf(history.last()), "wrong task", expectedSessionId = first)
-            throw AssertionError("Expected selected-session guard")
-        } catch (_: IllegalStateException) { Unit }
+        val compacted = sessions.compact(history, listOf(history.last()), "First summary",
+            expectedSessionId = first)
+        val pending = compacted + AgentMessage.user("Follow up")
+        sessions.save(pending, interrupted = false, expectedSessionId = first)
+        sessions.markInterrupted(true, expectedSessionId = first)
 
+        assertEquals(second, sessions.load().id)
         assertEquals(history, sessions.load().messages)
         assertEquals("", sessions.load().summary)
-        assertEquals(history, sessions.select(first).messages)
-        assertEquals(history, sessions.select(second).messages)
+        assertFalse(sessions.load().interrupted)
+        val background = sessions.select(first)
+        assertEquals(pending, background.messages)
+        assertEquals("First summary", background.summary)
+        assertTrue(background.interrupted)
     }
 
     @Test fun staleCompactionFromAnotherStoreCannotDropNewlySavedEvent() = runBlocking {

@@ -8,14 +8,21 @@ EXPECTED_SERVICE = "com.kaiser.rivet.runtime.PersistentProcessService"
 MODEL_DOWNLOAD_SERVICE = "com.kaiser.rivet.local.ModelDownloadService"
 EXISTING_STARTUP_PROVIDER = "androidx.startup.InitializationProvider"
 EXISTING_PROFILE_RECEIVER = "androidx.profileinstaller.ProfileInstallReceiver"
+FILE_PROVIDER = "androidx.core.content.FileProvider"
+SHARED_FILES_SUFFIX = ".shared-files"
+PHONE_CAPTURE_SERVICE = "com.kaiser.rivet.ui.phone.PhoneCaptureService"
+TERMUX_PACKAGE = "com.termux"
+TERMUX_RECEIVER = "com.kaiser.rivet.runtime.TermuxResultReceiver"
 ALLOWED_PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
     "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.ACCESS_NETWORK_STATE",
     "com.kaiser.rivet.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    "com.termux.permission.RUN_COMMAND",
 }
 REQUIRED_PERMISSIONS = {
     "android.permission.INTERNET",
@@ -65,11 +72,49 @@ def _attribute(section: str, name: str) -> str | None:
     return values[0]
 
 
+def _own_attribute(section: str, name: str) -> str | None:
+    """Read an attribute from the section root, not a nested child element."""
+    lines = section.splitlines()
+    root = re.match(r"^( *)E: [\w-]+", lines[0]) if lines else None
+    if not root:
+        return None
+    values = []
+    for line in lines[1:]:
+        stripped = line.lstrip()
+        if stripped.startswith("E:"):
+            break
+        if stripped.startswith("A:") and name in line:
+            raw = line.split("=", 1)[1].strip()
+            quoted = re.search(r'="([^"]*)"', line)
+            values.append(quoted.group(1) if quoted else raw)
+    if not values:
+        return None
+    assert len(values) == 1, f"expected one {name} attribute"
+    return values[0]
+
+
 def _is_false(value: str | None) -> bool:
     if value == "false":
         return True
     encoded = re.fullmatch(r"\(type 0x12\)0x([0-9a-fA-F]+)", value or "")
     return encoded is not None and int(encoded.group(1), 16) == 0
+
+
+def _is_true(value: str | None) -> bool:
+    if value == "true":
+        return True
+    encoded = re.fullmatch(r"\(type 0x12\)0x([0-9a-fA-F]+)", value or "")
+    return encoded is not None and int(encoded.group(1), 16) != 0
+
+
+def _valid_phone_capture_types(value: str | None) -> bool:
+    encoded = re.fullmatch(r"(?:\(type 0x11\))?0x([0-9a-fA-F]+)", value or "")
+    if encoded:
+        media_projection = 0x20
+        short_service = 0x800
+        return int(encoded.group(1), 16) in (media_projection, media_projection | short_service)
+    names = {piece.strip() for piece in (value or "").split("|") if piece.strip()}
+    return "mediaProjection" in names and names <= {"mediaProjection", "shortService"}
 
 
 def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
@@ -80,10 +125,20 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     services = _elements(xmltree, "service")
     matches = [service for service in services if EXPECTED_SERVICE in service]
     downloads = [service for service in services if MODEL_DOWNLOAD_SERVICE in service]
-    assert len(matches) == 1 and len(downloads) == 1 and len(services) == 2, (
-        "APK must declare only Rivet's process and model-download services")
+    assert len(matches) == 1 and len(downloads) == 1 and len(services) in (2, 3), (
+        "APK must declare only Rivet's process, model-download, and phone-capture services")
     service = matches[0]
     download = downloads[0]
+    optional = [item for item in services if item != service and item != download]
+    if optional:
+        capture = optional[0]
+        name = (_own_attribute(capture, "android:name") or "").strip('"')
+        assert name == PHONE_CAPTURE_SERVICE, (
+            "only Rivet's process, model-download, and phone-capture services may be present")
+        assert _is_false(_own_attribute(capture, "android:exported")), (
+            "phone capture service must be explicitly non-exported")
+        assert _valid_phone_capture_types(_own_attribute(capture, "android:foregroundServiceType")), (
+            "phone capture service types must be mediaProjection or mediaProjection|shortService")
     assert _is_false(_attribute(download, "android:exported")), (
         "model download service must be explicitly non-exported")
     download_type = _attribute(download, "android:foregroundServiceType") or ""
@@ -115,16 +170,41 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     assert "BOOT_COMPLETED" not in xmltree, "process service must not resume on boot"
     receivers = _elements(xmltree, "receiver")
     providers = _elements(xmltree, "provider")
-    assert len(receivers) == 1 and EXISTING_PROFILE_RECEIVER in receivers[0], (
-        "only the existing AndroidX profile receiver may be present"
+    profile = [item for item in receivers if _own_attribute(item, "android:name") == EXISTING_PROFILE_RECEIVER]
+    callbacks = [item for item in receivers if _own_attribute(item, "android:name") == TERMUX_RECEIVER]
+    assert len(profile) == 1 and len(callbacks) <= 1 and len(receivers) == len(profile) + len(callbacks), (
+        "only the existing AndroidX profile receiver and private Termux callback may be present"
     )
-    receiver_permission = _attribute(receivers[0], "android:permission") or ""
-    assert "android.permission.DUMP" in receiver_permission, (
-        "the existing AndroidX profile receiver must remain protected by DUMP"
-    )
-    assert len(providers) == 1 and EXISTING_STARTUP_PROVIDER in providers[0], (
+    assert _own_attribute(profile[0], "android:permission") == "android.permission.DUMP"
+    for callback in callbacks:
+        assert _is_false(_own_attribute(callback, "android:exported")) and not _elements(callback, "intent-filter"), (
+            "the Termux callback must be private and explicit")
+    assert len(providers) in (1, 2), (
         "only the existing AndroidX startup provider may be present"
     )
+    startup = [provider for provider in providers if EXISTING_STARTUP_PROVIDER in provider]
+    assert len(startup) == 1, (
+        "only the existing AndroidX startup provider may be present"
+    )
+    optional = [provider for provider in providers if provider != startup[0]]
+    if optional:
+        file_provider = optional[0]
+        name = (_own_attribute(file_provider, "android:name") or "").strip('"')
+        assert name == FILE_PROVIDER, (
+            "only the existing AndroidX startup provider and the AndroidX FileProvider may be present")
+        exported = _own_attribute(file_provider, "android:exported")
+        assert _is_false(exported), "AndroidX FileProvider must be non-exported"
+        assert _is_true(_own_attribute(file_provider, "android:grantUriPermissions")), (
+            "AndroidX FileProvider must set grantUriPermissions=true")
+        authorities = (_own_attribute(file_provider, "android:authorities") or "").strip('"')
+        assert authorities.endswith(SHARED_FILES_SUFFIX), (
+            "AndroidX FileProvider authorities must end with .shared-files")
+    queries = _elements(xmltree, "queries")
+    assert len(queries) <= 1, "only one queries block may be present"
+    packages = [(_own_attribute(item, "android:name") or "").strip('"')
+                for item in (_elements(queries[0], "package") if queries else [])]
+    assert len(packages) <= 1 and all(name == TERMUX_PACKAGE for name in packages), (
+        "only the Termux package may be declared in queries")
 
 
 def verify_release_runtime_manifest(manifest_xml: str) -> None:
@@ -140,7 +220,8 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     application = manifest.find("application")
     assert application is not None
     services = application.findall("service")
-    assert len(services) == 2, "release must declare only Rivet's process and model-download services"
+    assert len(services) in (2, 3), (
+        "release must declare only Rivet's process, model-download, and phone-capture services")
     service = next((item for item in services if item.get(ANDROID + "name", "").endswith(
         ".runtime.PersistentProcessService")), None)
     assert service is not None, "release process service identity changed"
@@ -150,6 +231,16 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
         "release model-download service must be non-exported")
     assert download.get(ANDROID + "foregroundServiceType") == "dataSync", (
         "release model-download service must use dataSync")
+    optional = [item for item in services if item is not service and item is not download]
+    if optional:
+        capture = optional[0]
+        assert capture.get(ANDROID + "name", "") in (
+            PHONE_CAPTURE_SERVICE, ".ui.phone.PhoneCaptureService"), (
+            "release may declare only Rivet's process, model-download, and phone-capture services")
+        assert capture.get(ANDROID + "exported") == "false", (
+            "release phone capture service must be non-exported")
+        assert _valid_phone_capture_types(capture.get(ANDROID + "foregroundServiceType")), (
+            "release phone capture service types must be mediaProjection or mediaProjection|shortService")
     assert service.get(ANDROID + "exported") == "false", "release process service must be non-exported"
     release_type = service.get(ANDROID + "foregroundServiceType") or ""
     release_types = {piece.strip() for piece in release_type.split("|") if piece.strip()}
@@ -165,8 +256,35 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
                    for node in manifest.iter()), "release must not resume processes on boot"
     receivers = application.findall("receiver")
     providers = application.findall("provider")
-    assert len(receivers) == 1 and receivers[0].get(ANDROID + "name", "").endswith(
-        ".profileinstaller.ProfileInstallReceiver"), "release may contain only the existing AndroidX profile receiver"
-    assert receivers[0].get(ANDROID + "permission") == "android.permission.DUMP"
-    assert len(providers) == 1 and providers[0].get(ANDROID + "name", "").endswith(
-        ".startup.InitializationProvider"), "release may contain only the existing AndroidX startup provider"
+    profile = [item for item in receivers if item.get(ANDROID + "name") == EXISTING_PROFILE_RECEIVER]
+    callbacks = [item for item in receivers if item.get(ANDROID + "name") in (
+        TERMUX_RECEIVER, ".runtime.TermuxResultReceiver")]
+    assert len(profile) == 1 and len(callbacks) <= 1 and len(receivers) == len(profile) + len(callbacks), (
+        "release may contain only the existing AndroidX profile receiver and private Termux callback")
+    assert profile[0].get(ANDROID + "permission") == "android.permission.DUMP"
+    for callback in callbacks:
+        assert callback.get(ANDROID + "exported") == "false" and callback.find("intent-filter") is None, (
+            "the Termux callback must be private and explicit")
+    assert len(providers) in (1, 2), (
+        "release may contain only the existing AndroidX startup provider")
+    startup = [provider for provider in providers if provider.get(ANDROID + "name", "").endswith(
+        ".startup.InitializationProvider")]
+    assert len(startup) == 1, (
+        "release may contain only the existing AndroidX startup provider")
+    optional = [provider for provider in providers if provider is not startup[0]]
+    if optional:
+        file_provider = optional[0]
+        assert file_provider.get(ANDROID + "name") == FILE_PROVIDER, (
+            "release may contain only the existing AndroidX startup provider and the AndroidX FileProvider")
+        assert file_provider.get(ANDROID + "exported") == "false", (
+            "release AndroidX FileProvider must be non-exported")
+        assert file_provider.get(ANDROID + "grantUriPermissions") == "true", (
+            "release AndroidX FileProvider must set grantUriPermissions=true")
+        assert (file_provider.get(ANDROID + "authorities") or "").endswith(SHARED_FILES_SUFFIX), (
+            "release AndroidX FileProvider authorities must end with .shared-files")
+    queries = manifest.findall("queries")
+    assert len(queries) <= 1, "release may contain only one queries block"
+    packages = [node.get(ANDROID + "name")
+                for node in (queries[0].findall("package") if queries else [])]
+    assert len(packages) <= 1 and all(name == TERMUX_PACKAGE for name in packages), (
+        "release may declare only the Termux package in queries")

@@ -18,3 +18,12 @@ internal fun withDraft(drafts: Map<String, String>, sessionId: String?, text: St
     // An empty draft is not kept: the map holds only conversations with something typed in.
     return if (text.isEmpty()) drafts - key else drafts + (key to text)
 }
+
+internal enum class ComposerEnter { Send, Newline, Edit }
+
+internal fun composerEnter(hardware: Boolean, shift: Boolean, shortcutModifier: Boolean): ComposerEnter =
+    when {
+        !hardware || shortcutModifier -> ComposerEnter.Edit
+        shift -> ComposerEnter.Newline
+        else -> ComposerEnter.Send
+    }

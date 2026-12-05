@@ -8,6 +8,8 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -15,109 +17,89 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Both ladders are dsh's product tokens: label-primary / label-secondary / label-tertiary
-// from @deepseek-ai/dsh-client-ui-theme/lib/client.js (bluish-50/300/400 dark,
-// bluish-1000/700/600 light). Dark and light differ, so the ladders are separate.
-private val TextPrimaryDark = Color(0xFFF9FAFB)
-private val TextSecondaryDark = Color(0xFFCFD3D6)
-private val TextMetaDark = Color(0xFFADB2B8)
-private val TextPrimaryLight = Color(0xFF0F1115)
-private val TextSecondaryLight = Color(0xFF61666B)
-private val TextMetaLight = Color(0xFF81858C)
-
-// dsh's one accent is its link blue: deepseek-600 light, deepseek-400 dark. Its
-// brand-primary is the monochrome contrast fill (near-black/near-white), which would leave
-// Rivet without the spec's single accent, so primary takes the link value instead. Light
-// uses one ramp step deeper than the link so white content on the filled accent clears the
-// palette's 4.5 readability bar.
-private val AccentLight = Color(0xFF4868B2)
-private val AccentDark = Color(0xFF7AAAFF)
-
-// bg-base: bluish-00 light, bluish-950 dark.
+private val TextPrimaryDark = Color(0xFFF3F6F9)
+private val TextSecondaryDark = Color(0xFFB8C3CE)
+private val TextPrimaryLight = Color(0xFF17212B)
+private val TextSecondaryLight = Color(0xFF536271)
+private val AccentLight = Color(0xFF3567A7)
+private val AccentDark = Color(0xFF89B5F2)
 private val BaseLight = Color(0xFFFFFFFF)
-private val BaseDark = Color(0xFF151517)
+private val BaseDark = Color(0xFF15191F)
+private val SurfaceLight = Color(0xFFF8FAFC)
+private val SurfaceDark = Color(0xFF1E252D)
+private val ContainerLight = Color(0xFFF0F4F7)
+private val ContainerDark = Color(0xFF252E38)
+private val HighLight = Color(0xFFE8EEF3)
+private val HighDark = Color(0xFF2D3844)
+private val HighestLight = Color(0xFFE1E8EE)
+private val HighestDark = Color(0xFF35424E)
 
-// border-l1: the product's hairline in each theme.
-private val HairlineLight = Color(0x0A000000)
-private val HairlineDark = Color(0x0FFFFFFF)
-
-private val RivetDarkColors = darkColorScheme(
+private val ProtectedDarkColors = darkColorScheme(
     primary = AccentDark,
     onPrimary = BaseDark,
-    // No product "primary container"; the raised step it uses for selected fills.
-    primaryContainer = Color(0xFF43454A),
+    primaryContainer = HighestDark,
     onPrimaryContainer = TextPrimaryDark,
     secondary = TextSecondaryDark,
     onSecondary = BaseDark,
-    // No product secondary container; the raised step below layer-3.
-    secondaryContainer = Color(0xFF353638),
+    secondaryContainer = HighDark,
     onSecondaryContainer = TextPrimaryDark,
-    tertiary = TextMetaDark,
+    tertiary = TextSecondaryDark,
     onTertiary = BaseDark,
-    tertiaryContainer = Color(0xFF2C2C2E),
+    tertiaryContainer = ContainerDark,
     onTertiaryContainer = TextPrimaryDark,
     background = BaseDark,
     onBackground = TextPrimaryDark,
-    // bg-layer-1.
-    surface = Color(0xFF232324),
+    surface = SurfaceDark,
     onSurface = TextPrimaryDark,
-    surfaceVariant = Color(0xFF353638),
+    surfaceVariant = HighDark,
     onSurfaceVariant = TextSecondaryDark,
-    // bg-base, bg-layer-1..3, then the next ramp step.
     surfaceContainerLowest = BaseDark,
-    surfaceContainerLow = Color(0xFF232324),
-    surfaceContainer = Color(0xFF2C2C2E),
-    surfaceContainerHigh = Color(0xFF353638),
-    surfaceContainerHighest = Color(0xFF43454A),
+    surfaceContainerLow = SurfaceDark,
+    surfaceContainer = ContainerDark,
+    surfaceContainerHigh = HighDark,
+    surfaceContainerHighest = HighestDark,
     surfaceTint = AccentDark,
-    // The product's borders are alphas; M3 wants an opaque outline, so its mid ramp step
-    // (bluish-500) is used, and border-l1 for the hairline.
-    outline = Color(0xFF979DA6),
-    outlineVariant = HairlineDark,
+    outline = Color(0xFF8998A7),
+    outlineVariant = Color(0xFF39444F),
     inverseSurface = TextPrimaryDark,
     inverseOnSurface = BaseDark,
-    inversePrimary = AccentDark,
-    // state-error-primary (red-400). The product has no error container, so the S1
-    // pair is kept for the container roles.
+    inversePrimary = AccentLight,
     error = Color(0xFFF25A5A),
     onError = BaseDark,
     errorContainer = Color(0xFF5A2734),
     onErrorContainer = Color(0xFFFFD9DF),
 )
 
-private val RivetLightColors = lightColorScheme(
+private val ProtectedLightColors = lightColorScheme(
     primary = AccentLight,
     onPrimary = BaseLight,
-    primaryContainer = Color(0xFFEBEEF2),
+    primaryContainer = HighLight,
     onPrimaryContainer = TextPrimaryLight,
     secondary = TextSecondaryLight,
     onSecondary = BaseLight,
-    secondaryContainer = Color(0xFFF1F3F5),
+    secondaryContainer = ContainerLight,
     onSecondaryContainer = TextPrimaryLight,
-    tertiary = TextMetaLight,
+    tertiary = TextSecondaryLight,
     onTertiary = BaseLight,
-    tertiaryContainer = Color(0xFFE9ECF2),
+    tertiaryContainer = HighestLight,
     onTertiaryContainer = TextPrimaryLight,
     background = BaseLight,
     onBackground = TextPrimaryLight,
-    // bg-layer-2 is pure white in the product's light theme, as are layers 1 and 3.
-    surface = BaseLight,
+    surface = SurfaceLight,
     onSurface = TextPrimaryLight,
-    surfaceVariant = Color(0xFFEBEEF2),
+    surfaceVariant = HighLight,
     onSurfaceVariant = TextSecondaryLight,
     surfaceContainerLowest = BaseLight,
-    // The quiet fills the product uses above white (bluish-60/75/100/150).
-    surfaceContainerLow = Color(0xFFF9FAFB),
-    surfaceContainer = Color(0xFFF1F3F5),
-    surfaceContainerHigh = Color(0xFFEBEEF2),
-    surfaceContainerHighest = Color(0xFFE9ECF2),
+    surfaceContainerLow = SurfaceLight,
+    surfaceContainer = ContainerLight,
+    surfaceContainerHigh = HighLight,
+    surfaceContainerHighest = HighestLight,
     surfaceTint = AccentLight,
-    outline = Color(0xFFADB2B8),
-    outlineVariant = HairlineLight,
+    outline = Color(0xFF6C7A88),
+    outlineVariant = Color(0xFFDCE3E9),
     inverseSurface = TextPrimaryLight,
     inverseOnSurface = BaseLight,
-    inversePrimary = AccentLight,
-    // state-error-primary (red-600), with the S1 container pair kept.
+    inversePrimary = AccentDark,
     error = Color(0xFFEC1313),
     onError = BaseLight,
     errorContainer = Color(0xFFF7CDD4),
@@ -126,14 +108,12 @@ private val RivetLightColors = lightColorScheme(
 
 internal fun rivetColors(themeMode: RivetThemeMode, dark: Boolean): ColorScheme =
     if (themeMode == RivetThemeMode.Light || (themeMode == RivetThemeMode.System && !dark)) {
-        RivetLightColors
+        ProtectedLightColors
     } else {
-        RivetDarkColors
+        ProtectedDarkColors
     }
 
-// Spec type scale: system sans only (the cursive identity retires with S1), body 15-16sp
-// with generous line heights; mono is reserved for code/command surfaces.
-private val RivetTypography = Typography(
+private val ProtectedTypography = Typography(
     displayLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 40.sp,
         lineHeight = 48.sp, fontWeight = FontWeight.Normal),
     displayMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 34.sp,
@@ -166,7 +146,7 @@ private val RivetTypography = Typography(
         lineHeight = 16.sp, fontWeight = FontWeight.Medium),
 )
 
-private val RivetShapes = Shapes(
+private val ProtectedShapes = Shapes(
     extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
     small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
     medium = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
@@ -174,13 +154,83 @@ private val RivetShapes = Shapes(
     extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
 )
 
+private val RivetTypography = ProtectedTypography.copy(
+    headlineMedium = ProtectedTypography.headlineMedium.copy(fontSize = 28.sp, lineHeight = 34.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.55).sp),
+    headlineSmall = ProtectedTypography.headlineSmall.copy(fontSize = 24.sp, lineHeight = 31.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.35).sp),
+    titleLarge = ProtectedTypography.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium),
+    titleSmall = ProtectedTypography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+)
+
+private val RivetShapes = Shapes(
+    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(5.dp),
+    small = androidx.compose.foundation.shape.RoundedCornerShape(9.dp),
+    medium = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+    large = androidx.compose.foundation.shape.RoundedCornerShape(19.dp),
+    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(25.dp),
+)
+
+internal object RivetLayout {
+    val pageGutter = 20.dp
+    val columnBreakpoint = 690.dp
+    val utilityMaxWidth = 1_120.dp
+    val contextInlineWidth = 410.dp
+    val compactComposerWidth = 300.dp
+    val sectionGap = 16.dp
+    val controlSize = 48.dp
+    val drawerMaxWidth = 380.dp
+    const val drawerWidthFraction = 0.84f
+}
+
+private val LocalProtectedColors = staticCompositionLocalOf<ColorScheme?> { null }
+
+@Composable
+internal fun ProtectedControls(content: @Composable () -> Unit) {
+    val palette = LocalProtectedColors.current
+    if (palette == null) content() else MaterialTheme(
+        colorScheme = palette,
+        typography = ProtectedTypography,
+        shapes = ProtectedShapes,
+        content = content,
+    )
+}
+
 @Composable
 fun RivetTheme(themeMode: RivetThemeMode = RivetThemeMode.Dark,
                content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = rivetColors(themeMode, isSystemInDarkTheme()),
-        typography = RivetTypography,
-        shapes = RivetShapes,
-        content = content,
-    )
+    val dark = isSystemInDarkTheme()
+    val legacy = if (themeMode == RivetThemeMode.Light ||
+        (themeMode == RivetThemeMode.System && !dark)) ProtectedLightColors else ProtectedDarkColors
+    CompositionLocalProvider(LocalProtectedColors provides legacy) {
+        MaterialTheme(colorScheme = rivetColors(themeMode, dark), typography = RivetTypography,
+            shapes = RivetShapes, content = content)
+    }
+}
+
+internal object RivetMotion {
+    const val PAGE_MS = 240
+    const val MESSAGE_MS = 190
+    const val FOCUS_MS = 160
+    const val DISCLOSURE_MS = 200
+    const val CHAT_FOLD_EXPAND_MS = 180
+    const val CHAT_FOLD_COLLAPSE_MS = 150
+    const val COMPACT_DOT_MS = 300
+    const val DRAWER_MS = DISCLOSURE_MS
+    const val COMPLETE_MS = 660
+    val pageShift = 36.dp
+    val panelRise = 18.dp
+    val paneTravel = 32.dp
+    val pageBackShift = (-16).dp
+    val messageRise = 10.dp
+    val completionStroke = 3.dp
+    val completionLength = 78.dp
+    const val EFFORT_MS = 420
+    val effortSignalWidth = 55.dp
+    val effortSignalHeight = 18.dp
+    val effortSignalStroke = 2.dp
+    const val drawerScrim = 0.46f
+    const val pressAlpha = 0.16f
+    const val hoverAlpha = 0.08f
+    val easing = androidx.compose.animation.core.FastOutSlowInEasing
 }

@@ -11,6 +11,8 @@ import android.provider.DocumentsContract
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import org.robolectric.Robolectric
+import com.kaiser.rivet.agent.RuntimeSnapshot
+import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentUsage
@@ -20,10 +22,12 @@ import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -60,8 +64,15 @@ class ConversationTitleLifecycleTest {
     }
     @After fun cleanup() = runBlocking {
         models.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
+        models.forEach { it.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin() }
         models.clear()
         Dispatchers.resetMain()
+    }
+
+    private suspend fun storedConversation(store: CodingSessions, id: String): List<AgentMessage> {
+        val messages = store.load(id).messages
+        assertEquals(listOf(RuntimeSnapshot.KIND), messages.mapNotNull { it.validatedContext()?.kind })
+        return messages.filter { it.internalContext == null }
     }
 
     @Test fun firstSuccessfulTurnTitlesNewConversationWithoutChangingEvents() = runBlocking {
@@ -76,8 +87,11 @@ class ConversationTitleLifecycleTest {
                 onDelta: (String) -> Unit,
             ): AgentResponse {
                 requests += request
-                return if (requests.size == 1) AgentResponse("Here is the fix.")
-                    else AgentResponse("Fix Login Crash", usage = AgentUsage(12, 3))
+                return when {
+                    request.tools.isEmpty() -> AgentResponse("Fix Login Crash", usage = AgentUsage(12, 3))
+                    requests.size == 1 -> AgentResponse("Here is the fix.")
+                    else -> AgentResponse("You're welcome.")
+                }
             }
         }
         val vm = newChatViewModel(app, store,
@@ -86,19 +100,89 @@ class ConversationTitleLifecycleTest {
         val oldId = vm.uiState.value.currentSessionId
         vm.newSession()
         val id = withTimeout(5000) { vm.uiState.first { it.currentSessionId != oldId } }.currentSessionId!!
-        vm.send("Fix the login crash")
+        assertTrue(vm.send("Fix the login crash"))
         withTimeout(5000) { vm.uiState.first { it.currentSessionTitle == "Fix Login Crash" } }
         assertEquals(2, requests.size)
         assertTrue(requests[1].tools.isEmpty())
         assertEquals(ReasoningLevel.Default, requests[1].reasoning)
         assertEquals(config.model, requests[1].model)
         assertEquals(listOf(AgentMessage.user("Fix the login crash"), AgentMessage.assistant("Here is the fix.")),
-            store.load().messages)
-        assertEquals(2, store.fullEventCount(id))
-        vm.send("Thanks")
+            storedConversation(store, id))
+        assertEquals(3, store.fullEventCount(id))
+        assertTrue(vm.send("Thanks"))
         withTimeout(5000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 2L } }
         assertEquals(3, requests.size)
+        assertEquals(AgentMessage.assistant("You're welcome."), storedConversation(store, id).last())
+        assertEquals(5, store.fullEventCount(id))
     }
+
+    @Test fun aFollowUpDuringFirstTurnCleanupRunsOnceAndKeepsTheGeneratedTitle() = runBlocking {
+        val finishFirst = CompletableDeferred<Unit>()
+        val (vm, store) = conversation { request ->
+            when {
+                request.tools.isEmpty() -> AgentResponse("Fix Login Crash")
+                request.messages.last().text == "Fix the login crash" -> {
+                    finishFirst.await()
+                    AgentResponse("Here is the fix.")
+                }
+                else -> AgentResponse("You're welcome.")
+            }
+        }
+        val id = vm.uiState.value.currentSessionId!!
+        vm.send("Fix the login crash")
+        val first = requireNotNull(vm.runRegistry.active.value)
+        launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(5_000) {
+                first.projection.first { it.turnStartedWallClock == null }
+            }
+            assertSame("the first turn still owns the slot during cleanup", first, vm.runRegistry.active.value)
+            assertTrue(vm.send("Thanks"))
+        }
+        finishFirst.complete(Unit)
+
+        withTimeout(5_000) {
+            vm.uiState.first {
+                !it.streaming && it.currentSessionTitle == "Fix Login Crash" &&
+                    it.messages.lastOrNull()?.text == "You're welcome."
+            }
+        }
+        assertEquals(listOf("Fix the login crash", "Here is the fix.", "Thanks", "You're welcome."),
+            storedConversation(store, id).map { it.text })
+        assertEquals(5, store.fullEventCount(id))
+    }
+
+    @Test fun queuedFollowUpAcknowledgesTheDraftBeforeItEntersTheTranscript() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val (vm, store) = conversation { request ->
+            when {
+                request.tools.isEmpty() -> AgentResponse("Fix Login Crash")
+                request.messages.last().text == "Fix the login crash" -> {
+                    started.complete(Unit)
+                    finish.await()
+                    AgentResponse("Here is the fix.")
+                }
+                else -> AgentResponse("You're welcome.")
+            }
+        }
+        val id = requireNotNull(vm.uiState.value.currentSessionId)
+        assertTrue(vm.send("Fix the login crash"))
+        try {
+            withTimeout(10_000) { started.await() }
+            assertTrue(vm.send("Thanks"))
+            val queued = withTimeout(10_000) { vm.uiState.first { it.composerAckCount == 2L } }
+            assertEquals(listOf("Thanks"), store.composerInbox(id).map { it.message.text })
+            assertEquals("only the first prompt is visible", 1L, queued.acceptedMessageCount)
+        } finally {
+            finish.complete(Unit)
+        }
+        val completed = withTimeout(10_000) { vm.uiState.first {
+            !it.streaming && it.messages.lastOrNull()?.text == "You're welcome."
+        } }
+        assertEquals(2L, completed.acceptedMessageCount)
+        assertEquals(2L, completed.composerAckCount)
+    }
+
     private suspend fun conversation(stream: suspend (AgentRequest) -> AgentResponse): Pair<ChatViewModel, CodingSessions> {
         val store = CodingSessions(app)
         val client = object : ProviderClient {
@@ -112,10 +196,10 @@ class ConversationTitleLifecycleTest {
         }
         val vm = newChatViewModel(app, store,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> client })
-        withTimeout(5000) { vm.uiState.first { it.ready && !it.projectLoading } }
+        withTimeout(15_000) { vm.uiState.first { it.ready && !it.projectLoading } }
         val previous = vm.uiState.value.currentSessionId
         vm.newSession()
-        withTimeout(5000) { vm.uiState.first { it.currentSessionId != previous } }
+        withTimeout(15_000) { vm.uiState.first { it.currentSessionId != previous } }
         return vm to store
     }
 
@@ -193,41 +277,69 @@ class ConversationTitleLifecycleTest {
             delay(50)
             assertNull(vm.uiState.value.error)
             assertEquals("New session", store.load().title)
-            assertEquals(2, store.fullEventCount(vm.uiState.value.currentSessionId!!))
+            val id = requireNotNull(vm.uiState.value.currentSessionId)
+            assertEquals(listOf("Fix it", "Done"), storedConversation(store, id).map { it.text })
+            assertEquals(3, store.fullEventCount(id))
             assertEquals(2, calls)
         }
     }
 
-    @Test fun cancelledTurnNeverStartsTitleRequestOrRegeneratesLater() = runBlocking {
+    @Test fun cancelledTurnNeverStartsTitleRequestButTheNextCompletedTurnDoes() = runBlocking {
         val started = CompletableDeferred<Unit>()
         var calls = 0
-        val (vm, store) = conversation {
-            if (++calls == 1) { started.complete(Unit); awaitCancellation() }
-            AgentResponse("Done")
+        var titleCalls = 0
+        val (vm, store) = conversation { request ->
+            val number = ++calls
+            if (request.tools.isEmpty()) {
+                titleCalls++
+                AgentResponse("Fix It")
+            } else {
+                if (number == 1) { started.complete(Unit); awaitCancellation() }
+                AgentResponse("Done")
+            }
         }
         vm.send("Fix it")
         withTimeout(5000) { started.await() }
-        vm.cancel()
-        withTimeout(5000) { vm.uiState.first { !it.streaming } }
         assertEquals(1, calls)
-        vm.send("Try again")
-        withTimeout(5000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 2L } }
-        assertEquals(2, calls)
-        assertEquals("New session", store.load().title)
+        val first = requireNotNull(vm.runRegistry.active.value)
+        launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(5_000) { first.projection.first { !it.streaming } }
+            assertSame("Stop has published, but cleanup still owns the turn", first, vm.runRegistry.active.value)
+            assertEquals(0, titleCalls)
+            assertTrue(vm.send("Try again"))
+        }
+        vm.cancel()
+        withTimeout(5_000) { vm.uiState.first {
+            !it.streaming && it.acceptedMessageCount == 2L && it.currentSessionTitle == "Fix It"
+        } }
+        assertEquals(3, calls)
+        assertEquals(1, titleCalls)
+        val persisted = store.load()
+        assertEquals("Fix It", persisted.title)
+        assertEquals(listOf("Fix it", "Try again", "Done"), storedConversation(store, requireNotNull(persisted.id)).map { it.text })
+        assertFalse(store.hasPendingAutoTitle(requireNotNull(persisted.id)))
     }
 
     @Test fun failedIncompleteOrBlockedToolTurnNeverRequestsTitle() = runBlocking {
-        for (response in listOf<AgentResponse?>(null, AgentResponse(), AgentResponse(toolCalls = listOf(
-            com.kaiser.rivet.agent.AgentToolCall("blocked", "run_command", "{\"command\":\"echo test\"}"))))) {
+        for (mode in 0..2) {
             var calls = 0
             val (vm, store) = conversation {
                 calls++
-                if (response == null) throw ProviderError.InvalidResponse("Incomplete stream")
-                response
+                when (mode) {
+                    0 -> throw ProviderError.InvalidResponse("Incomplete stream")
+                    1 -> throw ProviderError.IncompleteGeneration("empty")
+                    else -> if (calls == 1) AgentResponse(toolCalls = listOf(
+                        com.kaiser.rivet.agent.AgentToolCall("blocked", "run_command", "{\"command\":\"echo test\"}")))
+                    else throw ProviderError.InvalidResponse("Tool turn failed")
+                }
             }
             vm.send("Do it")
-            withTimeout(5000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 1L } }
-            assertEquals(1, calls)
+            // An empty AgentResponse now enters the bounded empty-response retry policy;
+            // that policy is covered by PostToolCompletionTest. This test uses an explicit
+            // non-retryable incomplete generation so its real-time wait observes the failed
+            // turn immediately. It still must never ask for a title.
+            withTimeout(5_000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 1L } }
+            assertEquals(if (mode == 2) 2 else 1, calls)
             assertEquals("New session", store.load().title)
             assertTrue(vm.uiState.value.error != null)
         }
@@ -355,14 +467,13 @@ class ConversationTitleLifecycleTest {
         assertEquals("Fix Login Crash", reloadedVm.uiState.value.sessions.first { it.id == id }.title)
     }
 
-    @Test fun blockedOrFailedFirstTurnStillTitlesSessionWhenRetriedOrContinued() = runBlocking {
+    @Test fun failedFirstTurnStillTitlesSessionWhenRetried() = runBlocking {
         val requests = mutableListOf<AgentRequest>()
         var call = 0
         val (vm, store) = conversation { request ->
             requests += request
             when (++call) {
-                1 -> AgentResponse(toolCalls = listOf(
-                    com.kaiser.rivet.agent.AgentToolCall("blocked", "run_command", "{\"command\":\"echo test\"}")))
+                1 -> throw ProviderError.InvalidResponse("First turn failed")
                 2 -> AgentResponse("Completed without running a command.")
                 else -> AgentResponse("Fix Login Crash")
             }
@@ -380,5 +491,6 @@ class ConversationTitleLifecycleTest {
         assertEquals("Fix Login Crash", store.list().first { it.id == id }.title)
         assertTrue(requests.last().messages.single().text.startsWith("First user message:\nFix the login crash\n"))
     }
+
 
 }

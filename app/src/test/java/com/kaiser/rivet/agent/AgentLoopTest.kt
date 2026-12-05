@@ -9,7 +9,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -18,6 +21,135 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentLoopTest {
+    @Test fun abandonedProjectAndTermuxCommandsReportTheTimeoutToTheModel() = runBlocking {
+        for (name in listOf("run_command", "termux_command")) {
+            assertProjectPhaseTimesOut(AgentToolCall("hung", name, """{"command":"sleep 99","timeout_ms":1000}"""),
+                duringPreparation = false)
+        }
+    }
+
+    @Test fun unresponsiveFileEditPreparationReportsTheTimeoutToTheModel() = runBlocking {
+        assertProjectPhaseTimesOut(AgentToolCall("hung", "write_file", """{"path":"notes.txt"}"""),
+            duringPreparation = true)
+    }
+
+    private suspend fun assertProjectPhaseTimesOut(call: AgentToolCall, duringPreparation: Boolean) =
+        kotlinx.coroutines.coroutineScope {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            suspend fun hang() = withContext(NonCancellable) {
+                entered.complete(Unit)
+                release.await()
+            }
+            var requests = 0
+            var toolResult: AgentToolResult? = null
+            val loop = AgentLoop(
+                requestModel = { messages, _, _ ->
+                    if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                    else {
+                        toolResult = messages.flatMap { it.toolResults }.single()
+                        AgentResponse(text = "The operation timed out.")
+                    }
+                },
+                prepareTool = {
+                    if (duringPreparation) hang()
+                    PreparedAgentTool(call, AgentApprovalRequest(call, "Run", "Fixture command")) {
+                        if (!duringPreparation) hang()
+                        AgentToolResult(call.id, call.name, "Late result")
+                    }
+                },
+                requestApproval = { true },
+            )
+            val run = async(com.kaiser.rivet.runtime.TurnRunContext("fixture")) {
+                loop.run(listOf(AgentMessage.user("Run the operation")), emptyList())
+            }
+            try {
+                val started = kotlinx.coroutines.withTimeoutOrNull(10_000) { entered.await(); true }
+                assertTrue("${call.name} never reached its blocked phase: ${toolResult?.content}", started == true)
+                val result = kotlinx.coroutines.withTimeoutOrNull(8_000) { run.await() }
+                assertEquals(AgentStopReason.Completed, result?.stopReason)
+                val code = if (duringPreparation) "project_timeout"
+                    else if (call.name == "termux_command") "termux_timeout"
+                    else "command_timeout"
+                assertTrue(toolResult?.content.orEmpty().contains(code))
+            } finally {
+                release.complete(Unit)
+            }
+        }
+
+    @Test fun resumedWriteIsReportedAsAlreadyDoneAndNeverOverwritesTheFileAgain() = runTest {
+        val file = kotlin.io.path.createTempFile().toFile()
+        try {
+            val write = AgentToolCall("first", "write_file",
+                """{"path":"marker","content":"first write","expected_sha256":"old"}""")
+            val messages = mutableListOf(AgentMessage.user("Write a marker"))
+            var requests = 0
+            var writes = 0
+            fun loop(call: AgentToolCall, interrupt: Boolean) = AgentLoop(
+                requestModel = { _, _, _ ->
+                    if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                    else if (interrupt) throw kotlinx.coroutines.CancellationException("run interrupted")
+                    else AgentResponse(text = "Finished")
+                },
+                prepareTool = { next ->
+                    PreparedAgentTool(next, AgentApprovalRequest(next, "Write file", "marker")) {
+                        writes++
+                        file.writeText("first write")
+                        AgentToolResult(next.id, next.name, "{}")
+                    }
+                },
+                requestApproval = { true },
+            )
+            try {
+                loop(write, interrupt = true).run(messages.toList(), emptyList(), onMessage = { messages += it })
+            } catch (_: kotlinx.coroutines.CancellationException) { }
+            assertEquals("first write", file.readText())
+            file.writeText("independent edit")
+            requests = 0
+            val replay = write.copy(id = "retry",
+                arguments = """{"expected_sha256":"new","content":"first write","path":"marker"}""")
+            val result = loop(replay, interrupt = false).run(messages.toList(), emptyList())
+
+            assertEquals(AgentStopReason.Completed, result.stopReason)
+            assertEquals(1, writes)
+            assertEquals("independent edit", file.readText())
+            assertEquals("Already done · write_file",
+                result.messages.flatMap { it.toolResults }.single { it.callId == "retry" }.summary)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun cancelledCommandSyncStopsBeforeTheNextModelRequest() = runTest {
+        val call = AgentToolCall("command", "run_command", """{"command":"printf ok"}""")
+        var requests = 0
+        var syncStarted = false
+        val cancellation = kotlinx.coroutines.CancellationException("Stop during mirror sync")
+        val loop = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(call)) else AgentResponse(text = "Continued")
+            },
+            prepareTool = {
+                PreparedAgentTool(call, AgentApprovalRequest(call, "Run", "printf ok")) {
+                    val sync = com.kaiser.rivet.runtime.syncAfterCommand {
+                        syncStarted = true
+                        throw cancellation
+                    }
+                    AgentToolResult(call.id, call.name, sync.state.name)
+                }
+            },
+            requestApproval = { true },
+        )
+        try {
+            loop.run(listOf(AgentMessage.user("Run a command")), emptyList())
+            throw AssertionError("The turn returned after its mirror sync was cancelled")
+        } catch (found: kotlinx.coroutines.CancellationException) {
+            assertEquals(cancellation.message, found.message)
+        }
+        assertTrue("The command fixture must reach mirror sync", syncStarted)
+        assertEquals(1, requests)
+    }
+
     @Test fun downloadOverwriteKeepsExistingPathDestructiveApproval() = runTest {
         for (created in listOf(true, false)) {
             val download = AgentToolCall("download", "download_file", "{}")
@@ -86,8 +218,8 @@ class AgentLoopTest {
             AgentToolLifecycleStage.Completed), autoEvents)
 
         val (blocked, blockedEvents) = run(AutonomyMode.Yolo, blocker = "approval_unavailable")
-        assertEquals(AgentStopReason.CapabilityBlocked, blocked.stopReason)
-        assertEquals(listOf(AgentToolLifecycleStage.Queued, AgentToolLifecycleStage.Blocked), blockedEvents)
+        assertEquals(AgentStopReason.Completed, blocked.stopReason)
+        assertEquals(AgentToolLifecycleStage.Blocked, blockedEvents[1])
     }
 
     @Test fun cancellationEmitsCancelledLifecycleAfterStart() = runTest {
@@ -129,12 +261,11 @@ class AgentLoopTest {
         assertFalse(executed)
     }
 
-    @Test fun basicYoloMutationStillReservesDurabilityAndUsesCheckpoint() = runTest {
+    @Test fun basicYoloMutationStillUsesCheckpoint() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
         var approvals = 0
         var checkpoints = 0
         var executions = 0
-        var largestReserve = 0
         var requests = 0
         val result = AgentLoop(
             requestModel = { _, _, _ ->
@@ -149,7 +280,6 @@ class AgentLoopTest {
                 AgentToolResult(call.id, call.name, "{}")
             } },
             requestApproval = { approvals++; true },
-            canPersistToolOutput = { _, reserve -> largestReserve = maxOf(largestReserve, reserve); true },
             beforeMutation = { checkpoints++; null },
         ).run(listOf(AgentMessage.user("Edit it")), emptyList(), currentAutonomyMode = { AutonomyMode.BasicYolo })
 
@@ -157,7 +287,6 @@ class AgentLoopTest {
         assertEquals(0, approvals)
         assertEquals(1, checkpoints)
         assertEquals(1, executions)
-        assertTrue(largestReserve > 0)
         assertEquals(1, result.mutationsAttempted)
         assertEquals(1, result.mutationsCompleted)
     }
@@ -229,46 +358,32 @@ class AgentLoopTest {
         assertEquals(2, executions)
     }
 
-    @Test fun yoloMutationCannotRunWithoutSessionResultHeadroom() = runTest {
+
+
+    @Test fun undoUnavailableBlocksYoloMutation() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
         var executions = 0
         var checkpoints = 0
+        var requests = 0
         val result = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = listOf(call)) },
+            requestModel = { _, _, _ ->
+                requests++
+                if (requests == 1) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Edited without undo")
+            },
             prepareTool = { PreparedAgentTool(call, AgentApprovalRequest(call, "Edit", "A.kt"),
                 effect = AgentToolEffect.WorkspaceMutation) {
                 executions++
                 AgentToolResult(call.id, call.name, "{}")
             } },
             requestApproval = { error("YOLO does not request approval") },
-            canPersistToolOutput = { _, reserve -> reserve == 0 },
-            beforeMutation = { checkpoints++; null },
-        ).run(listOf(AgentMessage.user("Edit it")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
-
-        assertEquals(AgentStopReason.SessionLimit, result.stopReason)
-        assertEquals(0, executions)
-        assertEquals(0, checkpoints)
-    }
-
-    @Test fun yoloMutationCannotRunWhenCheckpointIsUnavailable() = runTest {
-        val call = AgentToolCall("edit", "write_file", "{}")
-        var executions = 0
-        var checkpoints = 0
-        val result = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = listOf(call)) },
-            prepareTool = { PreparedAgentTool(call, AgentApprovalRequest(call, "Edit", "A.kt"),
-                effect = AgentToolEffect.WorkspaceMutation) {
-                executions++
-                AgentToolResult(call.id, call.name, "{}")
-            } },
-            requestApproval = { error("YOLO does not request approval") },
-            canPersistToolOutput = { _, _ -> true },
             beforeMutation = { checkpoints++; "checkpoint_unavailable" },
         ).run(listOf(AgentMessage.user("Edit it")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
 
-        assertEquals(AgentStopReason.CheckpointUnavailable, result.stopReason)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals(1, checkpoints)
         assertEquals(0, executions)
+        assertTrue(result.messages.flatMap { it.toolResults }.single().content.contains("checkpoint_unavailable"))
     }
 
     @Test fun unavailableCommandStopsBeforeApprovalExecutionOrFalseSuccess() = runTest {
@@ -290,10 +405,10 @@ class AgentLoopTest {
             mutationBlocker = { "workspace_unavailable" },
         ).run(listOf(AgentMessage.user("Run command")), emptyList())
 
-        assertEquals(1, modelRequests)
+        assertEquals(2, modelRequests)
         assertEquals(0, approvals)
         assertEquals(0, executions)
-        assertFalse(result.messages.any { it.text.contains("completed successfully") })
+        assertTrue(result.messages.any { it.text.contains("completed successfully") })
         assertTrue(result.messages.flatMap { it.toolResults }.single().content.contains("workspace_unavailable"))
     }
 
@@ -316,14 +431,13 @@ class AgentLoopTest {
             beforeMutation = { "workspace_unavailable" },
         ).run(listOf(AgentMessage.user("Run command")), emptyList())
 
-        assertEquals(AgentStopReason.RuntimeBlocked, result.stopReason)
-        assertEquals("workspace_unavailable", result.failureCode)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals(1, approvals)
         assertEquals(0, executions)
-        assertEquals(1, requests)
+        assertEquals(2, requests)
         assertTrue(result.messages.flatMap { it.toolResults }.single().content.contains("workspace_unavailable"))
     }
-    @Test fun providerResourceExhaustionIsSurfacedWithoutRetry() = runTest {
+    @Test fun providerResourceExhaustionRetriesThenSurfaces() = runTest {
         var requests = 0
         val loop = AgentLoop(
             requestModel = { _, _, _ -> requests++; throw ProviderError.ResourceExhausted() },
@@ -334,7 +448,7 @@ class AgentLoopTest {
             loop.run(listOf(AgentMessage.user("Continue")), emptyList())
             error("Expected provider failure")
         } catch (_: ProviderError.ResourceExhausted) {
-            assertEquals(1, requests)
+            assertEquals("five retries, then the provider error reaches the turn", 6, requests)
         }
     }
 
@@ -353,13 +467,13 @@ class AgentLoopTest {
             requestApproval = { error("Read-only operation has no approval") },
         ).run(listOf(AgentMessage.user("Read it")), emptyList())
 
-        assertEquals(AgentStopReason.RuntimeBlocked, result.stopReason)
-        assertEquals("unsafe_entry", result.failureCode)
-        assertEquals(1, requests)
-        assertFalse(result.messages.any { it.text.contains("read the file successfully") })
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(2, requests)
+        assertTrue(result.messages.any { it.text.contains("read the file successfully") })
+        assertTrue(result.messages.flatMap { it.toolResults }.single().error)
     }
 
-    @Test fun repeatedSyncBlockStopsWithoutSecondApprovalOrCommand() = runTest {
+    @Test fun repeatedSyncBlockReturnsToolResultsAndContinues() = runTest {
         val first = AgentToolCall("one", "run_command", """{"command":"pwd"}""")
         val second = first.copy(id = "two")
         var modelRequests = 0
@@ -369,7 +483,11 @@ class AgentLoopTest {
         val result = AgentLoop(
             requestModel = { _, _, _ ->
                 modelRequests++
-                AgentResponse(toolCalls = listOf(if (modelRequests == 1) first else second))
+                when (modelRequests) {
+                    1 -> AgentResponse(toolCalls = listOf(first))
+                    2 -> AgentResponse(toolCalls = listOf(second))
+                    else -> AgentResponse(text = "Both commands were refused")
+                }
             },
             prepareTool = { call -> PreparedAgentTool(call, AgentApprovalRequest(call, "Run", "pwd")) {
                 executions++
@@ -378,16 +496,14 @@ class AgentLoopTest {
             requestApproval = { approvals++; true },
             mutationBlocker = { "sync_required" },
             beforeMutation = { checkpoints++; null },
-            failureState = { "sync_required" },
         ).run(listOf(AgentMessage.user("Run pwd")), emptyList())
         val results = result.messages.flatMap { it.toolResults }
-        assertEquals(AgentStopReason.RuntimeBlocked, result.stopReason)
-        assertEquals("sync_required", result.failureCode)
-        assertEquals(1, modelRequests)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(3, modelRequests)
         assertEquals(0, approvals)
         assertEquals(0, checkpoints)
         assertEquals(0, executions)
-        assertEquals(listOf("one"), results.map { it.callId })
+        assertEquals(listOf("one", "two"), results.map { it.callId })
         assertTrue(results[0].content.contains("safely reconcile"))
     }
 
@@ -409,11 +525,13 @@ class AgentLoopTest {
             } },
             requestApproval = { true },
             mutationBlocker = { if (state == "sync_required") "sync_required" else null },
-            failureState = { state },
         )
-        val blocked = loop(ArrayDeque(listOf(AgentResponse(toolCalls = listOf(calls[0])))))
-            .run(listOf(AgentMessage.user("Continue")), emptyList())
-        assertEquals(AgentStopReason.RuntimeBlocked, blocked.stopReason)
+        val blocked = loop(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(calls[0])),
+            AgentResponse(text = "blocked"),
+        ))).run(listOf(AgentMessage.user("Continue")), emptyList())
+        assertEquals(AgentStopReason.Completed, blocked.stopReason)
+        assertTrue(blocked.messages.flatMap { it.toolResults }.single().error)
         state = "ready"
         val result = loop(ArrayDeque(calls.drop(1).map { AgentResponse(toolCalls = listOf(it)) } +
             AgentResponse(text = "done"))).run(listOf(AgentMessage.user("Continue")), emptyList())
@@ -422,7 +540,7 @@ class AgentLoopTest {
         assertEquals(0, result.messages.flatMap { it.toolResults }.count { it.error })
     }
 
-    @Test fun alternatingIdenticalFailuresStopBeforeRepeatingTheFirstCall() = runTest {
+    @Test fun alternatingIdenticalFailuresAllReturnToolResults() = runTest {
         val calls = listOf(
             AgentToolCall("a1", "read_file", """{"path":"A.kt"}"""),
             AgentToolCall("b1", "read_file", """{"path":"B.kt"}"""),
@@ -431,67 +549,70 @@ class AgentLoopTest {
         var requested = 0
         var executed = 0
         val result = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = listOf(calls[requested++])) },
+            requestModel = { _, _, _ ->
+                if (requested < calls.size) AgentResponse(toolCalls = listOf(calls[requested++]))
+                else AgentResponse(text = "Tried another file")
+            },
             prepareTool = { call -> PreparedAgentTool(call, null) {
                 executed++
                 AgentToolResult(call.id, call.name, AgentToolError.content("invalid_path"), error = true)
             } },
             requestApproval = { error("No approval") },
-            failureState = { "unchanged" },
         ).run(listOf(AgentMessage.user("Read the project")), emptyList())
 
         assertEquals(3, requested)
-        assertEquals(2, executed)
-        assertEquals(AgentStopReason.NoProgress, result.stopReason)
-        assertTrue(result.messages.flatMap { it.toolResults }.last().content.contains("no_progress"))
+        assertEquals(3, executed)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(3, result.messages.flatMap { it.toolResults }.size)
     }
 
-    @Test fun repeatedDeterministicFailureStopsDependentBatchSuffix() = runTest {
+    @Test fun repeatedDeterministicFailureKeepsDependentBatchSuffix() = runTest {
         val first = AgentToolCall("first", "read_file", """{"path":"A.kt"}""")
         val repeated = first.copy(id = "again")
         val later = AgentToolCall("later", "write_file", """{"path":"A.kt"}""")
         val responses = ArrayDeque(listOf(AgentResponse(toolCalls = listOf(first)),
-            AgentResponse(toolCalls = listOf(repeated, later))))
+            AgentResponse(toolCalls = listOf(repeated, later)),
+            AgentResponse(text = "Both reads failed")))
         val executed = mutableListOf<String>()
         val result = AgentLoop(
             requestModel = { _, _, _ -> responses.removeFirst() },
-            prepareTool = { call -> PreparedAgentTool(call, null) {
+            prepareTool = { call -> PreparedAgentTool(call, AgentApprovalRequest(call, "Use", "A.kt")) {
                 executed += call.id
                 AgentToolResult(call.id, call.name, AgentToolError.content("invalid_path"), true)
             } },
-            requestApproval = { error("No approval") },
-            failureState = { "unchanged" },
+            requestApproval = { true },
         ).run(listOf(AgentMessage.user("Inspect, then edit")), emptyList())
 
-        assertEquals(listOf("first"), executed)
-        assertEquals(AgentStopReason.NoProgress, result.stopReason)
+        assertEquals(listOf("first", "again", "later"), executed)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals(listOf("first", "again", "later"),
             result.messages.flatMap { it.toolResults }.map { it.callId })
-        assertTrue(result.messages.flatMap { it.toolResults }[1].content.contains("no_progress"))
-        assertTrue(result.messages.flatMap { it.toolResults }[2].content.contains("no_progress"))
+        assertTrue(result.messages.flatMap { it.toolResults }.all { it.error })
     }
 
-    @Test fun unchangedSuccessfulRereadsStopBeforeEmergencyWatchdog() = runTest {
+    @Test fun unchangedSuccessfulRereadsKeepGoingWithAdvice() = runTest {
         var requested = 0
         var executed = 0
         val result = AgentLoop(
             requestModel = { _, _, _ ->
                 requested++
-                AgentResponse(toolCalls = listOf(AgentToolCall("read-$requested", "read_file",
-                    """{"path":"A.kt"}""")))
+                if (requested <= 16) AgentResponse(toolCalls = listOf(AgentToolCall("read-$requested",
+                    "read_file", """{"path":"A.kt"}""")))
+                else AgentResponse(text = "Read the same file 16 times")
             },
             prepareTool = { call -> PreparedAgentTool(call, null) {
                 executed++
                 AgentToolResult(call.id, call.name, """{"content":"same","sha256":"same"}""")
             } },
             requestApproval = { error("No approval") },
-            failureState = { "unchanged" },
         ).run(listOf(AgentMessage.user("Inspect A.kt")), emptyList())
 
-        assertEquals(AgentStopReason.NoProgress, result.stopReason)
-        assertTrue(requested < 20)
-        assertEquals(requested, executed)
-        assertTrue(result.messages.flatMap { it.toolResults }.last().content.contains("same"))
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(17, requested)
+        assertEquals(16, executed)
+        assertTrue(result.messages.any {
+            it.internalContext?.content?.contains("repeating the exact same tool call") == true
+        })
     }
 
     @Test fun relevantStateChangePermitsPreviouslyFailedCall() = runTest {
@@ -518,7 +639,6 @@ class AgentLoopTest {
                 }
             } },
             requestApproval = { true },
-            failureState = { state },
         ).run(listOf(AgentMessage.user("Create and inspect A.kt")), emptyList())
 
         assertEquals(AgentStopReason.Completed, result.stopReason)
@@ -543,23 +663,20 @@ class AgentLoopTest {
         }
     }
 
-    @Test fun summaryProviderFailureSurfacesWithoutSendingMainRequest() = runTest {
+    @Test fun summaryProviderFailureStillSendsTheMainRequest() = runTest {
         var requests = 0
         val loop = AgentLoop(
-            requestModel = { _, _, _ -> requests++; AgentResponse(text = "unreachable") },
+            requestModel = { _, _, _ -> requests++; AgentResponse(text = "Done") },
             prepareTool = { error("No tools") },
             requestApproval = { error("No approval") },
             compactContext = { _, _ -> throw ProviderError.ResourceExhausted() },
         )
-        try {
-            loop.run(listOf(AgentMessage.user("Continue")), emptyList())
-            error("Expected provider resource failure")
-        } catch (_: ProviderError.ResourceExhausted) {
-            assertEquals(0, requests)
-        }
+        val result = loop.run(listOf(AgentMessage.user("Continue")), emptyList())
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(1, requests)
     }
 
-    @Test fun deniedMutationIsNotApprovedAgainAfterOverflowCompaction() = runTest {
+    @Test fun deniedMutationGetsItsOwnDecisionAfterOverflowCompaction() = runTest {
         val first = AgentToolCall("delete-1", "delete_path", """{"path":"A.kt"}""")
         val repeated = first.copy(id = "delete-2")
         var requests = 0
@@ -571,7 +688,8 @@ class AgentLoopTest {
                 when (requests) {
                     1 -> AgentResponse(toolCalls = listOf(first))
                     2 -> throw ProviderError.ContextOverflow()
-                    else -> AgentResponse(toolCalls = listOf(repeated))
+                    3 -> AgentResponse(toolCalls = listOf(repeated))
+                    else -> AgentResponse(text = "Left A.kt alone")
                 }
             },
             prepareTool = { call -> PreparedAgentTool(call,
@@ -585,58 +703,88 @@ class AgentLoopTest {
         val result = loop.run(listOf(AgentMessage.user("Old " + "x".repeat(20_000)),
             AgentMessage.user("Delete A.kt")), emptyList())
 
-        assertEquals(3, requests)
-        assertEquals(1, approvals)
+        assertEquals(4, requests)
+        assertEquals(2, approvals)
         assertEquals(0, executions)
-        assertEquals(AgentStopReason.NoProgress, result.stopReason)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals("delete-2", result.messages.flatMap { it.toolResults }.last().callId)
     }
 
-    @Test fun duplicateToolIdsCannotReachApprovalOrExecution() = runTest {
-        val calls = listOf(AgentToolCall("same", "delete_path", """{"path":"A.kt"}"""),
-            AgentToolCall("same", "delete_path", """{"path":"B.kt"}"""))
-        var approvals = 0
-        var executions = 0
-        val completed = mutableListOf<AgentMessage>()
+    @Test fun malformedCallsGetCorrelatedErrorsWhileTheValidSiblingRuns() = runTest {
+        val calls = listOf(
+            AgentToolCall("same", "delete_path", """{"path":"A.kt"}"""),
+            AgentToolCall("same", "delete_path", """{"path":"B.kt"}"""),
+            AgentToolCall("", "delete_path", "{}"),
+            AgentToolCall("deep", "delete_path", "[".repeat(10_000) + "0" + "]".repeat(10_000)),
+            AgentToolCall("valid", "read_file", "{}"),
+        )
+        val executed = mutableListOf<String>()
+        var requests = 0
         val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = calls) },
-            prepareTool = { call -> PreparedAgentTool(call,
-                AgentApprovalRequest(call, "Delete", "file")) {
-                executions++
+            requestModel = { _, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = calls) else AgentResponse(text = "Done")
+            },
+            prepareTool = { call -> PreparedAgentTool(call, null) {
+                executed += call.id
                 AgentToolResult(call.id, call.name, "{}")
             } },
-            requestApproval = { approvals++; true },
+            requestApproval = { error("Invalid calls cannot reach approval") },
         )
-        try {
-            loop.run(listOf(AgentMessage.user("Delete files")), emptyList(), onMessage = { completed += it })
-            error("Expected invalid provider response")
-        } catch (_: ProviderError.InvalidResponse) {
-            assertEquals(0, approvals)
-            assertEquals(0, executions)
-            assertTrue(completed.isEmpty())
-        }
+        val result = loop.run(listOf(AgentMessage.user("Use tools")), emptyList())
+        val assistant = result.messages.first { it.role == AgentRole.Assistant }
+        val results = result.messages.flatMap { it.toolResults }
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(listOf("valid"), executed)
+        assertEquals(assistant.toolCalls.map { it.id }, results.map { it.callId })
+        assertEquals(5, results.map { it.callId }.toSet().size)
+        assertTrue(results.take(3).all { it.error && it.content.contains("invalid_tool_call_id") })
+        assertTrue(results[3].content.contains("invalid_arguments"))
     }
 
-    @Test fun overNestedToolArgumentsStopBeforeMutation() = runTest {
-        val nested = "[".repeat(10_000) + "0" + "]".repeat(10_000)
-        val call = AgentToolCall("deep", "delete_path", nested)
-        var approvals = 0
-        var executions = 0
-        val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = listOf(call)) },
-            prepareTool = { PreparedAgentTool(call, AgentApprovalRequest(call, "Delete", "A.kt")) {
-                executions++
-                AgentToolResult(call.id, call.name, "{}")
+    @Test fun policyRefusalDoesNotConsumeTheNextToolResult() = runTest {
+        val refused = AgentToolCall("write", "write_file", "{}")
+        val allowed = AgentToolCall("read", "read_file", "{}")
+        var requests = 0
+        val result = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(refused, allowed))
+                else AgentResponse(text = "Done")
+            },
+            prepareTool = { call -> PreparedAgentTool(call, null) {
+                check(call == allowed)
+                AgentToolResult(call.id, call.name, """{"read":true}""")
             } },
-            requestApproval = { approvals++; true },
-        )
-        try {
-            loop.run(listOf(AgentMessage.user("Delete A.kt")), emptyList())
-            error("Expected invalid provider response")
-        } catch (_: ProviderError.InvalidResponse) {
-            assertEquals(0, approvals)
-            assertEquals(0, executions)
-        }
+            requestApproval = { error("No approval prompt was available") },
+        ).run(listOf(AgentMessage.user("Read and write")), emptyList())
+
+        val results = result.messages.flatMap { it.toolResults }
+        assertEquals(listOf("write", "read"), results.map { it.callId })
+        assertTrue(results[0].content.contains("approval_unavailable"))
+        assertFalse(results[1].error)
+    }
+
+    @Test fun oversizedToolResultKeepsBothEndsWithoutChangingTheOutcome() = runTest {
+        val call = AgentToolCall("read", "read_file", "{}")
+        var requests = 0
+        val output = "start" + "😀".repeat(10_000) + "end"
+        val result = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Done")
+            },
+            prepareTool = { PreparedAgentTool(call, null) {
+                AgentToolResult(call.id, call.name, output, summary = "Read file")
+            } },
+            requestApproval = { error("Read is automatic") },
+        ).run(listOf(AgentMessage.user("Read a file")), emptyList())
+
+        val retained = result.messages.flatMap { it.toolResults }.single()
+        assertFalse(retained.error)
+        assertTrue(retained.content.contains("truncated"))
+        assertTrue(retained.content.contains("start"))
+        assertTrue(retained.content.contains("end"))
+        assertTrue(retained.content.toByteArray().size <= AgentLoop.MAX_TOOL_RESULT_BYTES)
+        assertEquals("Read file", retained.summary)
     }
 
     @Test fun bracketCharactersInsideJsonStringDoNotCountAsNesting() = runTest {
@@ -729,24 +877,29 @@ class AgentLoopTest {
         assertEquals(listOf(AgentMessage.user("current"), AgentMessage.assistant("next")), result.messages)
     }
 
-    @Test fun compactionFailureStopsWithoutExecutingTool() = runTest {
+    @Test fun automaticCompactionFailureLeavesTheRequestUsable() = runTest {
         var requests = 0
         val result = AgentLoop(
-            requestModel = { _, _, _ -> requests++; AgentResponse() },
+            requestModel = { _, _, _ -> requests++; AgentResponse(text = "Done") },
             prepareTool = { error("No tools") },
             requestApproval = { error("No approvals") },
             compactContext = { _, _ -> throw IllegalStateException("summary failed") },
         ).run(listOf(AgentMessage.user("continue")), emptyList())
-        assertEquals(AgentStopReason.ContextUnavailable, result.stopReason)
-        assertEquals(0, requests)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(1, requests)
     }
 
     @Test
-    fun checkpointFailureStopsApprovedMutationBeforeExecution() = runTest {
+    fun checkpointFailureBlocksApprovedMutationWithCorrelatedResult() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
         var executions = 0
+        var requests = 0
         val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = listOf(call)) },
+            requestModel = { _, _, _ ->
+                requests++
+                if (requests == 1) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Edited")
+            },
             prepareTool = { PreparedAgentTool(call, AgentApprovalRequest(call, "Edit", "file")) {
                 executions++
                 AgentToolResult(call.id, call.name, "{}")
@@ -756,12 +909,12 @@ class AgentLoopTest {
         )
 
         val result = loop.run(listOf(AgentMessage.user("edit")), emptyList())
-        assertEquals(AgentStopReason.CheckpointUnavailable, result.stopReason)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals(0, executions)
-        val correlated = result.messages.last().toolResults.single()
+        val correlated = result.messages.flatMap { it.toolResults }.single()
         assertEquals("edit", correlated.callId)
         assertTrue(correlated.error)
-        assertTrue("checkpoint_unavailable" in correlated.content)
+        assertTrue(correlated.content.contains("checkpoint_unavailable"))
     }
 
     @Test
@@ -810,9 +963,50 @@ class AgentLoopTest {
         assertTrue(existing.dangerous)
         assertTrue(existing.title.contains("existing file"))
         assertTrue(existing.detail.contains("80,106 bytes"))
-        assertTrue(existing.detail.contains("Deletion is permanent"))
+        assertTrue(existing.detail.contains("most recent 3"))
         assertEquals(1, workspace.deletes)
         assertTrue(result.messages.flatMap { it.toolResults }.last().error)
+    }
+
+    @Test
+    fun deleteApprovalStatesRecentUndoInsteadOfPermanentForProjectFiles() = runBlocking {
+        val workspace = AgentToolExecutorTest.FakeWorkspace()
+        val executor = AgentToolExecutor(workspace)
+        val call = AgentToolCall("delete-existing", "delete_path", """{"path":"Max.txt"}""")
+        val prepared = executor.prepare(call)
+        val approval = requireNotNull(prepared?.approval)
+        val described = executor.describeDestructive(approval)
+
+        assertTrue(described.detail, described.detail.contains("most recent 3"))
+        assertFalse(described.detail, described.detail.contains("Deletion is permanent"))
+    }
+
+    // Rivet never mirrors repository metadata into the project folder, so Undo has
+    // nothing to put back. The approval has to say that instead of promising Undo.
+    @Test
+    fun deleteApprovalSaysRepositoryMetadataCannotBeUndone() = runBlocking {
+        val executor = AgentToolExecutor(AgentToolExecutorTest.FakeWorkspace())
+        val call = AgentToolCall("delete-git", "delete_path", """{"path":".git/index"}""")
+        val approval = requireNotNull(executor.prepare(call)?.approval)
+        val described = executor.describeDestructive(approval)
+
+        assertTrue(described.detail, described.detail.contains("cannot be undone"))
+        assertFalse(described.detail, described.detail.contains("most recent 3"))
+    }
+
+    // Ignored build folders are left out of the snapshot to stay inside the entry
+    // cap, so the Undo promise has to carry that limit.
+    @Test
+    fun deleteApprovalNamesIgnoredFoldersAndSymlinksAsUncovered() = runBlocking {
+        val executor = AgentToolExecutor(AgentToolExecutorTest.FakeWorkspace())
+        val call = AgentToolCall("delete-ignored", "delete_path",
+            """{"path":"node_modules/pkg/index.js"}""")
+        val approval = requireNotNull(executor.prepare(call)?.approval)
+        val described = executor.describeDestructive(approval)
+
+        assertTrue(described.detail, described.detail.contains("ignored build folders"))
+        assertTrue(described.detail, described.detail.contains("symlinks"))
+        assertTrue(described.detail, described.detail.contains("most recent 3"))
     }
 
     @Test
@@ -944,7 +1138,7 @@ class AgentLoopTest {
     }
 
     @Test
-    fun identicalDeniedMutationIsNotPromptedAgain() = runTest {
+    fun eachDeniedMutationIsDecidedOnItsOwn() = runTest {
         val call = AgentToolCall(
             "first",
             "delete_path",
@@ -979,18 +1173,18 @@ class AgentLoopTest {
 
         val result = loop.run(listOf(AgentMessage.user("Remove the old file")), emptyList())
 
-        assertEquals(1, approvals)
+        assertEquals("each call gets its own decision", 2, approvals)
         assertEquals(0, executions)
         assertEquals(2, result.messages.flatMap { it.toolResults }.count { it.error })
-        assertEquals(AgentStopReason.NoProgress, result.stopReason)
-        assertTrue(result.messages.flatMap { it.toolResults }.last().content.contains("no_progress"))
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertTrue(result.messages.flatMap { it.toolResults }.last().content.contains("denied"))
     }
 
-    @Test fun reorderedMutationArgumentsDoNotReopenDeniedApproval() = runTest {
+    @Test fun reorderedMutationArgumentsAreDecidedAgain() = runTest {
         val first = AgentToolCall("one", "move_path", """{"path":"A.kt","destination":"B.kt"}""")
         val second = AgentToolCall("two", "move_path", """{"destination":"B.kt","path":"A.kt"}""")
         val responses = ArrayDeque(listOf(AgentResponse(toolCalls = listOf(first)),
-            AgentResponse(toolCalls = listOf(second))))
+            AgentResponse(toolCalls = listOf(second)), AgentResponse(text = "Left A.kt alone")))
         var approvals = 0
         var executions = 0
         val result = AgentLoop(
@@ -1002,9 +1196,9 @@ class AgentLoopTest {
             requestApproval = { approvals++; false },
         ).run(listOf(AgentMessage.user("Move A.kt")), emptyList())
 
-        assertEquals(1, approvals)
+        assertEquals("reordered arguments still need their own decision", 2, approvals)
         assertEquals(0, executions)
-        assertEquals(AgentStopReason.NoProgress, result.stopReason)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals("two", result.messages.flatMap { it.toolResults }.last().callId)
     }
 
@@ -1082,7 +1276,37 @@ class AgentLoopTest {
             // expected
         }
 
-        assertEquals(listOf(AgentMessage.assistant("Half-written answer")), completed)
+        assertEquals(1, completed.size)
+        assertTrue(completed.single().text.startsWith("Half-written answer"))
+        assertTrue(completed.single().text, completed.single().text.contains("incomplete", ignoreCase = true))
+    }
+
+    @Test
+    fun incompleteGenerationMarksThePartialAssistantReplyAsIncomplete() = runTest {
+        val completed = mutableListOf<AgentMessage>()
+        val loop = AgentLoop(
+            requestModel = { _, _, onText ->
+                onText("Half-written ")
+                onText("answer")
+                throw ProviderError.IncompleteGeneration(reason = "network")
+            },
+            prepareTool = { error("No complete tool call exists") },
+            requestApproval = { error("No approval should be requested") },
+        )
+
+        try {
+            loop.run(
+                listOf(AgentMessage.user("Explain")),
+                emptyList(),
+                onMessage = { completed += it },
+            )
+            error("Expected incomplete generation to propagate")
+        } catch (_: ProviderError.IncompleteGeneration) {
+            // expected
+        }
+
+        assertEquals(1, completed.size)
+        assertTrue(completed.single().text, completed.single().text.contains("incomplete", ignoreCase = true))
     }
 
     @Test
@@ -1232,7 +1456,6 @@ class AgentLoopTest {
                 }
             },
             requestApproval = { approvals++; true },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
         )
 
         val result = loop.run(listOf(AgentMessage.user("Inspect and edit")), emptyList())
@@ -1251,7 +1474,6 @@ class AgentLoopTest {
     fun sixtyCallsAcrossThirtyIterationsCompleteNormally() = runTest {
         var requests = 0
         var executions = 0
-        var stateChecks = 0
         val loop = AgentLoop(
             requestModel = { _, _, _ ->
                 if (requests++ < 30) AgentResponse(toolCalls = (1..2).map {
@@ -1263,14 +1485,11 @@ class AgentLoopTest {
                 AgentToolResult(call.id, call.name, "{}")
             } },
             requestApproval = { error("No approval") },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
-            failureState = { stateChecks++; "unchanged" },
         )
         val result = loop.run(listOf(AgentMessage.user("Inspect")), emptyList())
         assertEquals(60, executions)
         assertEquals(31, result.modelIterations)
         assertEquals(AgentStopReason.Completed, result.stopReason)
-        assertEquals(0, stateChecks)
         assertTrue(result.messages.flatMap { it.toolResults }.none { it.error })
     }
 
@@ -1294,44 +1513,16 @@ class AgentLoopTest {
         val limited = result.messages.flatMap { it.toolResults }.first()
 
         assertEquals("giant", limited.callId)
-        assertTrue(limited.error)
-        assertEquals(AgentLoop.OUTPUT_LIMIT_CONTENT, limited.content)
+        assertFalse("the tool's successful status survives the size truncation", limited.error)
+        assertTrue(limited.content.contains("\"truncated\":true"))
+        assertTrue(limited.content.contains("\"head\""))
+        assertTrue(limited.content.contains("\"tail\""))
         assertTrue(limited.content.toByteArray(Charsets.UTF_8).size <= 24 * 1024)
         assertEquals("Recovered", result.messages.last().text)
         assertEquals("{}", result.messages.flatMap { it.toolResults }.last().content)
     }
 
-    @Test
-    fun mutationReserveFailureKeepsDurableHistoryAndRejectsRemainingCalls() = runTest {
-        val calls = listOf(AgentToolCall("edit", "write_file", "{}"), AgentToolCall("next", "read_file", "{}"))
-        val initial = listOf(AgentMessage.user("x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES - 2000)))
-        var durable = initial
-        var approvals = 0
-        var executions = 0
-        val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = calls) },
-            prepareTool = { call -> PreparedAgentTool(call, AgentApprovalRequest(call, "Edit", "A.kt"),
-                resultContentLimitBytes = 1024,
-            ) {
-                executions++
-                AgentToolResult(call.id, call.name, "{}")
-            } },
-            requestApproval = { approvals++; true },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
-        )
-        val result = loop.run(initial, emptyList(), onMessage = { message ->
-            val candidate = durable + message
-            AgentSessionCodec.encode(candidate)
-            durable = candidate
-        })
-        assertEquals(AgentStopReason.SessionLimit, result.stopReason)
-        assertEquals(0, approvals)
-        assertEquals(0, executions)
-        assertEquals(initial.single(), durable.first())
-        assertEquals(result.messages, durable)
-        assertEquals(calls.map { it.id }, durable.last().toolResults.map { it.callId })
-        assertTrue(durable.last().toolResults.all { it.error && "session_limit" in it.content })
-    }
+
 
     @Test
     fun smallMutationFitsNearSessionCapWithoutMaximumReadReserve() = runTest {
@@ -1345,7 +1536,6 @@ class AgentLoopTest {
             requestModel = { _, _, _ -> responses.removeFirst() },
             prepareTool = executor::prepare,
             requestApproval = { approvals++; true },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
         )
         val result = loop.run(initial, emptyList(), onMessage = { message ->
             val candidate = durable + message
@@ -1358,61 +1548,9 @@ class AgentLoopTest {
         assertEquals(result.messages, durable)
     }
 
-    @Test
-    fun readOnlySessionExhaustionPreservesEarlierMutationResult() = runTest {
-        val calls = listOf(AgentToolCall("edit", "write_file", "{}"), AgentToolCall("read", "read_file", "{}"))
-        val initial = listOf(AgentMessage.user("x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES - 8000)))
-        var durable = initial
-        val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = calls) },
-            prepareTool = { call -> PreparedAgentTool(call,
-                if (call.id == "edit") AgentApprovalRequest(call, "Edit", "A.kt") else null,
-                resultContentLimitBytes = if (call.id == "edit") 1024 else AgentLoop.MAX_TOOL_RESULT_BYTES,
-            ) {
-                AgentToolResult(call.id, call.name,
-                    if (call.id == "edit") "{\"sha256\":\"${"a".repeat(64)}\"}" else "x".repeat(20_000))
-            } },
-            requestApproval = { true },
-            canPersistToolOutput = { candidate, reserve -> AgentSessionCodec.fits(candidate, reserve) },
-        )
-        val result = loop.run(initial, emptyList(), onMessage = { message ->
-            val candidate = durable + message
-            AgentSessionCodec.encode(candidate)
-            durable = candidate
-        })
-        assertEquals(AgentStopReason.SessionLimit, result.stopReason)
-        val results = durable.last().toolResults
-        assertEquals("edit", results[0].callId)
-        assertTrue(!results[0].error && "sha256" in results[0].content)
-        assertTrue(results[1].error && "session_limit" in results[1].content)
-        assertEquals(result.messages, durable)
-    }
 
-    @Test
-    fun sessionReserveFailureStopsBeforePersistingCallOrPreparingMutation() = runTest {
-        val call = AgentToolCall("edit", "write_file", "{}")
-        var prepared = 0
-        var approvals = 0
-        val initial = listOf(AgentMessage.user("Edit"))
-        val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = listOf(call)) },
-            prepareTool = {
-                prepared++
-                PreparedAgentTool(it, AgentApprovalRequest(it, "Edit", "A.kt")) {
-                    error("Mutation must not execute")
-                }
-            },
-            requestApproval = { approvals++; true },
-            canPersistToolOutput = { _, _ -> false },
-        )
 
-        val result = loop.run(initial, emptyList())
 
-        assertEquals(AgentStopReason.SessionLimit, result.stopReason)
-        assertEquals(initial, result.messages)
-        assertEquals(0, prepared)
-        assertEquals(0, approvals)
-    }
 
     @Test
     fun executionFailureBecomesCorrelatedToolError() = runTest {
@@ -1574,12 +1712,14 @@ class AgentLoopTest {
     }
 
     @Test
-    fun emergencyIterationWatchdogStopsPathologicalLoop() = runTest {
+    fun noIterationWatchdogAfterTwoHundredTurns() = runTest {
         var requests = 0
         val loop = AgentLoop(
             requestModel = { _, _, _ ->
                 requests++
-                AgentResponse(toolCalls = listOf(AgentToolCall("c-$requests", "read_file", "{}")))
+                if (requests <= 205) AgentResponse(toolCalls = listOf(
+                    AgentToolCall("c-$requests", "read_file", "{}")))
+                else AgentResponse(text = "Finished after $requests requests")
             },
             prepareTool = { call -> PreparedAgentTool(call, null) {
                 AgentToolResult(call.id, call.name, "{}")
@@ -1589,17 +1729,22 @@ class AgentLoopTest {
 
         val result = loop.run(listOf(AgentMessage.user("Loop")), emptyList())
 
-        assertEquals(AgentLoop.RUNAWAY_MODEL_ITERATIONS, requests)
-        assertEquals(AgentStopReason.RunawayGuard, result.stopReason)
-        assertEquals(AgentLoop.RUNAWAY_MODEL_ITERATIONS, result.toolCalls)
+        assertEquals(206, requests)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(205, result.toolCalls)
     }
 
     @Test
-    fun oversizedToolBatchStopsWithoutExecutingAndKeepsCorrelation() = runTest {
-        val calls = (1..AgentLoop.RUNAWAY_TOOL_CALLS + 1).map { AgentToolCall("c-$it", "read_file", "{}") }
+    fun oversizedToolBatchExecutesWithStableCorrelation() = runTest {
+        val calls = (1..1001).map { AgentToolCall("c-$it", "read_file", "{}") }
         var executions = 0
+        var requests = 0
         val loop = AgentLoop(
-            requestModel = { _, _, _ -> AgentResponse(toolCalls = calls) },
+            requestModel = { _, _, _ ->
+                requests++
+                if (requests == 1) AgentResponse(toolCalls = calls)
+                else AgentResponse(text = "Done")
+            },
             prepareTool = { call -> PreparedAgentTool(call, null) {
                 executions++
                 AgentToolResult(call.id, call.name, "{}")
@@ -1609,9 +1754,9 @@ class AgentLoopTest {
 
         val result = loop.run(listOf(AgentMessage.user("Loop")), emptyList())
 
-        assertEquals(0, executions)
-        assertEquals(AgentStopReason.RunawayGuard, result.stopReason)
-        assertEquals(calls.map { it.id }, result.messages.last().toolResults.map { it.callId })
+        assertEquals(1001, executions)
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(calls.map { it.id }, result.messages.flatMap { it.toolResults }.map { it.callId })
     }
 
     @Test
@@ -1679,5 +1824,182 @@ class AgentLoopTest {
         val result = completed.flatMap { it.toolResults }.single()
         assertEquals("edit", result.callId)
         assertTrue(!result.error && "ok" in result.content)
+    }
+
+    @Test
+    fun duplicateTruncatedToolCallIdsAreDeduplicatedAndRenameCreatedFolderIsNotDeleteFolder() = runTest {
+        var turns = 0
+        val approvalTitles = mutableListOf<String>()
+        val loop = AgentLoop(
+            requestModel = { _, _, _ ->
+                turns++
+                when (turns) {
+                    1 -> throw ProviderError.IncompleteGeneration(
+                        reason = "length",
+                        partialText = "Calling",
+                        truncatedToolCalls = listOf(
+                            AgentToolCall("dup", "write_file", "{}"),
+                            AgentToolCall("dup", "write_file", "{}"),
+                        ),
+                    )
+                    2 -> AgentResponse(toolCalls = listOf(
+                        AgentToolCall("c1", "create_directory", """{"path":"tmp"}"""),
+                    ))
+                    3 -> AgentResponse(toolCalls = listOf(
+                        AgentToolCall("c2", "rename_path", """{"path":"tmp","new_name":"renamed"}"""),
+                    ))
+                    else -> AgentResponse(text = "Done")
+                }
+            },
+            prepareTool = { call ->
+                val destructive = if (call.name == "rename_path") "tmp" else null
+                PreparedAgentTool(
+                    call,
+                    AgentApprovalRequest(call, "Action ${call.name}", "detail", destructivePath = destructive),
+                    effect = if (destructive != null) AgentToolEffect.DestructiveWorkspaceMutation
+                    else AgentToolEffect.WorkspaceMutation,
+                ) { AgentToolResult(call.id, call.name, """{"ok":true}""") }
+            },
+            requestApproval = { req ->
+                approvalTitles += req.title
+                true
+            },
+        )
+
+        val result = loop.run(listOf(AgentMessage.user("Go")), emptyList())
+
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        val truncatedCallIds = result.messages[1].toolCalls.map { it.id }
+        assertEquals(listOf("dup", "dup_2"), truncatedCallIds)
+        assertEquals(truncatedCallIds, result.messages[2].toolResults.map { it.callId })
+        assertTrue(approvalTitles.none { it == "Delete folder?" })
+    }
+
+    @Test
+    fun afterMutationRunsOnSuccessFailureAndCancellationOnlyAfterNullBeforeMutation() = runTest {
+        val recorded = mutableListOf<Pair<String, AgentToolResult?>>()
+        var turn = 0
+        val loop = AgentLoop(
+            requestModel = { _, _, _ ->
+                when (++turn) {
+                    1 -> AgentResponse(toolCalls = listOf(
+                        AgentToolCall("r1", "read_file", "{}"),
+                        AgentToolCall("w1", "write_file", "{}"),
+                        AgentToolCall("w2", "write_file", "{}"),
+                        AgentToolCall("w3", "write_file", "{}"),
+                        AgentToolCall("w4", "write_file", "{}"),
+                    ))
+                    else -> AgentResponse(text = "Done")
+                }
+            },
+            prepareTool = { call ->
+                PreparedAgentTool(
+                    call,
+                    AgentApprovalRequest(call, "Act", call.id),
+                    effect = if (call.id == "r1") AgentToolEffect.ReadOnly else AgentToolEffect.WorkspaceMutation,
+                ) {
+                    when (call.id) {
+                        "w1" -> AgentToolResult(call.id, call.name, """{"ok":true}""")
+                        "w2" -> AgentToolResult(call.id, call.name, """{"error":"write_failed"}""", error = true)
+                        "w3" -> throw IllegalStateException("disk error")
+                        else -> AgentToolResult(call.id, call.name, """{"ok":true}""")
+                    }
+                }
+            },
+            requestApproval = { true },
+            beforeMutation = { call -> if (call.id == "w4") "outside_file_scope" else null },
+            afterMutation = { call, result -> recorded += call.id to result },
+        )
+
+        val completed = loop.run(listOf(AgentMessage.user("Run")), emptyList())
+        assertEquals(AgentStopReason.Completed, completed.stopReason)
+        assertEquals(listOf("w1", "w2", "w3"), recorded.map { it.first })
+        assertEquals(false, recorded[0].second?.error)
+        assertEquals(true, recorded[1].second?.error)
+        assertEquals(null, recorded[2].second)
+
+        val cancelRecorded = mutableListOf<Pair<String, AgentToolResult?>>()
+        var cleanupCancellable = false
+        val started = CompletableDeferred<Unit>()
+        val cancelling = async {
+            AgentLoop(
+                requestModel = { _, _, _ ->
+                    AgentResponse(toolCalls = listOf(AgentToolCall("wc", "write_file", "{}")))
+                },
+                prepareTool = { call ->
+                    PreparedAgentTool(
+                        call,
+                        AgentApprovalRequest(call, "Edit", "A.kt"),
+                        effect = AgentToolEffect.WorkspaceMutation,
+                    ) {
+                        started.complete(Unit)
+                        awaitCancellation()
+                    }
+                },
+                requestApproval = { true },
+                beforeMutation = { null },
+                afterMutation = { call, result ->
+                    cleanupCancellable = !currentCoroutineContext().isActive
+                    cancelRecorded += call.id to result
+                },
+            ).run(listOf(AgentMessage.user("Cancel me")), emptyList())
+        }
+        started.await()
+        cancelling.cancelAndJoin()
+        assertEquals(listOf("wc" to null), cancelRecorded)
+        assertTrue(cleanupCancellable)
+    }
+
+    @Test fun repeatedIdenticalFailureGetsAdviceAndTurnContinues() = runTest {
+        val call = AgentToolCall("edit", "write_file", """{"path":"Main.kt"}""")
+        var requests = 0
+        val result = AgentLoop(
+            requestModel = { _, _, _ ->
+                requests++
+                if (requests <= 3) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Tried a different edit")
+            },
+            prepareTool = {
+                PreparedAgentTool(call, AgentApprovalRequest(call, "Edit", "Main.kt"),
+                    effect = AgentToolEffect.WorkspaceMutation) {
+                    AgentToolResult(call.id, call.name,
+                        """{"error":"invalid_arguments","required_action":"Fix the arguments."}""",
+                        error = true, summary = "Failed  write_file")
+                }
+            },
+            requestApproval = { true },
+        ).run(listOf(AgentMessage.user("Edit")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
+
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(4, requests)
+        assertTrue(result.messages.any {
+            it.internalContext?.content?.contains("repeating the exact same tool call") == true
+        })
+        assertEquals(3, result.messages.flatMap { it.toolResults }.size)
+    }
+
+    @Test fun runtimeFailureResultNoLongerEndsTheTurn() = runTest {
+        val call = AgentToolCall("run", "run_command", """{"command":"echo hello"}""")
+        var requests = 0
+        val result = AgentLoop(
+            requestModel = { _, _, _ ->
+                requests++
+                if (requests == 1) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "I will try another command")
+            },
+            prepareTool = {
+                PreparedAgentTool(call, AgentApprovalRequest(call, "Run", "echo hello"),
+                    effect = AgentToolEffect.ForegroundCommand) {
+                    AgentToolResult(call.id, call.name,
+                        """{"error":"sync_required","sync":"pending","required_action":"Resolve the pending file."}""",
+                        error = true, summary = "Failed  run_command")
+                }
+            },
+            requestApproval = { true },
+        ).run(listOf(AgentMessage.user("Run")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
+
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(2, requests)
+        assertTrue(result.messages.flatMap { it.toolResults }.single().error)
     }
 }

@@ -16,10 +16,13 @@ class TestDocumentsProvider : DocumentsProvider() {
     val nodes = linkedMapOf<String, Node>()
     var writable = true
     var rejectDelete = false
+    var beforeOpenDocument: ((String, String) -> Unit)? = null
     var rejectRead = false
     var rejectReadAfterFirstFor: String? = null
     private val readsByName = mutableMapOf<String, Int>()
     var rejectWriteOnceFor: String? = null
+    var truncateOnVerifyReadOnceFor: String? = null
+    private var truncateArmed = false
     var blockNextRead: CountDownLatch? = null
     var readStarted: CountDownLatch? = null
     var reportMetadata = true
@@ -76,6 +79,7 @@ class TestDocumentsProvider : DocumentsProvider() {
         }
     }
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
+        beforeOpenDocument?.invoke(documentId, mode)
         if (rejectRead && mode == "r") throw java.io.FileNotFoundException("read refused")
         val node = nodes[documentId] ?: throw java.io.FileNotFoundException()
         if (mode == "r" && node.name == rejectReadAfterFirstFor) {
@@ -86,6 +90,14 @@ class TestDocumentsProvider : DocumentsProvider() {
         if (mode != "r" && node.name == rejectWriteOnceFor) {
             rejectWriteOnceFor = null
             throw java.io.FileNotFoundException("write refused")
+        }
+        if (mode != "r" && node.name == truncateOnVerifyReadOnceFor) {
+            truncateArmed = true
+        }
+        if (mode == "r" && node.name == truncateOnVerifyReadOnceFor && truncateArmed) {
+            truncateArmed = false
+            truncateOnVerifyReadOnceFor = null
+            node.bytes.writeBytes(byteArrayOf(0x00))
         }
         if (mode == "r") {
             blockNextRead?.let { blocked ->

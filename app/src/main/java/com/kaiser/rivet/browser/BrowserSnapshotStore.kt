@@ -27,6 +27,19 @@ class BrowserSnapshotStore(private val dir: File) {
         ?.mapNotNull { file -> runCatching { BrowserSnapshotCodec.decode(file.readText()) }.getOrNull() }
         ?.sortedByDescending { it.lastUsedAt }.orEmpty()
 
+    fun activeWindow(): String? = runCatching { File(dir, "active-window").readText() }.getOrNull()
+
+    fun saveActiveWindow(id: String?) {
+        runCatching {
+            val target = File(dir, "active-window")
+            if (id == null) target.delete() else {
+                val next = File(dir, "active-window.next")
+                next.writeText(id)
+                if (!next.renameTo(target)) next.delete()
+            }
+        }
+    }
+
     fun delete(id: String) {
         File(dir, "$id.json").delete()
         File(dir, "$id.webp").delete()

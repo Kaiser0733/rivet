@@ -37,8 +37,8 @@ class LocalToolProtocolTest {
         val grammar = LocalToolProtocol.grammar(listOf(
             AgentToolDefinition("read_file", "read", buildJsonObject {}),
             AgentToolDefinition("run_command", "run", buildJsonObject {})))
-        assertTrue(grammar.contains("\"read_file\""))
-        assertTrue(grammar.contains("\"run_command\""))
+        assertTrue(grammar.contains("\"\\\"read_file\\\"\""))
+        assertTrue(grammar.contains("\"\\\"run_command\\\"\""))
         assertTrue(grammar.contains("root ::="))
     }
 
@@ -144,5 +144,37 @@ That is the call.""",
         val parsed = LocalToolProtocol.parse("Here is the answer.", emptySet())
         assertEquals("Here is the answer.", parsed.text)
         assertTrue(parsed.calls.isEmpty())
+    }
+
+    @Test
+    fun grammarQuotesToolNamesAsJsonStringsAndRequiresObjectArguments() {
+        val gbnf = LocalToolProtocol.grammar(
+            listOf(
+                com.kaiser.rivet.agent.AgentToolDefinition(
+                    "read_file",
+                    "Read a file",
+                    kotlinx.serialization.json.buildJsonObject {},
+                ),
+                com.kaiser.rivet.agent.AgentToolDefinition(
+                    "write_file",
+                    "Write a file",
+                    kotlinx.serialization.json.buildJsonObject {},
+                ),
+            )
+        )
+        assertTrue(gbnf, gbnf.contains("name ::= \"\\\"read_file\\\"\" | \"\\\"write_file\\\"\""))
+        assertTrue(gbnf, gbnf.contains("\"\\\"arguments\\\"\" ws \":\" ws object ws \"}\""))
+    }
+
+    @Test
+    fun ignoresToolJsonAndAttemptsInsideThinkingBlocks() {
+        val raw = """
+            <think>I could call {"name":"read_file","arguments":{"path":"a.kt"}} or <tool_call>{"name":"read_file"}</tool_call></think>
+            Here is the plain answer.
+        """.trimIndent()
+        val parsed = LocalToolProtocol.parse(raw, setOf("read_file"))
+        assertTrue(parsed.calls.isEmpty())
+        assertEquals("Here is the plain answer.", parsed.text)
+        assertTrue(!LocalToolProtocol.looksLikeToolAttempt(raw))
     }
 }

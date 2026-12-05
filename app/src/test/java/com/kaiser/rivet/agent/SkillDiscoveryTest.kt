@@ -1,5 +1,6 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.workspace.WorkspaceStructuralStamp
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -170,10 +171,21 @@ class SkillDiscoveryTest {
 
         val root = temp.newFolder("skills")
         val global = runBlocking { SkillDiscovery(root).catalog(null, "") }
-        assertTrue(global.isEmpty)
         assertTrue(global.errors.isEmpty())
         assertEquals(64, global.digest.length)
-        assertEquals(skillCatalogDigest(emptyList()), global.digest)
+        assertEquals(skillCatalogDigest(global.skills), global.digest)
+    }
+
+    @Test fun rivetManualIsInTheCatalogAndLoadsOnDemand() = runBlocking {
+        val catalog = SkillDiscovery(temp.newFolder("skills")).catalog(null, "")
+        val manual = catalog.skills.single { it.name == "rivet-manual" }
+        assertEquals(SkillRootKind.Bundled, manual.source?.kind)
+        assertTrue(manual.modelInvocable)
+        val call = AgentToolCall("manual", "skill", """{"name":"rivet-manual"}""")
+        val result = skillToolResult(call, catalog, manual.name)
+        assertFalse(result.error)
+        assertTrue(result.content.contains("Settings → Autonomy"))
+        assertTrue(result.content.contains("Memory & compaction"))
     }
 
     @Test fun digestIsStableAndTracksDescriptions() {
@@ -205,18 +217,70 @@ class SkillDiscoveryTest {
         val discovery = SkillDiscovery(root)
 
         val first = runBlocking { discovery.catalog(null, "") }
-        assertEquals("First.", first.skills.single().description)
+        assertEquals("First.", first.skills.single { it.name == "demo" }.description)
 
         writeGlobal(root, "demo", "Second.")
         val cached = runBlocking { discovery.catalog(null, "") }
-        assertEquals("First.", cached.skills.single().description)
+        assertEquals("First.", cached.skills.single { it.name == "demo" }.description)
 
         val refreshed = runBlocking { discovery.refresh(null, "") }
-        assertEquals("Second.", refreshed.skills.single().description)
+        assertEquals("Second.", refreshed.skills.single { it.name == "demo" }.description)
         assertNotEquals(first.digest, refreshed.digest)
 
         writeGlobal(root, "demo", "Third.")
         val otherWorkspace = runBlocking { discovery.catalog(null, "other-workspace") }
-        assertEquals("Third.", otherWorkspace.skills.single().description)
+        assertEquals("Third.", otherWorkspace.skills.single { it.name == "demo" }.description)
+    }
+
+    @Test fun catalogWithNullWorkspaceDoesNotPoisonSubsequentWorkspaceCatalog() {
+        val root = temp.newFolder("skills")
+        writeGlobal(root, "global-skill", "Global.")
+        directory(".rivet/skills/project-skill")
+        file(".rivet/skills/project-skill/SKILL.md", "project-skill", "Project.")
+        val discovery = SkillDiscovery(root)
+
+        val globalOnly = runBlocking { discovery.catalog(null, "ws-1") }
+        assertEquals(listOf("global-skill", "rivet-manual"), globalOnly.skills.map { it.name })
+
+        val workspace = object : AgentWorkspace {
+            override suspend fun stat(path: String): AgentWorkspaceEntry {
+                if (path.isNotEmpty() && path !in nodes) throw AgentWorkspaceFailure("missing")
+                val value = nodes[path]
+                return AgentWorkspaceEntry(path, path.isEmpty() || value == null, value?.length?.toLong())
+            }
+            override suspend fun observeStructural(path: String, recursive: Boolean): WorkspaceStructuralStamp {
+                if (path.isNotEmpty() && path !in nodes) throw AgentWorkspaceFailure("missing")
+                val dir = path.isEmpty() || nodes[path] == null
+                return WorkspaceStructuralStamp(path, parentOf(path), dir, null, recursive)
+            }
+            override suspend fun list(path: String): List<AgentWorkspaceEntry> =
+                nodes.entries.filter { parentOf(it.key) == path }
+                    .map { AgentWorkspaceEntry(it.key, it.value == null, it.value?.length?.toLong()) }
+            override suspend fun read(path: String): AgentFileSnapshot {
+                val text = nodes[path] ?: throw AgentWorkspaceFailure("missing")
+                return AgentFileSnapshot(path, text, "", text.length.toLong())
+            }
+            override suspend fun search(path: String, query: String): AgentSearchReport =
+                AgentSearchReport(emptyList(), limited = false, filesScanned = 0, entriesVisited = 0, bytesScanned = 0L, skipped = 0)
+            override suspend fun write(path: String, content: String, expectedHash: String): AgentFileSnapshot =
+                throw UnsupportedOperationException()
+            override suspend fun patch(path: String, expectedHash: String, edits: List<AgentTextEdit>): AgentFileSnapshot =
+                throw UnsupportedOperationException()
+            override suspend fun createFile(path: String): AgentCreatedFile = throw UnsupportedOperationException()
+            override suspend fun createDirectory(path: String): AgentWorkspaceEntry = throw UnsupportedOperationException()
+            override suspend fun rename(path: String, newName: String, approved: WorkspaceStructuralStamp): AgentWorkspaceEntry =
+                throw UnsupportedOperationException()
+            override suspend fun move(
+                path: String,
+                destination: String,
+                approvedSource: WorkspaceStructuralStamp,
+                approvedDestination: WorkspaceStructuralStamp,
+            ): AgentWorkspaceEntry = throw UnsupportedOperationException()
+            override suspend fun delete(path: String, approved: WorkspaceStructuralStamp) =
+                throw UnsupportedOperationException()
+        }
+
+        val withProject = runBlocking { discovery.catalog(workspace, "ws-1") }
+        assertEquals(listOf("global-skill", "project-skill", "rivet-manual"), withProject.skills.map { it.name })
     }
 }

@@ -2,6 +2,7 @@ package com.kaiser.rivet.agent
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,8 +50,15 @@ class GoalMemoryTest {
         assertTrue(MemoryFormat.needsGardening(overSoft))
         val softAppend = MemoryFormat.append(overSoft, "new fact") as MemoryFormat.Append.Saved
         assertTrue(softAppend.garden)
-        assertTrue(MemoryFormat.append(MemoryFormat.render((1..MemoryFormat.HARD_LINES).map { "f$it" }),
-            "new fact") is MemoryFormat.Append.Refused)
+
+    }
+
+    @Test fun rememberingBeyond400FactsSavesAndCompactsDuplicates() {
+        val facts = (1..400).map { "fact $it" }
+        val saved = MemoryFormat.append(MemoryFormat.render(facts + "fact 1"), "new fact")
+            as MemoryFormat.Append.Saved
+        assertTrue(saved.garden)
+        assertEquals(facts + "new fact", MemoryFormat.facts(saved.markdown))
     }
 
     @Test fun forgetAndEditStayLineBased() {
@@ -73,5 +81,55 @@ class GoalMemoryTest {
             "- stack: Kotlin")
         assertEquals(1, changed.size)
         assertTrue(changed.single().internalContext!!.content.contains("paused"))
+    }
+
+    @Test fun anEmptyScopedSnapshotRetiresAnOldGoalFromTheRequest() {
+        val old = GoalDocument.newGoal("finish the tea essay", "chat-a")
+        val previous = GoalMemoryContext.updates(emptyList(), "tree://p", old, "")
+        val updated = previous + GoalMemoryContext.updates(previous, "tree://p", null, "")
+        assertTrue(modelMessages(updated, "tree://p", enforceWorkspace = true).isEmpty())
+        assertNull(old.lineForSession("chat-b"))
+        assertNotNull(old.lineForSession("chat-a"))
+    }
+
+    @Test fun goalMemoryStaysValidAtMaxFactsAndWithoutWorkspace() {
+        val goal = GoalDocument.newGoal("ship safely", "s1")
+        val hugeMemory = (1..200).joinToString("\n") { i -> "- fact $i: ${"é".repeat(280)}" }
+        val bounded = GoalMemoryContext.content(goal, hugeMemory)
+        assertTrue(bounded.toByteArray(Charsets.UTF_8).size <= InternalContext.MAX_CONTENT_BYTES)
+
+        val boundMsg = GoalMemoryContext.updates(emptyList(), "tree://p", goal, hugeMemory).single()
+        assertNotNull(boundMsg.validatedContext())
+
+        val sessionOnly = GoalMemoryContext.updates(emptyList(), null, goal, "").single()
+        assertNotNull(sessionOnly.validatedContext())
+    }
+
+    @Test fun parseExtractsEmbeddedDateWhenStateLineLacksExpectedSeparatorFormat() {
+        val parsed = GoalDocument.parse(
+            """
+            # Goal
+            Ship cleanly
+
+            ## State
+            Active since 2026-10-15 · note
+            """.trimIndent(),
+        )
+        assertNotNull(parsed)
+        assertEquals("2026-10-15", parsed!!.setOn)
+    }
+
+    @Test fun diffShowsTheExactAddedMemoryLine() {
+        val before = "# Project memory\n\n- old\n"
+        val after = "# Project memory\n\n- old\n- new\n"
+        val diff = MemoryFormat.diff(before, after)
+        assertTrue(diff.contains("+ - new"))
+        assertFalse(diff.contains("- - old"))
+    }
+
+    @Test fun diffShowsAllLinesForANewNotebook() {
+        val diff = MemoryFormat.diff("", "# Project memory\n\n- first\n")
+        assertTrue(diff.contains("+ # Project memory"))
+        assertTrue(diff.contains("+ - first"))
     }
 }

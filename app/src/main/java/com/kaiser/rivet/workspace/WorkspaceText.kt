@@ -11,7 +11,10 @@ data class TextSnapshot(val path: WorkspacePath, val text: String, val sha256: S
 data class TextEdit(val oldText: String, val newText: String)
 
 object WorkspaceText {
-    const val MAX_BYTES = 1024 * 1024
+    const val LARGE_FILE_BYTES = 1024 * 1024
+    // Whole-document edits may temporarily hold original bytes, decoded text, replacement,
+    // encoded bytes and verification bytes at the same time.
+    const val MAX_BYTES = 16 * 1024 * 1024
 
     fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }

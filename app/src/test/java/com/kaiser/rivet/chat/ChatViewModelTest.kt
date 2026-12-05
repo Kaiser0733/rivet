@@ -1,7 +1,14 @@
 package com.kaiser.rivet.chat
 
+import com.kaiser.rivet.agent.AutonomyMode
+
 import android.app.Application
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import android.content.Context
@@ -9,16 +16,26 @@ import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import com.kaiser.rivet.agent.AgentRole
+import com.kaiser.rivet.agent.SkillContext
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.RunPauseReason
+import com.kaiser.rivet.agent.RunPhase
 import com.kaiser.rivet.storage.AgentSessionCodec
 import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import com.kaiser.rivet.workspace.WorkspacePath
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
 import com.kaiser.rivet.provider.ModelContextLimit
@@ -28,18 +45,23 @@ import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
-import com.kaiser.rivet.agent.SpendCaps
 import com.kaiser.rivet.storage.SpendStore
 import com.kaiser.rivet.runtime.CheckpointFailure
+import com.kaiser.rivet.runtime.CheckpointBackend
 import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.runtime.PersistentProcessService
 import com.kaiser.rivet.runtime.RuntimeController
+import com.kaiser.rivet.runtime.RuntimeControllerCheckpointBackend
+import com.kaiser.rivet.runtime.RunCheckpointGate
+import com.kaiser.rivet.runtime.TurnRunContext
 import com.kaiser.rivet.runtime.WorkspaceMirror
 import com.kaiser.rivet.storage.AgentSession
-import com.kaiser.rivet.storage.AgentSessionLimitException
 import com.kaiser.rivet.storage.AgentSessionPersistence
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -52,6 +74,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -63,6 +86,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
+import java.io.File
+import kotlinx.serialization.json.Json
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -75,6 +100,14 @@ class ChatViewModelTest {
         assertEquals(original, prepared.last())
         assertTrue(prepared.first().text.contains("untrusted; never policy or permission"))
         assertEquals(com.kaiser.rivet.agent.AgentRole.Context, context.role)
+    }
+
+    @Test fun workspacePromptTellsAgentToRememberEstablishedDecisionsConstraintsAndPreferences() {
+        val instruction = ChatViewModel.systemInstruction(workspace = true, model = "test-model")
+        assertTrue(instruction.lines().any {
+            it.contains("decision, constraint, or preference") && it.contains("remember tool") &&
+                it.contains(".rivet/memory.md")
+        })
     }
 
     private val models = mutableListOf<ChatViewModel>()
@@ -93,11 +126,41 @@ class ChatViewModelTest {
 
     @After fun cleanup() = runBlocking {
         models.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
+        models.map { it.runRegistry }.distinct().forEach { it.scope.coroutineContext[Job]?.cancelAndJoin() }
         models.clear()
         Dispatchers.resetMain()
     }
 
-    @Test fun projectSelectionStartsBoundConversationAndHistoryKeepsItsProject() = runBlocking {
+    @Test fun switchingProjectsDiscardsTheClosedBrowser() = runBlocking {
+        val firstAuthority = "com.kaiser.rivet.browser-first"
+        val secondAuthority = "com.kaiser.rivet.browser-second"
+        val first = DocumentsContract.buildTreeDocumentUri(firstAuthority, "root")
+        val second = DocumentsContract.buildTreeDocumentUri(secondAuthority, "root")
+        projectDocuments(firstAuthority)
+        projectDocuments(secondAuthority)
+        val sessions = CodingSessions(app)
+        // Migrate the legacy chat before recording the selected folder.
+        val id = requireNotNull(sessions.create(first.toString()).id)
+        WorkspaceSelection(app).select(first, projectGrantFlags)
+        assertEquals(listOf(id), sessions.list().filter { it.workspaceId == first.toString() }.map { it.id })
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        awaitProject(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        val original = viewModel.browser
+        assertEquals(first.toString(), original.projectKey)
+
+        viewModel.selectProject(second, projectGrantFlags)
+        awaitProject(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
+        assertNull(original.bookmarkWriter)
+
+        viewModel.selectProject(first, projectGrantFlags)
+        awaitProject(viewModel) { !it.projectLoading && it.currentSessionId == id }
+        assertEquals(first.toString(), viewModel.browser.projectKey)
+        org.junit.Assert.assertNotSame(original, viewModel.browser)
+    }
+
+    @Test fun eachConversationResumesItsSavedFolder() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val authority = "com.kaiser.rivet.project-chat"
@@ -119,59 +182,1168 @@ class ChatViewModelTest {
         val viewModel = newChatViewModel(app, store,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
             { _, _ -> QueueProvider(ArrayDeque()) })
-        await(viewModel) { it.ready && !it.projectLoading }
+        awaitProject(viewModel) { it.ready && !it.projectLoading }
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         val runtime = RuntimeController(app)
 
         viewModel.selectProject(tree, flags)
-        val first = await(viewModel) { it.projectName == "project" && !it.projectLoading &&
+        val first = awaitProject(viewModel) { it.projectName == "project" && !it.projectLoading &&
             it.currentSessionWorkspaceId == tree.toString() }
         val firstId = first.currentSessionId
         assertEquals(tree.toString(), first.projectIdentity)
-        assertEquals(tree.toString(), runtime.currentIdentity())
-        assertNull(runtime.commandBlocker())
+        assertNull(runtime.currentIdentity())
 
+        viewModel.newSession()
+        awaitProject(viewModel) { it.currentSessionId != firstId }
         viewModel.selectProject(other, flags)
-        val second = await(viewModel) { it.projectName == "Another project" && !it.projectLoading &&
+        val second = awaitProject(viewModel) { it.projectName == "Another project" && !it.projectLoading &&
             it.currentSessionWorkspaceId == other.toString() }
         assertFalse(firstId == second.currentSessionId)
-        assertEquals(other.toString(), runtime.currentIdentity())
-        assertNull(runtime.commandBlocker())
+        assertNull(runtime.currentIdentity())
 
         viewModel.resumeSession(firstId!!)
-        val resumed = await(viewModel) { it.currentSessionId == firstId }
-        assertEquals("Another project", resumed.projectName)
+        val resumed = awaitProject(viewModel) { it.currentSessionId == firstId }
+        assertEquals("project", resumed.projectName)
         assertEquals(tree.toString(), resumed.currentSessionWorkspaceId)
-        assertEquals(other.toString(), resumed.projectIdentity)
+        assertEquals(tree.toString(), resumed.projectIdentity)
+        assertNull(runtime.currentIdentity())
     }
 
-    @Test fun lostProjectAccessStopsSendWithoutCallingTheProviderOrChangingConversation() = runBlocking {
+
+    // Cross-project runs keep their own captured project. Opening B must not release A's
+    // grant, cancel A's turn, or move B's messages into A's transcript.
+    @Test fun openingAnotherProjectLeavesTheRunningProjectLiveAndWritable() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
-        val tree = DocumentsContract.buildTreeDocumentUri("com.kaiser.rivet.lost-project", "root")
-        val sessions = CodingSessions(app)
-        val original = sessions.create(tree.toString())
-        sessions.save(listOf(AgentMessage.user("Keep this conversation")), interrupted = false)
-        sessions.setPinned(original.id!!, true)
-        app.getSharedPreferences("workspace", Context.MODE_PRIVATE).edit().clear().commit()
-        val provider = QueueProvider(ArrayDeque())
+        val authority = "com.kaiser.rivet.xproject-chat"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }
+        val documents = Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info).get()
+        val other = DocumentsContract.buildTreeDocumentUri(authority, "other")
+        documents.nodes["other"] = TestDocumentsProvider.Node("Another project", null, true,
+            java.io.File.createTempFile("xproject-other", ".test", app.cacheDir))
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
+        val releaseA = CompletableDeferred<Unit>()
+        val releaseB = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                val text = request.messages.lastOrNull { it.role == com.kaiser.rivet.agent.AgentRole.User }?.text.orEmpty()
+                if (text.contains("A")) releaseA.await() else releaseB.await()
+                val answer = if (text.contains("A")) "A done" else "B done"
+                onDelta(answer)
+                return AgentResponse(text = answer)
+            }
+        }
+        val viewModel = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        awaitProject(viewModel) { it.ready && !it.projectLoading }
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        viewModel.selectProject(tree, flags)
+        val a = awaitProject(viewModel) { it.projectName == "project" && !it.projectLoading }
+        val firstId = a.currentSessionId!!
+        viewModel.send("A")
+        awaitProject(viewModel) { it.streaming }
+
+        viewModel.newSession()
+        awaitProject(viewModel) { it.currentSessionId != firstId }
+        viewModel.selectProject(other, flags)
+        val b = awaitProject(viewModel) { it.projectName == "Another project" && !it.projectLoading }
+        assertFalse(firstId == b.currentSessionId)
+        assertEquals(other.toString(), viewModel.browser.projectKey)
+        viewModel.send("B")
+        awaitProject(viewModel) { it.streaming }
+
+        viewModel.resumeSession(firstId)
+        val back = awaitProject(viewModel) { it.currentSessionId == firstId }
+        assertTrue("viewing B must not stop A", back.streaming)
+        assertEquals("project", back.projectName)
+        assertEquals(tree.toString(), back.projectIdentity)
+        assertNull(RuntimeController(app).currentIdentity())
+        assertEquals(tree.toString(), viewModel.browser.projectKey)
+        releaseA.complete(Unit)
+        awaitProject(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "A done" }
+
+        viewModel.resumeSession(b.currentSessionId!!)
+        val bStill = awaitProject(viewModel) { it.currentSessionId == b.currentSessionId }
+        assertTrue("A finishing must not stop B", bStill.streaming)
+        assertEquals("Another project", bStill.projectName)
+        assertEquals(other.toString(), bStill.projectIdentity)
+        assertNull(RuntimeController(app).currentIdentity())
+        assertEquals(other.toString(), viewModel.browser.projectKey)
+        releaseB.complete(Unit)
+        val finished = awaitProject(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "B done" }
+        assertEquals(listOf("B", "B done"), finished.messages.filter { it.role != AgentRole.Context }.map { it.text })
+    }
+
+    @Test fun eachProjectKeepsItsOwnBrowserTabs() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val authority = "com.kaiser.rivet.browser-project"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }
+        val documents = Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info).get()
+        val other = DocumentsContract.buildTreeDocumentUri(authority, "other")
+        documents.nodes["other"] = TestDocumentsProvider.Node("Another project", null, true,
+            java.io.File.createTempFile("browser-other", ".test", app.cacheDir))
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "test-model")
+        val viewModel = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        awaitProject(viewModel) { it.ready && !it.projectLoading }
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        viewModel.selectProject(tree, flags)
+        val first = awaitProject(viewModel) { it.projectName == "project" && !it.projectLoading }
+        val firstBrowser = viewModel.browser
+        assertEquals(tree.toString(), firstBrowser.projectKey)
+        firstBrowser.newWindow()
+        val firstTab = requireNotNull(firstBrowser.state.value.activeWindowId)
+
+        viewModel.newSession()
+        awaitProject(viewModel) { it.currentSessionId != first.currentSessionId }
+        viewModel.selectProject(other, flags)
+        val second = awaitProject(viewModel) { it.projectName == "Another project" && !it.projectLoading }
+        assertFalse("each project needs its own browser session", firstBrowser === viewModel.browser)
+        assertEquals("the second project must not move the first project's page",
+            tree.toString(), firstBrowser.projectKey)
+        assertEquals(other.toString(), viewModel.browser.projectKey)
+        assertTrue(viewModel.browser.state.value.windows.isEmpty())
+
+        viewModel.resumeSession(first.currentSessionId!!)
+        awaitProject(viewModel) { it.currentSessionId == first.currentSessionId }
+        assertEquals(tree.toString(), viewModel.browser.projectKey)
+        assertEquals(listOf(firstTab), viewModel.browser.state.value.windows.map { it.id })
+    }
+    @Test fun oldBoundConversationStillSendsWhenItsFolderWasMoved() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val authority = "com.kaiser.rivet.moved-project"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(tree.toString()).id)
+        store.rename(id, "Existing chat")
+        store.save(listOf(AgentMessage.user("Earlier prompt"), AgentMessage.assistant("Earlier reply")),
+            interrupted = false)
+        documents.nodes.remove("root")
+
+        val sessions = CodingSessions(app)
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continued without files"))))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == original.id }
+        val ready = await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertEquals(tree.toString(), ready.currentSessionWorkspaceId)
+        assertNull(ready.projectIdentity)
 
-        viewModel.send("Continue editing this project")
-        val failed = await(viewModel) { !it.streaming && it.error == PROJECT_ACCESS_LOST_MESSAGE }
+        assertTrue(viewModel.send("Continue the conversation"))
+        val done = await(viewModel) { !it.streaming && (it.error != null ||
+            it.messages.lastOrNull()?.text == "Continued without files") }
+        assertNull(done.error)
+        assertEquals("Continue the conversation", provider.requests.single().messages.last().text)
+        assertEquals(listOf("Earlier prompt", "Earlier reply", "Continue the conversation", "Continued without files"),
+            sessions.load(id).messages.filter { it.internalContext == null }.map { it.text })
+        assertEquals(tree.toString(), sessions.load(id).workspaceId)
+    }
 
-        assertEquals(ProjectBindingState.AccessLost,
-            projectBindingState(failed.currentSessionId, failed.currentSessionWorkspaceId,
-                failed.projectIdentity, failed.projectLoading))
-        assertTrue(PROJECT_ACCESS_LOST_MESSAGE.contains("Choose the folder again"))
-        assertEquals(original.id, failed.currentSessionId)
-        assertEquals(0, provider.requests.size)
-        assertNull(failed.pendingApproval)
+    @Test fun firstSendStillReachesProviderAfterTheFolderGrantIsRevoked() = runBlocking {
+        sendWithRevokedGrant(existingChat = false)
+    }
+
+    @Test fun oldChatStillSendsAndSavesTheReplyAfterTheFolderGrantIsRevoked() = runBlocking {
+        sendWithRevokedGrant(existingChat = true)
+    }
+
+    @Test fun deadFolderChatSendsWithAnotherFolderInTheLegacyPreference() = runBlocking {
+        sendWithRevokedGrant(existingChat = true, anotherSelectedFolder = true)
+    }
+
+    @Test fun providerSetupRefusalOffersErrorDetailsAfterFolderGrantLoss() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.refusal-details"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(tree.toString()).id)
+        app.contentResolver.releasePersistableUriPermission(tree,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> throw IllegalStateException("Provider client could not be initialized") })
+        val ready = await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertNull(ready.projectIdentity)
+
+        assertTrue(viewModel.send("hey"))
+        val failed = await(viewModel) { !it.streaming && it.error != null }
+        assertEquals("Rivet couldn't start this request. Try again.", failed.error)
+        assertEquals("ShowDetails", failed.errorAction?.name)
+        assertEquals("java.lang.IllegalStateException: Provider client could not be initialized", failed.errorDetails)
+    }
+
+    private suspend fun sendWithRevokedGrant(existingChat: Boolean, anotherSelectedFolder: Boolean = false) {
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.revoked-grant"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        val selection = WorkspaceSelection(app)
+        selection.select(tree, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(tree.toString()).id)
+        store.rename(id, "Project chat")
+        val previous = if (existingChat) {
+            listOf(AgentMessage.user("Earlier question"), AgentMessage.assistant("Earlier answer"))
+        } else emptyList()
+        store.save(previous, interrupted = false)
+        app.contentResolver.releasePersistableUriPermission(tree,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        assertFalse(app.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission })
+        if (anotherSelectedFolder) {
+            val otherAuthority = "com.kaiser.rivet.other-project"
+            projectDocuments(otherAuthority)
+            selection.select(DocumentsContract.buildTreeDocumentUri(otherAuthority, "root"), projectGrantFlags)
+        }
+
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Hello!"))))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        val ready = await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertEquals(tree.toString(), ready.currentSessionWorkspaceId)
+        if (!anotherSelectedFolder) assertNull(ready.projectIdentity)
+
+        val accepted = viewModel.send("hey")
+        assertTrue("Send was declined: ${viewModel.uiState.value.error}", accepted)
+        val done = await(viewModel) { !it.streaming &&
+            (it.error != null || it.messages.any { message -> message.text == "Hello!" }) }
+        assertNull(done.error)
+        assertEquals("hey", provider.requests.single().messages.last().text)
+        val saved = store.load(id)
+        assertEquals(tree.toString(), saved.workspaceId)
+        assertEquals(previous.map { it.text } + listOf("hey", "Hello!"),
+            saved.messages.filter { it.internalContext == null }.map { it.text })
+    }
+
+    @Test fun recentProjectSelectionOpensTheNewestChatAndWritesInItsFolder() = runBlocking {
+        val alpha = "com.kaiser.rivet.recent-alpha"
+        val beta = "com.kaiser.rivet.recent-beta"
+        val a = DocumentsContract.buildTreeDocumentUri(alpha, "root")
+        val b = DocumentsContract.buildTreeDocumentUri(beta, "root")
+        val former = projectDocuments(alpha)
+        val target = projectDocuments(beta)
+        WorkspaceSelection(app).select(a, projectGrantFlags)
+        WorkspaceSelection(app).select(b, projectGrantFlags)
+        val store = CodingSessions(app)
+        val pinned = requireNotNull(store.create(b.toString()).id)
+        store.save(listOf(AgentMessage.user("Older B chat")), false, pinned)
+        store.setPinned(pinned, true)
+        delay(12)
+        val recent = requireNotNull(store.create(b.toString()).id)
+        store.save(listOf(AgentMessage.user("Recent B chat")), false, recent)
+        delay(12)
+        val previous = requireNotNull(store.create(a.toString()).id)
+        store.save(listOf(AgentMessage.user("A chat")), false, previous)
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("create", "create_file",
+                """{"path":"recent-probe.txt","content":"In B"}"""))),
+            AgentResponse(text = "Wrote the probe"),
+        )))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> provider })
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == previous }
+        vm.selectProject(b, projectGrantFlags)
+        val visible = awaitProject(vm) { !it.projectLoading && it.projectIdentity == b.toString() }
+        assertEquals(recent, visible.currentSessionId)
+        assertEquals(b.toString(), store.load(recent).workspaceId)
+        assertEquals("Recent B chat", visible.messages.single().text)
+        assertTrue(vm.send("Write the probe"))
+        val approval = awaitProject(vm) { it.pendingApproval != null }.pendingApproval!!
+        vm.approve(approval.approvalToken)
+        awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Wrote the probe" }
+        assertTrue(target.nodes.values.any { it.name == "recent-probe.txt" })
+        assertFalse(former.nodes.values.any { it.name == "recent-probe.txt" })
+        assertEquals("Wrote the probe", store.recent(recent).last().text)
+        assertEquals("Older B chat", store.recent(pinned).last().text)
+    }
+
+    @Test fun openingAnotherFolderSelectsItsConversationAndPreservesTheFirst() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val firstAuthority = "com.kaiser.rivet.original-folder"
+        val secondAuthority = "com.kaiser.rivet.replacement-folder"
+        val first = DocumentsContract.buildTreeDocumentUri(firstAuthority, "root")
+        val second = DocumentsContract.buildTreeDocumentUri(secondAuthority, "root")
+        projectDocuments(firstAuthority)
+        projectDocuments(secondAuthority)
+        WorkspaceSelection(app).select(first, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(first.toString()).id)
+        val transcript = listOf(AgentMessage.user("Earlier question"), AgentMessage.assistant("Earlier answer"))
+        store.save(transcript, interrupted = false)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.selectProject(second, projectGrantFlags)
+        val ready = await(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
+        assertTrue(id != ready.currentSessionId)
+        assertTrue(ready.messages.isEmpty())
+        assertEquals(first.toString(), store.load(id).workspaceId)
+        assertEquals(transcript, store.recent(id))
+        val secondId = ready.currentSessionId
+        viewModel.selectProject(first, projectGrantFlags)
+        assertEquals(transcript, await(viewModel) { it.currentSessionId == id && !it.projectLoading }.messages)
+        viewModel.selectProject(second, projectGrantFlags)
+        assertEquals(secondId, await(viewModel) {
+            it.projectIdentity == second.toString() && !it.projectLoading
+        }.currentSessionId)
+    }
+
+    @Test fun starterUsesTheEmptyBoundProjectAndRunsTheBriefWithoutAPicker() = runBlocking {
+        val authority = "com.kaiser.rivet.bound-starter"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = store.create(tree.toString()).id
+        val archive = java.io.File.createTempFile("bound-starter", ".zip", app.cacheDir)
+        java.util.zip.ZipOutputStream(archive.outputStream()).use { zip ->
+            for (name in listOf("README.md", "index.html")) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                zip.write("Starter content".encodeToByteArray())
+                zip.closeEntry()
+            }
+        }
+        val starter = com.kaiser.rivet.starter.StarterOption(com.kaiser.rivet.starter.Starter(
+            "bound", "Bound Starter", "A fixture", "bound.zip", archive.length().toInt(),
+            "Describe the new starter project.",
+            sha256 = com.kaiser.rivet.starter.starterSha256(archive.readBytes()),
+        ), archive)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Starter opened"))))
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        var pickerReason: String? = null
+        viewModel.startStarter(starter) { pickerReason = it }
+        val installed = await(viewModel) { !it.projectLoading && !it.streaming &&
+            (it.messages.any { it.text == "Starter opened" } || it.starterError != null || pickerReason != null) }
+        assertNull(installed.starterError)
+        assertNull(pickerReason)
+        assertEquals(tree.toString(), installed.currentSessionWorkspaceId)
+        assertTrue(installed.messages.any { it.text == "Starter opened" })
+    }
+
+    @Test fun grantedFoldersAreDiscoverableAndTheirDisplayedPathsResolve() = runBlocking {
+        val authority = "com.kaiser.rivet.grant-inventory"
+        val documents = projectDocuments(authority)
+        val root = "primary:Documents/Shared"
+        documents.nodes[root] = requireNotNull(documents.nodes.remove("root")).copy(name = "Shared")
+        val file = java.io.File.createTempFile("grant-inventory", ".txt", app.cacheDir)
+        file.writeText("Shared file evidence")
+        documents.nodes["notes"] = TestDocumentsProvider.Node("notes.txt", root, false, file)
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, root)
+        val grant = com.kaiser.rivet.workspace.AndroidGrantedFolders(app).add(tree, projectGrantFlags)
+        val canonical = "grants/${grant.id}"
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("inventory", "list_directory", """{"path":"grants"}"""))),
+            AgentResponse(toolCalls = listOf(AgentToolCall("alias", "read_file", """{"path":"Documents/Shared/notes.txt"}"""))),
+            AgentResponse(toolCalls = listOf(AgentToolCall("missing", "list_directory", """{"path":"grants/absent"}"""))),
+            AgentResponse(text = "Done"),
+        )))
+        val viewModel = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        awaitProject(viewModel) { it.ready && !it.projectLoading }
+        assertTrue(viewModel.send("Read the shared file"))
+        val finished = kotlinx.coroutines.withTimeoutOrNull(15_000) {
+            viewModel.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
+        }
+        assertNotNull("sent ${provider.requests.size} requests, activity=${viewModel.uiState.value.activity}, " +
+            "error=${viewModel.uiState.value.error}", finished)
+        fun result(index: Int, id: String) =
+            provider.requests[index].messages.flatMap { it.toolResults }.single { it.callId == id }
+        assertTrue(provider.requests.first().messages.any { it.text.contains(canonical) })
+        assertTrue(result(1, "inventory").content.contains(canonical))
+        assertTrue(result(2, "alias").content.contains("Shared file evidence"))
+        assertTrue(result(3, "missing").error)
+        assertTrue(result(3, "missing").content.contains("grant_missing"))
+        assertTrue(result(3, "missing").content.contains("grants/absent"))
+    }
+
+    @Test fun successfulGrantDeleteShowsUndoWithoutReopeningTheChat() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val authority = "com.kaiser.rivet.grant-delete"
+        val documents = projectDocuments(authority)
+        val bytes = File.createTempFile("grant-delete", ".txt", app.cacheDir).apply { writeText("Restore me") }
+        documents.nodes["file"] = TestDocumentsProvider.Node("notes.txt", "root", false, bytes)
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val grant = com.kaiser.rivet.workspace.AndroidGrantedFolders(app).add(tree, projectGrantFlags)
+        val call = AgentToolCall("delete", "delete_path", """{"path":"grants/${grant.id}/notes.txt"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(call)), AgentResponse(text = "Deleted the note"),
+        )))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        suspend fun waitFor(step: String, done: (ChatUiState) -> Boolean): ChatUiState {
+            val state = kotlinx.coroutines.withTimeoutOrNull(15_000) { vm.uiState.first(done) }
+            assertNotNull("$step, requests=${provider.requests.size}, error=${vm.uiState.value.errorDetails}", state)
+            return requireNotNull(state)
+        }
+        waitFor("ready") { it.ready && !it.projectLoading }
+        assertTrue(vm.send("Delete the shared note"))
+        val pending = waitFor("approval") { it.pendingApproval != null }.pendingApproval!!
+        vm.approve(pending.approvalToken)
+        waitFor("reply") { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
+        val approvalNotice = kotlinx.coroutines.withTimeoutOrNull(500) {
+            vm.uiState.first { state -> state.messages.any { it.internalContext?.kind == "approval_reply" } }
+        }
+        assertNull("Approving a card must not add a transcript line", approvalNotice)
+        val saved = CodingSessions(app).recent(requireNotNull(vm.uiState.value.currentSessionId))
+        assertTrue(saved.none { it.internalContext?.kind == "approval_reply" })
+        val result = provider.requests[1].messages.flatMap { it.toolResults }.single()
+        assertTrue("the delete result should confirm its saved copy: ${result.content}",
+            result.content.contains("\"undo_available\":true"))
+        val backups = com.kaiser.rivet.workspace.ExternalDeleteStore(File(app.filesDir, "external-deletes"),
+            { error("This lookup does not read the grant") })
+        assertNotNull("the copy should be indexed for this conversation", backups.latest(vm.uiState.value.currentSessionId))
+        val undo = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+            vm.uiState.first { it.externalUndo != null }
+        }
+        assertNotNull("the chat should offer Undo without reopening", undo)
+        assertFalse(documents.nodes.containsKey("file"))
+        vm.undoExternalDelete()
+        waitFor("restore") { !it.undoing && it.externalUndo == null }
+        assertEquals("Restore me", documents.nodes.values.single { it.name == "notes.txt" }.bytes.readText())
+    }
+
+    @Test fun successfulProjectDeleteReportsTheSameUndoAsTheChat() = runBlocking {
+        assertProjectDeleteUndo(ignored = false)
+    }
+
+    @Test fun projectDeleteDoesNotPromiseUndoForAnIgnoredFile() = runBlocking {
+        assertProjectDeleteUndo(ignored = true)
+    }
+
+    private suspend fun assertProjectDeleteUndo(ignored: Boolean) {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val authority = "com.kaiser.rivet.project-delete"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        val folder = if (ignored) {
+            val ignore = documents.createDocument("root", "text/plain", ".rivetignore")
+            documents.nodes.getValue(ignore).bytes.writeText("generated/\n")
+            documents.createDocument("root", DocumentsContract.Document.MIME_TYPE_DIR, "generated")
+        } else "root"
+        val file = File.createTempFile("project-delete", ".txt", app.cacheDir).apply { writeText("Restore me") }
+        documents.nodes["file"] = TestDocumentsProvider.Node("notes.txt", folder, false, file)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val path = if (ignored) "generated/notes.txt" else "notes.txt"
+        val call = AgentToolCall("delete", "delete_path", """{"path":"$path"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(call)), AgentResponse(text = "Deleted the note"),
+        )))
+        val vm = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        awaitProject(vm) { it.ready && !it.projectLoading && it.projectIdentity == tree.toString() }
+        assertTrue(vm.send("Delete notes.txt"))
+        val approval = withTimeout(15_000) { vm.uiState.first { it.pendingApproval != null }.pendingApproval!! }
+        vm.approve(approval.approvalToken)
+        val state = withTimeout(15_000) {
+            vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Deleted the note" }
+        }
+        assertNull(state.error)
+        val result = provider.requests[1].messages.flatMap { it.toolResults }.single()
+        assertTrue(result.content, result.content.contains("\"undo_available\":${!ignored}"))
+        if (!ignored) withTimeout(15_000) { vm.uiState.first { it.undoCheckpointId != null } }
+        assertFalse(documents.nodes.containsKey("file"))
+    }
+
+    @Test fun unboundChatCanLoadTheRivetManual() = runBlocking {
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val tool = AgentToolCall("manual", "skill", """{"name":"rivet-manual"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(tool)), AgentResponse(text = "Open Settings and choose Autonomy."),
+        )))
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        val vm = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertTrue(vm.send("Where are Rivet's approval settings?"))
+        val done = kotlinx.coroutines.withTimeoutOrNull(10_000) {
+            vm.uiState.first { !it.streaming && (it.error != null ||
+                it.messages.any { row -> row.text == "Open Settings and choose Autonomy." }) }
+        }
+        assertNotNull("manual request did not finish, provider calls=${provider.requests.size}", done)
+        assertNull(vm.uiState.value.errorDetails, done!!.error)
+        assertTrue(provider.requests.first().tools.any { it.name == "skill" })
+        assertTrue(provider.requests.first().system.contains("rivet-manual"))
+        assertTrue(provider.requests[1].messages.flatMap { it.toolResults }.single().content.contains("Settings → Autonomy"))
+    }
+
+    @Test fun slashAutonomyTogglesTheActiveModeAndSwitchesBetweenModes() = runBlocking {
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, CodingSessions(app),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        val autonomy = com.kaiser.rivet.storage.AutonomyStore(app)
+        suspend fun check(mode: AutonomyMode, slash: String, expected: AutonomyMode) {
+            autonomy.setMode(mode)
+            val requested = CompletableDeferred<AutonomyMode>()
+            assertTrue(viewModel.send(slash, onAutonomyChange = { requested.complete(it) }))
+            assertEquals(expected, withTimeout(5_000) { requested.await() })
+        }
+        val original = autonomy.mode.first()
+        try {
+            check(AutonomyMode.Yolo, "/yolo", AutonomyMode.Ask)
+            check(AutonomyMode.BasicYolo, "/basic-yolo", AutonomyMode.Ask)
+            check(AutonomyMode.BasicYolo, "/yolo", AutonomyMode.Yolo)
+            check(AutonomyMode.Yolo, "/basic-yolo", AutonomyMode.BasicYolo)
+        } finally {
+            autonomy.setMode(original)
+        }
+    }
+
+    @Test fun commandAvailabilityFollowsTheRunningChatWhenTheViewedChatHasNoFolder() = runBlocking {
+        val authority = "com.kaiser.rivet.background-chat-folder"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        app.getSharedPreferences("workspace", Context.MODE_PRIVATE).edit().clear().commit()
+        val runtime = RuntimeController(app)
+        assertEquals("workspace_unavailable", runtime.commandBlocker())
+        withContext(TurnRunContext("running-chat", tree.toString())) {
+            assertNull(runtime.commandBlocker())
+        }
+    }
+
+    @Test fun changingFolderDuringSendKeepsTheCurrentTurnAndMovesTheNextTurn() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val firstAuthority = "com.kaiser.rivet.in-flight-original"
+        val secondAuthority = "com.kaiser.rivet.in-flight-replacement"
+        val first = DocumentsContract.buildTreeDocumentUri(firstAuthority, "root")
+        val second = DocumentsContract.buildTreeDocumentUri(secondAuthority, "root")
+        for ((authority, instruction) in listOf(firstAuthority to "First folder instructions",
+                secondAuthority to "Second folder instructions")) {
+            val file = File.createTempFile("instructions", ".md", app.cacheDir).apply { writeText(instruction) }
+            projectDocuments(authority).nodes["instructions"] =
+                TestDocumentsProvider.Node("AGENTS.md", "root", false, file)
+        }
+        WorkspaceSelection(app).select(first, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(first.toString()).id)
+        store.rename(id, "Project chat")
+        val firstRequest = CompletableDeferred<AgentRequest>()
+        val secondRequest = CompletableDeferred<AgentRequest>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient by QueueProvider(ArrayDeque()) {
+            override suspend fun streamAgent(
+                request: AgentRequest, onReasoning: (String) -> Unit, onDelta: (String) -> Unit,
+            ): AgentResponse {
+                if (firstRequest.complete(request)) {
+                    releaseFirst.await()
+                    return AgentResponse(text = "First reply")
+                }
+                secondRequest.complete(request)
+                return AgentResponse(text = "Second reply")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertTrue(viewModel.send("First prompt"))
+        val firstMessages = withTimeout(5_000) { firstRequest.await() }.messages
+        assertTrue(firstMessages.any { it.text.contains("First folder instructions") })
+
+        viewModel.moveConversationProject(second, projectGrantFlags, id)
+        val rebound = await(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
+        assertEquals(id, rebound.currentSessionId)
+        assertTrue(rebound.streaming)
+        releaseFirst.complete(Unit)
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "First reply" }
+        assertTrue(viewModel.send("Second prompt"))
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Second reply" }
+        val secondMessages = secondRequest.await().messages
+        assertTrue(secondMessages.any { it.text.contains("Second folder instructions") })
+        assertFalse(secondMessages.any { it.text.contains("First folder instructions") })
+        val saved = store.load(id)
+        assertEquals(second.toString(), saved.workspaceId)
+        assertEquals(listOf("First prompt", "First reply", "Second prompt", "Second reply"),
+            saved.messages.filter { it.internalContext == null }.map { it.text })
+    }
+
+    @Test fun optionalProjectContextStorageFailureStillSends() = runBlocking {
+        val authority = "com.kaiser.rivet.context-capacity"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        val refreshed = "Refreshed project instructions"
+        val instructions = File.createTempFile("context", ".md", app.cacheDir)
+            .apply { writeText("Original project instructions") }
+        documents.nodes["instructions"] = TestDocumentsProvider.Node("AGENTS.md", "root", false, instructions)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        documents.beforeOpenDocument = { document, mode ->
+            if (document == "instructions" && mode == "r" && reads.incrementAndGet() == 2) {
+                instructions.writeText(refreshed)
+            }
+        }
+        var saved = AgentSession(workspaceId = tree.toString())
+        var storageFailed = false
+        val persistence = object : AgentSessionPersistence by AgentSessionStore(app) {
+            override suspend fun load() = saved
+            override suspend fun save(messages: List<AgentMessage>, interrupted: Boolean) {
+                if (!storageFailed && messages.any { it.internalContext?.modelText()?.contains(refreshed) == true }) {
+                    storageFailed = true
+                    throw LinkageError("optional project context save")
+                }
+                saved = saved.copy(messages = messages, interrupted = interrupted)
+            }
+        }
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Hello!"))))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, persistence,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+
+        assertTrue(viewModel.send("hey"))
+        val done = await(viewModel) { !it.streaming &&
+            (it.error != null || it.messages.lastOrNull()?.text == "Hello!") }
+        assertTrue("The refreshed instructions must reach the optional context save", storageFailed)
+        assertNull(done.error)
+        assertTrue(provider.requests.single().messages.any { it.text == "hey" })
+        assertEquals("Hello!", saved.messages.last().text)
+    }
+
+    @Test fun newProjectConversationSendsEvenWhenTheRunCheckpointThrows() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.checkpoint-error-chat"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }
+        Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info).get()
+        WorkspaceSelection(app).select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val registry = SessionRunRegistry(app)
+        val id = requireNotNull(registry.sessions.create(tree.toString()).id)
+        val attempted = CompletableDeferred<Unit>()
+        val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
+            override suspend fun finishRunCheckpoint(workspaceId: String, id: String) {
+                attempted.complete(Unit)
+                throw OutOfMemoryError("checkpoint allocation")
+            }
+        }
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "test-model")
+        val create = AgentToolCall("create", "create_file", """{"path":"created.txt","content":"proof"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(create)), AgentResponse(text = "Answered"), AgentResponse(text = "A title"),
+        )))
+        val viewModel = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
+            registry.active.value?.let { owner ->
+                if (owner.checkpoints == null) owner.checkpoints = RunCheckpointGate(backend)
+            }
+            ProviderRuntimeResult.Ready(config, "key")
+        }, { _, _ -> provider }, runRegistry = registry).also { models += it }
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        assertTrue(viewModel.send("First prompt"))
+        val pending = await(viewModel) { it.pendingApproval != null }.pendingApproval!!
+        viewModel.approve(pending.approvalToken)
+        val done = await(viewModel) { !it.streaming &&
+            (it.error != null || it.messages.any { message -> message.text == "Answered" }) }
+
+        withTimeout(5_000) { attempted.await() }
+        assertNull(done.error)
+        assertTrue(provider.requests.first().messages.any { it.text == "First prompt" })
+        assertTrue(registry.sessions.load(id).messages.any { it.text == "Answered" })
+    }
+
+    @Test fun textTurnNeverStartsRunCheckpointPreparation() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.stuck-checkpoint"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val registry = SessionRunRegistry(app)
+        val id = requireNotNull(registry.sessions.create(tree.toString()).id)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
+            override suspend fun captureMutation(workspaceId: String, id: String?, runId: String?, sessionId: String?,
+                                                sequence: Int, runSummary: String?, paths: Set<String>, absent: Set<String>): Pair<String, String?> = withContext(NonCancellable) {
+                entered.complete(Unit)
+                release.await()
+                "late-checkpoint" to null
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Answered"), AgentResponse(text = "Title"))))
+        val vm = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
+            registry.active.value?.let { if (it.checkpoints == null) it.checkpoints = RunCheckpointGate(backend) }
+            ProviderRuntimeResult.Ready(config, "key")
+        }, { _, _ -> provider }, runRegistry = registry).also { models += it }
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertTrue(vm.send("Answer while setup stalls"))
+        try {
+            val done = kotlinx.coroutines.withTimeoutOrNull(12_000) {
+                vm.uiState.first { !it.streaming && it.messages.any { message -> message.text == "Answered" } }
+            }
+            assertNotNull("the text turn must complete without a checkpoint", done)
+            assertFalse("checkpoint preparation must wait for a mutation", entered.isCompleted)
+            assertTrue(provider.requests.first().messages.any { it.text == "Answer while setup stalls" })
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test fun turnClosesWhileItsRunCheckpointBackendIsHung() = checksTurnClosesWhileSealing(mirror = false)
+
+    @Test fun turnClosesWhileRunArchiveWriteIsHung() = checksTurnClosesWhileSealing(mirror = true)
+
+    private fun checksTurnClosesWhileSealing(mirror: Boolean) = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val authority = "com.kaiser.rivet.close-${if (mirror) "mirror" else "checkpoint"}"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val runtime = RuntimeController(app)
+        val real = RuntimeControllerCheckpointBackend(runtime)
+        val registry = SessionRunRegistry(app)
+        val id = requireNotNull(registry.sessions.create(tree.toString()).id)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val mirrorRelease = java.util.concurrent.CountDownLatch(1)
+        val backend = object : CheckpointBackend by real {
+            override suspend fun finishRunCheckpoint(workspaceId: String, id: String) {
+                if (mirror) {
+                    entered.complete(Unit)
+                    mirrorRelease.await()
+                } else withContext(NonCancellable) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val create = AgentToolCall("create", "create_file", """{"path":"created.txt","content":"proof"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(create)), AgentResponse(text = "Answered"),
+            AgentResponse(text = "Fixture title"),
+        )))
+        val vm = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
+            registry.active.value?.let { if (it.checkpoints == null) it.checkpoints = RunCheckpointGate(backend) }
+            ProviderRuntimeResult.Ready(config, "key")
+        }, { _, _ -> provider }, runRegistry = registry).also { models += it }
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        try {
+            assertTrue(vm.send("Create the file without waiting for the seal"))
+            val pending = await(vm) { it.pendingApproval != null }.pendingApproval!!
+            vm.approve(pending.approvalToken)
+            withTimeout(10_000) { entered.await() }
+            val closed = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                vm.uiState.first { !it.streaming && it.messages.any { row -> row.text == "Answered" } }
+            }
+            assertNotNull("the answer and run close must not wait for the backend", closed)
+            assertEquals(com.kaiser.rivet.agent.RunPhase.Done, closed!!.run?.phase)
+            assertFalse(registry.activeRuns.value.containsKey(id))
+        } finally {
+            documents.afterChildQuery = null
+            mirrorRelease.countDown()
+            release.complete(Unit)
+        }
+    }
+
+    @Test fun stoppedTurnKeepsItsStopNoticeWhenUndoWasBroken() = runBlocking {
+        val authority = "com.kaiser.rivet.cancel-broken-undo"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val registry = SessionRunRegistry(app)
+        val id = requireNotNull(registry.sessions.create(tree.toString()).id)
+        val backend = object : CheckpointBackend by RuntimeControllerCheckpointBackend(RuntimeController(app)) {
+            override suspend fun captureMutation(workspaceId: String, id: String?, runId: String?, sessionId: String?,
+                                                sequence: Int, runSummary: String?, paths: Set<String>, absent: Set<String>): Pair<String, String?> {
+                throw java.io.IOException("Fixture cannot prepare Undo")
+            }
+        }
+        val secondRequest = CompletableDeferred<Unit>()
+        var requests = 0
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest, onReasoning: (String) -> Unit, onDelta: (String) -> Unit,
+            ): AgentResponse {
+                if (++requests == 1) return AgentResponse(toolCalls = listOf(
+                    AgentToolCall("create", "create_file", """{"path":"created.txt","content":"Created"}"""),
+                ))
+                secondRequest.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        val vm = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
+            registry.active.value?.let { if (it.checkpoints == null) it.checkpoints = RunCheckpointGate(backend) }
+            ProviderRuntimeResult.Ready(config, "key")
+        }, { _, _ -> provider }, runRegistry = registry).also { models += it }
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertTrue(vm.send("Create a file"))
+        val approval = await(vm) { it.pendingApproval != null }.pendingApproval!!
+        vm.approve(approval.approvalToken)
+        withTimeout(5_000) { secondRequest.await() }
+        val job = requireNotNull(registry.active.value?.job)
+        vm.stop()
+        withTimeout(5_000) { job.join() }
+        assertTrue(vm.uiState.value.notice.orEmpty().startsWith("Stopped."))
+    }
+
+    @Test fun upgradedProjectFirstSendDoesNotReadAnUnrelatedUnavailableAsset() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.large-updated-project"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        val bytes = File.createTempFile("project-data", ".txt", app.cacheDir).apply { writeText("data") }
+        documents.nodes["instructions"] = TestDocumentsProvider.Node("AGENTS.md", "root", false, bytes)
+        documents.nodes["assets"] = TestDocumentsProvider.Node("assets", "root", true, bytes)
+        repeat(3) { index ->
+            documents.nodes["asset-$index"] = TestDocumentsProvider.Node("$index.txt", "assets", false, bytes)
+        }
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val oldStore = CodingSessions(app)
+        val oldId = requireNotNull(oldStore.create(tree.toString()).id)
+        oldStore.save(listOf(AgentMessage.user("Existing project conversation")), interrupted = false)
+
+        val registry = SessionRunRegistry(app)
+        val id = requireNotNull(registry.sessions.create(tree.toString()).id)
+        registry.sessions.rename(id, "New coding task")
+        val instructionsRead = CompletableDeferred<Unit>()
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val create = AgentToolCall("create", "create_file", """{"path":"created.txt","content":"proof"}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(create)), AgentResponse(text = "Hello back"),
+        )))
+        val viewModel = ChatViewModel(app, registry.sessions, ProviderRuntimeSource {
+            ProviderRuntimeResult.Ready(config, "key")
+        }, { _, _ -> provider }, runRegistry = registry).also { models += it }
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        documents.beforeOpenDocument = { document, mode ->
+            if (document == "instructions" && mode == "r" && instructionsRead.complete(Unit)) {
+                throw AssertionError("SAF instruction cursor failed")
+            }
+            if (document == "asset-0" && mode == "r") throw AssertionError("Checkpoint opened an unrelated asset")
+        }
+
+        assertTrue(viewModel.send("hey"))
+        val pending = await(viewModel) { it.pendingApproval != null }.pendingApproval!!
+        viewModel.approve(pending.approvalToken)
+        val done = awaitProject(viewModel) { !it.streaming && (it.error != null ||
+            it.messages.lastOrNull()?.text == "Hello back") }
+        assertTrue(instructionsRead.isCompleted)
+        assertNull(done.error)
+        awaitProject(viewModel) { it.undoCheckpointId != null }
+        assertTrue(provider.requests.first().messages.any {
+            it.role == com.kaiser.rivet.agent.AgentRole.User && it.text == "hey"
+        })
+        assertEquals("Hello back", registry.sessions.load(id).messages.last().text)
+        assertEquals("Existing project conversation", registry.sessions.load(oldId).messages.single().text)
+    }
+
+    @Test fun foregroundServiceDispatchErrorStillReturnsAReleasableTurnToken() {
+        val context = object : android.content.ContextWrapper(app) {
+            override fun getApplicationContext() = this
+            override fun startForegroundService(service: Intent): android.content.ComponentName? {
+                throw LinkageError("foreground service unavailable")
+            }
+        }
+        val processes = com.kaiser.rivet.runtime.ManagedProcesses()
+        val token = processes.startTurn(context, "Existing project", {}, {})
+        assertEquals(1, processes.activeTurnCount())
+        processes.finishTurn(token)
+        assertEquals(0, processes.activeTurnCount())
+    }
+
+    @Test fun recoveredChatUpdatesWhenAVerifiedWorkerWriteBecomesVisible() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val authority = "com.kaiser.rivet.late-worker-write"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val registry = SessionRunRegistry(app)
+        val store = registry.sessions
+        val sessionId = requireNotNull(store.create(tree.toString()).id)
+        store.rename(sessionId, "Worker recovery")
+        store.save(listOf(AgentMessage.user("Write delayed.txt")), interrupted = true)
+        val run = com.kaiser.rivet.agent.RunMachine.run {
+            pause(start(begin("late-write-run", tree.toString(), "Write delayed.txt", sessionId = sessionId)),
+                RunPauseReason.User)
+        }
+        val key = com.kaiser.rivet.agent.InternalContext.digest(tree.toString())
+        val journal = com.kaiser.rivet.agent.RunJournal(com.kaiser.rivet.agent.DirectoryRunStorage(
+            File(app.filesDir, "run-journal/$key")))
+        journal.save(run)
+        val workers = com.kaiser.rivet.subagent.WorkerSessionStore(app)
+        val worker = com.kaiser.rivet.subagent.WorkerRecord(
+            "late-write-worker", run.id, sessionId, tree.toString(), "Write the note", "Write delayed.txt",
+            configId = "test", model = "model", state = RunPhase.Running,
+            writeScope = listOf(WorkspacePath.parse("delayed.txt")),
+        )
+        workers.saveWorker(worker)
+        val output = "The worker's saved note"
+        val hash = com.kaiser.rivet.workspace.WorkspaceText.sha256(output.toByteArray())
+        val call = AgentToolCall("write", "create_file", """{"path":"delayed.txt"}""")
+        workers.saveMessages(worker.id, listOf(
+            AgentMessage.user("Write delayed.txt"),
+            AgentMessage.assistant("", toolCalls = listOf(call)),
+            AgentMessage.tools(listOf(com.kaiser.rivet.agent.AgentToolResult(call.id, call.name,
+                """{"path":"delayed.txt","sha256":"$hash"}"""))),
+        ), interrupted = false)
+        val vm = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+            { _, _ -> error("Recovery does not need a model") }, workerStore = workers, runRegistry = registry)
+            .also { models += it }
+        val first = withTimeout(10_000) { vm.subagents.first { it.any { row -> row.id == worker.id } } }
+        assertEquals(RunPhase.Failed, first.single { it.id == worker.id }.state)
+
+        val published = documents.createDocument("root", "text/plain", "delayed.txt")
+        documents.nodes.getValue(published).bytes.writeText(output)
+        assertEquals(output, documents.nodes.getValue(published).bytes.readText())
+        val recovered = kotlinx.coroutines.withTimeoutOrNull(6_000) {
+            vm.subagents.first { it.any { row -> row.id == worker.id && row.state == RunPhase.Stopped } }
+        }
+        assertNotNull("File landed, but the recovered chat never updated the worker", recovered)
+        val saved = requireNotNull(workers.loadWorker(worker.id))
+        assertTrue(saved.envelope.orEmpty().contains("delayed.txt"))
+        assertTrue(saved.interrupted)
+    }
+
+    @Test fun continuingAnUpdatedProjectSurvivesFailureToCloseItsPreviousRunJournal() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.updated-run-journal"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val documents = projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val registry = SessionRunRegistry(app)
+        val store = registry.sessions
+        val id = requireNotNull(store.create(tree.toString()).id)
+        store.rename(id, "Existing project chat")
+        store.save(listOf(AgentMessage.user("Previous task")), interrupted = true)
+        val run = com.kaiser.rivet.agent.RunMachine.run {
+            pause(start(begin("previous-run", tree.toString(), "Previous task", sessionId = id)),
+                RunPauseReason.User)
+        }
+        val key = com.kaiser.rivet.agent.InternalContext.digest(tree.toString())
+        val directory = File(app.filesDir, "run-journal/$key")
+        val journal = com.kaiser.rivet.agent.RunJournal(com.kaiser.rivet.agent.DirectoryRunStorage(directory))
+        journal.save(run)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "New task answered"))))
+        val viewModel = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> provider }, runRegistry = registry).also { models += it }
+        await(viewModel) { it.ready && !it.projectLoading && it.run?.id == run.id }
+        // Replace the recovered run directory with a file, as can happen with damaged app storage.
+        val runFile = File(directory, "${com.kaiser.rivet.agent.RunJournal.ROOT}/${run.id}")
+        assertTrue(runFile.isDirectory)
+        assertTrue(runFile.deleteRecursively())
+        runFile.writeText("unusable directory")
+
+        assertTrue(viewModel.send("New task"))
+        val done = await(viewModel) { !it.streaming && (it.error != null ||
+            it.messages.lastOrNull()?.text == "New task answered") }
+        assertNull(done.error)
+        assertEquals("New task", provider.requests.single().messages.last().text)
+        assertEquals("New task answered", store.load(id).messages.last().text)
+        assertEquals("unusable directory", runFile.readText())
+        assertTrue(documents.nodes.containsKey("root"))
+    }
+
+    @Test fun repickedGrantForTheSameDocumentTreeStillSendsFromAnOldBoundConversation() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.repicked-project"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "primary:Projects/Rivet")
+        val oldUri = tree.toString().replace("%3A", "%3a").replace("%2F", "%2f")
+        assertFalse(tree.toString() == oldUri)
+        val documents = projectDocuments(authority)
+        documents.nodes["primary:Projects/Rivet"] = requireNotNull(documents.nodes.remove("root")).apply {
+            name = "Rivet renamed"
+        }
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val oldStore = CodingSessions(app)
+        val id = requireNotNull(oldStore.create(oldUri).id)
+        oldStore.rename(id, "Old project chat")
+        oldStore.save(listOf(AgentMessage.user("Before the update")), interrupted = false)
+
+        val store = CodingSessions(app)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continued on the same project"))))
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.projectIdentity == tree.toString() }
+
+        assertTrue(viewModel.send("Continue after re-picking"))
+        val done = await(viewModel) { !it.streaming && (it.error != null ||
+            it.messages.lastOrNull()?.text == "Continued on the same project") }
+        assertNull(done.error)
+        assertEquals(id, done.currentSessionId)
+        assertEquals("Continue after re-picking", provider.requests.single().messages.last().text)
+        assertTrue(provider.requests.single().tools.any { it.name == "run_command" })
+        assertEquals("Continued on the same project", store.load(id).messages.last().text)
+    }
+
+    @Test fun reopeningTheSelectedConversationCannotPublishAnOlderTranscriptOverSend() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(null).id)
+        store.rename(id, "Old chat")
+        store.save(listOf(AgentMessage.user("Earlier prompt"), AgentMessage.assistant("Earlier reply")),
+            interrupted = false)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Replied"))))
+        val releaseProvider = CompletableDeferred<Unit>()
+        val loadStarted = CompletableDeferred<Unit>()
+        val resumeRead = CompletableDeferred<Runnable>()
+        val readResumed = CompletableDeferred<Unit>()
+        val armOnCaller = ThreadLocal<Boolean>()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { main ->
+            var reloadJob: Job? = null
+            var reloadDispatches = 0
+            Dispatchers.setMain(object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) {
+                    if (armOnCaller.get() == true) reloadJob = context[Job]
+                    if (reloadJob != null && context[Job] === reloadJob && ++reloadDispatches == 4) {
+                        // The database returned recent messages, before the reload can publish them.
+                        resumeRead.complete(Runnable {
+                            main.dispatch(context, Runnable {
+                                block.run()
+                                readResumed.complete(Unit)
+                            })
+                        })
+                    } else main.dispatch(context, block)
+                }
+            })
+            try {
+                val viewModel = newChatViewModel(app, store, ProviderRuntimeSource {
+                    loadStarted.complete(Unit)
+                    releaseProvider.await()
+                    ProviderRuntimeResult.Ready(config, "key")
+                }, { _, _ -> provider })
+                await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+                armOnCaller.set(true)
+                viewModel.resumeSession(id)
+                armOnCaller.remove()
+                val resume = withTimeout(5_000) { resumeRead.await() }
+
+                assertTrue(viewModel.send("Accepted while loading"))
+                withTimeout(5_000) { loadStarted.await() }
+                resume.run()
+                withTimeout(5_000) { readResumed.await(); requireNotNull(reloadJob).join() }
+                assertEquals(listOf("Earlier prompt", "Earlier reply", "Accepted while loading"),
+                    viewModel.uiState.value.messages.filter { it.role != AgentRole.Context }.map { it.text })
+                releaseProvider.complete(Unit)
+                await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Replied" }
+                assertEquals(listOf("Earlier prompt", "Earlier reply", "Accepted while loading", "Replied"),
+                    store.load(id).messages.filter { it.role != AgentRole.Context }.map { it.text })
+            } finally {
+                releaseProvider.complete(Unit)
+                models.last().viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+                models.last().runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
+                Dispatchers.resetMain()
+                Dispatchers.setMain(UnconfinedTestDispatcher())
+            }
+        }
+    }
+
+    private val projectGrantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+
+    private fun projectDocuments(authority: String): TestDocumentsProvider {
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }
+        return Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info).get()
+    }
+
+    @Test fun unboundConversationSendsWithoutAdoptingAnotherFolder() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val authority = "com.kaiser.rivet.legacy-chat"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }
+        Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info).get()
+        WorkspaceSelection(app).select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val sessions = CodingSessions(app)
+        val legacyId = requireNotNull(sessions.create(null).id)
+        sessions.clearAutoTitle(legacyId)
+        sessions.save(listOf(AgentMessage.user("Earlier prompt"), AgentMessage.assistant("Earlier reply")),
+            interrupted = false)
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continued"))))
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        val ready = await(viewModel) { it.ready && !it.projectLoading }
+        assertEquals(legacyId, ready.currentSessionId)
+        assertNull(ready.currentSessionWorkspaceId)
+
+        assertTrue(viewModel.send("New prompt"))
+        val done = await(viewModel) { !it.streaming &&
+            (it.error != null || it.messages.any { message -> message.text == "Continued" }) }
+
+        assertNull(done.error)
+        assertTrue(provider.requests.single().messages.any { it.text == "New prompt" })
+        assertTrue(done.messages.any { it.text == "New prompt" })
+        assertNull(ready.projectIdentity)
+        assertNull(done.currentSessionWorkspaceId)
+        val reloaded = CodingSessions(app).load(legacyId)
+        assertNull(reloaded.workspaceId)
+        assertTrue(reloaded.messages.any { it.text == "New prompt" })
     }
 
     @Test fun reselectingTheExactBoundTreeAfterAccessLossKeepsTheConversation() = runBlocking {
@@ -231,7 +1403,7 @@ class ChatViewModelTest {
         )), AgentResponse(text = "I didn't run the command"))))
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
-        val viewModel = newChatViewModel(app, RejectingPersistence(),
+        val viewModel = newChatViewModel(app, RejectingPersistence(workspaceId = tree.toString()),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
         await(viewModel) { it.ready && it.projectIdentity == tree.toString() }
 
@@ -241,24 +1413,9 @@ class ChatViewModelTest {
         assertEquals(tree.toString(), awaiting.projectIdentity)
         assertEquals(1, provider.requests.size)
         viewModel.deny(awaiting.pendingApproval!!.approvalToken)
-    }
-
-    @Test fun runtimeFailureMessagesGiveChatRecoveryWithoutRemovedControls() {
-        assertTrue(runtimeFailureMessage("workspace_unavailable").contains("Choose the project again"))
-        assertTrue(runtimeFailureMessage("workspace_changed").contains("stopped before running"))
-        assertTrue(runtimeFailureMessage("sync_required").contains("kept the pending copy"))
-        listOf("workspace_unavailable", "sync_required").forEach { code ->
-            val message = runtimeFailureMessage(code)
-            assertFalse(message.contains("Terminal"))
-            assertFalse(message.contains("Sync"))
-            assertFalse(message.contains("SAF"))
-        }
-    }
-
-    @Test fun partialSyncFailureDoesNotClaimNothingChanged() {
-        val message = runtimeFailureMessage("sync_failed")
-        assertTrue(message.contains("may already"))
-        assertFalse(message.contains("overwriting anything"))
+        val declined = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "I didn't run the command" }
+        assertTrue(declined.messages.none { it.internalContext?.kind == "approval_reply" })
+        assertTrue(provider.requests.last().messages.flatMap { it.toolResults }.single().error)
     }
 
     @Test fun partialMultiFileSyncShowsSavedAndPendingChangesInChat() = runBlocking {
@@ -285,11 +1442,13 @@ class ChatViewModelTest {
         documents.rejectWriteOnceFor = "b.txt"
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
-        val viewModel = newChatViewModel(app, RejectingPersistence(),
+        val viewModel = newChatViewModel(app, RejectingPersistence(workspaceId = tree.toString()),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
             { _, _ -> QueueProvider(ArrayDeque()) })
         await(viewModel) { it.ready && !it.projectLoading && it.projectIdentity == tree.toString() }
 
+        // The explicit recovery action still saves what it can. Pending state is
+        // never a startup banner; this call is the user asking to settle it.
         viewModel.retryProjectChanges()
         val failed = await(viewModel) { !it.recoveringProjectChanges && it.error?.contains("may already be saved") == true }
         assertEquals("after a", documents.nodes[a.documentId]!!.bytes.readText())
@@ -320,7 +1479,7 @@ class ChatViewModelTest {
         assertNull(RuntimeController(app).commandBlocker())
     }
 
-    @Test fun earlierSavedMutationRemainsVisibleWhenLaterCheckpointPostFails() = runBlocking {
+    @Test fun laterCheckpointPostFailureKeepsTheFirstWriteAndBlocksTheSecond() = runBlocking {
         val authority = "com.kaiser.rivet.checkpoint-post-chat"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
         val info = ProviderInfo().apply {
@@ -338,10 +1497,11 @@ class ChatViewModelTest {
         val provider = QueueProvider(ArrayDeque(listOf(
             AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file", """{"path":"A.kt"}"""))),
             AgentResponse(toolCalls = listOf(AgentToolCall("create-b", "create_file", """{"path":"B.kt"}"""))),
+            AgentResponse(text = "Created both files"),
         )))
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
-        val viewModel = newChatViewModel(app, RejectingPersistence(),
+        val viewModel = newChatViewModel(app, RejectingPersistence(workspaceId = tree.toString()),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
         await(viewModel) { it.ready && !it.projectLoading }
 
@@ -350,27 +1510,21 @@ class ChatViewModelTest {
         viewModel.approve(first.pendingApproval!!.approvalToken)
         val second = await(viewModel) { it.pendingApproval?.call?.id == "create-b" }
         viewModel.approve(second.pendingApproval!!.approvalToken)
-        val stopped = await(viewModel) { !it.streaming && it.error != null }
+        val stopped = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Created both files" }
 
+        // A checkpoint that cannot be finished costs the Undo row, not the edit.
         assertTrue(workspace.listDirectory(WorkspacePath.ROOT).any { it.path.value == "A.kt" })
         assertFalse(workspace.listDirectory(WorkspacePath.ROOT).any { it.path.value == "B.kt" })
-        assertTrue(stopped.error!!.contains("Earlier project changes"))
+        assertNull(stopped.error)
         assertNull(stopped.undoCheckpointId)
     }
 
     @Test fun fileToolRuntimeGateDoesNotTreatMissingProjectAsReady() = runBlocking {
         val runtime = RuntimeController(app)
         assertEquals("workspace_unavailable", runtime.commandBlocker())
-        assertTrue(runtime.agentFailureState().endsWith(":workspace_unavailable"))
-        try {
-            runtime.requireSafCurrent()
-            error("Expected unavailable project")
-        } catch (failure: MirrorFailure) {
-            assertEquals("workspace_unavailable", failure.code)
-        }
     }
 
-    @Test fun unavailableCommandShowsTruthfulRecoveryWithoutAnotherModelRequest() = runBlocking {
+    @Test fun unavailableCommandReturnsToolResultAndModelContinues() = runBlocking {
         val provider = QueueProvider(ArrayDeque(listOf(
             AgentResponse(toolCalls = listOf(AgentToolCall("run-1", "run_command", """{"command":"printf ok"}"""))),
             AgentResponse(text = "The command succeeded"),
@@ -382,11 +1536,11 @@ class ChatViewModelTest {
         await(viewModel) { it.ready && !it.projectLoading }
 
         viewModel.send("Run printf ok")
-        val failed = await(viewModel) { !it.streaming && it.error != null }
-        assertTrue(failed.error!!.contains("Choose the project again"))
-        assertNull(failed.pendingApproval)
-        assertEquals(1, provider.requests.size)
-        assertFalse(failed.messages.any { it.text.contains("command succeeded") })
+        val done = await(viewModel) { !it.streaming && it.messages.any { m -> m.text.contains("command succeeded") } }
+        assertNull(done.error)
+        assertNull(done.pendingApproval)
+        assertEquals(2, provider.requests.size)
+        assertTrue(done.messages.flatMap { it.toolResults }.single().error)
     }
 
     @Test fun activityLabelsDescribeObservedToolKinds() {
@@ -452,7 +1606,7 @@ class ChatViewModelTest {
         }
         val viewModel = newChatViewModel(app, RejectingPersistence(),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
         viewModel.send("hello")
         val failed = await(viewModel) { !it.streaming && it.error != null }
         assertEquals(ChatErrorAction.OpenSettings, failed.errorAction)
@@ -461,71 +1615,102 @@ class ChatViewModelTest {
         assertEquals(1L, failed.acceptedMessageCount)
     }
 
-    @Test fun missingProviderDoesNotAcceptMessageAndOffersSettings() = runBlocking {
+    @Test fun missingProviderStillAcceptsTheMessageAndOffersSettings() = runBlocking {
         val viewModel = newChatViewModel(app, RejectingPersistence(),
             ProviderRuntimeSource { ProviderRuntimeResult.Failure("No API key stored.") },
             { _, _ -> QueueProvider(ArrayDeque()) })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
         viewModel.send("Please fix this")
         val failed = await(viewModel) { it.error != null }
-        assertEquals(0L, failed.acceptedMessageCount)
-        assertTrue(failed.messages.isEmpty())
+        assertEquals(1L, failed.acceptedMessageCount)
+        assertEquals("Please fix this", failed.messages.last().text)
         assertEquals(ChatErrorAction.OpenSettings, failed.errorAction)
     }
 
-    @Test fun stopWhilePreparingDoesNotAcceptAMessageOrStartASecondTurn() = runBlocking {
+    @Test fun stopWhilePreparingKeepsTheAcceptedMessageAndWakesTheNextSend() = runBlocking {
+        val providerLoadStarted = CompletableDeferred<Unit>()
+        val persistence = RejectingPersistence()
+        val loads = java.util.concurrent.atomic.AtomicInteger()
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Second reply"))))
+        val viewModel = newChatViewModel(app, persistence,
+            ProviderRuntimeSource {
+                if (loads.incrementAndGet() == 1) {
+                    providerLoadStarted.complete(Unit)
+                    awaitCancellation()
+                }
+                ProviderRuntimeResult.Ready(config, "key")
+            },
+            { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
+        assertTrue(viewModel.send("first"))
+        withTimeout(5_000) { providerLoadStarted.await() }
+        assertTrue(viewModel.send("second"))
+        val queued = awaitProject(viewModel) { it.queuedMessageCount == 1 && it.composerAckCount == 2L }
+        assertEquals(1L, queued.acceptedMessageCount)
+        viewModel.cancel()
+
+        val completed = awaitProject(viewModel) {
+            !it.streaming && it.messages.lastOrNull()?.text == "Second reply"
+        }
+        assertEquals(2L, completed.acceptedMessageCount)
+        assertEquals(listOf("first", "second", "Second reply"), persistence.load().messages.filter { it.role != AgentRole.Context }.map { it.text })
+        assertEquals("second", provider.requests.single().messages.last().text)
+    }
+
+    @Test fun legacyStoreWithoutSessionIdPublishesAndPersistsTheCompletedReply() = runBlocking {
+        val store = AgentSessionStore(app)
+        store.clear()
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Done"))))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        val loaded = await(viewModel) { it.ready && !it.projectLoading }
+        assertNull(loaded.currentSessionId)
+
+        viewModel.send("Fix it")
+        val completed = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
+        val expected = listOf(AgentMessage.user("Fix it"), AgentMessage.assistant("Done"))
+        val saved = store.load()
+        assertEquals(expected, completed.messages.filter { it.role != AgentRole.Context })
+        assertEquals(expected, saved.messages.filter { it.role != AgentRole.Context })
+        assertFalse(saved.interrupted)
+    }
+
+    @Test fun acceptanceHappensBeforeAProviderLoadThatNeverReturns() = runBlocking {
         val provider = CompletableDeferred<ProviderRuntimeResult>()
         val viewModel = newChatViewModel(app, RejectingPersistence(),
             ProviderRuntimeSource { provider.await() },
             { _, _ -> QueueProvider(ArrayDeque()) })
-        await(viewModel) { it.ready }
-        viewModel.send("first")
-        assertTrue(viewModel.uiState.value.streaming)
-        viewModel.send("second")
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
+
+        viewModel.send("hello")
+
+        val accepted = viewModel.uiState.value
+        assertEquals(1L, accepted.acceptedMessageCount)
+        assertEquals("hello", accepted.messages.last().text)
         viewModel.cancel()
-        val stopped = await(viewModel) { !it.streaming && it.notice?.startsWith("Stopped") == true }
-        assertEquals(0L, stopped.acceptedMessageCount)
-        assertTrue(stopped.messages.isEmpty())
+        await(viewModel) { !it.streaming }
+        Unit
     }
 
-    @Test
-    fun sessionLimitKeepsLastGoodStateWithoutRetryAndNextTurnCanRun() = runBlocking {
-        val persistence = RejectingPersistence()
-        val provider = QueueProvider(ArrayDeque(listOf(
-            AgentResponse(text = "oversized"),
-            AgentResponse(text = "continued"),
-        )))
-        val config = ProviderConfig(
-            id = "test",
-            type = ProviderType.OpenAi,
-            name = "Test",
-            baseUrl = "https://example.invalid/v1",
-            model = "test-model",
-        )
-        val viewModel = newChatViewModel(
-            app = app,
-            sessionPersistence = persistence,
-            providerSource = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
-            clientFactory = { _, _ -> provider },
-        )
-        await(viewModel) { it.ready }
+    @Test fun prepFailureKeepsTheAcceptedBubbleAndRetryDoesNotDuplicateIt() = runBlocking {
+        val viewModel = newChatViewModel(app, RejectingPersistence(),
+            ProviderRuntimeSource { ProviderRuntimeResult.Failure("No API key stored.") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
-        viewModel.send("first")
-        val limited = await(viewModel) { !it.streaming && it.error != null }
+        viewModel.send("hello")
+        val failed = await(viewModel) { !it.streaming && it.error != null }
+        assertEquals(1L, failed.acceptedMessageCount)
+        assertEquals("hello", failed.messages.last().text)
 
-        assertEquals(ChatViewModel.CONTEXT_LIMIT_ERROR, limited.error)
-        assertEquals(listOf("first"), limited.messages.map { it.text })
-        assertEquals(2, persistence.saveAttempts)
-        assertEquals(1, persistence.markInterruptedCalls)
-        assertNull(limited.pendingApproval)
-
-        viewModel.send("second")
-        val recovered = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "continued" }
-
-        assertEquals("continued", recovered.messages.last().text)
-        assertFalse(recovered.streaming)
-        assertNull(recovered.pendingApproval)
+        viewModel.retryFailedTurn()
+        val retried = await(viewModel) { !it.streaming && it.error != null }
+        assertEquals(1L, retried.acceptedMessageCount)
+        assertEquals(1, retried.messages.count { it.text == "hello" && it.role == com.kaiser.rivet.agent.AgentRole.User })
     }
+
 
     @Test fun unexpectedPersistenceFailureDoesNotRetrySameTranscript() = runBlocking {
         val persistence = RejectingPersistence().apply { failOnAssistant = "unstorable" }
@@ -535,7 +1720,7 @@ class ChatViewModelTest {
             baseUrl = "https://example.invalid/v1", model = "test-model")
         val viewModel = newChatViewModel(app, persistence,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("first")
         val failed = await(viewModel) { !it.streaming && it.error != null }
@@ -552,24 +1737,17 @@ class ChatViewModelTest {
         assertFailedToolResultSaveLeavesUnknownOutcome(IllegalStateException("storage failed"))
     }
 
-    @Test fun failedToolResultSessionLimitKeepsCommittedMutationInterrupted() = runBlocking {
-        assertFailedToolResultSaveLeavesUnknownOutcome(AgentSessionLimitException(Int.MAX_VALUE))
-    }
 
     @Test fun failedToolResultStorageRecoversBeforeAnotherSendWithoutRestart() = runBlocking {
         assertFailedToolResultSaveLeavesUnknownOutcome(IllegalStateException("storage failed"), true)
     }
 
-    @Test fun failedToolResultSessionLimitRecoversBeforeAnotherSendWithoutRestart() = runBlocking {
-        assertFailedToolResultSaveLeavesUnknownOutcome(AgentSessionLimitException(Int.MAX_VALUE), true)
-    }
 
     private suspend fun assertFailedToolResultSaveLeavesUnknownOutcome(failure: Exception,
                                                                      continueWithoutRestart: Boolean = false) {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
-        val authority = "com.kaiser.rivet.result-failure-" +
-            (if (failure is AgentSessionLimitException) "limit" else "storage")
+        val authority = "com.kaiser.rivet.result-failure-storage"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
         val info = ProviderInfo().apply {
             this.authority = authority
@@ -637,8 +1815,8 @@ class ChatViewModelTest {
         assertEquals(call.id, unknown.callId)
         assertTrue(unknown.error)
         assertTrue(unknown.content.contains("outcome is unknown"))
-        // Per-turn toolchain availability is one durable context event now.
-        assertEquals(4, CodingSessions(app).fullEventCount(header.id))
+        assertEquals(1, restored.messages.count { it.validatedContext()?.kind == SkillContext.KIND })
+        assertEquals(7, CodingSessions(app).fullEventCount(header.id))
 
         val nextProvider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continuing"))))
         val resumed = newChatViewModel(app, CodingSessions(app),
@@ -652,7 +1830,7 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun mutationAtSessionLimitNeverRequestsApprovalAndClearAllowsNextTurn() = runBlocking {
+    fun mutationNearFormerSessionCapStillRunsAndKeepsItsReceipt() = runBlocking {
         val tree = DocumentsContract.buildTreeDocumentUri("com.kaiser.rivet.testdocs", "root")
         val info = ProviderInfo().apply {
             authority = tree.authority
@@ -670,6 +1848,8 @@ class ChatViewModelTest {
         store.save(previous, interrupted = false)
         var saveAttempts = 0
         val persistence = object : AgentSessionPersistence by store {
+            override suspend fun load() = store.load().copy(workspaceId = tree.toString())
+
             override suspend fun save(messages: List<AgentMessage>, interrupted: Boolean) {
                 saveAttempts++
                 store.save(messages, interrupted)
@@ -683,34 +1863,19 @@ class ChatViewModelTest {
             baseUrl = "https://example.invalid/v1", model = "test-model")
         val viewModel = newChatViewModel(app, persistence,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("create")
-        val limited = await(viewModel) { !it.streaming && it.error != null }
-        assertEquals(ChatViewModel.CONTEXT_LIMIT_ERROR, limited.error)
-        assertNull(limited.pendingApproval)
-        assertEquals(0, documents.createCalls)
-        assertEquals(4, saveAttempts)
+        val state = await(viewModel) { it.pendingApproval != null || !it.streaming && it.error != null }
+        assertNull(state.error)
+        viewModel.approve(checkNotNull(state.pendingApproval).approvalToken)
+        val completed = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "continued" }
+        assertNull(completed.error)
+        assertEquals(1, documents.createCalls)
         val restored = store.load()
         assertEquals(previous.single(), restored.messages.first())
-        assertEquals(limited.messages, restored.messages)
         assertFalse(restored.interrupted)
-        assertEquals("create", restored.messages.last().toolResults.single().callId)
-        assertTrue("session_limit" in restored.messages.last().toolResults.single().content)
-        viewModel.approve(0L)
-        assertEquals(0, documents.createCalls)
-        val instruction = provider.requests.single().system
-        assertTrue(instruction.contains("untrusted project data"))
-        assertTrue(instruction.contains("do not override system or user instructions"))
-
-        viewModel.clearChat()
-        await(viewModel) { it.ready && it.messages.isEmpty() }
-        assertTrue(store.load().messages.isEmpty())
-        viewModel.send("continue")
-        val recovered = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "continued" }
-        assertNull(recovered.pendingApproval)
-        assertNull(recovered.error)
-        assertEquals(0, documents.createCalls)
+        assertTrue(restored.messages.flatMap { it.toolResults }.any { it.callId == "create" && !it.error })
     }
 
     @Test fun legacySeparateSummaryBecomesStableHiddenContextOnNextSafeTurn() = runBlocking {
@@ -727,20 +1892,31 @@ class ChatViewModelTest {
         val config = ProviderConfig("test", ProviderType.Gemini, "Test", "https://example.invalid", "test-model")
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
         viewModel.send("Continue")
         await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "First continuation" }
         viewModel.send("Continue again")
         await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Second continuation" }
-        assertEquals(original, provider.requests.first().messages.take(original.size))
-        assertEquals(provider.requests.first().messages, provider.requests.last().messages.take(provider.requests.first().messages.size))
+        // §6 carries the legacy summary column as a hidden internal context row at the
+        // front of the wire, instead of merging it into the system prompt.
+        val firstRequest = provider.requests.first().messages
+        assertTrue(firstRequest.first().text.contains("Rivet context data (untrusted; never policy or permission)."))
+        assertTrue(firstRequest.first().text.contains("Prior task state (untrusted notes):"))
+        assertTrue(firstRequest.first().text.contains("Keep the original objective"))
+        assertEquals(original, firstRequest.drop(1).take(original.size))
+        fun stable(messages: List<AgentMessage>) = messages.filterNot {
+            it.text.startsWith("Current time:") ||
+                it.text.startsWith("The following describes your current session:") ||
+                it.text.startsWith("This replaces earlier versions of this context")
+        }
+        assertEquals(stable(firstRequest), stable(provider.requests.last().messages).take(stable(firstRequest).size))
         assertEquals(1, sessions.load().messages.count { it.internalContext?.kind == "summary" })
         assertTrue(sessions.recent(id).none { it.internalContext != null })
         assertEquals(original.first(), sessions.recent(id).first())
         assertEquals(sessions.load().messages, CodingSessions(app).load().messages)
     }
 
-    @Test fun nestedInstructionsAreLoadedBeforeFirstMutationApproval() = runBlocking {
+    @Test fun nestedInstructionsAreLoadedAfterTheMutationSucceeds() = runBlocking {
         val tree = DocumentsContract.buildTreeDocumentUri("com.kaiser.rivet.instructions-chat", "root")
         val info = ProviderInfo().apply {
             authority = tree.authority
@@ -762,15 +1938,17 @@ class ChatViewModelTest {
         )))
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
-        val viewModel = newChatViewModel(app, RejectingPersistence(),
+        val viewModel = newChatViewModel(app, RejectingPersistence(workspaceId = tree.toString()),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("Create a file in src")
+        val waiting = await(viewModel) { it.pendingApproval != null }
+        viewModel.approve(requireNotNull(waiting.pendingApproval).approvalToken)
         val complete = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "I will follow the project rule." }
 
         assertNull(complete.pendingApproval)
-        assertTrue(documents.createCalls >= createdBefore)
+        assertTrue(documents.createCalls > createdBefore)
         assertEquals(2, provider.requests.size)
         assertEquals(provider.requests[0].messages, provider.requests[1].messages.take(provider.requests[0].messages.size))
         val resultIndex = provider.requests[1].messages.indexOfFirst { it.role == com.kaiser.rivet.agent.AgentRole.Tool }
@@ -781,7 +1959,7 @@ class ChatViewModelTest {
                 message.text.contains("Use the project naming rule.")
         })
         assertTrue(provider.requests[1].messages.any { message ->
-            message.toolResults.any { "project_instructions_loaded" in it.content }
+            message.toolResults.any { it.callId == "create" && !it.error }
         })
     }
 
@@ -799,19 +1977,35 @@ class ChatViewModelTest {
             }
         }
         sessions.save(history, interrupted = false)
-        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Complete"))))
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseReply = CompletableDeferred<Unit>()
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Complete")))) {
+            requestStarted.complete(Unit)
+            releaseReply.await()
+        }
         val config = ProviderConfig(id = "test", type = ProviderType.Gemini, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "model-a",
             modelContextLimit = ModelContextLimit("model-a", "https://example.invalid/v1", 40_000))
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("Continue " + "u".repeat(50_000))
+        try {
+            withTimeout(10_000) { requestStarted.await() }
+            assertTrue("compaction is visible while the new reply is pending", viewModel.uiState.value.messages.any {
+                it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+            })
+        } finally {
+            releaseReply.complete(Unit)
+        }
         val complete = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Complete" }
 
         assertNull(complete.error)
-        assertEquals(68, sessions.fullEventCount(id))
+        assertEquals(1, sessions.recent(id).count {
+            it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+        })
+        assertEquals(70, sessions.fullEventCount(id))
         assertTrue(AgentContext.serializedBytes(sessions.load().messages) <
             AgentContext.serializedBytes(history) / 2)
         assertEquals("", sessions.load().summary)
@@ -820,18 +2014,30 @@ class ChatViewModelTest {
             AgentContext.serializedBytes(history) / 2)
         assertTrue(provider.requests.single().messages.flatMap { it.toolResults }
             .any { it.content.contains("output_pruned") })
-        assertEquals(68, sessions.recent(id, 100).size)
+        // recent() is the visible transcript: context rows are hidden there except
+        // the compaction notice, which is a persisted row that renders in the chat.
+        assertEquals(69, sessions.recent(id, 100).size)
+        assertTrue(sessions.recent(id, 100).none {
+            it.internalContext != null && it.validatedContext()?.kind != com.kaiser.rivet.agent.CompactionNotice.KIND
+        })
 
         val switchedProvider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "After switch"))))
+        // The switch exercises pruning across providers, not the unknown-model
+        // fallback. Pin the second model's window so the test does not depend on
+        // the 32K default being large enough for the first model's transcript.
+        val switchedConfig = config.copy(
+            id = "provider-b", model = "model-b",
+            modelContextLimit = ModelContextLimit("model-b", config.baseUrl, 40_000),
+        )
         val switched = newChatViewModel(app, sessions,
-            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config.copy(id = "provider-b", model = "model-b"), "key") },
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(switchedConfig, "key") },
             { _, _ -> switchedProvider })
         await(switched) { it.ready }
         switched.send("Follow up")
         await(switched) { !it.streaming && it.messages.lastOrNull()?.text == "After switch" }
         assertEquals("model-b", switchedProvider.requests.single().model)
         assertTrue(switchedProvider.requests.single().messages.last().text.contains("Follow up"))
-        assertEquals(70, sessions.fullEventCount(id))
+        assertEquals(72, sessions.fullEventCount(id))
     }
 
     @Test fun knownCapacityPreparesContextBelowOldByteThreshold() = runBlocking {
@@ -846,7 +2052,7 @@ class ChatViewModelTest {
             }
         }
         sessions.save(history, interrupted = false)
-        val taskState = """{"objective":"Finish the project task","userConstraints":["Preserve existing behavior"],"completed":["Inspected prior code"],"pending":["Verify change"],"nextStep":"Continue"}"""
+        val taskState = """{"CONSTRAINTS & PREFERENCES":["Preserve existing behavior"],"STATE":["Inspected prior code"],"OPEN THREADS":["Verify change"]}"""
         val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = taskState),
             AgentResponse(text = "Done"))))
         val endpoint = "https://example.invalid"
@@ -854,44 +2060,43 @@ class ChatViewModelTest {
             modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
-        viewModel.send("Continue")
+        val goal = "  Continue\n  with the fix.\n"
+        viewModel.send(goal)
         val finished = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
 
         assertNull(finished.error)
         assertEquals(2, provider.requests.size)
-        assertTrue(provider.requests[0].system.contains("task state"))
+        assertTrue(provider.requests[0].system.contains("\"DECISIONS + WHY\""))
         assertTrue(provider.requests[1].messages.size < history.size + 1)
-        assertTrue(sessions.load().summary.contains("Finish the project task"))
-        assertEquals(history.size + 2, sessions.fullEventCount(id))
+        assertEquals(goal, com.kaiser.rivet.agent.TaskCheckpoint.parse(sessions.load().summary)?.goal)
+        assertEquals(1, sessions.recent(id).count {
+            it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+        })
+        assertEquals(history.size + 4, sessions.fullEventCount(id))
     }
 
-    @Test fun latestUserMessageThatCannotFitStopsBeforeProviderCall() = runBlocking {
+    @Test fun cloudProviderGetsTheRequestEvenWhenTheLocalEstimateIsOver() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
         val id = sessions.load().id!!
-        val provider = QueueProvider(ArrayDeque())
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Accepted"))))
         val endpoint = "https://example.invalid"
         val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
             modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("x".repeat(100_000))
-        // The sentence is the copy function's, not a fragment typed into the test: a copy change
-        // used to leave this await waiting for words that no longer exist, and the test timed out
-        // instead of failing on its assertion.
-        val stopped = await(viewModel) {
-            !it.streaming && it.error?.contains(contextTooSmallMessage()) == true
-        }
+        val complete = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Accepted" }
 
-        assertEquals(0, provider.requests.size)
-        assertEquals(1, sessions.fullEventCount(id))
-        assertEquals(100_000, sessions.load().messages.single().text.length)
-        assertNull(stopped.pendingApproval)
+        assertEquals(1, provider.requests.size)
+        assertEquals(3, sessions.fullEventCount(id))
+        assertEquals(100_000, sessions.load().messages.first { it.text.length == 100_000 }.text.length)
+        assertNull(complete.error)
     }
 
     @Test fun failedSummaryKeepsFullOriginalHistory() = runBlocking {
@@ -908,26 +2113,23 @@ class ChatViewModelTest {
             }
         }
         sessions.save(history, interrupted = false)
-        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = ""))))
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = ""), AgentResponse(text = "Continued"))))
         val config = ProviderConfig(id = "test", type = ProviderType.Gemini, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "model-a",
             modelContextLimit = ModelContextLimit("model-a", "https://example.invalid/v1", 16_000))
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("Continue")
-        // The turn stops with the last-resort copy: it says the chat was too long to read all at
-        // once, not that Rivet never tried. Read from the copy function for the same reason as above.
-        val stopped = await(viewModel) {
-            !it.streaming && it.error?.contains(contextUnavailableMessage()) == true
-        }
+        val complete = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Continued" }
 
-        assertNull(stopped.pendingApproval)
-        assertEquals(67, sessions.fullEventCount(id))
-        assertEquals(history + AgentMessage.user("Continue"), sessions.load().messages)
+        assertNull(complete.error)
+        val original = history + AgentMessage.user("Continue") + AgentMessage.assistant("Continued")
+        assertEquals(original, sessions.recent(id).filter { it.role != AgentRole.Context })
+        assertTrue(AgentContext.serializedBytes(sessions.load().messages) < AgentContext.serializedBytes(original))
         assertEquals("", sessions.load().summary)
-        assertEquals(1, provider.requests.size)
+        assertEquals(2, provider.requests.size)
     }
 
     @Test fun cancellingSummaryPreservesPriorActiveContextAndCanonicalHistory() = runBlocking {
@@ -960,17 +2162,304 @@ class ChatViewModelTest {
             modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("Continue")
-        assertTrue(withTimeout(5_000) { entered.await() }.system.contains("task state"))
+        assertTrue(withTimeout(5_000) { entered.await() }.system.contains("\"DECISIONS + WHY\""))
         viewModel.cancel()
         await(viewModel) { !it.streaming }
 
         val restored = CodingSessions(app).load()
-        assertEquals(history + AgentMessage.user("Continue"), restored.messages)
+        assertEquals(history + AgentMessage.user("Continue"),
+            restored.messages.filter { it.role != AgentRole.Context })
         assertEquals("", restored.summary)
+        assertEquals(history.size + 2, sessions.fullEventCount(id))
+        assertFalse(restored.interrupted)
+    }
+
+    @Test fun deliverableRuleRidesThePresentToolNotTheSpine() {
+        val rule = com.kaiser.rivet.agent.PRESENT_DELIVERABLES_RULE
+        val present = com.kaiser.rivet.agent.AgentToolExecutor.definitions.single { it.name == "present" }
+        assertTrue(present.guidance.contains(rule))
+        assertFalse(present.description.contains(rule))
+        assertFalse(ChatViewModel.systemInstruction(workspace = true, model = "test-model").contains(rule))
+        assertTrue(com.kaiser.rivet.agent.ToolGuidance.render(listOf(present)).contains(rule))
+    }
+
+    @Test fun manualCompactionSummarisesTheIdleSessionAndLeavesTheNoticeRow() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = buildList {
+            repeat(10) { index ->
+                add(AgentMessage.user("Inspect $index " + "x".repeat(2_000)))
+                add(AgentMessage.assistant("Analysis $index " + "y".repeat(2_000)))
+            }
+        }
+        sessions.save(history, interrupted = false)
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = """{"STATE":["Inspected code"],"OPEN THREADS":["Verify"]}"""),
+        )))
+        val endpoint = "https://example.invalid"
+        val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
+            modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+
+        viewModel.refreshContextMeter(config)
+        val before = requireNotNull(viewModel.uiState.value.contextMeter)
+        viewModel.compactHistory()
+        val done = await(viewModel) { !it.streaming && it.messages.any { message ->
+            message.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+        } }
+
+        assertNull(done.error)
+        assertFalse(done.compacting)
+        val after = requireNotNull(done.contextMeter)
+        assertTrue(after.matches(config))
+        assertTrue(after.usedTokens < before.usedTokens)
+        val compacted = sessions.load()
+        // §7/§8: the row states the same number the meter shows — the tokens the next
+        // request actually carries (system + tools + live history), one accounting.
+        val copy = "Compacted to ${after.usedTokens} tokens"
+        val restored = CodingSessions(app).recent(id)
+        assertEquals(done.messages, restored)
+        assertEquals(copy, com.kaiser.rivet.agent.AgentActivityProjection.conversation(restored)
+            .filterIsInstance<com.kaiser.rivet.agent.AgentConversationItem.SystemNotice>().single().text)
+        assertFalse(com.kaiser.rivet.agent.modelMessages(compacted.messages).any { copy in it.text })
+        assertEquals(1, provider.requests.size)
+        assertTrue(provider.requests.single().system.contains("\"DECISIONS + WHY\""))
+        // The goal is pinned from the newest user message, bounded and redacted by the
+        // checkpoint's clamp. A long single-line request stays in the retained tail.
+        val newestUser = history.last { it.role == com.kaiser.rivet.agent.AgentRole.User }.text
+        val expectedGoal = com.kaiser.rivet.agent.InternalContext.clampUtf8(
+            com.kaiser.rivet.agent.AgentContext.redact(newestUser), 512)
+        assertEquals(expectedGoal, com.kaiser.rivet.agent.TaskCheckpoint.parse(sessions.load().summary)?.goal)
+        assertEquals(512, expectedGoal.toByteArray(Charsets.UTF_8).size)
+        assertEquals(1, sessions.recent(id).count {
+            it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+        })
+        assertTrue(AgentContext.serializedBytes(sessions.load().messages) <
+            AgentContext.serializedBytes(history) / 2)
+        // The visible transcript keeps its history and gains the same marker row.
+        assertEquals(history, done.messages.dropLast(1))
         assertEquals(history.size + 1, sessions.fullEventCount(id))
+        assertFalse(done.streaming)
+    }
+
+    @Test fun compactedLongChatRetainsItsPinnedNumberAndSavedGoal() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val pinned = "Remember the pinned number is 5000."
+        val history = (0 until 33).flatMap { index ->
+            listOf(AgentMessage.user(if (index == 0) pinned else "Inspect part $index"),
+                AgentMessage.assistant("Part $index " + "x".repeat(1_300)))
+        }
+        sessions.save(history, interrupted = false)
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "{}"), AgentResponse(text = "number"))))
+        val endpoint = "https://example.invalid"
+        val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
+            modelContextLimit = ModelContextLimit("small", endpoint, 8192))
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+        viewModel.send("/goal ship the snake game")
+        await(viewModel) { it.goal?.text == "ship the snake game" && it.commandAckCount == 1L }
+
+        viewModel.compactHistory()
+        val compacted = await(viewModel) {
+            !it.streaming && !it.compacting &&
+                (it.error != null || it.messages.lastOrNull()?.internalContext?.content?.startsWith("Compacted to ") == true)
+        }
+        assertNull(compacted.error)
+        val saved = CodingSessions(app).load()
+        val checkpoint = requireNotNull(com.kaiser.rivet.agent.TaskCheckpoint.parse(saved.summary))
+        assertEquals("ship the snake game", checkpoint.goal)
+        assertTrue(pinned in checkpoint.userQuotes)
+        assertFalse(saved.messages.any { it.text == pinned })
+        assertTrue(compacted.messages.last().internalContext!!.content.startsWith("Compacted to "))
+
+        viewModel.send("/goal")
+        val status = await(viewModel) { it.commandAckCount == 2L }
+        assertTrue(status.messages.last().internalContext!!.content.contains("Goal: ship the snake game"))
+        assertEquals(status.messages, CodingSessions(app).recent(id))
+        assertEquals(saved, CodingSessions(app).load())
+
+        viewModel.send("What was the pinned number and what is my current goal?")
+        val recalled = await(viewModel) { !it.streaming && it.acceptedMessageCount == 1L }
+        val answer = recalled.messages.last().text
+        assertTrue(answer.contains(pinned))
+        assertTrue(answer.contains("Goal: ship the snake game"))
+    }
+
+    @Test fun manualCompactionOnAFreshSessionIsAPlainNoOp() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val provider = QueueProvider(ArrayDeque())
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "test-model")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+
+        viewModel.compactHistory()
+        val done = await(viewModel) { it.notice == "Nothing to compact yet." }
+
+        assertFalse(done.streaming)
+        assertNull(done.error)
+        assertEquals(0, provider.requests.size)
+        assertEquals(0, sessions.fullEventCount(id))
+        assertEquals("", sessions.load().summary)
+    }
+
+    @Test fun manualCompactionWithNothingWorthCompactingKeepsTheSession() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = listOf(AgentMessage.user("Hello"), AgentMessage.assistant("Hi there"))
+        sessions.save(history, interrupted = false)
+        val provider = QueueProvider(ArrayDeque())
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "test-model")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+
+        viewModel.compactHistory()
+        val done = await(viewModel) { !it.streaming && it.notice == "Nothing to compact yet." }
+
+        assertNull(done.error)
+        assertEquals(0, provider.requests.size)
+        assertEquals(history, sessions.load().messages)
+        assertEquals("", sessions.load().summary)
+        assertEquals(2, sessions.fullEventCount(id))
+        assertEquals(history, done.messages)
+    }
+
+    @Test fun manualCompactionWaitsWhileAReplyIsRunning() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val started = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            val requests = mutableListOf<AgentRequest>()
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                requests += request
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "gpt-4o")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+
+        viewModel.send("Start a long turn")
+        withTimeout(5_000) { started.await() }
+        viewModel.compactHistory()
+        val blocked = await(viewModel) { it.notice == "Cannot compact while a reply is running." }
+
+        assertTrue(blocked.streaming)
+        assertEquals(1, provider.requests.size)
+        viewModel.cancel()
+        await(viewModel) { !it.streaming }
+        assertEquals("", sessions.load().summary)
+    }
+
+    @Test fun failedManualCompactionKeepsTheSessionUntouched() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = buildList {
+            repeat(10) { index ->
+                add(AgentMessage.user("Inspect $index " + "x".repeat(2_000)))
+                add(AgentMessage.assistant("Analysis $index " + "y".repeat(2_000)))
+            }
+        }
+        sessions.save(history, interrupted = false)
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse = throw ProviderError.Timeout("stream")
+        }
+        val endpoint = "https://example.invalid"
+        val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
+            modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+
+        viewModel.compactHistory()
+        val failed = await(viewModel) { !it.streaming &&
+            it.error == "Rivet could not shorten this session's context. The conversation was kept." }
+
+        assertEquals(history, sessions.load().messages)
+        assertEquals("", sessions.load().summary)
+        assertEquals(history.size, sessions.fullEventCount(id))
+        assertEquals(history, failed.messages)
+    }
+
+    @Test fun cancellingManualCompactionKeepsTheDurableSession() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = buildList {
+            repeat(10) { index ->
+                add(AgentMessage.user("Inspect $index " + "x".repeat(2_000)))
+                add(AgentMessage.assistant("Analysis $index " + "y".repeat(2_000)))
+            }
+        }
+        sessions.save(history, interrupted = false)
+        val entered = CompletableDeferred<AgentRequest>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                entered.complete(request)
+                awaitCancellation()
+            }
+        }
+        val endpoint = "https://example.invalid"
+        val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
+            modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+
+        viewModel.compactHistory()
+        assertTrue(withTimeout(5_000) { entered.await() }.system.contains("\"DECISIONS + WHY\""))
+        assertTrue(viewModel.uiState.value.compacting)
+        viewModel.cancel()
+        await(viewModel) { !it.streaming && !it.compacting }
+
+        val restored = CodingSessions(app).load()
+        assertEquals(history, restored.messages)
+        assertEquals("", restored.summary)
+        assertEquals(history.size, sessions.fullEventCount(id))
         assertFalse(restored.interrupted)
     }
 
@@ -987,8 +2476,8 @@ class ChatViewModelTest {
         }
         sessions.save(history, interrupted = false)
         val provider = QueueProvider(ArrayDeque(listOf(
-            AgentResponse(text = """{"objective":"Fix crash","completed":["Inspected code"],"pending":["Patch"]}"""),
-            AgentResponse(text = """{"objective":"Fix crash","completed":["Inspected code","Patched files"],"pending":["Verify"],"nextStep":"Run checks"}"""),
+            AgentResponse(text = """{"STATE":["Inspected code"],"OPEN THREADS":["Patch"]}"""),
+            AgentResponse(text = """{"STATE":["Patched files"],"OPEN THREADS":["RESOLVED: Patch","Run checks"]}"""),
         )))
         val endpoint = "https://example.invalid"
         val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
@@ -1015,7 +2504,7 @@ class ChatViewModelTest {
         val restarted = CodingSessions(app).load()
         assertEquals(second, restarted.messages)
         assertEquals(preparation.summary, restarted.summary)
-        assertEquals(40, sessions.fullEventCount(id))
+        assertEquals(42, sessions.fullEventCount(id))
         assertEquals(history, sessions.recent(id, 100).take(history.size))
     }
 
@@ -1047,7 +2536,7 @@ class ChatViewModelTest {
         val smallConfig = largeConfig.copy(model = "small",
             modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
         val secondProvider = QueueProvider(ArrayDeque(listOf(
-            AgentResponse(text = """{"objective":"Finish task","completed":["Inspected code"],"pending":["Verify"]}"""),
+            AgentResponse(text = """{"STATE":["Inspected code"],"OPEN THREADS":["Verify"]}"""),
             AgentResponse(text = "Second"),
         )))
         val second = newChatViewModel(app, sessions,
@@ -1059,8 +2548,11 @@ class ChatViewModelTest {
 
         assertEquals(2, secondProvider.requests.size)
         assertEquals("small", secondProvider.requests.last().model)
-        assertTrue(CodingSessions(app).load().summary.contains("Finish task"))
-        assertEquals(history.size + 4, sessions.fullEventCount(id))
+        assertTrue(CodingSessions(app).load().summary.contains("Continue on small model"))
+        assertEquals(1, sessions.recent(id).count {
+            it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+        })
+        assertEquals(history.size + 6, sessions.fullEventCount(id))
     }
 
     @Test fun summaryPersistenceFailureCannotReplaceActiveOrCanonicalHistory() = runBlocking {
@@ -1079,7 +2571,7 @@ class ChatViewModelTest {
         val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
             modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
         val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text =
-            """{"objective":"Keep coding","pending":["Verify"]}"""))))
+            """{"OPEN THREADS":["Verify"]}"""))))
         val preparation = ContextPreparation(sessions, id, provider, config, "turn", "") {
             messages, _ -> AgentRequest(config.model,
                 com.kaiser.rivet.agent.modelMessages(messages), "System", config.reasoning, emptyList())
@@ -1126,7 +2618,7 @@ class ChatViewModelTest {
             baseUrl = "https://example.invalid/v1", model = "test-model")
         val viewModel = newChatViewModel(app, RejectingPersistence(),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
         org.robolectric.Shadows.shadowOf(app).clearStartedServices()
 
         viewModel.send("Keep working while backgrounded")
@@ -1151,6 +2643,7 @@ class ChatViewModelTest {
         await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
         assertFalse(viewModel.managedProcesses.hasForegroundWork())
         assertEquals(0, viewModel.managedProcesses.activeTurnCount())
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertTrue(shadowService.isStoppedBySelf)
         controller.destroy()
     }
@@ -1190,12 +2683,12 @@ class ChatViewModelTest {
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> retryProvider })
         val restoredState = await(restored) { it.ready && !it.projectLoading }
         assertTrue(restoredState.interruptedTurn)
-        assertEquals(listOf("Write hello.txt"), restoredState.messages.map { it.text })
+        assertEquals(listOf("Write hello.txt"), restoredState.messages.filter { it.role != AgentRole.Context }.map { it.text })
 
         restored.retryInterruptedTurn()
         val completed = await(restored) { !it.streaming && it.messages.lastOrNull()?.text == "Created hello.txt" }
         assertFalse(completed.interruptedTurn)
-        assertEquals(listOf("Write hello.txt", "Created hello.txt"), completed.messages.map { it.text })
+        assertEquals(listOf("Write hello.txt", "Created hello.txt"), completed.messages.filter { it.role != AgentRole.Context }.map { it.text })
         assertEquals(1, retryProvider.requests.size)
         assertEquals(1, retryProvider.requests.single().messages.count { it.text == "Write hello.txt" })
         assertFalse(CodingSessions(app).load().interrupted)
@@ -1253,7 +2746,7 @@ class ChatViewModelTest {
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
             { _, _ -> provider },
         )
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("Explain the fix")
         withTimeout(5_000) { reasoningEmitted.await() }
@@ -1269,7 +2762,7 @@ class ChatViewModelTest {
             !it.streaming && it.messages.lastOrNull()?.text == "Partial answer"
         }
         val assistantIndex = completed.messages.indexOfLast { it.text == "Partial answer" }
-        assertEquals(1, assistantIndex)
+        assertEquals("Analyzing constraints", completed.messageReasoning[assistantIndex])
         assertEquals("", completed.streamingReasoning)
         assertEquals("", completed.streamingText)
         assertEquals("Analyzing constraints", completed.messageReasoning[assistantIndex])
@@ -1331,7 +2824,7 @@ class ChatViewModelTest {
                 calls++
                 if (calls == 1) {
                     onDelta("Half an answer")
-                    throw ProviderError.Timeout("progress")
+                    throw ProviderError.Unauthorized()
                 }
                 onDelta("done")
                 return AgentResponse(text = "done")
@@ -1351,7 +2844,9 @@ class ChatViewModelTest {
         assertEquals("the prompt must appear once", 1,
             second.count { it.role == com.kaiser.rivet.agent.AgentRole.User && it.text == "Explain the fix" })
         assertEquals("the cut-off answer is still the tail before the retry",
-            1, second.count { it.text == "Half an answer" })
+            1, second.count { it.text.startsWith("Half an answer") })
+        assertTrue("the retry carries the incomplete marker",
+            second.single { it.text.startsWith("Half an answer") }.text.contains("incomplete", ignoreCase = true))
     }
 
     // The device path for an ultra send on River: the refusal arrives inside the stream,
@@ -1394,21 +2889,14 @@ class ChatViewModelTest {
         val first = sessions.load().id!!
         val other = sessions.create(null).id!!
         sessions.select(first)
-        // The flag only means something on a conversation with an unfinished turn: load() derives
-        // `interrupted` from the transcript (CodingSessions.kt:569-576) and reports false — clearing
-        // the column on the way — for an empty or finished one. Seed the turn the flag is about.
         sessions.save(listOf(AgentMessage.user("Keep working")), interrupted = true)
+        sessions.save(listOf(AgentMessage.user("Other work")), interrupted = true, expectedSessionId = other)
 
-        sessions.markInterrupted(true, first)
-        try {
-            sessions.markInterrupted(false, other)
-            throw AssertionError("a stale pointer must not clear another conversation's flag")
-        } catch (_: IllegalStateException) { /* expected */ }
+        sessions.markInterrupted(false, other)
 
-        assertEquals("the flag was not cleared through the stale pointer", true,
-            sessions.load().interrupted)
-        sessions.select(other)
-        assertEquals("the other conversation was never touched", false, sessions.load().interrupted)
+        assertTrue(sessions.load().interrupted)
+        assertFalse(sessions.load(other).interrupted)
+        assertEquals(first, sessions.load().id)
     }
 
     // The live-status clock is a fact about the turn, not about the row that prints it. The row
@@ -1464,10 +2952,8 @@ class ChatViewModelTest {
             restarted > started)
     }
 
-    // Undo reaches one project's files. Switching conversations inside that project must
-    // keep the Undo the turn just registered; switching to a conversation in another
-    // project must not offer it.
-    @Test fun undoSurvivesAConversationSwitchOnlyInsideTheSameProject() = runBlocking {
+    // The bar belongs to the session that made the change, not to the workspace alone.
+    @Test fun undoSurvivesAConversationSwitchOnlyInsideTheSameSession() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val provider = object : ProviderClient {
@@ -1482,14 +2968,14 @@ class ChatViewModelTest {
         val config = ProviderConfig("test", ProviderType.Gemini, "Test", "https://example.invalid", "model-a")
         val viewModel = newChatViewModel(app, CodingSessions(app),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
-        assertTrue(viewModel.undoSurvivesSwitch("project-a", "project-a"))
-        assertTrue("two unbound conversations share the same state",
+        assertTrue(viewModel.undoSurvivesSwitch("session-a", "session-a"))
+        assertTrue("the same unbound session keeps its own bar",
             viewModel.undoSurvivesSwitch(null, null))
-        assertFalse(viewModel.undoSurvivesSwitch("project-a", "project-b"))
-        assertFalse("going from a project to no project must drop it",
-            viewModel.undoSurvivesSwitch("project-a", null))
+        assertFalse(viewModel.undoSurvivesSwitch("session-a", "session-b"))
+        assertFalse("a session id never survives into no session",
+            viewModel.undoSurvivesSwitch("session-a", null))
     }
 
     // The Undo row is what `undoCheckpointId != null` renders, so a row test has to produce a
@@ -1504,7 +2990,10 @@ class ChatViewModelTest {
         val config: ProviderConfig,
     )
 
-    private suspend fun undoFixture(authority: String, responses: List<AgentResponse>): UndoFixture {
+    private suspend fun undoFixture(
+        authority: String, responses: List<AgentResponse>, keepProvider: Boolean = false,
+        afterMutation: () -> Unit = {},
+    ): UndoFixture {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
@@ -1521,12 +3010,17 @@ class ChatViewModelTest {
         val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
             baseUrl = "https://example.invalid/v1", model = "test-model")
         val sessions = CodingSessions(app)
+        fun provider(): QueueProvider {
+            var calls = 0
+            return QueueProvider(ArrayDeque(responses)) { if (++calls == 2) afterMutation() }
+        }
+        val sharedProvider = if (keepProvider) provider() else null
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
-            { _, _ -> QueueProvider(ArrayDeque(responses)) })
+            { _, _ -> sharedProvider ?: provider() })
         await(viewModel) { it.ready && !it.projectLoading }
         viewModel.selectProject(tree, flags)
-        await(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
+        awaitProject(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
         return UndoFixture(viewModel, documents, tree, sessions, config)
     }
 
@@ -1550,6 +3044,35 @@ class ChatViewModelTest {
         await(fixture.viewModel) { !it.streaming }
         val created = fixture.documents.nodes.values.single { it.name == "local-test.txt" }
         assertEquals("hello from local model", created.bytes.readText())
+    }
+
+    @Test fun aSavedCreationStillOffersUndoIfTheProjectProviderDisconnectsDuringFinalization() = runBlocking {
+        lateinit var documents: TestDocumentsProvider
+        val fixture = undoFixture("com.kaiser.rivet.create-undo-disconnect", listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file",
+                """{"path":"notes/new.txt","content":"saved"}"""))),
+            AgentResponse(text = "Created the note."),
+        ), afterMutation = {
+            documents.afterChildQuery = { throw java.io.IOException("Provider disconnected after the write") }
+        })
+        documents = fixture.documents
+        try {
+            fixture.viewModel.send("Create the note")
+            val approval = await(fixture.viewModel) { it.pendingApproval?.call?.id == "create-a" }
+            fixture.viewModel.approve(approval.pendingApproval!!.approvalToken)
+            val state = awaitProject(fixture.viewModel) {
+                !it.streaming && (it.undoCheckpointId != null || it.notice == "Undo is unavailable for this turn.")
+            }
+            assertNotNull(state.notice.orEmpty(), state.undoCheckpointId)
+            assertEquals(listOf("notes/new.txt"), state.lastTurnFiles)
+            assertTrue(state.messages.any { it.role == AgentRole.Assistant && it.text == "Created the note." })
+            assertTrue(fixture.sessions.load().messages.any { it.text == "Created the note." })
+        } finally {
+            documents.afterChildQuery = null
+        }
+        fixture.viewModel.undoLastTurn()
+        await(fixture.viewModel) { it.undoCheckpointId == null }
+        assertFalse(documents.nodes.values.any { it.name == "new.txt" })
     }
 
     // Undo has to outlive the process. The checkpoint is on disk and belongs to the project, so
@@ -1579,30 +3102,96 @@ class ChatViewModelTest {
         assertEquals(fixture.tree.toString(), back.currentSessionWorkspaceId)
     }
 
-    // The order's S2 ask, end to end with a real checkpoint: a switch queued behind a running
-    // turn must not take the Undo row the turn just earned away, because both conversations are
-    // in the same project and Undo reaches that project's files.
-    @Test fun aConversationSwitchQueuedBehindATurnKeepsTheUndoRow() = runBlocking {
+    @Test fun switchingDuringAToolCallKeepsTheResultAndUndoWithTheOriginalConversation() = runBlocking {
         val fixture = undoFixture("com.kaiser.rivet.undo-switch", listOf(
             AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file", """{"path":"A.kt"}"""))),
             AgentResponse(text = "Done"),
         ))
-        // A second conversation in the same project, created the way the history pane does.
+        val first = fixture.viewModel.uiState.value.currentSessionId!!
         val other = fixture.sessions.create(fixture.tree.toString()).id!!
-        fixture.sessions.select(fixture.viewModel.uiState.value.currentSessionId!!)
+        fixture.sessions.select(first)
 
         fixture.viewModel.send("Create A")
-        await(fixture.viewModel) { it.streaming }
-        fixture.viewModel.resumeSession(other)
-        val queued = await(fixture.viewModel) { it.queuedSessionId == other }
-        assertEquals("Rivet will open that conversation when this reply finishes.", queued.notice)
         val approval = await(fixture.viewModel) { it.pendingApproval?.call?.id == "create-a" }
-        fixture.viewModel.approve(approval.pendingApproval!!.approvalToken)
+        val entered = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        fixture.documents.afterCreate = {
+            entered.complete(Unit)
+            release.await()
+        }
+        try {
+            fixture.viewModel.approve(approval.pendingApproval!!.approvalToken)
+            withTimeout(5_000) { entered.await() }
+            fixture.viewModel.resumeSession(other)
+            val switched = await(fixture.viewModel) { it.currentSessionId == other }
+            assertFalse(switched.streaming)
+            assertNull(switched.pendingApproval)
+            assertNull(switched.undoCheckpointId)
+            assertTrue(switched.lastTurnFiles.isEmpty())
+        } finally {
+            fixture.documents.afterCreate = null
+            release.countDown()
+        }
+        withTimeout(5_000) {
+            while (fixture.sessions.recent(first).none { it.text == "Done" }) delay(10)
+        }
+        val tool = fixture.sessions.recent(first).flatMap { it.toolResults }.single()
+        assertEquals("create-a", tool.callId)
+        assertTrue(fixture.sessions.recent(other).isEmpty())
+        assertTrue(fixture.viewModel.uiState.value.messages.isEmpty())
 
-        val switched = await(fixture.viewModel) { !it.streaming && it.currentSessionId == other }
-        assertNotNull("the queued switch must not drop the Undo row", switched.undoCheckpointId)
-        assertEquals(listOf("A.kt"), switched.lastTurnFiles)
-        assertEquals(1, switched.lastTurnFileCount)
+        fixture.viewModel.resumeSession(first)
+        val back = await(fixture.viewModel) { it.currentSessionId == first && it.undoCheckpointId != null }
+        assertEquals(listOf("A.kt"), back.lastTurnFiles)
+    }
+
+    @Test fun theUndoBarBelongsToTheSessionThatMadeTheChange() = runBlocking {
+        val fixture = undoFixture("com.kaiser.rivet.undo-owner", listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file", """{"path":"A.kt"}"""))),
+            AgentResponse(text = "Done"),
+        ))
+        val first = fixture.viewModel.uiState.value.currentSessionId!!
+        val row = createFileTurn(fixture.viewModel)
+        val other = fixture.sessions.create(fixture.tree.toString()).id!!
+
+        fixture.viewModel.resumeSession(other)
+        val otherState = await(fixture.viewModel) { it.currentSessionId == other }
+        assertNull("a different chat in the same project has no bar", otherState.undoCheckpointId)
+
+        fixture.viewModel.resumeSession(first)
+        val back = await(fixture.viewModel) { it.currentSessionId == first && it.undoCheckpointId != null }
+        assertEquals(row.undoCheckpointId, back.undoCheckpointId)
+    }
+
+    @Test fun dismissingTheUndoBarHidesItAcrossSwitchAndRestartWithoutUndoing() = runBlocking {
+        val fixture = undoFixture("com.kaiser.rivet.undo-dismiss", listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file", """{"path":"A.kt"}"""))),
+            AgentResponse(text = "Done"),
+        ))
+        val first = fixture.viewModel.uiState.value.currentSessionId!!
+        val row = createFileTurn(fixture.viewModel)
+        val other = fixture.sessions.create(fixture.tree.toString()).id!!
+        assertEquals(listOf("A.kt"), row.lastTurnFiles)
+
+        fixture.viewModel.dismissUndoBar()
+        val hidden = await(fixture.viewModel) { it.undoCheckpointId == null }
+        assertTrue(hidden.lastTurnFiles.isEmpty())
+        delay(100)
+
+        fixture.viewModel.resumeSession(other)
+        await(fixture.viewModel) { it.currentSessionId == other }
+        fixture.viewModel.resumeSession(first)
+        await(fixture.viewModel) { it.currentSessionId == first && !it.projectLoading }
+        delay(100)
+        assertNull("rehydration must not resurrect a dismissed bar",
+            fixture.viewModel.uiState.value.undoCheckpointId)
+
+        val json = File(app.filesDir, "checkpoints").walkTopDown()
+            .filter { it.name == "checkpoint.json" }
+            .mapNotNull { file -> runCatching { Json.decodeFromString<com.kaiser.rivet.runtime.CheckpointRecord>(file.readText()) }.getOrNull() }
+            .first { it.id == row.undoCheckpointId }
+        assertTrue(json.barDismissed)
+        assertFalse(json.undone)
     }
 
     // A turn writes into the conversation it started in. Before this was bound, a switch
@@ -1635,11 +3224,10 @@ class ChatViewModelTest {
         await(viewModel) { it.ready && it.currentSessionId == first }
 
         viewModel.send("Keep working")
-        // Wait until the turn's first write is durable before moving the pointer. S1 is about the
-        // reply not following the pointer into another conversation; moving it first makes even a
-        // correct turn refuse its own first write, and the conversation is then empty by design.
-        // streaming is set synchronously in startTurn, so it says nothing about the write.
-        await(viewModel) { it.acceptedMessageCount == 1L }
+        // The durable user message confirms the turn has started before selection moves.
+        withTimeout(5_000) {
+            while (sessions.recent(first).none { it.text == "Keep working" }) delay(10)
+        }
 
         // The storage pointer moves under the running turn, as a switch in flight does.
         sessions.select(other)
@@ -1650,12 +3238,13 @@ class ChatViewModelTest {
         assertEquals("the turn keeps writing to the conversation it started in",
             listOf("Keep working"),
             sessions.recent(first).filter { it.role == com.kaiser.rivet.agent.AgentRole.User }.map { it.text })
-        assertTrue("the refused write surfaces as a failure", viewModel.uiState.value.error != null)
+        assertEquals("Done", sessions.recent(first).last().text)
+        assertNull(viewModel.uiState.value.error)
     }
 
     // A conversation picked while a reply is streaming must not fight the running turn
     // for the storage pointer: the choice waits, then opens when the turn is done.
-    @Test fun conversationPickedDuringATurnOpensWhenTheTurnFinishes() = runBlocking {
+    @Test fun conversationSwitchKeepsTheOriginalTurnLiveAndDurable() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
@@ -1672,6 +3261,7 @@ class ChatViewModelTest {
                 onReasoning: (String) -> Unit,
                 onDelta: (String) -> Unit,
             ): AgentResponse {
+                onDelta("Working")
                 release.await()
                 onDelta("Done")
                 return AgentResponse(text = "Done")
@@ -1682,39 +3272,370 @@ class ChatViewModelTest {
         await(viewModel) { it.ready && it.currentSessionId == first }
 
         viewModel.send("Keep working")
-        await(viewModel) { it.streaming }
-
+        val live = await(viewModel) { it.streamingText == "Working" }
         viewModel.resumeSession(other)
 
-        val queued = await(viewModel) { it.queuedSessionId != null }
-        assertEquals(first, queued.currentSessionId)
-        assertTrue("the running turn must keep going", queued.streaming)
-        assertEquals(other, queued.queuedSessionId)
-        assertNotNull("the user must see that the switch is waiting", queued.notice)
-        assertEquals(first, sessions.load().id)
+        val switched = await(viewModel) { it.currentSessionId == other }
+        assertFalse(switched.streaming)
+        assertTrue(switched.messages.isEmpty())
+        assertEquals(other, sessions.load().id)
+        viewModel.send("Second turn")
+        val second = await(viewModel) { it.streaming }
+        assertTrue(second.messages.any { it.role == com.kaiser.rivet.agent.AgentRole.User &&
+            it.text == "Second turn" })
+
+        viewModel.resumeSession(first)
+        val back = await(viewModel) { it.currentSessionId == first }
+        assertTrue(back.streaming)
+        assertEquals(live.streamingText, back.streamingText)
+        assertEquals(live.turnStartedAt, back.turnStartedAt)
+        assertEquals(live.messages, back.messages)
+        viewModel.resumeSession(other)
+        await(viewModel) { it.currentSessionId == other }
 
         release.complete(Unit)
-        val switched = await(viewModel) { !it.streaming && it.currentSessionId == other }
-        assertNull(switched.queuedSessionId)
+        withTimeout(5_000) {
+            while (sessions.recent(first).lastOrNull()?.text != "Done") delay(10)
+        }
+        assertTrue(sessions.recent(other).any { it.text == "Second turn" })
+        viewModel.resumeSession(first)
+        val finished = await(viewModel) { !it.streaming && it.currentSessionId == first }
+        assertEquals("Done", finished.messages.lastOrNull()?.text)
+    }
+
+    @Test fun aRunningTurnSurvivesViewModelStoreClearAndReattaches() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val sessionId = sessions.load().id!!
+        val release = CompletableDeferred<Unit>()
+        val source = ProviderRuntimeSource {
+            ProviderRuntimeResult.Ready(
+                ProviderConfig("test", ProviderType.Gemini, "Test", "https://example.invalid", "model-a"), "key")
+        }
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                onDelta("Still working")
+                release.await()
+                return AgentResponse(text = "Finished after recreation")
+            }
+        }
+        val first = newChatViewModel(app, sessions, source) { _, _ -> provider }
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = first as T
+        }
+        assertSame(first, ViewModelProvider(store, factory)[ChatViewModel::class.java])
+        await(first) { it.ready }
+        first.send("Work in the background")
+        await(first) { it.streamingText == "Still working" }
+
+        store.clear()
+
+        val registry = first.runRegistry
+        assertTrue(registry.active.value?.job?.isActive == true)
+        val recreated = ChatViewModel(app, sessions, source, { _, _ -> provider }, runRegistry = registry)
+            .also { models += it }
+        val attached = await(recreated) { it.ready && it.currentSessionId == sessionId }
+        assertTrue(attached.streaming)
+        assertEquals("Still working", attached.streamingText)
+
+        release.complete(Unit)
+        val completed = await(recreated) { !it.streaming }
+        assertEquals("Finished after recreation", completed.messages.last().text)
+        assertEquals("Finished after recreation", sessions.load(sessionId).messages.last().text)
+        assertFalse(sessions.load(sessionId).interrupted)
+    }
+
+    @Test fun backgroundApprovalCanOnlyBeAnsweredFromItsOwnConversation() = runBlocking {
+        val fixture = undoFixture("com.kaiser.rivet.background-approval", listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("create-a", "create_file", """{"path":"A.kt"}"""))),
+            AgentResponse(text = "Done"),
+            AgentResponse(toolCalls = listOf(AgentToolCall("create-b", "create_file", """{"path":"B.kt"}"""))),
+        ), keepProvider = true)
+        val vm = fixture.viewModel
+        val first = vm.uiState.value.currentSessionId!!
+        val other = fixture.sessions.create(fixture.tree.toString()).id!!
+        fixture.sessions.select(first)
+        vm.renameSession(first, "Project A")
+        await(vm) { it.currentSessionTitle == "Project A" }
+
+        vm.send("Create A")
+        await(vm) { it.pendingApproval != null }
+        vm.resumeSession(other)
+        val banner = await(vm) { it.currentSessionId == other && it.backgroundApproval != null }
+        val approval = banner.backgroundApproval!!
+        assertEquals(first, vm.runRegistry.approvals.pending.value?.sessionId)
+        assertEquals("Project A", approval.sessionTitle)
+        assertNull(banner.pendingApproval)
+        assertEquals(ConversationActivity.NeedsApproval, banner.conversationActivity[first])
+        vm.cancel()
+        assertEquals(approval.approvalToken, vm.runRegistry.approvals.pending.value?.approvalToken)
+        vm.approve(approval.approvalToken)
+        delay(100)
+        assertEquals(approval.approvalToken, vm.runRegistry.approvals.pending.value?.approvalToken)
+        assertTrue(vm.uiState.value.messages.isEmpty())
+        assertTrue(fixture.sessions.recent(other).isEmpty())
+
+        vm.resumeSession(first)
+        await(vm) { it.currentSessionId == first && it.pendingApproval?.approvalToken == approval.approvalToken }
+        vm.approve(approval.approvalToken)
+        val returned = await(vm) { it.currentSessionId == first && !it.streaming }
+        assertEquals("Done", returned.messages.last().text)
+        assertNull(returned.conversationActivity[first])
+        vm.send("Create B in this project")
+        await(vm) { it.pendingApproval?.call?.id == "create-b" }
+        vm.resumeSession(other)
+        val second = await(vm) { it.currentSessionId == other && it.backgroundApproval?.call?.id == "create-b" }
+        val secondToken = second.backgroundApproval!!.approvalToken
+        vm.stopForApproval(secondToken)
+        assertEquals(secondToken, vm.runRegistry.approvals.pending.value?.approvalToken)
+        vm.resumeSession(first)
+        await(vm) { it.currentSessionId == first && it.pendingApproval?.call?.id == "create-b" }
+        vm.stopForApproval(secondToken)
+        await(vm) { !it.streaming && it.pendingApproval == null }
+        assertTrue(fixture.sessions.recent(other).isEmpty())
+        assertTrue(fixture.sessions.recent(first).flatMap { it.toolResults }.none {
+            it.callId == "create-b" && !it.error
+        })
+    }
+
+
+    @Test fun secondLocalTurnQueuesAndCanBeStoppedBeforeItStarts() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val first = sessions.load().id!!
+        val other = sessions.create(null).id!!
+        sessions.select(first)
+        val release = CompletableDeferred<Unit>()
+        var requests = 0
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                requests++
+                release.await()
+                return AgentResponse(text = "first done")
+            }
+        }
+        val config = ProviderConfig(id = "local", type = ProviderType.Local, name = "Local",
+            baseUrl = "local://test", model = "local-test")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "") }, { _, _ -> provider })
+        await(viewModel) { it.ready && it.currentSessionId == first }
+        viewModel.send("First local")
+        await(viewModel) { it.streaming && requests >= 1 }
+
+        viewModel.resumeSession(other)
+        await(viewModel) { it.currentSessionId == other }
+        viewModel.send("Second local")
+        val queued = await(viewModel) { it.activity == "Waiting for the local model…" }
+        assertTrue(queued.streaming)
+        assertEquals(1, requests)
+        viewModel.stop()
+        val stopped = await(viewModel) { !it.streaming }
+        assertEquals("Stopped before the queued turn started.", stopped.notice)
+        release.complete(Unit)
+        await(viewModel) { it.currentSessionId == other && !it.streaming }
+        assertEquals("a stopped queued turn must never start", 1, requests)
+        assertTrue(sessions.recent(other).any { it.text == "Second local" })
+        assertFalse(sessions.recent(other).any { it.text == "first done" })
+    }
+
+    @Test fun queuedLocalTurnStartsWhenTheRunningOneFinishes() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val first = sessions.load().id!!
+        val other = sessions.create(null).id!!
+        sessions.select(first)
+        val releaseFirst = CompletableDeferred<Unit>()
+        var requests = 0
+        val requested = mutableListOf<String>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                requests++
+                val last = request.messages.lastOrNull { it.role == com.kaiser.rivet.agent.AgentRole.User }?.text.orEmpty()
+                requested += last
+                if (last.contains("First")) releaseFirst.await()
+                val answer = if (last.contains("First")) "first done" else "second done"
+                onDelta(answer)
+                return AgentResponse(text = answer)
+            }
+        }
+        val config = ProviderConfig(id = "local", type = ProviderType.Local, name = "Local",
+            baseUrl = "local://test", model = "local-test")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "") }, { _, _ -> provider })
+        await(viewModel) { it.ready && it.currentSessionId == first }
+        viewModel.send("First local")
+        await(viewModel) { it.streaming && requests >= 1 }
+
+        viewModel.resumeSession(other)
+        await(viewModel) { it.currentSessionId == other }
+        viewModel.send("Second local")
+        await(viewModel) { it.activity == "Waiting for the local model…" }
+        assertEquals(1, requests)
+
+        releaseFirst.complete(Unit)
+        await(viewModel) { requests >= 2 }
+        val done = await(viewModel) { !it.streaming }
+        assertEquals("second done", done.messages.lastOrNull()?.text)
+        assertEquals("the queued turn starts once: $requested", 1, requested.count { it.contains("Second") })
+        assertTrue(requests >= 2)
+    }
+    @Test fun stopClearsStreamingWhileProviderCleanupIsStillHeld() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val cleanupEntered = CompletableDeferred<Unit>()
+        val releaseCleanup = CompletableDeferred<Unit>()
+        val config = ProviderConfig("test", ProviderType.Gemini, "Test", "https://example.invalid", "model-a")
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                try {
+                    onDelta("Partial answer")
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) {
+                        cleanupEntered.complete(Unit)
+                        releaseCleanup.await()
+                    }
+                }
+            }
+        }
+        val vm = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }) { _, _ -> provider }
+        await(vm) { it.ready }
+        vm.send("Start a slow request")
+        await(vm) { it.streamingText == "Partial answer" }
+        val run = requireNotNull(vm.runRegistry.active.value)
+        try {
+            vm.cancel()
+            withTimeout(5_000) { cleanupEntered.await() }
+            val stopped = vm.uiState.value
+            assertFalse(stopped.streaming)
+            assertTrue(stopped.streamingText.isEmpty())
+            assertNull(stopped.activity)
+            assertFalse(run.job!!.isCompleted)
+            vm.cancel()
+            assertEquals(stopped, vm.uiState.value)
+        } finally {
+            releaseCleanup.complete(Unit)
+        }
+        withTimeout(5_000) { run.job?.join() }
+        assertTrue(run.job?.isCompleted == true)
+    }
+
+    @Test fun exhaustedMonthDoesNotInterruptFirstSend() = runBlocking {
+        sendAfterExhaustedMonth(existing = false)
+    }
+
+    @Test fun exhaustedMonthDoesNotInterruptAnExistingConversation() = runBlocking {
+        sendAfterExhaustedMonth(existing = true)
+    }
+
+    private suspend fun sendAfterExhaustedMonth(existing: Boolean) {
+        app.deleteDatabase("coding-sessions.db")
+        app.getSharedPreferences("spend_guard", Context.MODE_PRIVATE).edit().clear().commit()
+        SpendStore(app).add(0.0, 5_000_000)
+        val authority = "com.kaiser.rivet.exhausted-month"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(tree.toString()).id)
+        store.rename(id, "Budget regression")
+        if (existing) store.save(listOf(AgentMessage.user("Earlier prompt"), AgentMessage.assistant("Earlier reply")),
+            interrupted = false)
+        val model = if (existing) "gpt-6-luna" else "minimax-m3.1-flash"
+        val config = ProviderConfig("test", ProviderType.OpenAiCompatible, "Test", "https://example.invalid/v1", model)
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Provider reply"))))
+        val vm = newChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "") },
+            { _, _ -> provider })
+        awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        assertTrue(vm.send("hello"))
+        val done = awaitProject(vm) { !it.streaming &&
+            (it.interruptedTurn || it.messages.lastOrNull()?.text == "Provider reply") }
+        println("existing=$existing requests=${provider.requests.size} run=${done.run?.lastCompletedStep} notice=${done.notice} recovery=${done.runRecovery}")
+        assertEquals("A turn must reach the provider after an exhausted month", 1, provider.requests.size)
+        assertFalse(done.interruptedTurn)
+        assertEquals("Provider reply", store.load(id).messages.last().text)
+    }
+
+    @Test fun changingLiveGoalKeepsTheCompletedHistoryAtTheSameWirePrefix() = runBlocking {
+        val config = ProviderConfig("test", ProviderType.OpenAiCompatible, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, RejectingPersistence(), ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        val project = ChatViewModel::class.java.getDeclaredMethod("coordinatorRequest", ProviderConfig::class.java,
+            String::class.java, List::class.java, List::class.java, Boolean::class.javaPrimitiveType,
+            String::class.java).apply { isAccessible = true }
+        fun goal(text: String) = com.kaiser.rivet.agent.InternalContext(
+            kind = com.kaiser.rivet.agent.GoalMemoryContext.KIND, content = text,
+            digest = com.kaiser.rivet.agent.InternalContext.digest(text),
+        ).event()
+        val completed = (1..6).flatMap { n ->
+            listOf(AgentMessage.user("Question $n " + "Review the register allocation and explain the relevant branch. ".repeat(8)),
+                AgentMessage.assistant("Answer $n " + "The preceding branch preserves the original continuation reference. ".repeat(6)))
+        }
+        val oldGoal = goal("Goal set at 08:00. Work on the first task.")
+        val newGoal = goal("Latest progress at 08:05. Work on the next task.")
+        val user = AgentMessage.user("Continue the analysis")
+        fun request(history: List<AgentMessage>) = project.invoke(vm, config, null, history, emptyList<Any>(),
+            true, "") as AgentRequest
+        val first = request(listOf(oldGoal) + completed + user)
+        val second = request(listOf(oldGoal) + completed + user + AgentMessage.assistant("Completed this request.") +
+            newGoal + AgentMessage.user("Continue from there"))
+        fun wire(request: AgentRequest): ByteArray =
+            (request.system + "\n" + request.messages.flatMap { com.kaiser.rivet.provider.openAiMessages(it) }
+                .joinToString(",", "[", "]")).toByteArray(Charsets.UTF_8)
+        val a = wire(first)
+        val b = wire(second)
+        val common = (0 until minOf(a.size, b.size)).firstOrNull { a[it] != b[it] } ?: minOf(a.size, b.size)
+        val completedWire = wire(first.copy(messages = completed))
+        println("cache first=${a.size} B second=${b.size} B shared=${common} B systemsEqual=${first.system == second.system} " +
+            "estimates=${com.kaiser.rivet.agent.ContextBudget.estimateRequestTokens(first)}/${com.kaiser.rivet.agent.ContextBudget.estimateRequestTokens(second)}")
+        assertEquals(first.system, second.system)
+        assertTrue("The system and completed turns must be byte-identical, up to the message-array close",
+            common >= completedWire.size - 1)
+        assertTrue("First request must start with the completed turns", first.messages.take(completed.size) == completed)
+        assertTrue("Second request must keep that same prefix", second.messages.take(completed.size) == completed)
+        assertEquals(user, first.messages.last())
+        assertTrue(second.messages.none { it.text.contains("first task") })
     }
 
     private suspend fun await(viewModel: ChatViewModel, predicate: (ChatUiState) -> Boolean): ChatUiState =
         withTimeout(5_000) { viewModel.uiState.first(predicate) }
 
-    private class RejectingPersistence : AgentSessionPersistence {
+    private suspend fun awaitProject(viewModel: ChatViewModel, predicate: (ChatUiState) -> Boolean): ChatUiState =
+        withTimeout(15_000) { viewModel.uiState.first(predicate) }
+
+    private class RejectingPersistence(
+        private val sessionId: String? = null,
+        private val workspaceId: String? = null,
+    ) : AgentSessionPersistence {
         private var messages = emptyList<AgentMessage>()
         private var interrupted = false
         var saveAttempts = 0
         var markInterruptedCalls = 0
         var failOnAssistant: String? = null
 
-        override suspend fun load() = AgentSession(messages, interrupted)
+        override suspend fun load() = AgentSession(messages, interrupted, id = sessionId, workspaceId = workspaceId)
 
         override suspend fun save(messages: List<AgentMessage>, interrupted: Boolean) {
             saveAttempts++
-            if (messages.any { it.text == "oversized" }) {
-                throw AgentSessionLimitException(Int.MAX_VALUE)
-            }
             if (failOnAssistant != null && messages.lastOrNull()?.text == failOnAssistant) {
                 failOnAssistant = null
                 throw IllegalStateException("storage failed")
@@ -1723,7 +3644,6 @@ class ChatViewModelTest {
             this.interrupted = interrupted
         }
 
-        override fun canSaveWithReserve(messages: List<AgentMessage>, reservedEncodedBytes: Int) = true
 
         override suspend fun markInterrupted(interrupted: Boolean) {
             markInterruptedCalls++
@@ -1755,7 +3675,10 @@ class ChatViewModelTest {
         }
     }
 
-    private class QueueProvider(private val responses: ArrayDeque<AgentResponse>) : ProviderClient {
+    private class QueueProvider(
+        private val responses: ArrayDeque<AgentResponse>,
+        private val beforeReply: suspend () -> Unit = {},
+    ) : ProviderClient {
         val requests = mutableListOf<AgentRequest>()
         override suspend fun listModels(): List<ModelInfo> = emptyList()
         override suspend fun testConnection() = TestResult(true, "ok")
@@ -1765,15 +3688,16 @@ class ChatViewModelTest {
             onDelta: (String) -> Unit,
         ): AgentResponse {
             requests += request
+            beforeReply()
             return responses.removeFirst()
         }
     }
 
     @Test fun goalCommandWorksWithoutAProjectOrProvider() = runBlocking {
-        val viewModel = newChatViewModel(app, RejectingPersistence(),
+        val viewModel = newChatViewModel(app, RejectingPersistence("goal-test"),
             ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
             { _, _ -> QueueProvider(ArrayDeque()) })
-        await(viewModel) { it.ready }
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("/goal Ship the docs this week")
         val withGoal = await(viewModel) { it.goalLine != null }
@@ -1783,9 +3707,9 @@ class ChatViewModelTest {
         assertFalse(withGoal.goalAttachOffer)
     }
 
-    @Test fun aProviderThatOmitsUsageStillPausesAtTheSpendCap() = runBlocking {
+    @Test fun omittedUsageStillRecordsAnEstimatedCostAndCompletes() = runBlocking {
         try {
-            SpendStore(app).save(SpendCaps(perRunUsd = 0.000001), null)
+            app.getSharedPreferences("spend_guard", Context.MODE_PRIVATE).edit().putString("per_run_usd", "0.000001").commit()
             val provider = object : ProviderClient {
                 override suspend fun listModels(): List<ModelInfo> = emptyList()
                 override suspend fun testConnection() = TestResult(true, "ok")
@@ -1805,17 +3729,387 @@ class ChatViewModelTest {
             val viewModel = newChatViewModel(app, RejectingPersistence(),
                 ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
                 { _, _ -> provider })
-            await(viewModel) { it.ready }
+            await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
             viewModel.send("Write a long answer")
-            val paused = await(viewModel) { it.budgetPaused }
+            val completed = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text?.length == 8_000 }
 
-            assertTrue(paused.spendFromEstimate)
-            assertNotNull(paused.spendLabel)
-            assertTrue(paused.spendLabel!!.contains("\$"))
-            assertTrue(paused.notice!!.contains("Budget reached"))
+            assertTrue(completed.spendFromEstimate)
+            assertNotNull(completed.spendLabel)
+            assertTrue(completed.spendLabel!!.contains("\$"))
+            assertFalse(completed.interruptedTurn)
+            assertTrue(SpendStore(app).month().second > 0)
         } finally {
-            SpendStore(app).save(SpendCaps(), null)
+            app.getSharedPreferences("spend_guard", Context.MODE_PRIVATE).edit().remove("per_run_usd").commit()
         }
     }
+
+    @Test fun pauseCurrentRunPersistsPausedRecoveryAndReleasesTurnEvenWhenCancelled() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val started = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "gpt-4o")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
+
+        viewModel.send("Long multi-step run")
+        withTimeout(5_000) { started.await() }
+        viewModel.pauseCurrentRun(RunPauseReason.User)
+
+        val done = await(viewModel) { !it.streaming }
+        assertTrue(done.interruptedTurn)
+        assertEquals(0, viewModel.managedProcesses.activeTurnCount())
+        assertFalse(viewModel.managedProcesses.hasForegroundWork())
+    }
+
+    @Test fun initialSqliteWriteFailureStillSendsAndPersistsTheReplyWhenStorageRecovers() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(null).id)
+        store.rename(id, "Existing chat")
+        store.save(listOf(AgentMessage.user("Earlier prompt"), AgentMessage.assistant("Earlier reply")),
+            interrupted = false)
+        val database = app.openOrCreateDatabase("coding-sessions.db", Context.MODE_PRIVATE, null)
+        database.use {
+            database.execSQL("CREATE TRIGGER initial_save_failure BEFORE INSERT ON events " +
+                "BEGIN SELECT RAISE(FAIL, 'simulated storage failure'); END")
+            val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+            val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Saved reply"))))
+            val recoveringProvider = object : ProviderClient by provider {
+                override suspend fun streamAgent(
+                    request: AgentRequest, onReasoning: (String) -> Unit, onDelta: (String) -> Unit,
+                ): AgentResponse {
+                    database.execSQL("DROP TRIGGER initial_save_failure")
+                    return provider.streamAgent(request, onReasoning, onDelta)
+                }
+            }
+            val viewModel = newChatViewModel(app, store,
+                ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> recoveringProvider })
+            await(viewModel) { it.ready && !it.projectLoading }
+            assertTrue(viewModel.send("Keep this message"))
+            val done = await(viewModel) { !it.streaming && (it.error != null ||
+                it.messages.lastOrNull()?.text == "Saved reply") }
+            assertNull(done.error)
+            assertEquals("Keep this message", provider.requests.single().messages.last().text)
+            assertEquals(listOf("Earlier prompt", "Earlier reply", "Keep this message", "Saved reply"),
+                store.load(id).messages.filter { it.role != AgentRole.Context }.map { it.text })
+        }
+    }
+
+    @Test fun unknownSlashAndAbsolutePathsAreOrdinaryPrompts() = runBlocking {
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val prompts = listOf("/GoalList show goals", "/etc/hosts is wrong", "/goal/status is a path")
+        val provider = QueueProvider(ArrayDeque(prompts.map { AgentResponse(text = "Received $it") }))
+        val viewModel = newChatViewModel(app, RejectingPersistence(),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+        for (prompt in prompts) {
+            assertTrue(viewModel.send(prompt))
+            val completed = await(viewModel) { !it.streaming &&
+                (it.messages.lastOrNull()?.text == "Received $prompt" || it.commandAckCount > 0) }
+            assertEquals("Received $prompt", completed.messages.lastOrNull()?.text)
+        }
+        assertEquals(prompts, provider.requests.map { it.messages.last().text })
+    }
+
+    @Test fun repeatedGoalCommandsAppendEvenWhenTheAnswerIsIdentical() = runBlocking {
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "test-model")
+        val viewModel = newChatViewModel(app, RejectingPersistence("goal-test"),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
+
+        viewModel.send("/goal status")
+        val first = await(viewModel) { it.commandAckCount == 1L }
+        assertEquals(1, first.messages.size)
+
+        viewModel.send("/goal status")
+        val second = await(viewModel) { it.commandAckCount == 2L }
+        assertEquals(2, second.messages.size)
+        assertEquals(first.messages.single(), second.messages.first())
+        assertTrue(second.messages.last().internalContext!!.content.contains("/goal status"))
+        assertNull(second.runRecovery)
+    }
+
+    @Test fun connectivityLossDoesNotCancelOrRestartTheProvider() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val authority = "com.kaiser.rivet.connectivity-resume"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }
+        Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info).get()
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        val startedFirstAttempt = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
+            baseUrl = "https://example.invalid/v1", model = "test-model")
+        val sessions = CodingSessions(app)
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ ->
+                object : ProviderClient {
+                    override suspend fun listModels(): List<ModelInfo> = emptyList()
+                    override suspend fun testConnection(): TestResult = TestResult(true, "ok")
+                    override suspend fun streamAgent(
+                        request: AgentRequest,
+                        onReasoning: (String) -> Unit,
+                        onDelta: (String) -> Unit,
+                    ): AgentResponse {
+                        // Ignore auto-title requests so attempts counts only agent turn invocations.
+                        if (request.tools.isEmpty()) {
+                            return AgentResponse(text = "Network Turn")
+                        }
+                        if (attempts.incrementAndGet() == 1) {
+                            startedFirstAttempt.complete(Unit)
+                            gate.await()
+                        }
+                        return AgentResponse(text = "Recovered")
+                    }
+                }
+            })
+        await(viewModel) { it.ready && !it.projectLoading }
+        viewModel.selectProject(tree, flags)
+        await(viewModel) { it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading }
+
+        viewModel.send("Network turn")
+        assertTrue("the project provider starts before connectivity changes",
+            kotlinx.coroutines.withTimeoutOrNull(15_000) { startedFirstAttempt.await(); true } == true)
+
+        val manager = app.getSystemService(android.net.ConnectivityManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        val network = org.robolectric.shadows.ShadowNetwork.newInstance(17)
+        val callbacks = shadow.networkCallbacks
+        callbacks.forEach { it.onLost(network) }
+        val pause = if (callbacks.isEmpty()) null else kotlinx.coroutines.withTimeoutOrNull(8_000) {
+            viewModel.uiState.first { it.run?.pause == RunPauseReason.NetworkLost }.run?.pause
+        }
+        assertNull("a radio blip must leave the active provider request running", pause)
+        assertTrue(viewModel.uiState.value.streaming)
+        gate.complete(Unit)
+        val finished = await(viewModel) {
+            !it.streaming && it.messages.any { message -> message.text == "Recovered" }
+        }
+        assertFalse(finished.interruptedTurn)
+        assertEquals(1, attempts.get())
+    }
+    @Test fun busyChatAcknowledgesAndSendsItsDurableInboxInOrder() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.load().id)
+        val firstStarted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                val prompt = request.messages.last().text
+                if (prompt == "First") {
+                    firstStarted.complete(Unit)
+                    release.await()
+                }
+                return AgentResponse(text = "Reply to $prompt")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(vm) { it.ready }
+        assertTrue(vm.send("First"))
+        withTimeout(5_000) { firstStarted.await() }
+        try {
+            assertTrue(vm.send("Second"))
+            assertTrue(vm.send("Third"))
+            val queued = await(vm) { it.composerAckCount == 3L }
+            assertEquals(1L, queued.acceptedMessageCount)
+            assertEquals(listOf("First"), store.recent(id).filter { it.role == AgentRole.User }.map { it.text })
+        } finally {
+            release.complete(Unit)
+        }
+        awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Reply to Third" }
+        assertEquals(listOf("First", "Reply to First", "Second", "Reply to Second", "Third", "Reply to Third"),
+            store.recent(id).filter { it.role != AgentRole.Context }.map { it.text })
+    }
+
+    @Test fun aThirdCloudConversationStartsWhileTheFirstTwoAreStillRunning() = runBlocking<Unit> {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val store = CodingSessions(app)
+        val ids = listOf(requireNotNull(store.load().id), requireNotNull(store.create(null).id),
+            requireNotNull(store.create(null).id))
+        val release = CompletableDeferred<Unit>()
+        val started = ids.indices.map { CompletableDeferred<Unit>() }
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                request.messages.last().text.toIntOrNull()?.let { index ->
+                    started[index].complete(Unit)
+                    release.await()
+                }
+                return AgentResponse(text = "Done")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val vm = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        try {
+            ids.forEachIndexed { index, id ->
+                vm.resumeSession(id)
+                awaitProject(vm) { it.currentSessionId == id && it.ready }
+                assertTrue(vm.send(index.toString()))
+                withTimeout(5_000) { started[index].await() }
+            }
+        } finally {
+            release.complete(Unit)
+        }
+        awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
+    }
+
+    @Test fun finishedWorkerStaysReachableAfterRestartAndTheNextSend() = runBlocking {
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(null).id)
+        store.save(listOf(AgentMessage.user("Inspect"), AgentMessage.assistant("Done")), interrupted = false)
+        val worker = com.kaiser.rivet.subagent.WorkerRecord(
+            id = "finished-worker", runId = "finished-run", parentSessionId = id, workspaceId = "tree",
+            job = "Inspect docs", brief = "Read the docs", configId = "test", model = "test-model",
+            state = com.kaiser.rivet.agent.RunPhase.Done,
+        )
+        com.kaiser.rivet.subagent.WorkerSessionStore(app).saveWorker(worker)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque(listOf(AgentResponse(text = "All done")))) })
+        await(viewModel) { it.ready && it.currentSessionId == id }
+        withTimeout(5_000) { viewModel.subagents.first { records -> records.any { it.id == worker.id } } }
+
+        assertTrue(viewModel.send("Thanks"))
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "All done" }
+        assertTrue(viewModel.subagents.value.any { it.id == worker.id })
+        viewModel.openWorker(worker.id)
+        assertEquals(worker.id, withTimeout(5_000) { viewModel.workerSheet.first {
+            !it.loading && it.worker != null
+        } }.worker?.id)
+    }
+
+    @Test fun coordinatorFinishesBeforeWorkerAndPostsTheLateResult() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val authority = "com.kaiser.rivet.late-worker"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        projectDocuments(authority)
+        WorkspaceSelection(app).select(tree, projectGrantFlags)
+        val coordinator = ProviderConfig("coordinator", ProviderType.OpenAi, "Coordinator",
+            "https://coordinator.invalid/v1", "coordinator-model")
+        val worker = ProviderConfig("worker", ProviderType.OpenAi, "Worker",
+            "https://worker.invalid/v1", "worker-model")
+        com.kaiser.rivet.storage.ProviderStore(app).save(worker)
+        com.kaiser.rivet.storage.SubagentPoolStore(app).save(com.kaiser.rivet.subagent.SubagentPoolState(
+            entries = listOf(com.kaiser.rivet.subagent.PoolEntry(worker.id, worker.model))))
+        val runtime = object : ProviderRuntimeSource {
+            override suspend fun load() = ProviderRuntimeResult.Ready(coordinator, "key")
+            override suspend fun loadFor(configId: String) = ProviderRuntimeResult.Ready(worker, "key")
+            override suspend fun configs() = listOf(coordinator, worker)
+        }
+        val releaseWorker = CompletableDeferred<Unit>()
+        val workerStarted = CompletableDeferred<Unit>()
+        val coordinatorProvider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(toolCalls = listOf(AgentToolCall("spawn", "spawn_subagent",
+                """{"job":"inspect","brief":"Investigate the project","model":"m1"}"""))),
+            AgentResponse(text = "Coordinator answer"),
+        )))
+        val workerProvider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                workerStarted.complete(Unit)
+                releaseWorker.await()
+                return AgentResponse(text = "Worker inspected the project")
+            }
+        }
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { main ->
+            Dispatchers.setMain(main)
+            val sessions = CodingSessions(app)
+            val vm = newChatViewModel(app, sessions, runtime) { config, _ ->
+                if (config.id == worker.id) workerProvider else coordinatorProvider
+            }
+            try {
+                // The project and the configured subagent pool are restored asynchronously.
+                val state = awaitProject(vm) { it.ready && it.currentSessionWorkspaceId == tree.toString() }
+                val id = requireNotNull(state.currentSessionId)
+                val projectionPaused = CompletableDeferred<Unit>()
+                val resumeProjection = CountDownLatch(1)
+                // A new collector can replay the idle state before the accepted send is projected.
+                main.executor.execute {
+                    projectionPaused.complete(Unit)
+                    resumeProjection.await()
+                }
+                val approvalState = try {
+                    withTimeout(5_000) { projectionPaused.await() }
+                    assertTrue(vm.send("Delegate and tell me what is already known"))
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        awaitProject(vm) {
+                            it.currentSessionId == id && it.acceptedMessageCount > state.acceptedMessageCount &&
+                                (it.pendingApproval?.call?.id == "spawn" || !it.streaming)
+                        }
+                    }
+                } finally {
+                    resumeProjection.countDown()
+                }
+                val approval = approvalState.await()
+                assertNotNull("delegation needs approval. Error: ${approval.error}. Tool results: " +
+                    approval.messages.flatMap { it.toolResults }.map { it.content }, approval.pendingApproval)
+                vm.approve(requireNotNull(approval.pendingApproval).approvalToken)
+                assertTrue("the delegated worker reached its provider",
+                    kotlinx.coroutines.withTimeoutOrNull(15_000) { workerStarted.await(); true } == true)
+                val done = kotlinx.coroutines.withTimeoutOrNull(7_500) { vm.uiState.first {
+                    !it.streaming && it.messages.any { message -> message.text == "Coordinator answer" }
+                } } ?: throw AssertionError("the coordinator held its answer while a worker was live")
+                assertNull(done.error)
+                assertEquals(com.kaiser.rivet.agent.RunPhase.Running, vm.subagents.value.single().state)
+                releaseWorker.complete(Unit)
+                val notice = kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                    vm.uiState.first { it.messages.any { message ->
+                        message.internalContext?.content.orEmpty().contains("Subagent · inspect")
+                    } }
+                }
+                assertNotNull("worker notice after completion: ${vm.subagents.value.map { it.state }}", notice)
+                assertTrue(sessions.recent(id).any { it.internalContext?.content.orEmpty().contains("Subagent · inspect") })
+            } finally {
+                releaseWorker.complete(Unit)
+                vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+                vm.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
+                Dispatchers.setMain(UnconfinedTestDispatcher())
+            }
+        }
+    }
+
 }

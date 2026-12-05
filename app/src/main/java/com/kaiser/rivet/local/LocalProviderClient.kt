@@ -12,9 +12,12 @@ import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import com.kaiser.rivet.provider.resolvedManualMaxOutputTokens
+import com.kaiser.rivet.provider.resolvedMaxOutputTokens
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -27,7 +30,7 @@ class LocalProviderClient(
     private val app: Application,
 ) : ProviderClient {
     override suspend fun listModels(): List<ModelInfo> = manager.installed.value.map {
-        ModelInfo(it.entry.id, it.entry.name)
+        ModelInfo(it.entry.id, it.entry.name, supportsVision = false)
     }
 
     override suspend fun testConnection(): TestResult {
@@ -58,11 +61,21 @@ class LocalProviderClient(
         val compact = config.resolvedContextWindowTokens() <= 4096
         val system = if (LocalPrompt.isWired(request.system)) request.system
         else request.system + LocalToolProtocol.systemSuffix(tools, compact = compact)
-        val maxTokens = config.resolvedManualMaxOutputTokens() ?: 512
+        val maxTokens = (config.resolvedMaxOutputTokens() ?: 512)
+            .coerceAtMost((config.resolvedContextWindowTokens() / 4).coerceAtLeast(256))
+        // Load the model at the window the planner is using, but never above
+        // the GGUF/device ceiling. A manual lower value is allowed.
+        manager.requestContext(config.resolvedContextWindowTokens())
 
         return withContext(Dispatchers.IO) {
+            val owner = Any()
+            val job = coroutineContext[Job]
+            val cancelHook = job?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) manager.stopGeneration(owner)
+            }
             try {
                 val prompt = buildPrompt(entry, system, request.messages)
+                coroutineContext.ensureActive()
                 var thermalPause: String? = null
                 var emitted = 0
                 val visible = LocalThinkingFilter()
@@ -73,30 +86,38 @@ class LocalProviderClient(
                     temperature = 0.7f,
                     topP = 0.95f,
                     grammar = null,
+                    owner = owner,
                     onToken = { delta ->
-                        visible.feed(delta).takeIf { it.isNotEmpty() }?.let(onDelta)
-                        emitted++
-                        // Sustained generation is where throttling actually happens. Check
-                        // periodically and stop the native loop at the next token boundary.
-                        if (emitted % 32 == 0 && thermalPause == null) {
-                            thermalPause = LocalThermal.pauseReason(app)
-                            if (thermalPause != null) manager.stopGeneration()
+                        if (job?.isCancelled == true) {
+                            manager.stopGeneration(owner)
+                        } else {
+                            visible.feed(delta).takeIf { it.isNotEmpty() }?.let(onDelta)
+                            emitted++
+                            // Sustained generation is where throttling actually happens. Check
+                            // periodically and stop the native loop at the next token boundary.
+                            if (emitted % 32 == 0 && thermalPause == null) {
+                                thermalPause = LocalThermal.pauseReason(app)
+                                if (thermalPause != null) manager.stopGeneration()
+                            }
                         }
                     },
                 )
+                coroutineContext.ensureActive()
                 thermalPause?.let { throw ProviderError.ProviderMessage(it) }
                 visible.finish().takeIf { it.isNotEmpty() }?.let(onDelta)
-                var parsed = LocalToolProtocol.parse(text, tools.map { it.name }.toSet())
+                var visibleText = LocalThinkingFilter.strip(text)
+                var parsed = LocalToolProtocol.parse(visibleText, tools.map { it.name }.toSet())
                 // Prompted tool formats are the fallback path. If a model starts a tool
                 // call but does not produce parseable JSON, constrain one retry with GBNF.
                 if (parsed.calls.isEmpty() && tools.isNotEmpty() &&
                     entry.toolCalling == LocalToolCalling.Prompted &&
-                    LocalToolProtocol.looksLikeToolAttempt(text)) {
+                    LocalToolProtocol.looksLikeToolAttempt(visibleText)) {
                     val correction = "Your previous reply could not be parsed as a tool call. " +
                         "Return exactly one JSON object with \"name\" and \"arguments\" keys. " +
-                        "Previous reply: " + text.take(200)
+                        "Previous reply: " + visibleText.take(200)
                     val retryPrompt = buildPrompt(entry, system,
                         request.messages + AgentMessage(AgentRole.User, text = correction))
+                    coroutineContext.ensureActive()
                     text = manager.generate(
                         entry = entry,
                         prompt = retryPrompt,
@@ -104,9 +125,14 @@ class LocalProviderClient(
                         temperature = 0.2f,
                         topP = 0.95f,
                         grammar = LocalToolProtocol.grammar(tools),
-                        onToken = {},
+                        owner = owner,
+                        onToken = {
+                            if (job?.isCancelled == true) manager.stopGeneration(owner)
+                        },
                     )
-                    parsed = LocalToolProtocol.parse(text, tools.map { it.name }.toSet())
+                    coroutineContext.ensureActive()
+                    visibleText = LocalThinkingFilter.strip(text)
+                    parsed = LocalToolProtocol.parse(visibleText, tools.map { it.name }.toSet())
                 }
                 val answer = stripUntaggedToolMusing(LocalThinkingFilter.strip(parsed.text))
                 if (answer.isBlank() && parsed.calls.isEmpty()) {
@@ -118,10 +144,12 @@ class LocalProviderClient(
                     transportState = "local:${entry.toolCalling.name.lowercase()}",
                 )
             } catch (e: CancellationException) {
-                manager.stopGeneration()
+                manager.stopGeneration(owner)
                 throw e
             } catch (e: LocalFailure) {
                 throw ProviderError.ProviderMessage(e.message ?: "The local model could not run.")
+            } finally {
+                cancelHook?.dispose()
             }
         }
     }
@@ -152,7 +180,6 @@ class LocalProviderClient(
                 }
             }
         }
-        if (roles.isEmpty()) return ""
         // The manager loads the model once and reuses that same slot for generation.
         val applied = manager.templateForPrompt(entry, roles, contents)
         if (applied.isNotBlank()) return applied

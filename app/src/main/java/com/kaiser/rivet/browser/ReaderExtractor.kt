@@ -26,21 +26,28 @@ data class ReaderDocument(
 object ReaderExtractor {
     const val CHUNK_CHARS = 12_000
     private const val MIN_TEXT = 240
-    private val BLOCK_TAGS = setOf("p", "div", "section", "article", "main", "ul", "ol", "table",
+    private val OPACITY_ZERO_REGEX = Regex("""(?:^|;)opacity:0(?:\.0+)?(?:;|$)""")
+    private val BLOCK_TAGS = setOf("p", "div", "section", "article", "main", "ul", "ol",
         "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "br", "li")
+    private val TABLE_BLOCKS = setOf("table", "tr", "td", "th", "caption", "figcaption")
 
-    fun extract(html: String, url: String): ReaderDocument {
+    fun extract(html: String, url: String, visibleOnly: Boolean = true): ReaderDocument {
         val doc = Jsoup.parse(html, url)
-        doc.select("script,style,noscript,template,svg,nav,header,footer,aside,form,iframe").remove()
         doc.select("[aria-hidden=true]").remove()
+        if (visibleOnly) removeHidden(doc)
+        val firstHeading = doc.selectFirst("h1")
+        doc.select("script,style,noscript,template,svg,nav,header,footer,aside,form,iframe").remove()
         val title = doc.title().trim().ifEmpty {
-            doc.selectFirst("h1")?.text()?.trim().orEmpty()
+            firstHeading?.text()?.trim().orEmpty()
         }
         val candidates = doc.select("article,main,[role=main],#content,.content,.post,.article,body")
         val winner = candidates.maxByOrNull(::score)
-        val text = winner?.let(::renderMarkdown)?.trim().orEmpty().ifBlank {
+        val body = winner?.let(::renderMarkdown)?.trim().orEmpty().ifBlank {
             doc.body()?.text()?.trim().orEmpty()
         }
+        val text = if (firstHeading != null && winner?.select("h1")?.contains(firstHeading) != true) {
+            listOf(renderMarkdown(firstHeading), body).filter { it.isNotBlank() }.joinToString("\n\n")
+        } else body
         val needsRenderer = needsRenderer(html, text, doc)
         val chunks = chunk(text, title)
         return ReaderDocument(url, title.ifBlank { url }, text, chunks, needsRenderer)
@@ -76,6 +83,25 @@ object ReaderExtractor {
         }
     }
 
+    private fun removeHidden(doc: org.jsoup.nodes.Document) {
+        doc.select("[hidden],input[type=hidden],[data-rivet-hidden=1]").remove()
+        doc.select("[style]").forEach { element ->
+            val style = element.attr("style").lowercase().replace(Regex("\\s+"), "")
+            if (style.contains("display:none") || style.contains("visibility:hidden") ||
+                style.contains("visibility:collapse") ||
+                OPACITY_ZERO_REGEX.containsMatchIn(style) || style.contains("left:-") ||
+                style.contains("top:-9") || style.contains("transform:translate(-")) {
+                element.remove()
+            }
+        }
+    }
+
+    private fun isSafeReaderHref(href: String): Boolean {
+        val trimmed = href.trim()
+        return trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+    }
+
     private fun score(element: Element): Int {
         val text = element.text().length
         val link = element.select("a").sumOf { it.text().length }
@@ -89,32 +115,45 @@ object ReaderExtractor {
             val value = text.replace(Regex("[ \\t]+"), " ").trim()
             if (value.isNotEmpty()) out.append(prefix).append(value).append(suffix)
         }
+        fun inline(node: Node): String = when (node) {
+            is TextNode -> node.text()
+            is Element -> when (node.normalName()) {
+                "br" -> " "
+                "a" -> {
+                    val label = node.text().trim()
+                    val href = node.absUrl("href").ifBlank { node.attr("href") }
+                    if (label.isNotEmpty() && isSafeReaderHref(href)) "[$label]($href)" else label
+                }
+                else -> {
+                    val text = node.childNodes().joinToString("") { inline(it) }
+                    if (node.normalName() in TABLE_BLOCKS) " $text " else text
+                }
+            }
+            else -> ""
+        }
+
         fun visit(node: Node) {
             when (node) {
                 is TextNode -> out.append(node.text())
                 is Element -> {
                     when (node.tagName().lowercase()) {
-                        "h1" -> block(node.text(), "# ")
-                        "h2" -> block(node.text(), "## ")
-                        "h3" -> block(node.text(), "### ")
-                        "h4" -> block(node.text(), "#### ")
-                        "h5" -> block(node.text(), "##### ")
-                        "h6" -> block(node.text(), "###### ")
-                        "li" -> block(node.text(), "- ")
+                        "h1" -> block(inline(node), "# ")
+                        "h2" -> block(inline(node), "## ")
+                        "h3" -> block(inline(node), "### ")
+                        "h4" -> block(inline(node), "#### ")
+                        "h5" -> block(inline(node), "##### ")
+                        "h6" -> block(inline(node), "###### ")
+                        "li" -> block(inline(node), "- ")
                         "pre" -> block(node.text(), "```\n", "\n```\n\n")
-                        "p", "blockquote" -> block(node.text())
+                        "p", "blockquote" -> block(inline(node))
                         "br" -> out.append('\n')
-                        "a" -> {
-                            val href = node.absUrl("href").ifBlank { node.attr("href") }
-                            val label = node.text().trim()
-                            if (label.isNotEmpty()) {
-                                if (href.isNotBlank() && !href.startsWith("javascript:")) {
-                                    out.append('[').append(label).append("](").append(href).append(')')
-                                } else out.append(label)
-                            }
-                        }
+                        "a" -> out.append(inline(node))
                         else -> {
-                            if (node.tagName().lowercase() in BLOCK_TAGS) {
+                            if (node.normalName() in TABLE_BLOCKS) {
+                                out.append("\n\n")
+                                for (child in node.childNodes()) visit(child)
+                                out.append("\n\n")
+                            } else if (node.normalName() in BLOCK_TAGS) {
                                 for (child in node.childNodes()) visit(child)
                                 out.append('\n')
                             } else for (child in node.childNodes()) visit(child)

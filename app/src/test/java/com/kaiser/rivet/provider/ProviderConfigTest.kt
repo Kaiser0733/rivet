@@ -149,13 +149,16 @@ class ProviderConfigTest {
     }
 
     @Test
-    fun headerSanitizationDropsAuthHeaders() {
+    fun headerSanitizationDropsAuthAndMalformedHeaders() {
         val headers = listOf(
             ProviderHeader("Authorization", "Bearer evil"),
             ProviderHeader("authorization", "Bearer evil"),
             ProviderHeader("x-api-key", "evil"),
             ProviderHeader("X-Goog-Api-Key", "evil"),
             ProviderHeader("x-goog-api-key", "evil"),
+            ProviderHeader("Bad Header", "space-in-name"),
+            ProviderHeader("X-Ctl", "line1\r\nInjected: yes"),
+            ProviderHeader("X-NonAscii", "val\u2603"),
             ProviderHeader("X-Custom", "keep"),
         )
         val kept = headers.sanitized()
@@ -258,5 +261,50 @@ class ProviderConfigTest {
                 offeredReasoning(ProviderType.Anthropic, model),
             )
         }
+    }
+
+    @Test
+    fun anthropicThinkingModeAcceptsV1BaseUrlAndOpenRouterCeilingScopesModelLimit() {
+        val anthropicV1 = ProviderConfig(
+            id = "a",
+            name = "Anthropic",
+            type = ProviderType.Anthropic,
+            baseUrl = "https://api.anthropic.com/v1/",
+            model = "claude-sonnet-4-5",
+        )
+        assertEquals(AnthropicThinkingMode.Manual, anthropicThinkingMode(anthropicV1))
+
+        val openRouter = ProviderConfig(
+            id = "or",
+            name = "OpenRouter",
+            type = ProviderType.OpenRouter,
+            baseUrl = ProviderType.OpenRouter.defaultBaseUrl,
+            model = "other/model",
+            modelContextLimit = ModelContextLimit(
+                model = "stale/model",
+                baseUrl = ProviderType.OpenRouter.defaultBaseUrl,
+                inputLimitTokens = 100_000,
+                maxOutputTokens = 1024,
+            ),
+            manualContextWindowTokens = 64_000,
+        )
+        assertEquals(null, openRouter.openRouterOutputCeiling("unconfigured/model"))
+        assertEquals(12_000, openRouter.openRouterOutputCeiling("other/model"))
+    }
+
+    @Test
+    fun settingManualLimitsBeforeModelPreservesThemWhenModelEntered() {
+        val initial = ProviderConfig(
+            id = "o",
+            name = "OpenAI",
+            type = ProviderType.OpenAi,
+            baseUrl = ProviderType.OpenAi.defaultBaseUrl,
+            model = "",
+        )
+            .withManualContextWindow(65_536)
+            .withManualMaxOutputTokens(4_096)
+        val afterModel = initial.withModelId("gpt-4.1")
+        assertEquals(65_536, afterModel.manualContextWindowForModel("gpt-4.1"))
+        assertEquals(4_096, afterModel.resolvedManualMaxOutputTokens("gpt-4.1"))
     }
 }

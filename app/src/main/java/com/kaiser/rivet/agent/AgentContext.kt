@@ -1,5 +1,6 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.subagent.ResultEnvelope
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,6 +21,11 @@ data class ContextPlan(
 /** Plans a smaller active transcript without changing the durable event history. */
 internal object AgentContext {
     private const val SUMMARY_INPUT_BYTES = 96 * 1024
+    private const val TOOL_RESULT_PRUNE_THRESHOLD = 8192
+    private const val TOOL_RESULT_HEAD = 4096
+    private const val TOOL_RESULT_TAIL = 1024
+    private const val TOOL_RESULT_PRUNE_MARKER = "\n[Tool result middle omitted.]\n"
+    private const val WORKER_RESULT_TOOL = "await_subagents"
     private val serializer = ListSerializer(AgentMessage.serializer())
     private val secretPattern = Regex("(?i)(sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{20,}|AIza[a-z0-9_-]{20,}|AKIA[A-Z0-9]{16})")
     private val bearerPattern = Regex("(?i)\\bBearer\\s+[a-z0-9._~+/-]{12,}")
@@ -85,9 +91,17 @@ internal object AgentContext {
             else call.copy(arguments = prunedArguments(call))
         }
         val prunedResults = tool.toolResults.map { result ->
-            if (result.error || result.content.toByteArray(Charsets.UTF_8).size < 2048 ||
+            if (!result.error && result.name == WORKER_RESULT_TOOL) {
+                val content = if (result.content.toByteArray(Charsets.UTF_8).size > ResultEnvelope.MAX_PUSH_BYTES)
+                    ResultEnvelope.compactAwaitResult(result.content) ?: prunedContent(result) else result.content
+                result.copy(content = content)
+            } else if (result.error || result.content.toByteArray(Charsets.UTF_8).size < 2048 ||
                 result.name == "run_command" && !runCommandCanPrune(result)) result
-            else result.copy(content = prunedContent(result))
+            else result.copy(
+                content = prunedContent(result),
+                imagePath = null,
+                imageMime = null,
+            )
         }
         return listOf(
             if (prunedCalls == assistant.toolCalls) assistant else assistant.copy(toolCalls = prunedCalls),
@@ -101,7 +115,8 @@ internal object AgentContext {
             put("arguments_pruned", true)
             put("original_bytes", call.arguments.toByteArray(Charsets.UTF_8).size)
             for (key in listOf("path", "destination", "cwd", "expected_sha256", "create_parents",
-                    "overwrite", "offset", "limit", "query", "glob")) {
+                    "overwrite", "offset", "limit", "query", "glob",
+                    "output_id", "tail", "grep", "max_lines")) {
                 val value = old?.get(key) as? JsonPrimitive ?: continue
                 if (value.isString) put(key, clipped(value.content, 200)) else put(key, value)
             }
@@ -115,9 +130,11 @@ internal object AgentContext {
             put("output_pruned", true)
             put("original_bytes", result.content.toByteArray(Charsets.UTF_8).size)
             put("summary", clipped(result.summary, 180))
-            for (key in listOf("path", "sha256", "size", "exit_code", "timed_out", "sync", "sync_path",
-                    "stdout_truncated", "stderr_truncated", "limited", "files_scanned", "entries_visited",
-                    "bytes_scanned", "eof", "next_offset", "truncated")) {
+            for (key in listOf("path", "sha256", "size", "exit_code", "timed_out", "sync", "worktree_vcs", "sync_path",
+                    "stdout_truncated", "stderr_truncated", "stderr_present", "total_lines",
+                    "returned_lines", "next_offset", "matched_lines", "output_id",
+                    "limited", "files_scanned", "entries_visited",
+                    "bytes_scanned", "eof", "truncated")) {
                 val value = old?.get(key) as? JsonPrimitive ?: continue
                 if (value.isString) put(key, clipped(value.content, 200)) else put(key, value)
             }
@@ -128,6 +145,7 @@ internal object AgentContext {
         messages: List<AgentMessage>,
         targetBytes: Int,
         minimumSavingsBytes: Int = 4096,
+        sourceForSummary: List<AgentMessage> = messages,
     ): ContextPlan? {
         require(targetBytes > 0)
         require(minimumSavingsBytes >= 0)
@@ -155,17 +173,50 @@ internal object AgentContext {
         }
         val retainedBytes = serializedBytes(ProjectContext.projection(messages, retained, ""))
         if (retainedBytes > targetBytes || originalBytes - retainedBytes < minimumSavingsBytes) return null
-        val removed = groups.indices.filterNot { it in selected }.flatMap(groups::get)
+        // Stubbing can change bodies, but it keeps group order and membership.
+        val originalGroups = if (sourceForSummary === messages) groups else
+            completeGroups(sourceForSummary)?.filter { it.singleOrNull()?.role != AgentRole.Context } ?: return null
+        val removed = groups.indices.filterNot { it in selected }.flatMap(originalGroups::get)
         if (removed.isEmpty()) return null
         return ContextPlan(retained, summarizeInput(removed, SUMMARY_INPUT_BYTES), originalBytes, retainedBytes, removed)
     }
 
-    fun minimumProjection(messages: List<AgentMessage>): List<AgentMessage>? {
+    fun planRequest(
+        messages: List<AgentMessage>,
+        original: List<AgentMessage>,
+        keepNewest: Boolean,
+        fits: (List<AgentMessage>) -> Boolean,
+    ): ContextPlan? {
+        fun eligible(events: List<AgentMessage>) =
+            completeGroups(events)?.filter { it.singleOrNull()?.role != AgentRole.Context }
+        val groups = eligible(messages) ?: return null
+        val sourceGroups = eligible(original) ?: return null
+        if (groups.isEmpty() || groups.size != sourceGroups.size) return null
+        val latestUser = groups.indexOfLast { it.singleOrNull()?.role == AgentRole.User }
+        fun retained(first: Int) = groups.indices.filter { it >= first || it == latestUser }
+        var lower = 1
+        var upper = if (keepNewest) groups.lastIndex else groups.size
+        var boundary: Int? = null
+        while (lower <= upper) {
+            val middle = (lower + upper) / 2
+            if (fits(retained(middle).flatMap(groups::get))) {
+                boundary = middle
+                upper = middle - 1
+            } else lower = middle + 1
+        }
+        val kept = retained(boundary ?: return null)
+        val removed = sourceGroups.indices.filterNot { it in kept }.flatMap(sourceGroups::get)
+        if (removed.isEmpty()) return null
+        val tail = kept.flatMap(groups::get)
+        return ContextPlan(tail, "", serializedBytes(messages), serializedBytes(tail), removed)
+    }
+
+    fun minimumProjection(messages: List<AgentMessage>, keepNewest: Boolean = true): List<AgentMessage>? {
         val groups = completeGroups(messages)?.filter { it.singleOrNull()?.role != AgentRole.Context } ?: return null
         if (groups.isEmpty()) return ProjectContext.projection(messages, emptyList())
         val newest = groups.lastIndex
         val latestUser = groups.indexOfLast { it.singleOrNull()?.role == AgentRole.User }
-        val retained = (setOfNotNull(latestUser.takeIf { it >= 0 }, newest).sorted()).flatMap { index ->
+        val retained = (setOfNotNull(latestUser.takeIf { it >= 0 }, newest.takeIf { keepNewest }).sorted()).flatMap { index ->
             val group = groups[index]
             if (group.size == 2) pruneToolGroup(group) else group
         }
@@ -179,7 +230,7 @@ internal object AgentContext {
             val message = messages[index]
             if (message.role == AgentRole.Tool) return null
             if (message.role == AgentRole.Context && (message.toolCalls.isNotEmpty() || message.toolResults.isNotEmpty() ||
-                    message.text.isNotEmpty() || message.transportState != null)) return null
+                    message.text.isNotEmpty() || message.transportState != null || message.imagePaths.isNotEmpty())) return null
             if (message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty()) {
                 val result = messages.getOrNull(index + 1)?.takeIf { it.role == AgentRole.Tool } ?: return null
                 if (message.toolCalls.any { it.id.isBlank() } ||
@@ -208,10 +259,11 @@ internal object AgentContext {
         for (index in groups.lastIndex downTo 0) {
             val marker = if (index > 0) omittedMarker(maxBytes) ?: break else ""
             var row: String? = null
-            for (detailLimit in listOf(1200, 600, 240, 80, 24, 0)) {
-                val candidateRow = summarizeGroup(groups[index], detailLimit)
+            for ((detailLimit, includeToolBody) in listOf(1200 to true, 1200 to false, 600 to false,
+                    240 to false, 80 to false, 24 to false, 0 to false)) {
+                val candidateRow = summarizeGroup(groups[index], detailLimit, includeToolBody)
                 val candidate = marker + candidateRow + selected.joinToString("")
-                if (candidate.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+                if (candidateRow.isNotEmpty() && candidate.toByteArray(Charsets.UTF_8).size <= maxBytes) {
                     row = candidateRow
                     break
                 }
@@ -230,14 +282,16 @@ internal object AgentContext {
         return result
     }
 
-    private fun summarizeGroup(group: List<AgentMessage>, detailLimit: Int): String = buildString {
+    private fun summarizeGroup(group: List<AgentMessage>, detailLimit: Int, includeToolBody: Boolean): String = buildString {
         for (message in group) {
             when (message.role) {
                 AgentRole.Context -> append("INTERNAL CONTEXT: ").append(clipped(message.internalContext?.scope.orEmpty(), 160)).append('\n')
-                AgentRole.User -> append("USER: ").append(clipped(message.text, detailLimit)).append('\n')
+                AgentRole.User -> if (detailLimit > 0) {
+                    append("USER: ").append(clipped(message.text, detailLimit)).append('\n')
+                }
                 AgentRole.Assistant -> {
                     if (message.text.isNotBlank()) {
-                        append("ASSISTANT: ").append(clipped(message.text, detailLimit)).append('\n')
+                        if (detailLimit > 0) append("ASSISTANT: ").append(clipped(message.text, detailLimit)).append('\n')
                     } else if (message.toolCalls.isEmpty()) {
                         append("ASSISTANT: [empty response]\n")
                     }
@@ -252,10 +306,22 @@ internal object AgentContext {
                     if (result.name == "run_command") append(commandSummary(result))
                     else append(if (result.error) "error " else "ok ")
                         .append(clipped(result.summary, minOf(180, detailLimit)))
+                    if (includeToolBody) {
+                        append('\n').append(prePruneToolResult(redact(result.content)))
+                    } else if (result.content.isNotEmpty()) {
+                        append(" [body omitted for input budget]")
+                    }
                     append('\n')
                 }
             }
         }
+    }
+
+    private fun prePruneToolResult(body: String): String {
+        if (body.length <= TOOL_RESULT_PRUNE_THRESHOLD) return body
+        val head = body.take(TOOL_RESULT_HEAD).dropLastWhile { it.isHighSurrogate() }
+        val tail = body.takeLast(TOOL_RESULT_TAIL).dropWhile { it.isLowSurrogate() }
+        return head + TOOL_RESULT_PRUNE_MARKER + tail
     }
 
     private fun omittedMarker(maxBytes: Int): String? {

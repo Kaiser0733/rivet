@@ -10,6 +10,8 @@ class CheckpointLimitsHintTest {
         val hint = ChatViewModel.CHECKPOINT_LIMITS_HINT
         assertTrue(hint, hint.contains("50,000 items"))
         assertTrue(hint, hint.contains("500 MB"))
+        assertTrue(hint, hint.contains("most recent 3"))
+        assertTrue(hint, hint.contains("capped at 500 MB"))
         assertTrue(hint, hint.contains(".rivetignore"))
     }
 }

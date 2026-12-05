@@ -27,7 +27,15 @@ data class AgentToolResult(
     val content: String,
     val error: Boolean = false,
     val summary: String = name,
+    /** Screenshot path only; image bytes are hydrated into the transient wire request. */
+    val imagePath: String? = null,
+    val imageMime: String? = null,
+    val presentedFiles: List<PresentedFile> = emptyList(),
+    val projectImages: List<ProjectImageInput> = emptyList(),
 )
+
+@Serializable
+data class ProjectImageInput(val path: String, val cachePath: String)
 
 @Serializable
 data class AgentMessage(
@@ -37,7 +45,11 @@ data class AgentMessage(
     val toolResults: List<AgentToolResult> = emptyList(),
     val transportState: String? = null,
     val internalContext: InternalContext? = null,
+    val userImagePath: String? = null,
+    val userImagePaths: List<String> = emptyList(),
 ) {
+    val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
+
     companion object {
         fun user(text: String) = AgentMessage(AgentRole.User, text = text)
 
@@ -61,6 +73,8 @@ data class AgentToolDefinition(
     val name: String,
     val description: String,
     val parameters: JsonObject,
+    // Cross-call guidance that belongs in the prompt only while this tool is visible.
+    val guidance: String = "",
 )
 
 data class AgentResponse(
@@ -86,11 +100,23 @@ data class AgentApprovalRequest(
     val destructivePath: String? = null,
     val dangerous: Boolean = false,
     val approvalToken: Long = 0L,
+    val requester: String? = null,
+    /** True when a recent turn checkpoint or a staged external-delete copy can restore this mutation. */
+    val undoable: Boolean = false,
+    val reviewAtGrant: (suspend () -> Boolean)? = null,
+    val sessionId: String? = null,
+    val sessionTitle: String? = null,
 )
 
-enum class AutonomyMode { Ask, BasicYolo, Yolo }
-
 /** Execution effects drive integrity work independently from human confirmation. */
+internal const val FOREGROUND_COMMAND_TIMEOUT_MS = 120_000
+
+internal fun foregroundCommandTimeout(requested: Long?): Long {
+    require(requested == null || requested > 0)
+    return (requested ?: FOREGROUND_COMMAND_TIMEOUT_MS.toLong())
+        .coerceAtMost(FOREGROUND_COMMAND_TIMEOUT_MS.toLong())
+}
+
 enum class AgentToolEffect(
     val changesWorkspace: Boolean = false,
     val requiresCheckpoint: Boolean = false,
@@ -104,6 +130,7 @@ enum class AgentToolEffect(
     PersistentProcess,
     Preview(false, false, true),
     BrowserAction,
+    Delegation,
 }
 
 enum class BasicAutonomyRisk { Routine, Elevated }
@@ -142,17 +169,32 @@ class PreparedAgentTool(
     val basicAutonomyRisk: BasicAutonomyRisk = BasicAutonomyRisk.Elevated,
     val modelRequestsApproval: Boolean = false,
     val blockedReason: String? = null,
-    /** Set for a command that references an installed skill's bundled files. */
-    val skillScript: SkillScriptHit? = null,
+    val memoryFact: String? = null,
     val execute: suspend () -> AgentToolResult,
-)
+) {
+    /** Preserve every contract field while changing only how the action is executed. */
+    fun withExecute(block: suspend () -> AgentToolResult) = PreparedAgentTool(
+        call = call,
+        approval = approval,
+        resultContentLimitBytes = resultContentLimitBytes,
+        effect = effect,
+        basicAutonomyRisk = basicAutonomyRisk,
+        modelRequestsApproval = modelRequestsApproval,
+        blockedReason = blockedReason,
+        memoryFact = memoryFact,
+        execute = block,
+    )
+}
 
-private fun defaultEffect(name: String): AgentToolEffect = when (name) {
+internal fun defaultEffect(name: String): AgentToolEffect = when (name) {
     "write_file", "apply_patch", "create_file", "create_directory" -> AgentToolEffect.WorkspaceMutation
     "rename_path", "move_path", "delete_path" -> AgentToolEffect.DestructiveWorkspaceMutation
-    "run_command" -> AgentToolEffect.ForegroundCommand
+    "phone_shot" -> AgentToolEffect.ReadOnly
+    "run_command", "termux_command" -> AgentToolEffect.ForegroundCommand
     "download_file" -> AgentToolEffect.Download
     "start_preview" -> AgentToolEffect.Preview
-    "stop_process" -> AgentToolEffect.PersistentProcess
+    "spawn_process", "stop_process" -> AgentToolEffect.PersistentProcess
+    "open_app", "open_url", "open_file", "compose_intent" -> AgentToolEffect.BrowserAction
+    "spawn_subagent" -> AgentToolEffect.Delegation
     else -> AgentToolEffect.ReadOnly
 }

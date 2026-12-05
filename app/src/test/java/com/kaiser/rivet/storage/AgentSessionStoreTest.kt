@@ -88,71 +88,33 @@ class AgentSessionStoreTest {
         assertTrue(AgentSessionCodec.encode(messages).byteSize < AgentSessionCodec.MAX_SERIALIZED_BYTES)
     }
 
-    @Test
-    fun oversizedSavePreservesPreviousSessionAndInterruptedMarker() = runTest {
+    @Test fun largeDraftAndInterruptedMarkerRoundTrip() = runTest {
         resetStore()
         val store = AgentSessionStore(context)
-        val previous = listOf(AgentMessage.user("keep"))
-        store.save(previous, interrupted = true)
-        val oversized = listOf(AgentMessage.user("🙂".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES)))
-
-        var rejected = false
-        try {
-            store.save(oversized, interrupted = false)
-        } catch (_: AgentSessionLimitException) {
-            rejected = true
-        }
-
+        val longChat = listOf(AgentMessage.user("🙂".repeat(140_000)))
+        store.save(longChat, interrupted = true)
         val restored = store.load()
-        assertTrue(rejected)
-        assertEquals(previous, restored.messages)
+        assertEquals(longChat, restored.messages)
         assertTrue(restored.interrupted)
     }
 
-    @Test
-    fun repeatedToolReadsCannotGrowStoredValuePastLimit() = runTest {
+    @Test fun longToolHistoryRoundTripsWithoutMutatingItsReceipts() = runTest {
         resetStore()
         val store = AgentSessionStore(context)
-        var lastGood = listOf(AgentMessage.user("inspect"))
-        store.save(lastGood, interrupted = true)
-        var rejected = false
-
-        for (index in 0 until 100) {
-            val candidate = lastGood + AgentMessage.tools(listOf(
-                AgentToolResult("read-$index", "read_file", "x".repeat(8 * 1024)),
-            ))
-            try {
-                store.save(candidate, interrupted = true)
-                lastGood = candidate
-            } catch (_: AgentSessionLimitException) {
-                rejected = true
-                break
-            }
+        val transcript = listOf(AgentMessage.user("inspect")) + (0 until 80).map { index ->
+            AgentMessage.tools(listOf(AgentToolResult("read-$index", "read_file", "x".repeat(8 * 1024))))
         }
-
-        val restored = store.load()
-        assertTrue(rejected)
-        assertEquals(lastGood, restored.messages)
-        assertTrue(AgentSessionCodec.encode(restored.messages).byteSize <= AgentSessionCodec.MAX_SERIALIZED_BYTES)
+        store.save(transcript, interrupted = true)
+        assertEquals(transcript, store.load().messages)
     }
 
-    @Test
-    fun oversizedLegacyHistoryRemainsUntouchedWhenMigrationCannotFit() = runTest {
+    @Test fun migrationRestoresLegacyHistoryOver512KiB() = runTest {
         resetStore()
-        val legacy = listOf(ChatMessage(ChatRole.User, "x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES)))
-        val legacyPayload = writeLegacy(legacy)
+        val text = "x".repeat(512 * 1024)
+        val legacyPayload = writeLegacy(listOf(ChatMessage(ChatRole.User, text)))
         val store = AgentSessionStore(context)
-
-        var failures = 0
-        repeat(2) {
-            try {
-                store.load()
-            } catch (_: AgentSessionLimitException) {
-                failures++
-            }
-        }
-
-        assertEquals(2, failures)
+        assertEquals(listOf(AgentMessage.user(text)), store.load().messages)
         assertEquals(legacyPayload, storedLegacy())
     }
+
 }

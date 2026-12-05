@@ -77,15 +77,13 @@ internal fun isZipJunk(name: String): Boolean {
  * ponytail: a nested SKILL.md deeper than one level is still found because every entry
  * path is inspected; there is no depth limit to tune.
  */
-internal fun zipSkillRoots(entries: List<String>): List<String> {
-    val files = entries.filter { it.isNotEmpty() && !it.endsWith('/') && !isZipJunk(it) }
-    if ("SKILL.md" in files) return listOf("")
-    return files.asSequence()
-        .filter { it.endsWith("/SKILL.md") }
-        .map { it.removeSuffix("SKILL.md") }
-        .distinct()
-        .sorted()
-        .toList()
+internal fun zipSkillRoots(entries: Iterable<String>): List<String> {
+    val roots = sortedSetOf<String>()
+    for (entry in entries) {
+        if (entry == "SKILL.md") return listOf("")
+        if (entry.endsWith("/SKILL.md") && !isZipJunk(entry)) roots += entry.removeSuffix("SKILL.md")
+    }
+    return roots.toList()
 }
 
 /** The last folder in a skill path, or null when the path is a source root. */
@@ -126,3 +124,17 @@ internal class SkillPayload(
 
 /** A plain, user-facing install failure; [message] is shown verbatim. */
 internal class SkillInstallFailure(message: String) : Exception(message)
+
+/** Zips arrive from providers that do not agree on a MIME type, so accept the common set. */
+internal val SKILL_BUNDLE_MIME_TYPES = arrayOf(
+    "application/zip", "application/x-zip-compressed", "application/octet-stream",
+)
+
+internal fun isSkillBundle(fileName: String?, mime: String?): Boolean =
+    fileName?.trim()?.endsWith(".zip", ignoreCase = true) == true ||
+        mime?.trim()?.lowercase() in setOf("application/zip", "application/x-zip-compressed")
+
+/** Refusal copy for a picked document that is not a zip bundle; null means go ahead. */
+internal fun skillBundleRefusal(fileName: String?, mime: String?): String? =
+    if (isSkillBundle(fileName, mime)) null
+    else "That file isn't a zip skill bundle. Choose a .zip that contains a SKILL.md."

@@ -59,6 +59,8 @@ private data class DownloadsDocument(val jobs: List<DownloadJob> = emptyList())
 /** Pure policy so storage and mobile-data rules are testable without Android. */
 enum class NetworkKind { Wifi, Cellular, Other }
 
+enum class Http416Action { Finish, RestartFromScratch, Fail }
+
 object DownloadPolicy {
     const val KEEP_FREE_BYTES = 1_000_000_000L
     const val WARN_BELOW_BYTES = 2_500_000_000L
@@ -80,6 +82,15 @@ object DownloadPolicy {
     }
 
     fun wifiOnlyByDefault(sizeBytes: Long): Boolean = sizeBytes > WIFI_DEFAULT_THRESHOLD
+
+    fun effectiveWifiOnly(globalWifiOnly: Boolean, allowMobile: Boolean, sizeBytes: Long): Boolean =
+        !allowMobile && globalWifiOnly && wifiOnlyByDefault(sizeBytes)
+
+    fun http416Action(partBytes: Long, expectedBytes: Long, rangedAttempt: Boolean): Http416Action = when {
+        expectedBytes > 0 && partBytes == expectedBytes -> Http416Action.Finish
+        rangedAttempt -> Http416Action.RestartFromScratch
+        else -> Http416Action.Fail
+    }
 
     /** A metered Wi-Fi network is never called mobile data. */
     fun meteredWarning(kind: NetworkKind, sizeBytes: Long): String {
@@ -121,6 +132,7 @@ class ModelDownloadManager(
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    private val jobsLock = Any()
     private val _jobs = MutableStateFlow(load())
     val jobs: StateFlow<Map<String, DownloadJob>> = _jobs.asStateFlow()
     private var runner: Job? = null
@@ -135,6 +147,20 @@ class ModelDownloadManager(
 
     fun setWifiOnlyPreference(enabled: Boolean) {
         wifiOnly = enabled
+        synchronized(jobsLock) {
+            val updated = _jobs.value.mapValues { (_, job) ->
+                val targetWifiOnly = DownloadPolicy.effectiveWifiOnly(
+                    globalWifiOnly = enabled,
+                    allowMobile = job.allowMobile,
+                    sizeBytes = job.entry.size,
+                )
+                if (targetWifiOnly == job.wifiOnly) job else job.copy(wifiOnly = targetWifiOnly)
+            }
+            if (updated != _jobs.value) {
+                _jobs.value = updated
+                persistLocked()
+            }
+        }
     }
 
     fun job(id: String): DownloadJob? = _jobs.value[id]
@@ -152,23 +178,27 @@ class ModelDownloadManager(
         val prior = _jobs.value[entry.id]
         val part = models.partFor(entry)
         val offset = if (part.isFile) part.length() else 0L
+        val effectiveAllowMobile = allowMobile || (prior?.allowMobile == true)
+        val effectiveWifiOnly = DownloadPolicy.effectiveWifiOnly(
+            globalWifiOnly = wifiOnly,
+            allowMobile = effectiveAllowMobile,
+            sizeBytes = entry.size,
+        )
         val job = (prior ?: DownloadJob(
             entry = entry,
             status = DownloadStatus.Queued,
             downloaded = offset,
             total = entry.size,
-            wifiOnly = wifiOnly && DownloadPolicy.wifiOnlyByDefault(entry.size),
-            allowMobile = allowMobile,
+            wifiOnly = effectiveWifiOnly,
+            allowMobile = effectiveAllowMobile,
             byo = byo,
         )).copy(
             status = DownloadStatus.Queued,
             downloaded = offset,
             total = entry.size,
             error = null,
-            wifiOnly = if (allowMobile) false
-            else if (prior == null) (wifiOnly && DownloadPolicy.wifiOnlyByDefault(entry.size))
-            else prior.wifiOnly,
-            allowMobile = allowMobile,
+            wifiOnly = effectiveWifiOnly,
+            allowMobile = effectiveAllowMobile,
             updatedAt = System.currentTimeMillis(),
         )
         DownloadPolicy.refusal(freeBytes(), (entry.size - offset).coerceAtLeast(1))?.let {
@@ -209,9 +239,11 @@ class ModelDownloadManager(
             runner = null
             activeToken = 0
         }
-        _jobs.value[id]?.let { models.partFor(it.entry).delete() }
-        _jobs.value = _jobs.value - id
-        persist()
+        synchronized(jobsLock) {
+            _jobs.value[id]?.let { models.partFor(it.entry).delete() }
+            _jobs.value = _jobs.value - id
+            persistLocked()
+        }
         stopServiceIfIdle()
     }
 
@@ -260,18 +292,20 @@ class ModelDownloadManager(
 
     fun cleanupStaleParts() {
         val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
-        val stale = _jobs.value.values.filter {
-            it.updatedAt < cutoff && models.partFor(it.entry).isFile
+        synchronized(jobsLock) {
+            val stale = _jobs.value.values.filter {
+                it.updatedAt < cutoff && models.partFor(it.entry).isFile
+            }
+            for (job in stale) {
+                models.partFor(job.entry).delete()
+                _jobs.value = _jobs.value - job.entry.id
+            }
+            val known = _jobs.value.values.map { models.partFor(it.entry) }.toSet()
+            root.listFiles()?.filter {
+                it.name.endsWith(".gguf.part") && it !in known && it.lastModified() < cutoff
+            }?.forEach { it.delete() }
+            persistLocked()
         }
-        for (job in stale) {
-            models.partFor(job.entry).delete()
-            _jobs.value = _jobs.value - job.entry.id
-        }
-        val known = _jobs.value.values.map { models.partFor(it.entry) }.toSet()
-        root.listFiles()?.filter {
-            it.name.endsWith(".gguf.part") && it !in known && it.lastModified() < cutoff
-        }?.forEach { it.delete() }
-        persist()
     }
 
     fun freeBytes(): Long = try {
@@ -285,57 +319,7 @@ class ModelDownloadManager(
         val part = models.partFor(job.entry)
         if (activeToken != token) return
         try {
-            set(job.copy(status = DownloadStatus.Downloading, error = null,
-                downloaded = part.length(), updatedAt = System.currentTimeMillis()))
-            val request = Request.Builder()
-                .url(job.entry.downloadUrl)
-                .header("Range", "bytes=${part.length().coerceAtLeast(0)}-")
-                .header("Accept-Encoding", "identity")
-                .get()
-                .build()
-            val call = client.newCall(request)
-            activeCall = call
-            call.execute().use { response ->
-                if (response.code == 416 && part.length() == job.entry.size) {
-                    finish(job, part, response.header("ETag"), job.entry.sha256, token)
-                    return
-                }
-                if (!response.isSuccessful) {
-                    throw IOException("The download server returned HTTP ${response.code}.")
-                }
-                val rangeStart = if (response.code == 206) part.length() else 0L
-                if (response.code != 206 && part.length() > 0) {
-                    // The server ignored Range and is sending the whole file. Restart
-                    // cleanly rather than stitching two different responses together.
-                    part.delete()
-                }
-                val body = response.body ?: throw IOException("The download response was empty.")
-                val contentLength = body.contentLength()
-                val linkedSize = response.header("X-Linked-Size")?.toLongOrNull()
-                val total = when {
-                    contentLength >= 0 -> contentLength + rangeStart
-                    linkedSize != null && linkedSize > 0 -> linkedSize
-                    else -> job.entry.size
-                }
-                if (total > 0 && total != job.total) {
-                    set(_jobs.value[id]?.copy(total = total, updatedAt = System.currentTimeMillis()) ?: return)
-                }
-                val etag = response.header("ETag") ?: response.header("X-Linked-ETag")
-                val existingEtag = _jobs.value[id]?.etag
-                if (existingEtag != null && etag != null && existingEtag != etag) {
-                    throw IOException("The model file changed on Hugging Face. Start the download again.")
-                }
-                set((_jobs.value[id] ?: job).copy(etag = existingEtag ?: etag,
-                    total = total, updatedAt = System.currentTimeMillis()))
-                FileOutputStream(part, rangeStart > 0).use { output ->
-                    copy(response.body!!.byteStream(), output, part, total, id, token)
-                }
-                if (part.length() != job.entry.size) {
-                    throw IOException("The download stopped early. Resume to finish it.")
-                }
-                finish(job.copy(etag = etag ?: existingEtag), part, etag,
-                    job.entry.sha256, token)
-            }
+            executeDownloadAttempt(job, part, allowRange = true, token = token)
         } catch (e: CancellationException) {
             if (activeToken != token) throw e
             val current = _jobs.value[id] ?: throw e
@@ -367,6 +351,84 @@ class ModelDownloadManager(
         }
     }
 
+    private suspend fun executeDownloadAttempt(
+        job: DownloadJob,
+        part: File,
+        allowRange: Boolean,
+        token: Long,
+    ) {
+        val id = job.entry.id
+        set((_jobs.value[id] ?: job).copy(status = DownloadStatus.Downloading, error = null,
+            downloaded = part.length(), updatedAt = System.currentTimeMillis()))
+        val requestBuilder = Request.Builder()
+            .url(job.entry.downloadUrl)
+            .header("Accept-Encoding", "identity")
+            .get()
+        if (allowRange && part.length() > 0) {
+            requestBuilder.header("Range", "bytes=${part.length()}-")
+        }
+        val call = client.newCall(requestBuilder.build())
+        activeCall = call
+        var restartFromScratch = false
+        call.execute().use { response ->
+            if (response.code == 416) {
+                when (DownloadPolicy.http416Action(part.length(), job.entry.size, allowRange)) {
+                    Http416Action.Finish -> {
+                        finish(job, part, response.header("ETag"), job.entry.sha256, token)
+                        return
+                    }
+                    Http416Action.RestartFromScratch -> {
+                        part.delete()
+                        set((_jobs.value[id] ?: job).copy(downloaded = 0L,
+                            updatedAt = System.currentTimeMillis()))
+                        restartFromScratch = true
+                        return@use
+                    }
+                    Http416Action.Fail ->
+                        throw IOException("The download server returned HTTP 416.")
+                }
+            }
+            if (!response.isSuccessful) {
+                throw IOException("The download server returned HTTP ${response.code}.")
+            }
+            val rangeStart = if (response.code == 206 && allowRange) part.length() else 0L
+            if (response.code != 206 && part.length() > 0) {
+                // The server ignored Range and is sending the whole file. Restart
+                // cleanly rather than stitching two different responses together.
+                part.delete()
+            }
+            val body = response.body ?: throw IOException("The download response was empty.")
+            val contentLength = body.contentLength()
+            val linkedSize = response.header("X-Linked-Size")?.toLongOrNull()
+            val total = when {
+                contentLength >= 0 -> contentLength + rangeStart
+                linkedSize != null && linkedSize > 0 -> linkedSize
+                else -> job.entry.size
+            }
+            if (total > 0 && total != job.total) {
+                set(_jobs.value[id]?.copy(total = total, updatedAt = System.currentTimeMillis()) ?: return)
+            }
+            val etag = response.header("ETag") ?: response.header("X-Linked-ETag")
+            val existingEtag = _jobs.value[id]?.etag
+            if (existingEtag != null && etag != null && existingEtag != etag) {
+                throw IOException("The model file changed on Hugging Face. Start the download again.")
+            }
+            set((_jobs.value[id] ?: job).copy(etag = existingEtag ?: etag,
+                total = total, updatedAt = System.currentTimeMillis()))
+            FileOutputStream(part, rangeStart > 0).use { output ->
+                copy(response.body!!.byteStream(), output, part, total, id, token)
+            }
+            if (part.length() != job.entry.size) {
+                throw IOException("The download stopped early. Resume to finish it.")
+            }
+            finish(job.copy(etag = etag ?: existingEtag), part, etag,
+                job.entry.sha256, token)
+        }
+        if (restartFromScratch && activeToken == token) {
+            executeDownloadAttempt(job, part, allowRange = false, token = token)
+        }
+    }
+
     private fun copy(input: InputStream, output: FileOutputStream, part: File,
                      total: Long, id: String, token: Long) {
         val buffer = ByteArray(64 * 1024)
@@ -389,8 +451,8 @@ class ModelDownloadManager(
         }
     }
 
-    private fun finish(job: DownloadJob, part: File, etag: String?, expected: String?,
-                       token: Long) {
+    private suspend fun finish(job: DownloadJob, part: File, etag: String?, expected: String?,
+                               token: Long) {
         val id = job.entry.id
         // Cancel/delete can happen while the response is being finalized. Do not
         // resurrect a journal row for a model the user just removed.
@@ -400,7 +462,8 @@ class ModelDownloadManager(
         if (job.entry.size > 0 && part.length() != job.entry.size) {
             throw IOException("The downloaded file is the wrong size. Start the download again.")
         }
-        val checksum = expected ?: DownloadPolicy.checksumFromEtag(etag) ?: job.entry.sha256
+        val etagChecksum = DownloadPolicy.checksumFromEtag(etag)
+        val checksum = expected ?: etagChecksum ?: job.entry.sha256
         if (checksum != null) {
             val actual = digest(part)
             if (!actual.equals(checksum, ignoreCase = true)) {
@@ -422,26 +485,37 @@ class ModelDownloadManager(
             part.copyTo(target, overwrite = true)
             part.delete()
         }
-        if (activeToken != token) return
-        scope.launch {
-            if (activeToken != token || _jobs.value[id] == null) {
-                target.delete()
-                return@launch
-            }
-            val failure = runCatching {
-                models.install(job.entry, job.byo, checksum != null)
-                models.activate(job.entry)
-            }.exceptionOrNull()
-            if (_jobs.value[id] == null) {
-                runCatching { models.remove(job.entry) }
-                target.delete()
+        if (activeToken != token || _jobs.value[id] == null) {
+            target.delete()
+            return
+        }
+        val checksumVerified = LocalChecksumPolicy.isPublishedChecksumVerified(
+            expectedSha256 = expected,
+            catalogSha256 = job.entry.sha256,
+            etagSha256 = etagChecksum,
+            byo = job.byo,
+            actualSha256Matched = checksum != null,
+        )
+        val failure = runCatching {
+            models.install(job.entry, job.byo, checksumVerified)
+            models.activate(job.entry)
+        }.exceptionOrNull()
+        val removedMidInstall = synchronized(jobsLock) {
+            if (_jobs.value[id] == null || activeToken != token) {
+                true
             } else if (failure != null) {
-                set(job.copy(status = DownloadStatus.Failed,
+                setLocked(job.copy(status = DownloadStatus.Failed,
                     error = failure.message ?: "The model could not be registered."))
+                false
             } else {
                 _jobs.value = _jobs.value - id
-                persist()
+                persistLocked()
+                false
             }
+        }
+        if (removedMidInstall) {
+            runCatching { models.remove(job.entry) }
+            target.delete()
         }
     }
 
@@ -459,19 +533,21 @@ class ModelDownloadManager(
     }
 
     private fun set(job: DownloadJob) {
-        _jobs.value = _jobs.value + (job.entry.id to job)
-        persist()
+        synchronized(jobsLock) { setLocked(job) }
     }
 
-    private fun persist() {
+    private fun setLocked(job: DownloadJob) {
+        _jobs.value = _jobs.value + (job.entry.id to job)
+        persistLocked()
+    }
+
+    private fun persistLocked() {
         runCatching {
-            val temp = File(root, "downloads.json.tmp")
-            temp.writeText(json.encodeToString(DownloadsDocument.serializer(),
-                DownloadsDocument(_jobs.value.values.toList())))
-            if (!temp.renameTo(journal)) {
-                journal.writeText(temp.readText())
-                temp.delete()
-            }
+            val encoded = json.encodeToString(
+                DownloadsDocument.serializer(),
+                DownloadsDocument(_jobs.value.values.toList()),
+            )
+            AtomicJournalWriter.write(journal, encoded, jobsLock)
         }
     }
 

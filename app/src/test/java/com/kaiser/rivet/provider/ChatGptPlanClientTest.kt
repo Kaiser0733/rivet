@@ -1,6 +1,7 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentMessage
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -36,8 +37,6 @@ class ChatGptPlanClientTest {
     )
 
     private fun client() = ChatGptPlanClient(config(), "test-token")
-
-    // --- models list ---
 
     @Test fun listModelsParsesSiwcShape() {
         val body = """{"models":[
@@ -77,8 +76,6 @@ class ChatGptPlanClientTest {
         assertEquals("Bearer test-token", recorded.getHeader("Authorization"))
         assertTrue(recorded.path!!.endsWith("/models"))
     }
-
-    // --- SSE accumulator ---
 
     @Test fun streamAccumulatesTextDeltas() {
         val deltas = mutableListOf<String>()
@@ -210,8 +207,6 @@ class ChatGptPlanClientTest {
         assertTrue(stream.response().toolCalls.isEmpty())
     }
 
-    // --- end-to-end streamAgent over MockWebServer ---
-
     @Test fun streamAgentPostsResponsesEndpoint() = runTest {
         val sseBody = Buffer().apply {
             writeUtf8("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n")
@@ -243,8 +238,6 @@ class ChatGptPlanClientTest {
         assertTrue(sent.contains("\"stream\":true"))
         assertTrue(sent.contains("\"instructions\":\"sys\""))
     }
-
-    // --- reasoning ---
 
     @Test fun defaultReasoningOmitsReasoningKey() = runTest {
         val sseBody = Buffer().apply {
@@ -311,6 +304,46 @@ class ChatGptPlanClientTest {
             fail("expected stalled responses stream to time out")
         } catch (_: ProviderError.Timeout) {
             assertEquals(1, events.size)
+        }
+    }
+
+    @Test
+    fun truncatedSecondItemAfterCompletedFirstItemThrowsIncompleteGeneration() {
+        val stream = ResponsesAgentStream(onReasoning = {}, onDelta = {})
+        stream.accept("""{"type":"response.output_text.delta","delta":"Checking..."}""")
+        stream.accept("""{"type":"response.output_text.done"}""")
+        stream.accept("""{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"read_file","arguments":""}}""")
+        stream.accept("""{"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"path\":\"a"}""")
+
+        try {
+            stream.response()
+            fail("expected incomplete generation for unfinished second item")
+        } catch (_: ProviderError.IncompleteGeneration) {
+            // Expected
+        }
+    }
+
+    @Test
+    fun responsesSsePreservesCallerExceptionAndCancellation() = runBlocking {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"type\":\"response.created\"}\n\n"),
+        )
+        server.start()
+        try {
+            val client = okhttp3.OkHttpClient()
+            val req = okhttp3.Request.Builder().url(server.url("/v1/responses")).build()
+            try {
+                client.responsesSse(req) { throw IllegalStateException("caller abort") }
+                fail("expected IllegalStateException")
+            } catch (e: IllegalStateException) {
+                assertEquals("caller abort", e.message)
+            }
+        } finally {
+            server.shutdown()
         }
     }
 }

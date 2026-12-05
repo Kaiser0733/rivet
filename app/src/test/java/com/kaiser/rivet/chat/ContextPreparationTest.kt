@@ -3,7 +3,9 @@ package com.kaiser.rivet.chat
 import android.app.Application
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
-import com.kaiser.rivet.agent.ContextCapacityTooSmall
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolResult
+import com.kaiser.rivet.agent.RunPhase
 import com.kaiser.rivet.agent.TaskState
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelContextLimit
@@ -16,6 +18,11 @@ import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.provider.withManualContextWindow
 import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.storage.ContextAttempt
+import com.kaiser.rivet.storage.ContextEstimate
+import com.kaiser.rivet.storage.ContextStore
+import com.kaiser.rivet.subagent.ResultEnvelope
+import com.kaiser.rivet.subagent.WorkerClaim
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,7 +39,7 @@ class ContextPreparationTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
     private val endpoint = "https://example.invalid"
 
-    @Test fun verifiedSmallWindowsEitherFitActualRequestOrFailBeforeProvider() = runBlocking {
+    @Test fun verifiedSmallWindowsKeepTheLatestRequestForTheProvider() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
@@ -45,14 +52,7 @@ class ContextPreparationTest {
             sessions.save(latest, interrupted = true)
             val provider = SummaryProvider()
             val preparation = preparation(sessions, id, limit, provider)
-            if (limit <= 2049) {
-                try {
-                    preparation.prepare(latest)
-                    throw AssertionError("Expected verified $limit-token model to be too small")
-                } catch (_: ContextCapacityTooSmall) { Unit }
-            } else {
-                assertEquals(latest, preparation.prepare(latest))
-            }
+            assertEquals(latest, preparation.prepare(latest))
             assertEquals(0, provider.requests.size)
             assertEquals(latest, sessions.recent(id))
             assertEquals(1, sessions.fullEventCount(id))
@@ -74,12 +74,12 @@ class ContextPreparationTest {
 
         assertTrue(retained.contains(history.last()))
         assertTrue(retained.count { it.internalContext == null } < history.size)
-        assertEquals(history, sessions.recent(id))
+        assertEquals(history, sessions.recent(id).filter { it.internalContext == null })
         assertEquals(1, provider.requests.size)
         assertTrue(preparation.summary.contains("Continue"))
     }
 
-    @Test fun latestUserTooLargeIsDiagnosedWithoutCompactionOrProviderCall() = runBlocking {
+    @Test fun latestUserTooLargeForEstimateRemainsIntact() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
@@ -89,10 +89,7 @@ class ContextPreparationTest {
         val provider = SummaryProvider()
         val preparation = preparation(sessions, id, 4096, provider)
 
-        try {
-            preparation.prepare(latest)
-            throw AssertionError("Expected latest request to exceed verified capacity")
-        } catch (_: ContextCapacityTooSmall) { Unit }
+        assertEquals(latest, preparation.prepare(latest))
 
         assertEquals(0, provider.requests.size)
         assertEquals(latest, sessions.load().messages)
@@ -116,10 +113,9 @@ class ContextPreparationTest {
         assertEquals(latest, reduced.filter { it.internalContext == null })
         assertEquals(1, reduced.count { it.internalContext?.kind == "summary" })
 
-        assertEquals(1, provider.requests.size)
-        assertTrue(provider.requests.single().messages.single().text.contains("Original objective"))
-        assertEquals(latest, sessions.recent(id))
-        assertTrue(sessions.load().summary.contains("Continue the current fix"))
+        assertTrue(provider.requests.isEmpty())
+        assertEquals(latest, sessions.recent(id).filter { it.internalContext == null })
+        assertTrue(sessions.load().summary.contains("Continue the fix"))
     }
 
     @Test fun summaryRequestKeepsNewestRemovedGroupUnderTightInputBudget() = runBlocking {
@@ -128,7 +124,7 @@ class ContextPreparationTest {
         val sessions = CodingSessions(app)
         val id = sessions.load().id!!
         val history = (0 until 70).map { index ->
-            AgentMessage.user("marker-$index " + "x".repeat(3000))
+            AgentMessage.user(if (index == 69) "Continue" else "marker-$index " + "x".repeat(3000))
         }
         sessions.save(history, interrupted = true)
         val prior = TaskState("Carry original objective", completed = List(9) { "y".repeat(800) },
@@ -144,7 +140,35 @@ class ContextPreparationTest {
         assertTrue(input.contains(newestRemoved))
         assertTrue(input.contains("Earlier removed events omitted"))
         assertTrue(input.contains("Check the latest boundary"))
-        assertEquals(history, sessions.recent(id, 100).takeLast(100))
+        assertEquals(history, sessions.recent(id).filter { it.internalContext == null })
+    }
+
+    @Test fun longChatCompactsWithAnOversizedWorkerResultInItsNewestGroup() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val call = AgentToolCall("wait", "await_subagents", "{}")
+        val envelope = ResultEnvelope.build("worker-1", RunPhase.Done,
+            WorkerClaim("long.txt begins here\n" + "λ".repeat(9_000)))
+        val originalResult = """{"workers":[$envelope]}"""
+        val history = (1..32).flatMap { index ->
+            listOf(AgentMessage.user("Check $index"), AgentMessage.assistant("Checked $index"))
+        } + listOf(AgentMessage.user("What did the worker find?"), AgentMessage.assistant("", listOf(call)),
+            AgentMessage.tools(listOf(AgentToolResult(call.id, call.name, originalResult))))
+        sessions.save(history, interrupted = true)
+        val preparation = preparation(sessions, id, 8192, SummaryProvider())
+
+        val retained = preparation.prepare(history, force = true)
+
+        val result = retained.last().toolResults.single()
+        assertEquals(call.id, result.callId)
+        assertTrue(result.content.toByteArray().size <= 3072)
+        assertTrue(result.content.contains("long.txt begins here"))
+        assertTrue(result.content.contains("worker-1"))
+        assertTrue(preparation.footprint(retained) < preparation.footprint(history))
+        assertEquals(retained, sessions.load().messages)
+        assertEquals(history, sessions.recent(id).filter { it.internalContext == null })
     }
 
     @Test fun transcriptWithRepeatedLargeFileCreateAndReadBacksStubsInsteadOfDying() = runBlocking {
@@ -270,11 +294,7 @@ class ContextPreparationTest {
         assertEquals("no summary is worth paying for here", 0, provider.requests.size)
     }
 
-    // A summariser that keeps failing must not be paid for on every step of the turn.
-    // A summariser that keeps failing must not be paid for on every step of the turn, and
-    // its own failure must surface. Once the attempts are spent the request is sent as it
-    // stands, because refusing a request that still fits is the dead stop dc5235a removed.
-    @Test fun aFailingSummariserIsPaidForTwiceAndThenTheTurnProceeds() = runBlocking {
+    @Test fun aFailingSummariserKeepsTheSendableTranscript() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
@@ -287,25 +307,13 @@ class ContextPreparationTest {
         val provider = FailingSummaryProvider()
         val preparation = preparation(sessions, id, 32_768, provider)
 
-        // The bounded attempts are spent, and each one surfaces the summariser's failure.
-        repeat(2) {
-            try {
-                preparation.prepare(history)
-                throw AssertionError("a failed summary must not pass silently")
-            } catch (_: IllegalStateException) { /* expected: the provider's failure surfaces */ }
-        }
-        assertEquals("summary attempts are bounded per turn", 2, provider.requests.size)
-
-        // The next step must not buy a third summary and must not refuse the request.
-        val sent = preparation.prepare(history)
-        assertEquals("the turn proceeds with the transcript as it stands", history, sent)
-        assertEquals("no further summary was bought", 2, provider.requests.size)
+        assertEquals(history, preparation.prepare(history))
+        assertTrue(provider.requests.isNotEmpty())
         assertEquals("nothing was committed", "", preparation.summary)
+        assertEquals("the stored transcript is unchanged", history, sessions.recent(id))
     }
 
-    // The last resort that legitimately refuses: a request whose own minimum projection
-    // already exceeds the ceiling cannot be sent, and no summary can make room for it.
-    @Test fun aRequestTooLargeToFitIsRefusedBeforeTheProvider() = runBlocking {
+    @Test fun oversizedProjectionStillReachesProvider() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
@@ -315,12 +323,25 @@ class ContextPreparationTest {
         val provider = SummaryProvider()
         val preparation = preparation(sessions, id, 16_000, provider)
 
+        val overflow = com.kaiser.rivet.provider.ProviderError.ContextOverflow()
+        var calls = 0
+        val loop = com.kaiser.rivet.agent.AgentLoop(
+            requestModel = { messages, _, _ ->
+                calls++
+                assertEquals(huge, messages)
+                throw overflow
+            },
+            compactContext = { messages, force -> preparation.prepare(messages, force) },
+            prepareTool = { error("No tool calls") },
+            requestApproval = { false },
+        )
         try {
-            preparation.prepare(huge)
-            throw AssertionError("a request whose own minimum exceeds the ceiling must be refused")
-        } catch (_: ContextCapacityTooSmall) { /* expected */ }
-
-        assertEquals("refusing costs no summary call", 0, provider.requests.size)
+            loop.run(huge, emptyList())
+            error("Expected the provider's overflow")
+        } catch (failure: com.kaiser.rivet.provider.ProviderError.ContextOverflow) {
+            assertTrue(failure === overflow)
+        }
+        assertEquals(1, calls)
         assertEquals("the transcript is kept", huge, sessions.recent(id))
     }
 
@@ -336,6 +357,63 @@ class ContextPreparationTest {
             projectionCanBeSent(ceiling, baseline = ceiling + 40_000, ceiling = ceiling))
         assertFalse("no smaller than the request it replaces is not progress",
             projectionCanBeSent(ceiling - 1, baseline = ceiling - 1, ceiling = ceiling))
+    }
+
+    @Test fun contextPreparationUsesContextStoreSeamWithoutCodingSessions() = runBlocking {
+        var estimates = 0
+        var compactions = 0
+        val fakeStore = object : ContextStore {
+            override suspend fun compact(
+                expected: List<AgentMessage>,
+                retained: List<AgentMessage>,
+                summary: String,
+                attempt: ContextAttempt?,
+                expectedSessionId: String?,
+            ): List<AgentMessage> {
+                compactions++
+                return retained
+            }
+
+            override suspend fun recordContextFailure(sessionId: String, attempt: ContextAttempt) = Unit
+
+            override suspend fun recordUsage(
+                sessionId: String,
+                turnId: String,
+                providerId: String,
+                model: String,
+                usage: com.kaiser.rivet.agent.AgentUsage?,
+                requestMessages: List<AgentMessage>,
+                system: String,
+                tools: List<com.kaiser.rivet.agent.AgentToolDefinition>,
+                endpoint: String,
+                providerType: ProviderType?,
+                reasoning: ReasoningLevel,
+            ) = Unit
+
+            override suspend fun contextEstimate(
+                sessionId: String,
+                providerId: String,
+                model: String,
+                messages: List<AgentMessage>,
+                system: String,
+                tools: List<com.kaiser.rivet.agent.AgentToolDefinition>,
+                endpoint: String,
+                reasoning: ReasoningLevel,
+            ): ContextEstimate {
+                estimates++
+                return ContextEstimate(128L, "estimated")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
+            modelContextLimit = ModelContextLimit("small", endpoint, 32_768))
+        val preparation = ContextPreparation(fakeStore, "worker-1", SummaryProvider(), config, "turn-1", "") { messages, _ ->
+            AgentRequest("small", com.kaiser.rivet.agent.modelMessages(messages),
+                "System", ReasoningLevel.Default, emptyList())
+        }
+        val messages = listOf(AgentMessage.user("Inspect"))
+        assertEquals(messages, preparation.prepare(messages))
+        assertEquals(1, estimates)
+        assertEquals(0, compactions)
     }
 
     private fun preparation(sessions: CodingSessions, id: String, limit: Int,
@@ -372,7 +450,7 @@ class ContextPreparationTest {
             onDelta: (String) -> Unit,
         ): AgentResponse {
             requests += request
-            return AgentResponse(text = """{"objective":"Continue the current fix","nextStep":"Inspect"}""")
+            return AgentResponse(text = """{"OPEN THREADS":["Inspect"]}""")
         }
     }
 }

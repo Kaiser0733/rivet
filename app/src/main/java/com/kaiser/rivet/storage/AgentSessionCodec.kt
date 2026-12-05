@@ -10,13 +10,8 @@ internal data class EncodedAgentSession(
     val byteSize: Int,
 )
 
-class AgentSessionLimitException(val actualBytes: Int) : Exception(
-    "Agent session is $actualBytes bytes; the limit is ${AgentSessionCodec.MAX_SERIALIZED_BYTES} bytes.",
-)
-
 internal object AgentSessionCodec {
-    // Bounds the legacy DataStore value and SQLite's active projection,
-    // not the full SQLite event history.
+    // Byte-pressure target for proactive compaction and rebuilding damaged projections.
     const val MAX_SERIALIZED_BYTES = 512 * 1024
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -25,7 +20,6 @@ internal object AgentSessionCodec {
     fun encode(messages: List<AgentMessage>): EncodedAgentSession {
         val value = json.encodeToString(serializer, messages)
         val byteSize = value.toByteArray(Charsets.UTF_8).size
-        if (byteSize > MAX_SERIALIZED_BYTES) throw AgentSessionLimitException(byteSize)
         return EncodedAgentSession(value, byteSize)
     }
 
@@ -37,8 +31,6 @@ internal object AgentSessionCodec {
 
     fun decode(raw: String?): List<AgentMessage> {
         if (raw == null) return emptyList()
-        val byteSize = raw.toByteArray(Charsets.UTF_8).size
-        if (byteSize > MAX_SERIALIZED_BYTES) throw AgentSessionLimitException(byteSize)
         return try {
             json.decodeFromString(serializer, raw)
         } catch (_: SerializationException) {

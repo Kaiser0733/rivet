@@ -1,8 +1,11 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.subagent.WorkerRecord
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -11,10 +14,13 @@ import kotlinx.serialization.json.jsonObject
 enum class ActivityOutcome { Queued, WaitingApproval, Running, Completed, Failed, Denied, Blocked, Cancelled, Unknown }
 
 data class AgentActivityOperation(
+    val id: String,
     val title: String,
     val detail: String,
     val outcome: ActivityOutcome,
     val outcomeDetail: String? = null,
+    val toolName: String = "",
+    val workerId: String? = null,
 )
 
 data class AgentActivityGroup(
@@ -26,6 +32,7 @@ data class AgentActivityGroup(
 sealed interface AgentConversationItem {
     data class Message(val message: AgentMessage) : AgentConversationItem
     data class Activity(val group: AgentActivityGroup) : AgentConversationItem
+    data class SystemNotice(val text: String) : AgentConversationItem
 }
 
 /** Projects correlated transcript events and temporary lifecycle telemetry into display-only activity. */
@@ -35,8 +42,11 @@ object AgentActivityProjection {
     fun conversation(
         messages: List<AgentMessage>,
         liveEvents: List<AgentToolLifecycle> = emptyList(),
+        workers: List<WorkerRecord> = emptyList(),
     ): List<AgentConversationItem> {
         val live = liveEvents.associateBy { it.correlationKey }
+        val workersById = workers.associateBy { it.id }
+        val spawnDetails = mutableMapOf<String, String>()
         val nextToolIndex = IntArray(messages.size)
         var nearestToolIndex = -1
         for (index in messages.indices.reversed()) {
@@ -55,8 +65,9 @@ object AgentActivityProjection {
                         val resultIndex = nextToolIndex[index]
                         val correlated = if (resultIndex < 0) emptyMap()
                             else messages[resultIndex].toolResults.associateBy { it.callId }
-                        val operations = message.toolCalls.map { call ->
-                            operation(call, correlated[call.id], live[AgentToolLifecycle.keyFor(call.id)])
+                        val operations = message.toolCalls.flatMap { call ->
+                            operations(call, correlated[call.id], live[AgentToolLifecycle.keyFor(call.id)],
+                                workersById, spawnDetails)
                         }
                         items += AgentConversationItem.Activity(AgentActivityGroup(
                             id = AgentToolLifecycle.groupKeyFor(message.toolCalls.asSequence().map { it.id }),
@@ -65,21 +76,30 @@ object AgentActivityProjection {
                         ))
                     }
                 }
-                AgentRole.Tool, AgentRole.Context -> Unit
+                AgentRole.Tool -> Unit
+                AgentRole.Context -> {
+                    val context = message.validatedContext()
+                    when {
+                        context?.kind == MemoryProposalDeclined.KIND ->
+                            items += AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE)
+                        context != null && CompactionNotice.isNotice(context.kind) ->
+                            items += AgentConversationItem.SystemNotice(CompactionNotice.display(context.content))
+                    }
+                }
             }
         }
         return items
     }
 
-    private fun operation(
+    private fun operations(
         call: AgentToolCall,
         result: AgentToolResult?,
         live: AgentToolLifecycle?,
-    ): AgentActivityOperation {
+        workers: Map<String, WorkerRecord>,
+        spawnDetails: MutableMap<String, String>,
+    ): List<AgentActivityOperation> {
         val args = objectValue(call.arguments)
         val value = result?.let { objectValue(it.content) }.orEmpty()
-        val title = title(call.name)
-        val detail = detail(call.name, args, value)
         val outcome = result?.let { resultOutcome(it, value) } ?: when {
             // Completion telemetry can precede the durable correlated receipt.
             call.name == "download_file" && live?.stage == AgentToolLifecycleStage.Completed -> ActivityOutcome.Running
@@ -90,13 +110,50 @@ object AgentActivityProjection {
         val outcomeDetail = when {
             call.name == "run_command" && exit != null -> "Exit $exit"
             outcome in setOf(ActivityOutcome.Failed, ActivityOutcome.Blocked) && error != null ->
-                value["required_action"].primitiveContent() ?: AgentToolError.action(error) ?: error
+                value["reason"].primitiveContent() ?: value["required_action"].primitiveContent()
+                    ?: AgentToolError.action(error) ?: error
             live?.stage == AgentToolLifecycleStage.AwaitingApproval -> "Waiting for approval"
             result == null && live == null -> "Outcome unknown"
             else -> null
         }
-        return AgentActivityOperation(title, detail, outcome, outcomeDetail)
+        // Correlation keys are hashes — the projection never carries raw call ids.
+        val base = AgentActivityOperation(
+            id = AgentToolLifecycle.keyFor(call.id),
+            title = title(call.name),
+            detail = detail(call.name, args, value),
+            outcome = outcome,
+            outcomeDetail = outcomeDetail,
+            toolName = call.name,
+        )
+        val workerId = value["worker_id"].primitiveContent()?.takeIf(String::isNotBlank)
+        if (call.name == "spawn_subagent") {
+            val worker = workerId?.let(workers::get)
+            val detail = workerDetail(args["job"].primitiveContent() ?: worker?.job,
+                value["model_label"].primitiveContent() ?: worker?.modelLabel ?: args["model"].primitiveContent())
+            if (workerId != null) spawnDetails[workerId] = detail
+            return listOf(base.copy(detail = detail, workerId = workerId))
+        }
+        if (call.name != "await_subagents") return listOf(base)
+
+        val ids = (listOfNotNull(workerId) +
+            (value["workers"] as? JsonArray).orEmpty().mapNotNull {
+                (it as? JsonObject)?.get("worker_id").primitiveContent()
+            } + workerIds(value["timed_out"]) + workerIds(value["running"]) + workerIds(value["worker_ids"]) +
+            workerIds(args["ids"] ?: args["worker_ids"])).filter(String::isNotBlank).distinct()
+        return ids.map { id ->
+            val worker = workers[id]
+            val detail = worker?.let { workerDetail(it.job, it.modelLabel) } ?: spawnDetails[id].orEmpty()
+            base.copy(id = "${base.id}:$id", detail = detail, workerId = id)
+        }.ifEmpty { listOf(base) }
     }
+
+    private fun workerIds(value: JsonElement?) =
+        (value as? JsonArray).orEmpty().mapNotNull { it.primitiveContent() }
+
+    private fun workerDetail(job: String?, model: String?) =
+        listOfNotNull(job, model).filter(String::isNotBlank).joinToString("\n") {
+            it.lineSequence().joinToString(" ")
+        }
 
     private fun resultOutcome(result: AgentToolResult, value: Map<String, kotlinx.serialization.json.JsonElement>): ActivityOutcome {
         val error = value["error"].primitiveContent()
@@ -155,15 +212,29 @@ object AgentActivityProjection {
             "git_diff" -> path?.takeIf(String::isNotEmpty) ?: "Project changes"
             "rename_path" -> "${arg("path").orEmpty()} → ${output("path") ?: arg("new_name").orEmpty()}"
             "move_path" -> "${arg("path").orEmpty()} → ${output("path") ?: arg("destination").orEmpty()}"
-            "run_command" -> arg("command").orEmpty()
+            "run_command", "spawn_process" -> arg("command").orEmpty()
+            "process_output" -> arg("process_id").orEmpty()
             "start_preview" -> output("entry") ?: arg("entry").orEmpty()
             "list_processes" -> result["processes"]?.let { "${runCatching { it.jsonArray.size }.getOrDefault(0)} active" }.orEmpty()
+            "browser_open" -> arg("url") ?: arg("preview_entry") ?: ""
+            "browser_eval" -> arg("expression").orEmpty()
+            "browser_key" -> arg("key").orEmpty()
+            "browser_wait_for" -> listOfNotNull(
+                arg("selector")?.let { "selector:$it" },
+                arg("text")?.let { "text:\"$it\"" },
+                if (arg("network_idle") == "true") "network_idle" else null,
+            ).joinToString(" + ")
+            "browser_console", "browser_status", "browser_reset",
+            "browser_read", "browser_find" -> ""
             else -> ""
         }
         return safeText(text, if (name == "run_command") MAX_COMMAND_DISPLAY_CHARS else MAX_DETAIL_CHARS)
     }
 
     private fun title(name: String): String = when (name) {
+        "spawn_subagent" -> "Start worker"
+        "await_subagents" -> "Await worker"
+        "present" -> "Present files"
         "read_file" -> "Read"
         "list_directory" -> "List"
         "search_files" -> "Search"
@@ -174,10 +245,21 @@ object AgentActivityProjection {
         "move_path" -> "Move"
         "delete_path" -> "Delete"
         "run_command" -> "Run"
+        "spawn_process" -> "Start background process"
+        "process_output" -> "Read process output"
         "download_file" -> "Download"
         "start_preview" -> "Preview"
         "list_processes" -> "List processes"
         "stop_process" -> "Stop process"
+        "browser_open", "browser_read", "browser_find", "browser_click",
+        "browser_type", "browser_scroll", "browser_back", "browser_shot",
+        "browser_close", "browser_tap", "browser_swipe" -> "Browser"
+        "browser_eval" -> "Evaluate browser JS"
+        "browser_console" -> "Read browser console"
+        "browser_key" -> "Press browser key"
+        "browser_wait_for" -> "Wait for browser"
+        "browser_reset" -> "Reset browser"
+        "browser_status" -> "Browser status"
         else -> "Project operation"
     }
 
@@ -200,10 +282,19 @@ object AgentActivityProjection {
                 "Rename" -> "Renamed" to "item"
                 "Move" -> "Moved" to "item"
                 "Run" -> "Ran" to "command"
+                "Start background process" -> "Started" to "background process"
+                "Read process output" -> "Read" to "process output"
                 "Download" -> "Downloaded" to "file"
                 "Preview" -> "Started" to "preview"
                 "List processes" -> "Listed" to "process list"
                 "Stop process" -> "Stopped" to "process"
+                "Browser" -> "Used" to "browser action"
+                "Evaluate browser JS" -> "Evaluated" to "browser expression"
+                "Read browser console" -> "Read" to "browser console"
+                "Press browser key" -> "Pressed" to "browser key"
+                "Wait for browser" -> "Waited for" to "browser condition"
+                "Reset browser" -> "Reset" to "browser renderer"
+                "Browser status" -> "Checked" to "browser status"
                 else -> "Handled" to "operation"
             }
             val plural = if (count == 1) unit else when (unit) {
@@ -216,6 +307,13 @@ object AgentActivityProjection {
                 "preview" -> "previews"
                 "process list" -> "process lists"
                 "process" -> "processes"
+                "browser action" -> "browser actions"
+                "browser expression" -> "browser expressions"
+                "browser console" -> "browser consoles"
+                "browser key" -> "browser keys"
+                "browser condition" -> "browser conditions"
+                "browser renderer" -> "browser renderers"
+                "browser status" -> "browser statuses"
                 else -> "operations"
             }
             if (outcome == ActivityOutcome.Completed) "$verb $count $plural"

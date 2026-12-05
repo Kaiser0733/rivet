@@ -1,12 +1,17 @@
 package com.kaiser.rivet
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import com.kaiser.rivet.chat.ChatViewModel
+import com.kaiser.rivet.chat.SharedContent
 import com.kaiser.rivet.ui.RivetApp
 import com.kaiser.rivet.local.ModelsViewModel
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
@@ -15,11 +20,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 
 class MainActivity : ComponentActivity() {
+    private lateinit var chatViewModel: ChatViewModel
     private val processNavigationRequest = MutableStateFlow(0)
-    private val sharedZipRequest = MutableStateFlow<android.net.Uri?>(null)
+    private val phoneCapture get() = (application as RivetApplication).phoneCapture
+    private val capturePermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        phoneCapture.consent(it.resultCode, it.data)
+    }
+    private val openCapturePermission: (Intent) -> Boolean = { intent ->
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            runCatching { capturePermission.launch(intent) }.isSuccess
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        phoneCapture.consentLauncher = openCapturePermission
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -32,57 +46,80 @@ class MainActivity : ComponentActivity() {
         // by consumeProcessRequest only reaches this instance's Intent, not the activity record),
         // so a rotation would replay "open Processes" over the screen the user navigated back to.
         // Restoring is not launching: only a fresh launch handles the request.
+        chatViewModel = ViewModelProvider(this)[ChatViewModel::class.java]
         if (savedInstanceState == null) {
             consumeProcessRequest(intent)
-            consumeSharedZip(intent)
+            consumeSharedContent(this.intent)
         }
         // AGP 8.x has no BuildConfig version field by default; the package
         // manager is the source of truth for the installed version.
         val versionName = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
-        val chatViewModel = ViewModelProvider(this)[ChatViewModel::class.java]
         val providersViewModel = ViewModelProvider(this)[ProvidersViewModel::class.java]
         val modelsViewModel = ViewModelProvider(this)[ModelsViewModel::class.java]
         setContent {
             val request by processNavigationRequest.collectAsState()
-            val sharedZip by sharedZipRequest.collectAsState()
-            RivetApp(versionName, chatViewModel, providersViewModel, modelsViewModel, request,
-                sharedZip = sharedZip,
-                onSharedZipConsumed = { sharedZipRequest.value = null })
+            RivetApp(versionName, chatViewModel, providersViewModel, modelsViewModel, request)
         }
+    }
+
+    override fun onStop() {
+        phoneCapture.rivetVisible = false
+        super.onStop()
+        if (::chatViewModel.isInitialized) chatViewModel.browser.onAppBackground()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        phoneCapture.rivetVisible = true
+        if (::chatViewModel.isInitialized) chatViewModel.browser.onAppForeground()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        phoneCapture.rivetResumed = true
+    }
+
+    override fun onPause() {
+        phoneCapture.rivetResumed = false
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (phoneCapture.consentLauncher === openCapturePermission) phoneCapture.consentLauncher = null
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeProcessRequest(intent)
-        consumeSharedZip(intent)
+        consumeSharedContent(this.intent)
     }
 
-    // A zip shared to, or opened with, Rivet: the review sheet opens over the chat. The
-    // intent's payload is removed after reading so a rotation cannot replay the import.
     @Suppress("DEPRECATION")
-    private fun consumeSharedZip(intent: android.content.Intent?) {
-        val uri = when (intent?.action) {
-            android.content.Intent.ACTION_SEND ->
-                if (isZipType(intent.type)) {
-                    intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM) as? android.net.Uri
-                } else null
-            android.content.Intent.ACTION_VIEW ->
-                intent.data?.takeIf {
-                    isZipType(intent.type) ||
-                        it.lastPathSegment?.endsWith(".zip", ignoreCase = true) == true
-                }
-            else -> null
-        } ?: return
-        sharedZipRequest.value = uri
-        setIntent(android.content.Intent(intent).apply {
-            removeExtra(android.content.Intent.EXTRA_STREAM)
+    private fun consumeSharedContent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_VIEW) return
+        val stream = runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()
+        val uri = if (action == Intent.ACTION_VIEW) intent.data else stream ?: intent.clipData?.let {
+            if (it.itemCount > 0) it.getItemAt(0).uri else null
+        }
+        val text = if (action == Intent.ACTION_SEND) intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() else null
+        // A direct SEND often carries no type at all, while the gallery share does. Ask the
+        // provider so an image is handled as an image instead of a generic file.
+        val type = intent.type ?: uri?.let {
+            runCatching { contentResolver.getType(it) }.getOrNull()
+        }
+        val content = SharedContent.classify(action, type, text, uri?.toString())
+        setIntent(Intent(intent).apply {
+            removeExtra(Intent.EXTRA_STREAM)
+            removeExtra(Intent.EXTRA_TEXT)
+            clipData = null
             data = null
+            setAction(null)
         })
+        content?.let(chatViewModel::receiveSharedContent)
     }
-
-    private fun isZipType(type: String?): Boolean =
-        type == "application/zip" || type == "application/x-zip-compressed"
 
     private fun consumeProcessRequest(intent: android.content.Intent?) {
         if (intent?.getBooleanExtra(EXTRA_OPEN_PROCESSES, false) == true) {

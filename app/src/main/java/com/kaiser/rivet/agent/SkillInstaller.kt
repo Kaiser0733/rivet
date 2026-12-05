@@ -10,10 +10,12 @@ import com.kaiser.rivet.provider.readBoundedBody
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
-import java.util.Collections
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -30,11 +32,13 @@ private const val GITHUB_API = "https://api.github.com"
 private const val GITHUB_ACCEPT = "application/vnd.github+json"
 private const val TOO_BIG = "This skill is larger than 20 MB."
 private const val ZIP_TOO_BIG = "That zip is larger than 20 MB."
+private const val MAX_ZIP_ENTRIES = 4_096
 private const val UNSAFE_PATH = "This skill contains a file path Rivet won't write."
 private const val ZIP_UNREADABLE = "That file isn't a zip Rivet can read."
 private const val NO_SKILL_MD = "That folder doesn't contain a SKILL.md."
 private const val GITHUB_UNREACHABLE = "Couldn't reach GitHub. Check the connection and try again."
 private const val WRITE_FAILED = "Rivet couldn't write the skill to storage."
+private val skillInstallLock = Mutex()
 
 /** Copies a shared/copied zip into the cache so the flow can reopen it for each choice. */
 internal suspend fun copySharedZip(context: Context, uri: Uri): File = withContext(Dispatchers.IO) {
@@ -82,11 +86,20 @@ internal suspend fun sharedZipName(context: Context, uri: Uri): String = withCon
 /** The skill folders inside a zip; one entry means there is nothing to choose. */
 internal suspend fun zipSkillCandidates(zip: File): List<String> = withContext(Dispatchers.IO) {
     try {
-        ZipFile(zip).use { archive -> zipSkillRoots(Collections.list(archive.entries()).map { it.name }) }
+        ZipFile(zip).use { archive ->
+            zipSkillRoots(archive.skillEntries().map { it.name }.asIterable())
+        }
+    } catch (e: SkillInstallFailure) {
+        throw e
     } catch (e: Exception) {
         if (e is CancellationException) throw e
         throw SkillInstallFailure(ZIP_UNREADABLE)
     }
+}
+
+private fun ZipFile.skillEntries(): Sequence<ZipEntry> {
+    if (size() > MAX_ZIP_ENTRIES) throw SkillInstallFailure("That zip has too many entries.")
+    return entries().asSequence()
 }
 
 /**
@@ -100,7 +113,7 @@ internal suspend fun readZipSkill(zip: File, root: String, sourceLabel: String):
         var total = 0L
         try {
             ZipFile(zip).use { archive ->
-                for (entry in Collections.list(archive.entries())) {
+                for (entry in archive.skillEntries()) {
                     if (entry.isDirectory || !entry.name.startsWith(root)) continue
                     val relative = entry.name.removePrefix(root)
                     if (relative.isEmpty() || isZipJunk(relative)) continue
@@ -126,35 +139,49 @@ internal suspend fun readZipSkill(zip: File, root: String, sourceLabel: String):
 
 /** Writes the reviewed payload into `skills/<name>/`, replacing an existing copy if allowed. */
 internal suspend fun installSkill(payload: SkillPayload, globalRoot: File): Unit =
-    withContext(Dispatchers.IO) {
-        if (!globalRoot.mkdirs() && !globalRoot.isDirectory) throw SkillInstallFailure(WRITE_FAILED)
-        // The parser already enforces the name grammar; re-check at the write boundary so
-        // no payload can point the target outside the skills root.
-        if (!zipEntryIsSafe(payload.skill.name)) throw SkillInstallFailure(WRITE_FAILED)
-        val target = File(globalRoot, payload.skill.name)
-        // Stage next to the target and swap, so a failed write never leaves half a skill.
-        val staging = File(globalRoot, ".${payload.skill.name}.installing")
-        staging.deleteRecursively()
-        try {
-            for (file in payload.files) {
-                if (!zipEntryIsSafe(file.path)) throw SkillInstallFailure(UNSAFE_PATH)
-                val output = File(staging, file.path)
-                output.parentFile?.mkdirs()
-                output.writeBytes(file.bytes)
-            }
-            if (target.exists() && !target.deleteRecursively()) throw SkillInstallFailure(WRITE_FAILED)
-            if (!staging.renameTo(target)) throw SkillInstallFailure(WRITE_FAILED)
-        } catch (e: SkillInstallFailure) {
-            throw e
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            throw SkillInstallFailure(WRITE_FAILED)
-        } finally {
-            staging.deleteRecursively()
-        }
-    }
+    withContext(Dispatchers.IO) { skillInstallLock.withLock { writeSkill(payload, globalRoot) } }
 
-// ---------------------------------------------------------------- GitHub contents API
+private fun writeSkill(payload: SkillPayload, globalRoot: File) {
+    if (!globalRoot.mkdirs() && !globalRoot.isDirectory) throw SkillInstallFailure(WRITE_FAILED)
+    // The parser already enforces the name grammar; re-check at the write boundary so
+    // no payload can point the target outside the skills root.
+    if (!zipEntryIsSafe(payload.skill.name)) throw SkillInstallFailure(WRITE_FAILED)
+    val target = File(globalRoot, payload.skill.name)
+    val staging = File(globalRoot, ".${payload.skill.name}.installing")
+    val previous = File(globalRoot, ".${payload.skill.name}.previous")
+    staging.deleteRecursively()
+    try {
+        for (file in payload.files) {
+            if (!zipEntryIsSafe(file.path)) throw SkillInstallFailure(UNSAFE_PATH)
+            val output = File(staging, file.path)
+            output.parentFile?.mkdirs()
+            output.writeBytes(file.bytes)
+        }
+        replaceSkill(staging, target, previous)
+    } catch (e: SkillInstallFailure) {
+        throw e
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        throw SkillInstallFailure(WRITE_FAILED)
+    } finally {
+        staging.deleteRecursively()
+    }
+}
+
+private fun replaceSkill(staging: File, target: File, previous: File) {
+    if (previous.exists()) {
+        val recovered = if (target.exists()) previous.deleteRecursively() else previous.renameTo(target)
+        if (!recovered) throw SkillInstallFailure(WRITE_FAILED)
+    }
+    if (target.exists() && !target.renameTo(previous)) throw SkillInstallFailure(WRITE_FAILED)
+    try {
+        if (!staging.renameTo(target)) throw SkillInstallFailure(WRITE_FAILED)
+    } catch (e: Exception) {
+        if (previous.exists()) previous.renameTo(target)
+        throw e
+    }
+    previous.deleteRecursively()
+}
 
 private data class GitHubEntry(
     val name: String,
@@ -299,8 +326,6 @@ private fun gitHubEntry(obj: JsonObject): GitHubEntry? {
     val download = (obj["download_url"] as? JsonPrimitive)?.contentOrNull
     return GitHubEntry(name, path, type, download)
 }
-
-// ---------------------------------------------------------------- shared validation
 
 private fun validateSkillPayload(
     files: List<BundledFile>,

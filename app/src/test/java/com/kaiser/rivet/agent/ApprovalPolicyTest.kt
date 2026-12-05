@@ -38,6 +38,17 @@ class ApprovalPolicyTest {
             tool("download_file", AgentToolEffect.Download)))
         assertEquals(BasicAutonomyRisk.Routine, ApprovalPolicy.basicCommandRisk("pwd"))
         assertEquals(BasicAutonomyRisk.Routine, ApprovalPolicy.basicCommandRisk("ls -la"))
+        assertEquals(BasicAutonomyRisk.Routine, ApprovalPolicy.basicCommandRisk("wc -l"))
+        assertEquals(BasicAutonomyRisk.Routine, ApprovalPolicy.basicCommandRisk("head -n 5 README.md"))
+        assertEquals(BasicAutonomyRisk.Routine, ApprovalPolicy.basicCommandRisk("tail -20 log.txt"))
+        assertEquals(BasicAutonomyRisk.Elevated, ApprovalPolicy.basicCommandRisk("tail -f log.txt"))
+        assertEquals(BasicAutonomyRisk.Elevated, ApprovalPolicy.basicCommandRisk("tail --follow=name log.txt"))
+        assertEquals(BasicAutonomyRisk.Elevated, ApprovalPolicy.basicCommandRisk("tail -vf log.txt"))
+        assertEquals(BasicAutonomyRisk.Routine, ApprovalPolicy.basicCommandRisk("cat README.md"))
+        assertEquals(BasicAutonomyRisk.Routine, ApprovalPolicy.basicCommandRisk("grep -n TODO src/Main.kt"))
+        assertEquals(BasicAutonomyRisk.Elevated, ApprovalPolicy.basicCommandRisk("sed -i s/a/b/ file"))
+        assertEquals(BasicAutonomyRisk.Elevated, ApprovalPolicy.basicCommandRisk("find . -delete"))
+        assertEquals(BasicAutonomyRisk.Elevated, ApprovalPolicy.basicCommandRisk("wc -l > counts.txt"))
         assertEquals(BasicAutonomyRisk.Elevated, ApprovalPolicy.basicCommandRisk("./gradlew test"))
         assertEquals(BasicAutonomyRisk.Elevated,
             ApprovalPolicy.basicCommandRisk("ls; touch marker"))
@@ -77,5 +88,23 @@ class ApprovalPolicyTest {
         val prepared = PreparedAgentTool(call, null, effect = AgentToolEffect.WorkspaceMutation) { error("must not run") }
         assertEquals(ApprovalDecision.Blocked("approval_unavailable"),
             ApprovalPolicy.decide(AutonomyMode.Ask, prepared))
+    }
+
+    @Test fun delegationWithNullApprovalAutoAuthorizesInAsk() {
+        val call = AgentToolCall("id", "spawn_subagent", "{}")
+        val granted = PreparedAgentTool(call, null, effect = AgentToolEffect.Delegation) {
+            AgentToolResult("id", "spawn_subagent", "{}")
+        }
+        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Ask, granted))
+        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.BasicYolo, granted))
+
+        val firstAsk = PreparedAgentTool(
+            call,
+            AgentApprovalRequest(call, "Allow subagents?", "Details"),
+            effect = AgentToolEffect.Delegation,
+        ) { AgentToolResult("id", "spawn_subagent", "{}") }
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Ask, firstAsk))
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.BasicYolo, firstAsk))
+        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Yolo, firstAsk))
     }
 }

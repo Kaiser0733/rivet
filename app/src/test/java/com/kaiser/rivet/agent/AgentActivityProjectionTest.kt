@@ -1,11 +1,63 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.subagent.WorkerRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentActivityProjectionTest {
+    @Test fun interruptedWorkerAwaitShowsTheFailureAndLinksItsWorker() {
+        val spawn = AgentToolCall("start", "spawn_subagent", """{"job":"Inspect"}""")
+        val wait = AgentToolCall("wait", "await_subagents", "{}")
+        val transcript = listOf(
+            AgentMessage.user("Delegate"),
+            AgentMessage.assistant("", toolCalls = listOf(spawn)),
+            AgentMessage.tools(listOf(AgentToolResult(spawn.id, spawn.name, """{"worker_id":"worker-1"}"""))),
+            AgentMessage.assistant("", toolCalls = listOf(wait)),
+        )
+        val recovered = requireNotNull(com.kaiser.rivet.storage.InterruptedTurnRecovery.pendingResult(transcript))
+        val await = AgentActivityProjection.conversation(transcript + recovered)
+            .filterIsInstance<AgentConversationItem.Activity>().last().group.operations.single()
+        org.junit.Assert.assertEquals(ActivityOutcome.Failed, await.outcome)
+        org.junit.Assert.assertEquals("worker-1", await.workerId)
+        org.junit.Assert.assertEquals("Rivet closed before this worker returned a result.", await.outcomeDetail)
+    }
+
+    @Test fun spawnedWorkerShowsTheTaskAndTheResolvedModel() {
+        val call = AgentToolCall("spawn", "spawn_subagent", """{"job":"Inspect docs","model":"auto"}""")
+        val result = AgentToolResult("spawn", call.name,
+            """{"worker_id":"w-1","state":"waiting","model_label":"DeepSeek V4.1 Flash"}""")
+        val messages = listOf(AgentMessage.assistant("", listOf(call)), AgentMessage.tools(listOf(result)))
+        val operation = AgentActivityProjection.conversation(messages)
+            .filterIsInstance<AgentConversationItem.Activity>().single().group.operations.single()
+
+        assertEquals("Start worker", operation.title)
+        assertEquals("Inspect docs\nDeepSeek V4.1 Flash", operation.detail)
+    }
+
+    @Test fun anAwaitBatchUsesTheMatchingWorkerAndEarlierSpawnForEachRow() {
+        val spawn = AgentToolCall("spawn", "spawn_subagent", """{"job":"Inspect docs"}""")
+        val await = AgentToolCall("await", "await_subagents", """{"ids":["w-1","w-2"]}""")
+        val messages = listOf(
+            AgentMessage.assistant("", listOf(spawn)),
+            AgentMessage.tools(listOf(AgentToolResult("spawn", spawn.name,
+                """{"worker_id":"w-1","model_label":"DeepSeek V4.1 Flash"}"""))),
+            AgentMessage.assistant("", listOf(await)),
+            AgentMessage.tools(listOf(AgentToolResult("await", await.name,
+                """{"workers":[{"worker_id":"w-1"}],"timed_out":["w-2"]}"""))),
+        )
+        val w2 = WorkerRecord("w-2", "run", "chat", "project", "Check examples", "",
+            configId = "cloud", model = "m", modelLabel = "Example model")
+        val groups = AgentActivityProjection.conversation(messages, workers = listOf(w2))
+            .filterIsInstance<AgentConversationItem.Activity>().map { it.group }
+
+        assertEquals("w-1", groups.first().operations.single().workerId)
+        assertEquals(listOf("w-1", "w-2"), groups.last().operations.map { it.workerId })
+        assertEquals(listOf("Inspect docs\nDeepSeek V4.1 Flash", "Check examples\nExample model"),
+            groups.last().operations.map { it.detail })
+    }
+
     @Test fun liveLifecycleCorrelationStaysFixedSizeForLargeProviderIds() {
         val providerId = "opaque-" + "x".repeat(100_000)
         val key = AgentToolLifecycle.keyFor(providerId)
@@ -174,4 +226,48 @@ class AgentActivityProjectionTest {
         assertTrue(group.operations.last().outcomeDetail!!.contains("JSON"))
         assertFalse(group.summary.contains("Ran"))
     }
+
+    @Test fun browserToolsGetRealTitlesAndDetails() {
+        val calls = listOf(
+            AgentToolCall("open", "browser_open", """{"url":"https://example.test/"}"""),
+            AgentToolCall("eval", "browser_eval", """{"expression":"document.title"}"""),
+            AgentToolCall("key", "browser_key", """{"key":"ArrowUp"}"""),
+            AgentToolCall("wait", "browser_wait_for", """{"text":"Ready","network_idle":true}"""),
+            AgentToolCall("status", "browser_status", "{}"),
+        )
+        val results = calls.map { AgentToolResult(it.id, it.name, "{}") }
+        val group = (AgentActivityProjection.conversation(listOf(
+            AgentMessage.assistant("", calls), AgentMessage.tools(results)))
+            .single() as AgentConversationItem.Activity).group
+        val rendered = group.operations.joinToString(" ") { "${it.title} ${it.detail}" }
+        assertTrue(rendered.contains("Browser"))
+        assertTrue(rendered.contains("document.title"))
+        assertTrue(rendered.contains("ArrowUp"))
+        assertTrue(rendered.contains("network_idle"))
+        assertFalse(rendered.contains("Project operation"))
+    }
+    @Test fun aCompactionNoticeBecomesAVisibleSystemRow() {
+        val items = AgentActivityProjection.conversation(listOf(
+            AgentMessage.user("hi"), InternalContext.compactionNotice(null)))
+        assertEquals(2, items.size)
+        val notice = items[1] as AgentConversationItem.SystemNotice
+        assertEquals(CompactionNotice.TEXT, notice.text)
+    }
+
+    @Test fun backgroundProcessToolsGetRealTitlesAndDetails() {
+        val calls = listOf(
+            AgentToolCall("spawn", "spawn_process", """{"command":"npm run dev"}"""),
+            AgentToolCall("read", "process_output", """{"process_id":"process-1"}"""),
+        )
+        val results = calls.map { AgentToolResult(it.id, it.name, "{}") }
+        val group = (AgentActivityProjection.conversation(listOf(
+            AgentMessage.assistant("", calls), AgentMessage.tools(results)))
+            .single() as AgentConversationItem.Activity).group
+        val rendered = group.operations.joinToString(" ") { "${it.title} ${it.detail}" }
+        assertTrue(rendered.contains("background process"))
+        assertTrue(rendered.contains("npm run dev"))
+        assertTrue(rendered.contains("process-1"))
+        assertFalse(rendered.contains("Project operation"))
+    }
+
 }

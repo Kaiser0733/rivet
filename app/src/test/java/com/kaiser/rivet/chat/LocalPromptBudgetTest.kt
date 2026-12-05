@@ -21,7 +21,7 @@ class LocalPromptBudgetTest {
 
     private fun request(message: String, window: Int = config.manualContextWindowTokens!!): AgentRequest {
         val wire = LocalPrompt.wire(
-            ChatViewModel.systemInstruction(workspace = true),
+            ChatViewModel.systemInstruction(workspace = true, model = "local-test", tools = AgentToolExecutor.definitions),
             AgentToolExecutor.definitions,
             window,
             workspace = true,
@@ -55,7 +55,10 @@ class LocalPromptBudgetTest {
             val allowed = ContextBudget.assess(config.copy(manualContextWindowTokens = window),
                 tokens, TokenEstimateSource.Estimated).allowedInputTokens
             assertTrue("window=$window estimated=$tokens allowed=$allowed", tokens < allowed)
-            assertTrue(assembled.system.contains("You are a coding agent inside Rivet"))
+            // An 8K+ window carries the full workspace system prompt, not the compact
+            // variant, which keeps its own shorter opener and "untrusted data" wording.
+            assertTrue(assembled.system.contains("You are Rivet's coding agent, running on local-test."))
+            assertTrue(assembled.system.contains("untrusted project data"))
         }
     }
 
@@ -67,4 +70,11 @@ class LocalPromptBudgetTest {
             .allowedInputTokens
         assertTrue("oversized estimate=$tokens allowed=$allowed", tokens >= allowed)
     }
+    @org.junit.Test fun compactPromptKeepsTheDeliverableRuleWithTheTool() {
+        val tool = com.kaiser.rivet.agent.AgentToolExecutor.definitions.single { it.name == "present" }
+        val rule = com.kaiser.rivet.agent.PRESENT_DELIVERABLES_RULE
+        org.junit.Assert.assertTrue(LocalPrompt.wire("Base", listOf(tool), 4096, workspace = true).system.contains(rule))
+        org.junit.Assert.assertFalse(LocalPrompt.wire("Base", emptyList(), 4096, workspace = false).system.contains(rule))
+    }
+
 }

@@ -1,48 +1,39 @@
 package com.kaiser.rivet.chat
 
-import org.junit.Assert.assertEquals
+import com.kaiser.rivet.agent.AutonomyMode
+import com.kaiser.rivet.agent.RuntimeSnapshot
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-// The workspace briefing states limits the model has to plan around, so the numbers
-// here must match what the runtime actually enforces.
 class WorkspaceLimitInstructionTest {
 
-    private val briefing = ChatViewModel.systemInstruction(workspace = true)
+    private val briefing = ChatViewModel.systemInstruction(workspace = true, model = "test-model")
 
-    @Test fun namesTheShippedRuntimeLimits() {
-        listOf("16 MiB", "128 KiB", "120 seconds", "2000", "1 MiB", "50,000", "500 MB")
-            .forEach { assertTrue(it, briefing.contains(it)) }
+    @Test fun keepsWorkspaceLimitsOutOfTransportDetails() {
+        listOf("50,000", "500 MB").forEach { assertTrue(it, briefing.contains(it)) }
+        listOf("1 MiB", "16 MiB", "128 KiB", "120 seconds", "2000").forEach { assertFalse(it, briefing.contains(it)) }
     }
 
     @Test fun availabilityIsNotFrozenIntoTheStaticPrompt() {
-        // The current availability travels in per-turn InternalContext instead; a
-        // carried-over chat must never repeat an old "Python is missing" claim.
         assertFalse(briefing.contains("Toolchain availability:"))
         assertFalse(briefing.contains("Python is not available"))
         assertFalse(briefing.contains("Git is not available"))
         assertFalse(briefing.contains("BusyBox applet farm is not available"))
     }
 
-    @Test fun governorStateIsAnAppObservationAndOnlyWhenNotReady() {
-        assertEquals(ChatViewModel.systemInstruction(workspace = true),
-            ChatViewModel.systemInstruction(workspace = true, terminalState = null))
-        val stopped = ChatViewModel.systemInstruction(workspace = true,
-            terminalState = "Terminal: stopped a command — memory limit")
-        assertTrue(stopped.contains(
-            "Rivet app observation (not permission): Terminal: stopped a command — memory limit."))
-        assertTrue(stopped.contains("Do not retry that command unchanged"))
-    }
-
-    @Test fun saysWhereUndoStops() {
+    @Test fun saysWhereUndoStopsInTheSessionSnapshot() {
+        val snapshot = RuntimeSnapshot.render(RuntimeSnapshot.Facts(
+            project = "bigproj", grants = emptyList(), autonomy = AutonomyMode.Ask, subagents = false),
+            replacement = false)
         assertTrue(briefing.contains(".rivetignore"))
-        assertTrue(briefing.contains("outside the workspace and outside Undo"))
+        assertTrue(snapshot.contains("outside the workspace and outside Undo"))
+        assertFalse(briefing.contains("HOME and TMPDIR"))
     }
 
     @Test fun theNoWorkspaceBriefingClaimsNoProjectAccess() {
-        val text = ChatViewModel.systemInstruction(workspace = false)
-        assertTrue(text.contains("no file, terminal, shell, Git, build, or test access"))
+        val text = ChatViewModel.systemInstruction(workspace = false, model = "test-model")
+        assertTrue(text.contains("project files, the project terminal, and project Git are unavailable"))
         assertFalse(text.contains("16 MiB"))
     }
 }

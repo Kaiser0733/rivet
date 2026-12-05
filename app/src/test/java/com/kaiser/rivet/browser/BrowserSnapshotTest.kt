@@ -14,15 +14,11 @@ class BrowserSnapshotTest {
         assertEquals("https://b", decoded.currentUrl)
     }
 
-    @Test fun restoredWindowWithNoNativeStackBacksToThePreviousModelUrl() {
-        val restored = BrowserSnapshot("restored", historyUrls =
-            listOf("https://one.example", "https://two.example"), historyIndex = 1)
-        assertEquals(BrowserBackTarget("https://one.example", 0), restored.backTarget())
-    }
-
-    @Test fun restoredWindowAtTheStartOfItsModelFailsBackCleanly() {
-        val restored = BrowserSnapshot("restored", historyUrls = listOf("https://one.example"), historyIndex = 0)
-        assertNull(restored.backTarget())
+    @Test fun olderSnapshotsStillIdentifyTheActivePage() {
+        val snapshot = BrowserSnapshot("tab", historyUrls = listOf("https://first.invalid", "https://second.invalid"),
+            historyIndex = 1)
+        val restored = requireNotNull(BrowserSnapshotCodec.decode(BrowserSnapshotCodec.encode(snapshot)))
+        assertEquals("https://second.invalid", restored.currentUrl)
     }
 
     @Test fun evictionKeepsTheActiveWindowAndOldestInactiveGoesFirst() {

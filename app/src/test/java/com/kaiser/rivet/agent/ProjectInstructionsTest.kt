@@ -6,7 +6,9 @@ import android.provider.DocumentsContract
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspacePath
+import java.io.File
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -71,6 +73,18 @@ class ProjectInstructionsTest {
         assertFalse(result.text.contains("x".repeat(100)))
     }
 
+    @Test fun directoryAndDepthOmissionsReachThePrompt() = runBlocking {
+        val paths = (1..70).associate { WorkspacePath.parse("dir-$it") to true } +
+            (WorkspacePath.parse((1..33).joinToString("/") { "d$it" }) to true)
+        val result = ProjectInstructions(workspace).load(paths)
+
+        assertTrue(result.limited)
+        assertTrue(result.notices.any { "directory depth" in it })
+        assertTrue(result.notices.any { "directories" in it })
+        assertTrue(ProjectContext.updates(emptyList(), "tree", result).single()
+            .internalContext!!.content.contains("omitted"))
+    }
+
     @Test fun toolTargetsRemainInsideWorkspaceAndAreDeterministic() {
         val loader = ProjectInstructions(workspace)
         val targets = loader.targets(AgentToolCall("1", "move_path",
@@ -80,5 +94,30 @@ class ProjectInstructionsTest {
             """{"url":"https://example.test/file","path":"assets/file.bin"}"""))
             .keys.map { it.value } == listOf("assets/file.bin"))
         assertTrue(loader.targets(AgentToolCall("2", "read_file", """{"path":"../outside"}""")).isEmpty())
+        assertTrue(ProjectInstructions.targets(AgentToolCall("4", "write_file",
+            """{"path":"src/Main.kt"}""")) == mapOf(WorkspacePath.parse("src/Main.kt") to false))
     }
+    @Test fun userGlobalLoadsFirstThenBaseThenLocalAndIdenticalContentDedups() = runBlocking {
+        workspace.createDirectory(WorkspacePath.parse("src"))
+        instruction("AGENTS.md", "root rule")
+        instruction("CLAUDE.md", "root claude")
+        instruction("AGENTS.local.md", "root local")
+        instruction("src/AGENTS.md", "src rule")
+        instruction("src/CLAUDE.md", "src rule")
+        val global = File.createTempFile("rivet-global-", ".md").apply { writeText("global rule") }
+        try {
+            val result = ProjectInstructions(workspace, global)
+                .load(mapOf(WorkspacePath.parse("src/Main.kt") to false))
+            assertTrue(result.text.indexOf("global rule") < result.text.indexOf("root rule"))
+            assertTrue(result.text.indexOf("root rule") < result.text.indexOf("root claude"))
+            assertTrue(result.text.indexOf("root claude") < result.text.indexOf("root local"))
+            assertTrue(result.text.indexOf("root local") < result.text.indexOf("src rule"))
+            assertEquals(1, result.files.count { it == "src/AGENTS.md" })
+            assertFalse(result.files.contains("src/CLAUDE.md"))
+            assertTrue(result.files.contains(ProjectInstructions.GLOBAL_PATH))
+        } finally {
+            global.delete()
+        }
+    }
+
 }

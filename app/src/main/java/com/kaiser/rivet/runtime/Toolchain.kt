@@ -9,7 +9,6 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +89,7 @@ internal class Toolchain(context: Context) {
     val pythonTmp: File? get() = dataRoot?.let { File(it, "tmp") }
     val git: File? get() = nativeDir?.let { File(it, "libgit.so") }
     val gitRemoteHttps: File? get() = nativeDir?.let { File(it, "libgit-remote-https.so") }
+    val pip: File? get() = nativeDir?.let { File(it, "libpip.so") }
     val gitExecDir: File? get() = dataRoot?.let { File(it, "libexec/git-core") }
     val gitTemplateDir: File? get() = dataRoot?.let { File(it, "share/git-core/templates") }
     val caBundle: File? get() = dataRoot?.let { File(it, "etc/ssl/cert.pem") }
@@ -100,10 +100,12 @@ internal class Toolchain(context: Context) {
         busybox = busybox?.isFile == true,
         python = pythonExecutable?.isFile == true,
         git = git?.isFile == true,
+        writableEntryPoints = entryAudit?.violations?.map { it.name } ?: emptyList(),
     )
 
     @Volatile private var prepared = false
     @Volatile private var pythonReady = false
+    @Volatile private var entryAudit: ToolchainEntryAuditReport? = null
 
     /** True once the git binary was present and its farm/templates were prepared. */
     @Volatile var gitReady: Boolean = false
@@ -114,24 +116,23 @@ internal class Toolchain(context: Context) {
      * process, off the main thread. With none of the three binaries this is a no-op and
      * [path] plus the command environment stay exactly as they are today.
      */
-    suspend fun ensurePrepared() {
-        if (prepared) return
+    suspend fun ensurePrepared(): String? {
+        if (prepared) return null
         val farm = binDir
         if (farm == null) {
             prepared = true
-            return
+            return null
         }
         val binary = busybox?.takeIf { it.isFile }
         val python = pythonExecutable?.takeIf { it.isFile }
         val gitBinary = git?.takeIf { it.isFile }
         val gitRemote = gitRemoteHttps?.takeIf { it.isFile }
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             try {
                 // Plan §5 rule 10: Zone D takes no new bytes at the 1 GB cap. The farm and
                 // the stdlib are the Zone D writers; installs use the same gate.
                 if (!ToolchainStorage.admits(dataRoot, 0L)) {
-                    prepared = true
-                    return@withContext
+                    return@withContext "Toolchain storage is full. The system shell is still available."
                 }
                 // The CA file is independent of the binaries; extract it even when a
                 // device is missing the toolchain so the next update can use it.
@@ -147,7 +148,7 @@ internal class Toolchain(context: Context) {
                         (nativeDir?.absolutePath ?: "an unavailable native directory") +
                         "; commands use the legacy shell environment.")
                     prepared = true
-                    return@withContext
+                    return@withContext null
                 }
                 if (python != null) {
                     // A broken stdlib must not cost the BusyBox farm or the legacy PATH;
@@ -172,32 +173,45 @@ internal class Toolchain(context: Context) {
                         gitReady = false
                     }
                 }
+                val pipBinary = pip?.takeIf { it.isFile }
                 syncLinks(farm, farmTargets(BUSYBOX_APPLETS, binary?.absolutePath,
-                    python?.absolutePath, gitBinary?.absolutePath))
+                    python?.absolutePath, gitBinary?.absolutePath, pipBinary?.absolutePath))
                 if (pythonReady) preparePip()
+                entryAudit = ToolchainEntryAudit.audit(
+                    farmLinks = publishedLinks(farm),
+                    pythonBinLinks = publishedLinks(pythonBinDir),
+                    pythonBinOnPath = path().split(':').contains(pythonBinDir?.absolutePath),
+                    gitExecLinks = publishedLinks(gitExecDir),
+                    nativeDir = nativeDir?.absolutePath.orEmpty(),
+                )
+                entryAudit?.violations?.takeIf { it.isNotEmpty() }?.let { violations ->
+                    Log.e("Toolchain", "Writable user-invocable toolchain entries: " +
+                        violations.joinToString { "${it.location}/${it.name}" })
+                }
                 prepared = true
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 // A farm that cannot be built leaves PATH alone; commands still run.
             }
+            null
         }
     }
 
     /** The command PATH: the farm first when it exists, today's value otherwise. */
     fun path(systemPath: String = SYSTEM_PATH): String {
         val farm = binDir ?: return systemPath
-        return commandPath(busybox, farm, systemPath, pythonExecutable, git, pythonBinDir)
+        return commandPath(busybox, farm, systemPath, pythonExecutable, git)
     }
 
     /** Toolchain environment; the exact input when neither Python nor git is ready. */
-    fun commandEnvironment(base: List<String>, credentialFile: File? = null): List<String> {
+    fun commandEnvironment(base: List<String>): List<String> {
         val certificates = caBundle?.takeIf { it.isFile && it.length() > 0 }
         val withPython = if (pythonReady) {
             pythonEnvironment(base, pythonHome, pythonTmp, certificates)
         } else base
         return if (gitReady) {
-            gitEnvironment(withPython, gitExecDir, gitTemplateDir, credentialFile, certificates)
+            gitEnvironment(withPython, gitExecDir, gitTemplateDir, certificates)
         } else withPython
     }
 
@@ -246,41 +260,27 @@ internal class Toolchain(context: Context) {
 
     /**
      * `--without-ensurepip` means the stdlib carries the ensurepip module and its bundled
-     * wheel but no `python/bin/pip` scripts. Add the PATH entry is not enough on its own;
-     * bootstrap once so bare `pip` exists. Never touches the network: the wheel is bundled.
+     * wheel but no `python/bin/pip` scripts. Bootstrap once so `python3 -m pip` works; the
+     * generated scripts stay off PATH and are never exec'd directly. The network is never
+     * touched: the wheel is bundled.
      */
-    private fun preparePip() {
+    private suspend fun preparePip() {
         val home = pythonHome ?: return
         val executable = pythonExecutable?.takeIf { it.isFile } ?: return
         val temporary = pythonTmp ?: return
-        if (File(home, "bin/pip").isFile) {
-            markPipEntryPoints(home)
-            return
-        }
+        if (File(home, "bin/pip").isFile) return
         try {
             val base = baseEnvironment(home, path(), temporary, home)
             val env = pythonEnvironment(base, home, temporary,
                 caBundle?.takeIf { it.isFile && it.length() > 0 })
-            val process = ProcessBuilder(executable.absolutePath, "-m", "ensurepip", "--default-pip")
-                .directory(temporary)
-                .redirectErrorStream(true)
-                .apply {
-                    environment().clear()
-                    env.forEach { entry ->
-                        val split = entry.indexOf('=')
-                        if (split > 0) environment()[entry.substring(0, split)] = entry.substring(split + 1)
-                    }
-                }
-                .start()
-            val finished = process.waitFor(60, TimeUnit.SECONDS)
-            if (!finished) process.destroyForcibly()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            if (!finished) {
+            val executablePath = "'" + executable.absolutePath.replace("'", "'\\''") + "'"
+            val output = CommandProcess().run("exec $executablePath -m ensurepip --default-pip",
+                temporary.absolutePath, env.toTypedArray(), 60_000)
+            if (output.timedOut) {
                 Log.w("Toolchain", "ensurepip timed out; python has no pip scripts")
-            } else if (process.exitValue() != 0) {
-                Log.w("Toolchain", "ensurepip failed (${process.exitValue()}): ${output.takeLast(400)}")
+            } else if (output.exitCode != 0) {
+                Log.w("Toolchain", "ensurepip failed (${output.exitCode}): ${output.stderr.takeLast(400)}")
             }
-            markPipEntryPoints(home)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -362,19 +362,9 @@ internal fun baseEnvironment(
     "TERM=xterm-256color",
 )
 
-/** ensurepip's launchers are data files in the zip; make every pip entry point executable. */
-internal fun markPipEntryPoints(home: File): Int {
-    val bin = File(home, "bin")
-    if (!bin.isDirectory) return 0
-    return bin.listFiles().orEmpty().count { file ->
-        file.isFile && (file.name == "pip" || file.name.startsWith("pip3")) &&
-            file.setExecutable(true, false)
-    }
-}
-
 /** CPython and git scripts may arrive with the archive's mode; audit the tree's bin. */
 internal fun markToolchainExecutables(home: File): Int {
-    var changed = markPipEntryPoints(home)
+    var changed = 0
     val bin = File(home, "bin")
     if (!bin.isDirectory) return changed
     for (file in bin.listFiles().orEmpty()) {
@@ -391,24 +381,17 @@ internal data class ToolchainAvailability(
     val busybox: Boolean = false,
     val python: Boolean = false,
     val git: Boolean = false,
+    val writableEntryPoints: List<String> = emptyList(),
 ) {
     val any: Boolean get() = busybox || python || git
 }
 
 /** PATH composition, kept pure so the no-binary case is provably byte-identical. */
 internal fun commandPath(busybox: File?, farm: File, systemPath: String = SYSTEM_PATH,
-                         python: File? = null, git: File? = null,
-                         pythonBin: File? = null): String =
+                         python: File? = null, git: File? = null): String =
     if ((busybox?.isFile == true || python?.isFile == true || git?.isFile == true) &&
         farm.isDirectory) {
-        // ensurepip writes its pip/pip3 scripts next to CPython, not into the farm.
-        // Keep that directory on PATH so bare `pip` works without a shell alias.
-        val extras = buildList {
-            add(farm.absolutePath)
-            if (pythonBin?.isDirectory == true) add(pythonBin.absolutePath)
-            add(systemPath)
-        }
-        extras.joinToString(":")
+        "$farm:$systemPath"
     } else systemPath
 
 /** What one farm pass has to do, relative to the links already on disk. */
@@ -430,6 +413,7 @@ internal fun farmTargets(
     busybox: String?,
     python: String? = null,
     git: String? = null,
+    pip: String? = null,
 ): Map<String, String> {
     val targets = LinkedHashMap<String, String>()
     if (busybox != null) applets.forEach { targets[it] = busybox }
@@ -438,6 +422,10 @@ internal fun farmTargets(
         targets["python"] = python
     }
     if (git != null) targets["git"] = git
+    if (pip != null) {
+        targets["pip"] = pip
+        targets["pip3"] = pip
+    }
     return targets
 }
 
@@ -475,7 +463,19 @@ internal fun planFarm(
     target: String,
     python: String? = null,
     git: String? = null,
-): FarmPlan = planLinks(farmTargets(wanted, target, python, git), existing)
+    pip: String? = null,
+): FarmPlan = planLinks(farmTargets(wanted, target, python, git, pip), existing)
+
+/** Every published name and its current target, including real files that are not links. */
+private fun publishedLinks(root: File?): Map<String, String> {
+    if (root == null || !root.isDirectory) return emptyMap()
+    val links = LinkedHashMap<String, String>()
+    for (child in root.listFiles().orEmpty()) {
+        links[child.name] = try { Os.readlink(child.absolutePath) }
+        catch (_: Exception) { child.absolutePath }
+    }
+    return links
+}
 
 /** Applies a link plan to [root]; only links are ours to remove, other entries stay. */
 private fun syncLinks(root: File, wanted: Map<String, String>) {
@@ -544,10 +544,6 @@ internal fun versionedExtraction(
 ): VersionedExtraction =
     if (contentPresent && marker == version) VersionedExtraction.Current else VersionedExtraction.Extract
 
-/**
- * Adds PYTHONHOME, SSL_CERT_FILE and the Zone D TMPDIR to the command environment. A null
- * home means Python was not prepared, and the input list is returned unchanged.
- */
 /** Copy one certificate bundle; marker write stays with the caller. */
 internal fun extractCaBundle(input: InputStream, target: File): Boolean {
     return try {
@@ -560,6 +556,7 @@ internal fun extractCaBundle(input: InputStream, target: File): Boolean {
     }
 }
 
+/** Python may be unavailable before its home and temporary directory are prepared. */
 internal fun pythonEnvironment(
     base: List<String>,
     home: File?,
@@ -585,15 +582,13 @@ internal fun pythonEnvironment(
 }
 
 /**
- * Git's fixed environment, plus the credential-helper spec when a token is connected.
- * The spec names the helper and the app-private file; the token itself stays in that file
- * and never enters the environment.
+ * Git's fixed environment. Credential material is never injected here; a git
+ * network command gets its helper from GitCommandAuth instead.
  */
 internal fun gitEnvironment(
     base: List<String>,
     execPath: File?,
     templateDir: File?,
-    credentialFile: File?,
     certificates: File? = null,
 ): List<String> {
     if (execPath == null || templateDir == null) return base
@@ -608,10 +603,7 @@ internal fun gitEnvironment(
         environment += "GIT_SSL_CAINFO=${certificates.absolutePath}"
         environment += "SSL_CERT_FILE=${certificates.absolutePath}"
     }
-    if (credentialFile != null) {
-        environment += "GIT_CONFIG_COUNT=1"
-        environment += "GIT_CONFIG_KEY_0=credential.helper"
-        environment += "GIT_CONFIG_VALUE_0=store --file=${credentialFile.absolutePath}"
-    }
+    // Credential material is never part of the shared shell environment. Git auth is
+    // injected only for an explicit network command by GitCommandAuth.
     return environment
 }

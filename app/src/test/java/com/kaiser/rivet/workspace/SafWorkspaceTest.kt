@@ -70,7 +70,7 @@ class SafWorkspaceTest {
         assertEquals("project", workspace.displayName())
     }
 
-    @Test fun cancellationAtSafCreateCommitPersistsUnknownOutcomeWithoutReplay() = runBlocking {
+    @Test fun cancellationAtSafCreateCommitRemovesTheFileWithoutReplay() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         app.deleteDatabase("coding-sessions.db")
         val sessions = CodingSessions(app)
@@ -103,7 +103,7 @@ class SafWorkspaceTest {
         assertEquals(1, modelRequests)
         assertEquals(1, approvals)
         assertEquals(1, provider.createCalls)
-        assertEquals(1, workspace.listDirectory(WorkspacePath.ROOT).count { it.path.value == "disposable.kt" })
+        assertEquals(0, workspace.listDirectory(WorkspacePath.ROOT).count { it.path.value == "disposable.kt" })
         val restored = CodingSessions(app).load()
         val results = restored.messages.last().toolResults
         assertEquals(calls.map { it.id }, results.map { it.callId })
@@ -111,6 +111,15 @@ class SafWorkspaceTest {
         assertTrue(results[1].content.contains("cancelled"))
         assertEquals(restored.messages, CodingSessions(app).load().messages)
         assertEquals(1, provider.createCalls)
+    }
+
+    @Test fun failedCreateContentWriteDoesNotLeaveAnEmptyFile() = runBlocking {
+        provider.rejectWriteOnceFor = "failed.txt"
+        val call = AgentToolCall("create", "create_file", """{"path":"failed.txt","content":"Required contents"}""")
+        val result = AgentToolExecutor(SafAgentWorkspace(workspace)).prepare(call).execute()
+        assertTrue(result.error)
+        assertEquals(1, provider.createCalls)
+        assertTrue(workspace.listDirectory(WorkspacePath.ROOT).none { it.path.value == "failed.txt" })
     }
 
     @Test fun providerContractSupportsFrameworkQueryAndCreation() {
@@ -166,6 +175,23 @@ class SafWorkspaceTest {
             WorkspaceText.sha256(content))
         assertEquals(WorkspaceText.sha256(byteArrayOf(7)), replaced.sha256)
     }
+
+    @Test fun uncapturedLargeOriginalIsNeverTruncated() = runBlocking {
+        val entry = workspace.createFile(path("archive.bin"))
+        val original = ByteArray(8 * 1024 * 1024 + 1) { 42 }
+        val document = provider.nodes.getValue(entry.documentId).bytes
+        document.writeBytes(original)
+        val source = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("Source stopped")
+        }
+        try {
+            workspace.writeFileFrom(entry.path, source, WorkspaceText.sha256(original))
+            fail("Expected replacement to fail")
+        } catch (_: WorkspaceFailure) {
+            assertArrayEquals(original, document.readBytes())
+        }
+    }
+
     @Test fun uncorrectableCreateReturnsTheActualPathWithoutRetrying() = runBlocking {
         provider.normalizeAllFileNames = true
         provider.normalizeRenamedNames = true
@@ -517,6 +543,38 @@ class SafWorkspaceTest {
         provider.nodes[entry.documentId]!!.bytes.writeBytes(ByteArray(WorkspaceText.MAX_BYTES + 1))
         failure(WorkspaceFailure.Reason.TOO_LARGE) { workspace.readTextFile(entry.path) }
     }
+    @Test fun editsOverOneMiBSucceedAndReturnALargeFileWarning() = runBlocking {
+        val entry = workspace.createFile(path("generated.txt"))
+        val original = "prefix " + "x".repeat(1024 * 1024)
+        provider.nodes.getValue(entry.documentId).bytes.writeText(original)
+        val hash = WorkspaceText.sha256(original.toByteArray())
+        val executor = AgentToolExecutor(SafAgentWorkspace(workspace))
+        val call = AgentToolCall("patch", "apply_patch", """
+            {"path":"generated.txt","expected_sha256":"$hash","edits":[{"old_text":"prefix","new_text":"edited"}]}
+        """.trimIndent())
+        val result = executor.prepare(call).execute()
+        assertFalse(result.content, result.error)
+        assertTrue(result.content.contains("Large text file saved"))
+        assertEquals("edited" + original.removePrefix("prefix"), workspace.readTextFile(entry.path).text)
+    }
+
+    @Test fun largeDirectoriesListInPagesAndCanBeDeleted() = runBlocking {
+        val folder = workspace.createDirectory(path("generated"))
+        val file = java.io.File.createTempFile("large-dir", ".txt", RuntimeEnvironment.getApplication().cacheDir)
+        file.writeText("content")
+        repeat(5_003) { index ->
+            provider.nodes["child-$index"] = TestDocumentsProvider.Node("entry-$index", folder.documentId, false, file)
+        }
+        val executor = AgentToolExecutor(SafAgentWorkspace(workspace))
+        val result = executor.prepare(AgentToolCall("list", "list_directory",
+            """{"path":"generated","offset":5000}""")).execute()
+        assertFalse(result.content, result.error)
+        assertTrue(result.content.contains("entry-5002"))
+        val approved = workspace.observeStructural(folder.path, recursive = true)
+        workspace.delete(folder.path, approved)
+        assertTrue(workspace.listDirectory(path("")).none { it.path == folder.path })
+    }
+
     @Test fun directoryAndBinaryReadErrorsRemainDistinct() = runBlocking {
         workspace.createDirectory(path("src"))
         val binary = workspace.createFile(path("image.bin"))
@@ -562,18 +620,19 @@ class SafWorkspaceTest {
     // loading it whole. Editing stays bounded.
     @Test fun regionReadPagesFilesPastTheEditingLimit() = runBlocking {
         val entry = workspace.createFile(path("big.txt"))
-        provider.nodes[entry.documentId]!!.bytes.writeBytes(ByteArray(1_500_000) { 'a'.code.toByte() })
+        val size = WorkspaceText.MAX_BYTES.toLong() + 512
+        provider.nodes[entry.documentId]!!.bytes.writeBytes(ByteArray(size.toInt()) { 'a'.code.toByte() })
         failure(WorkspaceFailure.Reason.TOO_LARGE) { workspace.readTextFile(path("big.txt")) }
 
         val head = workspace.readTextRegion(path("big.txt"), 0, 8192)
-        assertEquals(1_500_000L, head.size)
+        assertEquals(size, head.size)
         assertEquals(0L, head.start)
         assertEquals(8192L, head.end)
         assertEquals(8192, head.text.length)
 
-        val tail = workspace.readTextRegion(path("big.txt"), 1_499_990, 8192)
-        assertEquals(1_499_990L, tail.start)
-        assertEquals(1_500_000L, tail.end)
+        val tail = workspace.readTextRegion(path("big.txt"), size - 10, 8192)
+        assertEquals(size - 10, tail.start)
+        assertEquals(size, tail.end)
         assertEquals(10, tail.text.length)
     }
 
@@ -598,5 +657,54 @@ class SafWorkspaceTest {
 
         assertTrue(result.content, result.error)
         assertTrue(result.content, result.content.contains("invalid_offset"))
+    }
+
+    @Test fun failedVerifyOrMidStreamWriteLeavesOriginalSafFileByteIdentical() = runBlocking {
+        val textEntry = workspace.createFile(path("notes.txt"))
+        val emptyText = workspace.readTextFile(textEntry.path)
+        val originalText = "important user notes\nline 2\n"
+        val savedText = workspace.writeTextFile(textEntry.path, originalText, emptyText.sha256)
+
+        provider.truncateOnVerifyReadOnceFor = "notes.txt"
+        failure(WorkspaceFailure.Reason.WRITE) {
+            workspace.writeTextFile(textEntry.path, "replacement text", savedText.sha256)
+        }
+        assertEquals(originalText, provider.nodes[textEntry.documentId]!!.bytes.readText())
+        assertEquals(originalText, workspace.readTextFile(textEntry.path).text)
+
+        val binEntry = workspace.createFile(path("blob.bin"))
+        val originalBytes = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+        val savedBin = workspace.writeFileFrom(
+            binEntry.path,
+            ByteArrayInputStream(originalBytes),
+            WorkspaceText.sha256(byteArrayOf()),
+            binEntry.documentId,
+        )
+
+        provider.truncateOnVerifyReadOnceFor = "blob.bin"
+        failure(WorkspaceFailure.Reason.WRITE) {
+            workspace.writeFileFrom(
+                binEntry.path,
+                ByteArrayInputStream(byteArrayOf(9, 10)),
+                savedBin.sha256,
+                binEntry.documentId,
+            )
+        }
+        assertArrayEquals(originalBytes, provider.nodes[binEntry.documentId]!!.bytes.readBytes())
+
+        val failingStream = object : java.io.InputStream() {
+            private var emitted = false
+            override fun read(): Int {
+                if (!emitted) {
+                    emitted = true
+                    return 0x55
+                }
+                throw java.io.IOException("mid-stream failure")
+            }
+        }
+        failure(WorkspaceFailure.Reason.WRITE) {
+            workspace.writeFileFrom(binEntry.path, failingStream, savedBin.sha256, binEntry.documentId)
+        }
+        assertArrayEquals(originalBytes, provider.nodes[binEntry.documentId]!!.bytes.readBytes())
     }
 }

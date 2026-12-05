@@ -1,5 +1,7 @@
 package com.kaiser.rivet.local
 
+import com.kaiser.rivet.agent.PRESENT_DELIVERABLES_RULE
+import com.kaiser.rivet.agent.ArchiveRecall
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolDefinition
 import java.util.UUID
@@ -22,8 +24,8 @@ data class ParsedLocalOutput(val text: String, val calls: List<AgentToolCall>)
  */
 object LocalToolProtocol {
     val coreTools = linkedSetOf(
-        "read_file", "write_file", "create_file", "apply_patch",
-        "search_files", "list_directory", "run_command",
+        "read_file", "read_image", "write_file", "create_file", "apply_patch",
+        "search_files", "list_directory", "run_command", "present", ArchiveRecall.TOOL,
     )
 
     private data class Tag(val open: String, val close: String?)
@@ -49,6 +51,12 @@ object LocalToolProtocol {
             if (compact) {
                 append("Use <tool_call>{\"name\":\"tool\",\"arguments\":{...}}</tool_call> only when needed. ")
                 append("Arguments are JSON. Then continue after the result.\n")
+                if (tools.any { it.name == "present" }) {
+                    append(PRESENT_DELIVERABLES_RULE).append(" Pass files as a list of path and description objects.\n")
+                }
+                if (tools.any { it.name == "read_image" }) {
+                    append("This model cannot view images. Say so when asked to describe one.\n")
+                }
                 for (tool in tools) {
                     val names = runCatching {
                         tool.parameters["properties"]?.jsonObject?.keys?.joinToString(", ").orEmpty()
@@ -86,38 +94,41 @@ object LocalToolProtocol {
     }
 
     fun parse(output: String, allowed: Set<String> = coreTools): ParsedLocalOutput {
+        val visible = LocalThinkingFilter.strip(output)
         val calls = mutableListOf<AgentToolCall>()
         for (tag in TAGS) {
             var from = 0
             while (true) {
-                val open = output.indexOf(tag.open, from, ignoreCase = true)
+                val open = visible.indexOf(tag.open, from, ignoreCase = true)
                 if (open < 0) break
                 val bodyStart = open + tag.open.length
                 val close = tag.close?.let { marker ->
-                    output.indexOf(marker, bodyStart, ignoreCase = true).takeIf { it >= 0 }
-                } ?: output.length
-                val bodyEnd = close.coerceAtMost(output.length)
-                val body = output.substring(bodyStart, bodyEnd)
+                    visible.indexOf(marker, bodyStart, ignoreCase = true).takeIf { it >= 0 }
+                } ?: visible.length
+                val bodyEnd = close.coerceAtMost(visible.length)
+                val body = visible.substring(bodyStart, bodyEnd)
                 val parsed = parseCalls(body, allowed)
                 calls += parsed
-                if (close >= output.length) break
+                if (close >= visible.length) break
                 from = bodyEnd + (tag.close?.length ?: 0)
             }
         }
         if (calls.isEmpty()) {
-            for ((start, end) in jsonObjectRanges(output)) {
-                parseObject(output.substring(start, end + 1), allowed)?.let { calls += it }
+            for ((start, end) in jsonObjectRanges(visible)) {
+                parseObject(visible.substring(start, end + 1), allowed)?.let { calls += it }
             }
         }
-        if (calls.isEmpty()) return ParsedLocalOutput(output.trim(), emptyList())
+        if (calls.isEmpty()) return ParsedLocalOutput(visible.trim(), emptyList())
         // Prose around a prompted call is tool musing, not an answer. The final
         // answer arrives in the next model step after the tool result.
         return ParsedLocalOutput("", calls)
     }
 
-    fun looksLikeToolAttempt(text: String): Boolean =
-        TAGS.any { text.contains(it.open, ignoreCase = true) } ||
-            (text.contains("\"name\"") && (text.contains("\"arguments\"") || text.contains("\"parameters\"")))
+    fun looksLikeToolAttempt(text: String): Boolean {
+        val visible = LocalThinkingFilter.strip(text)
+        return TAGS.any { visible.contains(it.open, ignoreCase = true) } ||
+            (visible.contains("\"name\"") && (visible.contains("\"arguments\"") || visible.contains("\"parameters\"")))
+    }
 
     private fun parseCalls(raw: String, allowed: Set<String>): List<AgentToolCall> {
         val direct = parseObject(raw, allowed)
@@ -191,9 +202,15 @@ object LocalToolProtocol {
 
     /** GBNF used only on a retry after a malformed prompted tool call. */
     fun grammar(tools: List<AgentToolDefinition>): String {
-        val names = tools.joinToString(" | ") { "\"${it.name.replace("\"", "\\\"")}\"" }
+        val names = if (tools.isEmpty()) {
+            "string"
+        } else {
+            tools.joinToString(" | ") {
+                "\"\\\"${it.name.replace("\\", "\\\\").replace("\"", "\\\"")}\\\"\""
+            }
+        }
         return """
-            root ::= ws "{" ws "\"name\"" ws ":" ws name ws "," ws "\"arguments\"" ws ":" ws value ws "}" ws
+            root ::= ws "{" ws "\"name\"" ws ":" ws name ws "," ws "\"arguments\"" ws ":" ws object ws "}" ws
             name ::= $names
             value ::= object | array | string | number | "true" | "false" | "null"
             object ::= "{" ws (string ws ":" ws value ws ("," ws string ws ":" ws value ws)*)? "}"

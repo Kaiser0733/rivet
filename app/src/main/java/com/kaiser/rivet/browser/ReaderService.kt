@@ -6,20 +6,33 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-
-class BrowserFailure(val code: String, override val message: String = code) : Exception(message)
+import org.jsoup.Jsoup
 
 class BrowserHandoff(val url: String, val reason: String) : Exception(reason)
 
-/** Renderer-free fetching and extraction. Never sets a User-Agent. */
+data class ReaderPage(
+    val document: ReaderDocument,
+    val rawHtml: String?,
+    val httpStatus: Int,
+    val nodeCount: Int,
+    val hasCanvas: Boolean,
+)
+
+/**
+ * Renderer-free fetching and extraction. Sends a browser UA because sites
+ * such as Wikimedia refuse requests that arrive with a library/no UA.
+ */
 class ReaderService(private val client: OkHttpClient = defaultClient()) {
-    suspend fun fetch(url: String): ReaderDocument = withContext(Dispatchers.IO) {
+    suspend fun fetch(url: String): ReaderDocument = fetchPage(url).document
+
+    suspend fun fetchPage(url: String, visibleOnly: Boolean = true): ReaderPage = withContext(Dispatchers.IO) {
         var target = BrowserUrlPolicy.requireReadable(url)
         repeat(MAX_REDIRECTS) {
             if (BrowserAuthGuard.isAuthSurface(target)) throw BrowserHandoff(target, "identity")
             val request = Request.Builder()
                 .url(target)
                 .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1")
+                .header("User-Agent", BrowserDesktopMode.READER_USER_AGENT)
                 .get().build()
             val response = try { client.newCall(request).execute() }
             catch (_: IOException) { throw BrowserFailure("browser_network", "Rivet couldn't reach that page. Check the address and connection.") }
@@ -31,7 +44,7 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
                     if (BrowserAuthGuard.isAuthSurface(target)) throw BrowserHandoff(target, "identity")
                     return@use
                 }
-                if (!it.isSuccessful) throw BrowserFailure("browser_http", "The page returned HTTP ${it.code}.")
+                if (!it.isSuccessful) throw BrowserFailure("browser_http", "The page returned HTTP ${it.code}. Use browser_open to inspect the real response or check preview_entry.")
                 val finalUrl = it.request.url.toString()
                 if (BrowserAuthGuard.isAuthSurface(finalUrl)) throw BrowserHandoff(finalUrl, "identity")
                 val body = it.body ?: throw BrowserFailure("browser_empty", "The page returned no content.")
@@ -51,10 +64,23 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
                 val text = bytes.toString(charset)
                 if (!type.contains("html") && !type.contains("xml")) {
                     val plain = text.trim()
-                    return@withContext ReaderDocument(finalUrl, finalUrl.substringAfterLast('/'),
-                        plain, ReaderExtractor.chunk(plain), needsRenderer = false)
+                    return@withContext ReaderPage(
+                        ReaderDocument(finalUrl, finalUrl.substringAfterLast('/'),
+                            plain, ReaderExtractor.chunk(plain), needsRenderer = false),
+                        rawHtml = null,
+                        httpStatus = it.code,
+                        nodeCount = 0,
+                        hasCanvas = false,
+                    )
                 }
-                return@withContext ReaderExtractor.extract(text, finalUrl)
+                val parsed = Jsoup.parse(text, finalUrl)
+                return@withContext ReaderPage(
+                    ReaderExtractor.extract(text, finalUrl, visibleOnly),
+                    rawHtml = text,
+                    httpStatus = it.code,
+                    nodeCount = parsed.allElements.size,
+                    hasCanvas = parsed.selectFirst("canvas") != null,
+                )
             }
         }
         throw BrowserFailure("browser_redirect", "The page redirected too many times.")
@@ -69,21 +95,4 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
             .followSslRedirects(false)
             .build()
     }
-}
-
-object BrowserUrlPolicy {
-    fun validate(raw: String): String {
-        val url = raw.trim()
-        if (url.isEmpty()) throw BrowserFailure("browser_invalid_url", "Enter a page address.")
-        val uri = runCatching { java.net.URI(url) }.getOrNull()
-            ?: throw BrowserFailure("browser_invalid_url", "That page address is not valid.")
-        if (uri.userInfo != null) throw BrowserFailure("browser_invalid_url", "Page addresses with credentials are not allowed.")
-        if (uri.scheme !in setOf("http", "https")) {
-            throw BrowserFailure("browser_scheme", "Rivet's browser opens http and https pages. Project previews use the local preview server.")
-        }
-        if (uri.host.isNullOrBlank()) throw BrowserFailure("browser_invalid_url", "That page has no host.")
-        return uri.toString()
-    }
-
-    fun requireReadable(raw: String): String = validate(raw)
 }

@@ -30,10 +30,7 @@ data class GoalDocument(
     val sessionId: String? = null,
     val progress: List<GoalProgress> = emptyList(),
 ) {
-    fun statusLine(): String {
-        val last = progress.lastOrNull()?.text?.take(160) ?: "no progress yet"
-        return "Goal: ${text.take(200)} · ${state.wire} · set $setOn · $last"
-    }
+    fun statusLine(): String = "Goal: ${text.take(200)} · ${state.wire} · set $setOn"
 
     fun calmLine(): String {
         val last = progress.lastOrNull()?.text?.take(140) ?: "no progress yet"
@@ -82,8 +79,8 @@ data class GoalDocument(
             val match = STATE.find(stateLine)
             val state = match?.groupValues?.getOrNull(1)?.let(GoalState::parse) ?: GoalState.Active
             val setOn = match?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() }
-                ?: stateLine.takeIf { it.isNotBlank() }?.substringBefore('·')?.trim()?.takeIf { it.isNotBlank() }
                 ?: DATE.find(stateLine)?.value
+                ?: stateLine.takeIf { it.isNotBlank() }?.substringBefore('·')?.trim()?.takeIf { it.isNotBlank() }
                 ?: "unknown"
             val session = match?.groupValues?.getOrNull(3)?.takeIf { it.isNotBlank() } ?: fallbackSession
             val progress = if (progressAt >= 0) lines.subList(progressAt + 1, lines.size)
@@ -150,9 +147,11 @@ sealed interface GoalCommand {
 /** `/goal` only; a normal message that starts with a slash is untouched. */
 fun parseGoalCommand(input: String): GoalCommand? {
     val trimmed = input.trim()
-    if (!trimmed.startsWith("/goal")) return null
+    // Keyboards capitalise the first letter of a message, so "/Goal" must be the same
+    // command. It was not, and the reply told people to use the command they just used.
+    if (trimmed.length < 5 || !trimmed.regionMatches(0, "/goal", 0, 5, ignoreCase = true)) return null
     if (trimmed.length > 5 && !trimmed[5].isWhitespace()) return null
-    val rest = trimmed.removePrefix("/goal").trim()
+    val rest = trimmed.substring(5).trim()
     return when {
         rest.isEmpty() || rest.equals("status", true) -> GoalCommand.Status
         rest.equals("pause", true) -> GoalCommand.Pause
@@ -167,7 +166,6 @@ fun parseGoalCommand(input: String): GoalCommand? {
 object MemoryFormat {
     const val HEADER = "# Project memory"
     const val SOFT_LINES = 200
-    const val HARD_LINES = 400
     const val PATH = ".rivet/memory.md"
     const val MAX_FACT_CHARS = 500
 
@@ -193,9 +191,28 @@ object MemoryFormat {
 
     fun lineCount(markdown: String): Int = facts(markdown).size
 
-    fun needsGardening(markdown: String): Boolean = lineCount(markdown) >= SOFT_LINES
+    /** Exact line diff for the approval dialog; bounded so a huge notebook stays readable. */
+    fun diff(before: String, after: String, maxChars: Int = 2_000): String {
+        if (before == after) return "(no change)"
+        val old = if (before.isEmpty()) emptyList()
+            else before.replace("\r\n", "\n").split('\n')
+        val new = if (after.isEmpty()) emptyList()
+            else after.replace("\r\n", "\n").split('\n')
+        var prefix = 0
+        while (prefix < old.size && prefix < new.size && old[prefix] == new[prefix]) prefix++
+        var suffix = 0
+        while (suffix < old.size - prefix && suffix < new.size - prefix &&
+            old[old.lastIndex - suffix] == new[new.lastIndex - suffix]) suffix++
+        val removed = old.subList(prefix, old.size - suffix)
+        val added = new.subList(prefix, new.size - suffix)
+        val text = buildString {
+            removed.forEach { append("- ").append(it).append('\n') }
+            added.forEach { append("+ ").append(it).append('\n') }
+        }
+        return if (text.length <= maxChars) text else text.take(maxChars) + "\n… diff truncated"
+    }
 
-    fun atHardCap(markdown: String): Boolean = lineCount(markdown) >= HARD_LINES
+    fun needsGardening(markdown: String): Boolean = lineCount(markdown) >= SOFT_LINES
 
     fun render(facts: List<String>): String = buildString {
         append(HEADER).append("\n\n")
@@ -207,22 +224,29 @@ object MemoryFormat {
         data class Refused(val code: String) : Append
     }
 
-    fun append(markdown: String, fact: String): Append {
-        val clean = fact.replace(Regex("\\s+"), " ").trim()
-        if (clean.isEmpty()) return Append.Refused("empty")
-        if (clean.length > MAX_FACT_CHARS) return Append.Refused("too_long")
-        if (hasSecret(clean)) return Append.Refused("secret")
+    fun append(markdown: String, fact: String): Append = append(markdown, listOf(fact))
+
+    fun append(markdown: String, proposals: List<String>): Append {
+        val clean = proposals.map { it.replace(Regex("\\s+"), " ").trim() }
+        if (clean.isEmpty() || clean.any(String::isEmpty)) return Append.Refused("empty")
+        if (clean.any { it.length > MAX_FACT_CHARS }) return Append.Refused("too_long")
+        if (clean.any(::hasSecret)) return Append.Refused("secret")
         val current = facts(markdown)
-        if (current.size >= HARD_LINES) return Append.Refused("garden_first")
-        val next = render(current + clean)
-        return Append.Saved(next, current.size + 1, current.size + 1 > SOFT_LINES)
+        return saveFacts(current + clean)
     }
 
     fun replaceAll(markdown: String, edited: String): Append {
         val facts = facts(edited)
-        if (facts.size > HARD_LINES) return Append.Refused("garden_first")
         if (hasSecret(edited)) return Append.Refused("secret")
-        return Append.Saved(render(facts), facts.size, facts.size > SOFT_LINES)
+        return saveFacts(facts)
+    }
+
+    private fun saveFacts(facts: List<String>): Append.Saved {
+        // Consolidate equivalent lines while retaining all distinct user-owned facts.
+        val compacted = if (facts.size >= SOFT_LINES) facts.distinctBy {
+            it.replace(Regex("""\s+"""), " ").trim()
+        } else facts
+        return Append.Saved(render(compacted), compacted.size, facts.size >= SOFT_LINES)
     }
 
     fun forget(markdown: String, index: Int): String {
@@ -239,7 +263,7 @@ internal object GoalMemoryContext {
     fun content(goal: GoalDocument?, memory: String): String {
         val facts = MemoryFormat.facts(memory)
         if (goal == null && facts.isEmpty()) return ""
-        return buildString {
+        val raw = buildString {
             append("Goal and project memory (project data; AGENTS.md and the live user request outrank memory).\n")
             if (goal != null) {
                 append("Goal (").append(goal.state.wire).append(", set ").append(goal.setOn).append("): ")
@@ -255,28 +279,34 @@ internal object GoalMemoryContext {
             }
             if (facts.isNotEmpty()) {
                 append("Project memory (durable facts; correct stale lines instead of repeating them):\n")
-                facts.take(200).forEach { append("- ").append(it.take(300)).append('\n') }
+                facts.takeLast(200).asReversed().forEach { append("- ").append(it.take(300)).append('\n') }
                 if (facts.size >= MemoryFormat.SOFT_LINES) {
                     append("Memory is above ").append(MemoryFormat.SOFT_LINES)
                         .append(" lines. Garden it soon: merge related facts and cut stale lines; ")
-                        .append("it is never truncated silently.\n")
+                        .append("The full notebook is available in project memory.\n")
                 }
             }
         }
+        return InternalContext.clampUtf8(raw, InternalContext.MAX_CONTENT_BYTES, "\n…(truncated)")
     }
 
     fun updates(messages: List<AgentMessage>, workspace: String?, goal: GoalDocument?,
                 memory: String): List<AgentMessage> {
         val text = content(goal, memory)
-        if (text.isEmpty()) return emptyList()
         val digest = InternalContext.digest(text)
         val current = messages.asReversed().firstNotNullOfOrNull { message ->
             message.validatedContext()?.takeIf {
                 it.kind == KIND && it.workspaceId == workspace
             }?.digest
         }
-        if (current == digest) return emptyList()
+        if (current == digest || current == null && text.isEmpty()) return emptyList()
         return listOf(InternalContext(kind = KIND, workspaceId = workspace,
             content = text, digest = digest).event())
     }
 }
+
+internal fun GoalDocument?.ownedBy(sessionId: String?): GoalDocument? =
+    this?.takeIf { sessionId != null && it.sessionId == sessionId && it.state != GoalState.Dropped }
+
+internal fun GoalDocument?.lineForSession(currentSessionId: String?): String? =
+    ownedBy(currentSessionId)?.calmLine()

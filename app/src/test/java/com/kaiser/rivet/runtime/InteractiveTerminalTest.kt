@@ -1,11 +1,13 @@
 package com.kaiser.rivet.runtime
 
+import com.kaiser.rivet.agent.CompactionNotice
 import com.termux.terminal.TerminalEmulator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,8 +24,11 @@ class InteractiveTerminalTest {
             private set
         var lastSize: Triple<Int, Int, Int>? = null
             private set
+        var interrupts = 0
+            private set
 
         override fun write(text: String) = Unit
+        override fun interrupt() { interrupts++ }
         override fun resize(columns: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int) {
             resizes++
             lastSize = Triple(columns, rows, cellWidthPx)
@@ -49,6 +54,7 @@ class InteractiveTerminalTest {
                                        terminate: suspend () -> Unit): String? = null
         },
         cwd: () -> String? = { null },
+        onSync: suspend (String) -> MirrorSyncResult? = { null },
         killDescendants: (Int) -> Unit = {},
     ): Harness {
         val engines = mutableListOf<FakeEngine>()
@@ -69,6 +75,7 @@ class InteractiveTerminalTest {
             },
             onNaturalExit = { id, code -> exits += id to code },
             onClosed = { id -> closed += id },
+            onSync = onSync,
             onStopRecorded = { reason -> stops += reason },
             treeWatcher = treeWatcher,
             killGroup = { _ -> },
@@ -119,6 +126,32 @@ class InteractiveTerminalTest {
         assertEquals(listOf("m1"), harness.closed)
         assertEquals("A", old.launch.workspaceIdentity)
         assertEquals("B", harness.engines.last().launch.workspaceIdentity)
+    }
+
+    @Test fun restoreReplacesALiveShellWhoseWorktreeWasSwapped() = runTest {
+        val harness = harness(this)
+        harness.holder.open("A")
+        harness.holder.ensureStarted(80, 24, 8, 16)
+        settle()
+        val old = harness.engines.single()
+
+        harness.holder.recoverAfterRestore()
+        settle()
+
+        assertEquals(2, harness.launches())
+        assertTrue(old.closed)
+        assertEquals(listOf("m1"), harness.closed)
+        assertTrue(harness.holder.state.value.running)
+    }
+
+    @Test fun restoreDoesNotStartAClosedTerminal() = runTest {
+        val harness = harness(this)
+        harness.holder.recoverAfterRestore()
+        settle()
+
+        assertEquals(0, harness.launches())
+        assertFalse(harness.holder.state.value.running)
+        assertFalse(harness.holder.state.value.starting)
     }
 
     @Test fun rapidSizeChangesReachThePtyOnceAtTheFinalSize() = runTest {
@@ -241,6 +274,59 @@ class InteractiveTerminalTest {
         assertTrue(java.io.File(harness.engines.last().launch.cwd).isDirectory)
     }
 
+    @Test fun aReplacedCwdAtTheSamePathIsNotTrusted() = runTest {
+        val root = java.nio.file.Files.createTempDirectory("rivet-terminal-cwd-key").toFile()
+        val live = java.io.File(root, "worktree").apply { mkdirs() }
+        val harness = harness(this, cwd = { live.absolutePath })
+        harness.holder.open("A")
+        harness.holder.ensureStarted(80, 24, 8, 16)
+        settle()
+        val old = harness.engines.single()
+
+        java.nio.file.Files.move(live.toPath(), java.io.File(root, "worktree-old").toPath())
+        live.mkdirs()
+        assertTrue("the old path now names a different directory", live.isDirectory)
+
+        harness.holder.open("A")
+        harness.holder.ensureStarted(80, 24, 8, 16)
+        settle()
+
+        assertEquals(2, harness.launches())
+        assertTrue(old.closed)
+        root.deleteRecursively()
+    }
+
+    @Test fun restoreNoticeMarksAReplacedSessionAndClearsOnWrite() = runTest {
+        val harness = harness(this)
+        assertFalse(harness.holder.recoverAfterRestore())
+        assertNull(harness.holder.state.value.notice)
+
+        harness.holder.open("A")
+        harness.holder.ensureStarted(80, 24, 8, 16)
+        settle()
+        assertTrue(harness.holder.recoverAfterRestore())
+        settle()
+        assertEquals(CompactionNotice.RESTORE_TEXT, harness.holder.state.value.notice)
+
+        harness.holder.write("ls\r")
+        assertNull(harness.holder.state.value.notice)
+    }
+
+    @Test fun interruptOnlyReachesTheLiveEngine() = runTest {
+        val harness = harness(this)
+        harness.holder.open("A")
+        harness.holder.ensureStarted(80, 24, 8, 16)
+        settle()
+        val engine = harness.engines.single()
+
+        harness.holder.interrupt()
+        assertEquals(1, engine.interrupts)
+
+        harness.holder.close()
+        harness.holder.interrupt()
+        assertEquals(1, engine.interrupts)
+    }
+
     @Test fun rowOnlyImeChangesDoNotReprintTheShellPrompt() = runTest {
         val harness = harness(this)
         harness.holder.open("A")
@@ -257,5 +343,63 @@ class InteractiveTerminalTest {
         delay(TERMINAL_RESIZE_DEBOUNCE_MS + 1)
         assertEquals(2, engine.resizes)
         assertEquals(Triple(100, 12, 8), engine.lastSize)
+    }
+
+    @Test fun cancelledLaunchLeavesAnExplicitTerminalError() = runTest {
+        val terminal = InteractiveTerminalSession(
+            scope = this,
+            launchFactory = { throw kotlinx.coroutines.CancellationException("Launch cancelled") },
+        )
+        terminal.open("A")
+        terminal.ensureStarted(80, 24, 8, 16)
+        settle()
+
+        assertFalse(terminal.state.value.starting)
+        assertEquals("session_closing", terminal.state.value.error)
+    }
+
+    @Test fun closingReportsThePathThatCouldNotSync() = runTest {
+        val fixture = harness(this, onSync = { MirrorSyncResult(MirrorSync.Conflict, "README.md") })
+        fixture.holder.open("A")
+        fixture.holder.ensureStarted(80, 24, 8, 16)
+        settle()
+        fixture.holder.close()
+        settle()
+
+        assertEquals("Project changes for README.md are still pending.", fixture.holder.state.value.notice)
+    }
+
+    @Test fun closingWhileEngineCreateIsInFlightClosesTheCreatedEngineAndDoesNotLeak() = runTest {
+        val engines = mutableListOf<FakeEngine>()
+        val closed = mutableListOf<String>()
+        lateinit var holder: InteractiveTerminalSession
+        holder = InteractiveTerminalSession(
+            scope = this,
+            launchFactory = {
+                TerminalLaunch(managedId = "m-inflight", workspaceIdentity = "A", cwd = "")
+            },
+            engineFactory = TerminalEngineFactory { launch, observer ->
+                holder.close()
+                FakeEngine(observer, launch).also { engines += it }
+            },
+            onNaturalExit = { _, _ -> },
+            onClosed = { id -> closed += id },
+            onStopRecorded = { _ -> },
+            treeWatcher = object : TerminalTreeWatcher {
+                override suspend fun watch(pid: Int, memoryCapBytes: Long?,
+                                           terminate: suspend () -> Unit): String? = null
+            },
+            killGroup = { _ -> },
+            killDescendants = { _ -> },
+        )
+        holder.open("A")
+        holder.ensureStarted(80, 24, 8, 16)
+        settle()
+
+        val created = engines.single()
+        assertTrue(created.closed)
+        assertEquals(listOf("m-inflight"), closed)
+        assertFalse(holder.state.value.running)
+        assertTrue(holder.state.value.ended)
     }
 }

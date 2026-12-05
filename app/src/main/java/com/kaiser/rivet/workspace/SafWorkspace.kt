@@ -10,9 +10,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.FileNotFoundException
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -51,7 +48,27 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             } else null
         } ?: "Selected project"
     }
-    suspend fun listDirectory(path: WorkspacePath): List<WorkspaceEntry> = io { children(resolve(path), 5000) }
+    suspend fun listDirectory(path: WorkspacePath): List<WorkspaceEntry> = io { children(resolve(path)) }
+
+    suspend fun listDirectoryPage(path: WorkspacePath, offset: Int, limit: Int): List<WorkspaceEntry> = io {
+        require(offset >= 0 && limit > 0)
+        childQuery(resolve(path), limit, offset = offset)
+    }
+    suspend fun isRootEmpty(): Boolean = io {
+        val root = resolve(WorkspacePath.ROOT)
+        if (!root.directory) fail(WorkspaceFailure.Reason.NOT_DIRECTORY)
+        val childUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, root.documentId)
+        signalled { signal ->
+            resolver.query(childUri, arrayOf(Document.COLUMN_DOCUMENT_ID), null, signal)?.use { cursor ->
+                if (cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) ||
+                    !cursor.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrEmpty()) {
+                    fail(WorkspaceFailure.Reason.PROVIDER)
+                }
+                !cursor.moveToFirst()
+            } ?: fail(WorkspaceFailure.Reason.PROVIDER)
+        }
+    }
+
     suspend fun readTextFile(path: WorkspacePath): TextSnapshot = io {
         val entry = resolve(path)
         WorkspaceText.snapshot(path, read(entry, WorkspaceText.MAX_BYTES), entry.modifiedTime)
@@ -75,50 +92,8 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                 ?: fail(WorkspaceFailure.Reason.PROVIDER)
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
                 activeInput.set(input)
-                val digest = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(64 * 1024)
-                val slice = ByteArrayOutputStream(minOf(maxBytes, 8192))
-                var position = 0L
-                while (true) {
-                    context.ensureActive()
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    digest.update(buffer, 0, count)
-                    val from = position
-                    val to = position + count
-                    if (to > offset && slice.size() < maxBytes) {
-                        val first = maxOf(offset, from)
-                        val last = minOf(offset + maxBytes, to)
-                        if (last > first) slice.write(buffer, (first - from).toInt(), (last - first).toInt())
-                    }
-                    position = to
-                }
-                val bytes = slice.toByteArray()
-                if (WorkspaceText.isBinaryText(bytes)) fail(WorkspaceFailure.Reason.BINARY)
-                // A slice can start or end inside a character. Move the edges in by at
-                // most three bytes rather than emitting half of one.
-                var begin = 0
-                while (begin < bytes.size && (bytes[begin].toInt() and 0xC0) == 0x80) begin++
-                var end = bytes.size
-                var trimmed = 0
-                var text: String? = null
-                while (end > begin && trimmed < 4) {
-                    text = try {
-                        Charsets.UTF_8.newDecoder()
-                            .onMalformedInput(CodingErrorAction.REPORT)
-                            .onUnmappableCharacter(CodingErrorAction.REPORT)
-                            .decode(ByteBuffer.wrap(bytes, begin, end - begin)).toString()
-                    } catch (_: CharacterCodingException) {
-                        end--; trimmed++; null
-                    }
-                    if (text != null) break
-                }
-                // Nothing usable left after snapping to a character edge is an empty
-                // window, not unreadable content.
-                val body: String = text ?: if (end == begin) "" else fail(WorkspaceFailure.Reason.BINARY)
-                val start = minOf(offset, position) + begin
-                TextRegion(body, digest.digest().toHex(), position, start,
-                    start + (end - begin), entry.modifiedTime)
+                val region = readWorkspaceTextRegion(input, offset, maxBytes) { context.ensureActive() }
+                TextRegion(region.text, region.sha256, region.size, region.start, region.end, entry.modifiedTime)
             }
         }
     }
@@ -147,6 +122,27 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         stream(resolve(path), null)
     }
 
+    internal suspend fun listDirectory(parent: WorkspaceEntry): List<WorkspaceEntry> = io { children(parent) }
+
+    internal suspend fun fingerprint(entry: WorkspaceEntry, buffer: ByteArray): BinaryFingerprint = io {
+        stream(entry, null, buffer = buffer)
+    }
+
+    internal suspend fun copyFileTo(entry: WorkspaceEntry, output: OutputStream, buffer: ByteArray): BinaryFingerprint =
+        io { stream(entry, output, buffer = buffer) }
+
+    // The approval is allowed to promise an Undo copy only if the provider will let
+    // Rivet read the document. Opening it and reading one byte catches a revoked or
+    // provider-side refusal without copying the whole file twice.
+    suspend fun canRead(path: WorkspacePath): Boolean = io {
+        val entry = resolve(path)
+        if (entry.directory) fail(WorkspaceFailure.Reason.NOT_FILE)
+        val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "r")
+            ?: fail(WorkspaceFailure.Reason.PROVIDER)
+        ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.read() }
+        true
+    }
+
     suspend fun observeStructural(path: WorkspacePath, recursive: Boolean): WorkspaceStructuralStamp = io {
         val entry = resolve(path)
         structuralStamp(entry, resolve(path.parent()), recursive)
@@ -173,8 +169,6 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             if (!recursive) null else {
                 val digest = MessageDigest.getInstance("SHA-256")
                 val seen = mutableSetOf<String>()
-                var count = 0
-                var bytes = 0L
                 fun field(value: String) {
                     val encoded = value.toByteArray(Charsets.UTF_8)
                     digest.update(byteArrayOf((encoded.size ushr 24).toByte(), (encoded.size ushr 16).toByte(),
@@ -182,16 +176,15 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                     digest.update(encoded)
                 }
                 suspend fun visit(node: WorkspaceEntry) {
-                    if (++count > MAX_STRUCTURAL_ENTRIES || !seen.add(node.documentId)) {
+                    if (!seen.add(node.documentId)) {
                         fail(WorkspaceFailure.Reason.LIMIT)
                     }
                     field(node.path.value)
                     field(node.documentId)
                     field(if (node.directory) "directory" else "file")
-                    if (node.directory) children(node, 5000).forEach { visit(it) }
+                    if (node.directory) children(node).forEach { visit(it) }
                     else {
-                        val fingerprint = stream(node, null, MAX_STRUCTURAL_BYTES - bytes)
-                        bytes += fingerprint.size
+                        val fingerprint = stream(node, null)
                         field(fingerprint.size.toString())
                         field(fingerprint.sha256)
                     }
@@ -200,7 +193,7 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                 digest.digest().toHex()
             }
         } else {
-            val fingerprint = stream(entry, null, MAX_STRUCTURAL_BYTES)
+            val fingerprint = stream(entry, null)
             "${fingerprint.size}:${fingerprint.sha256}"
         }
         return WorkspaceStructuralStamp(entry.documentId, parent.documentId, entry.directory, state, recursive)
@@ -215,16 +208,20 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             }
             if (entry.directory) fail(WorkspaceFailure.Reason.NOT_FILE)
             if (!entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
-            if (stream(entry, null).sha256 != expectedSha256) fail(WorkspaceFailure.Reason.CONFLICT)
+            val rollback = RollbackBuffer(entry.size, SAF_ROLLBACK_BYTES)
+            if (stream(entry, rollback).sha256 != expectedSha256) fail(WorkspaceFailure.Reason.CONFLICT)
+            val original = rollback.take() ?: fail(WorkspaceFailure.Reason.REPLACE_TOO_LARGE)
             currentCoroutineContext().ensureActive()
-            // A truncating SAF write cannot be rolled back. Keep the verified
-            // commit and its result together even if the caller is cancelled.
+            // Opening "rwt" truncates and SAF has no atomic replace, so keep the
+            // previous bytes until the new content is verified.
             withContext(NonCancellable) {
-                val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "rwt")
-                    ?: fail(WorkspaceFailure.Reason.WRITE)
+                var truncated = false
                 val written = MessageDigest.getInstance("SHA-256")
                 var count = 0L
                 try {
+                    val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "rwt")
+                        ?: fail(WorkspaceFailure.Reason.WRITE)
+                    truncated = true
                     ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
@@ -241,9 +238,11 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                         fail(WorkspaceFailure.Reason.WRITE)
                     }
                     verified
-                } catch (e: CancellationException) { throw e
-                } catch (e: WorkspaceFailure) { throw e
-                } catch (_: Exception) { fail(WorkspaceFailure.Reason.WRITE) }
+                } catch (e: Exception) {
+                    if (truncated) restore(entry, original)
+                    if (e is CancellationException || e is WorkspaceFailure) throw e
+                    fail(WorkspaceFailure.Reason.WRITE)
+                }
             }
         }
     }
@@ -265,30 +264,37 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         val bytes = WorkspaceText.encode(content)
         val entry = resolve(path)
         if (entry.directory || !entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
-        WorkspaceText.requireHash(read(entry, WorkspaceText.MAX_BYTES), expectedHash)
+        val original = read(entry, WorkspaceText.MAX_BYTES)
+        WorkspaceText.requireHash(original, expectedHash)
         currentCoroutineContext().ensureActive()
-        // SAF has no portable compare-and-swap or atomic replace. Do not interrupt a commit after truncation.
+        // SAF has no portable compare-and-swap or atomic replace. Opening "rwt"
+        // truncates, so keep the previous bytes to put back if the write fails.
         return withContext(NonCancellable) {
+            var truncated = false
             try {
                 val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "rwt")
                     ?: fail(WorkspaceFailure.Reason.WRITE)
+                truncated = true
                 ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { it.write(bytes); it.flush() }
                 val updated = resolve(path)
                 val actual = read(updated, WorkspaceText.MAX_BYTES)
                 if (!actual.contentEquals(bytes)) fail(WorkspaceFailure.Reason.WRITE)
                 WorkspaceText.snapshot(path, actual, updated.modifiedTime)
             } catch (e: Exception) {
-                throw WorkspaceFailure(WorkspaceFailure.Reason.WRITE)
+                if (truncated) restore(entry, original)
+                if (e is CancellationException) throw e
+                fail(WorkspaceFailure.Reason.WRITE)
             }
         }
     }
 
     // A text MIME can append .txt; extension lookup can also misclassify source
     // files (for example .ts as video). Let the requested name stand on its own.
-    suspend fun createFile(path: WorkspacePath): WorkspaceEntry = create(path, "application/octet-stream")
-    suspend fun createDirectory(path: WorkspacePath): WorkspaceEntry = create(path, Document.MIME_TYPE_DIR)
-
-    private suspend fun create(path: WorkspacePath, mime: String): WorkspaceEntry = io {
+    internal suspend fun publishNewFile(
+        path: WorkspacePath,
+        input: InputStream,
+        expected: BinaryFingerprint,
+    ): Boolean = io {
         mutations.withLock {
             requireNonRoot(path)
             val parent = resolve(path.parent())
@@ -297,23 +303,151 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             absent(parent, path.name)
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
-                val created = DocumentsContract.createDocument(resolver, uri(parent.documentId), mime, path.name)
-                    ?: fail(WorkspaceFailure.Reason.PROVIDER)
-                val confirmed = returnedChild(parent, created)
-                if (mime != Document.MIME_TYPE_DIR && confirmed.path.name != path.name &&
-                    confirmed.capabilities.rename && children(parent, 5000).none { it.path.name == path.name }) {
-                    // One correction, within the same approved create. A refusal must
-                    // not turn a successful create into a retry that duplicates it.
-                    val renamed = try {
-                        DocumentsContract.renameDocument(resolver, uri(confirmed.documentId), path.name)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
+                val temporary = ".rivet-${java.util.UUID.randomUUID()}.tmp"
+                val created = DocumentsContract.createDocument(
+                    resolver, uri(parent.documentId), "application/octet-stream", temporary,
+                ) ?: fail(WorkspaceFailure.Reason.PROVIDER)
+                var cleanup: WorkspaceEntry? = returnedChild(parent, created)
+                try {
+                    val entry = requireNotNull(cleanup)
+                    if (!entry.capabilities.rename) return@withContext false
+                    if (!entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
+                    val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "rwt")
+                        ?: fail(WorkspaceFailure.Reason.WRITE)
+                    ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
+                        input.copyTo(output)
+                        output.flush()
                     }
-                    returnedChild(parent, renamed ?: uri(confirmed.documentId))
-                } else confirmed
+                    if (stream(entry, null) != expected) fail(WorkspaceFailure.Reason.WRITE)
+                    absent(parent, path.name)
+                    val moved = DocumentsContract.renameDocument(resolver, uri(entry.documentId), path.name)
+                        ?: fail(WorkspaceFailure.Reason.PROVIDER)
+                    val published = returnedChild(parent, moved)
+                    cleanup = published
+                    if (published.path != path) fail(WorkspaceFailure.Reason.WRITE)
+                    cleanup = null
+                    true
+                } finally {
+                    cleanup?.let { entry ->
+                        if (!DocumentsContract.deleteDocument(resolver, uri(entry.documentId)) ||
+                            childQuery(parent, 1) { it.documentId == entry.documentId }.isNotEmpty()) {
+                            fail(WorkspaceFailure.Reason.PROVIDER)
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    suspend fun createFile(path: WorkspacePath): WorkspaceEntry = create(path, "application/octet-stream")
+    suspend fun createFileWithParents(path: WorkspacePath): WorkspaceEntry = create(path, "application/octet-stream", createParents = true)
+    suspend fun createDirectory(path: WorkspacePath): WorkspaceEntry = create(path, Document.MIME_TYPE_DIR)
+
+    internal data class ToolFileCreation(
+        val entry: WorkspaceEntry,
+        val snapshot: TextSnapshot?,
+        val inspectionError: WorkspaceFailure.Reason? = null,
+    )
+
+    internal suspend fun createToolFile(path: WorkspacePath, content: String?): ToolFileCreation {
+        val bytes = content?.let(WorkspaceText::encode)
+        var created: Uri? = null
+        try {
+            return io {
+                mutations.withLock {
+                    requireNonRoot(path)
+                    createParentsLocked(path)
+                    val entry = createLocked(path, "application/octet-stream") { created = it }
+                    currentCoroutineContext().ensureActive()
+                    if (bytes == null) {
+                        return@withLock try {
+                            ToolFileCreation(entry, readCreatedFile(entry.path))
+                        } catch (failure: WorkspaceFailure) {
+                            ToolFileCreation(entry, null, failure.reason)
+                        }
+                    }
+                    if (!entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
+                    val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "rwt")
+                        ?: fail(WorkspaceFailure.Reason.WRITE)
+                    ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output -> output.write(bytes) }
+                    val actual = read(entry, WorkspaceText.MAX_BYTES, checkMime = false)
+                    if (!actual.contentEquals(bytes)) fail(WorkspaceFailure.Reason.WRITE)
+                    ToolFileCreation(entry, WorkspaceText.snapshot(entry.path, actual, entry.modifiedTime))
+                }
+            }
+        } catch (failure: Exception) {
+            created?.let { document ->
+                withContext(NonCancellable + providerIo) {
+                    mutations.withLock {
+                        try {
+                            if (!DocumentsContract.deleteDocument(resolver, document)) fail(WorkspaceFailure.Reason.PROVIDER)
+                        } catch (cleanup: Exception) {
+                            failure.addSuppressed(cleanup)
+                            android.util.Log.w("RivetWorkspace", "Could not roll back an unfinished file creation", cleanup)
+                        }
+                    }
+                }
+            }
+            throw failure
+        }
+    }
+
+    private suspend fun create(path: WorkspacePath, mime: String,
+                               createParents: Boolean = false): WorkspaceEntry = io {
+        mutations.withLock {
+            requireNonRoot(path)
+            if (createParents) createParentsLocked(path)
+            createLocked(path, mime)
+        }
+    }
+
+    private suspend fun createParentsLocked(path: WorkspacePath) {
+        // resolve() is suspend, but CreateParents.missing takes a plain
+        // predicate — probe existence first, then hand it a set lookup.
+        val existing = mutableSetOf<WorkspacePath>()
+        var probe = WorkspacePath.ROOT
+        for (segment in path.segments.dropLast(1)) {
+            probe = probe.child(segment)
+            val entry = try {
+                resolve(probe)
+            } catch (e: WorkspaceFailure) {
+                if (e.reason != WorkspaceFailure.Reason.MISSING) throw e
+                null
+            }
+            if (entry != null) {
+                if (!entry.directory) fail(WorkspaceFailure.Reason.NOT_DIRECTORY)
+                existing += probe
+            }
+        }
+        val missing = CreateParents.missing(path) { it in existing }
+        for (parent in missing) createLocked(parent, Document.MIME_TYPE_DIR)
+    }
+
+    private suspend fun createLocked(path: WorkspacePath, mime: String, onCreated: (Uri) -> Unit = {}): WorkspaceEntry {
+        val parent = resolve(path.parent())
+        if (!parent.directory) fail(WorkspaceFailure.Reason.NOT_DIRECTORY)
+        if (!parent.capabilities.create) fail(WorkspaceFailure.Reason.UNSUPPORTED)
+        absent(parent, path.name)
+        currentCoroutineContext().ensureActive()
+        return withContext(NonCancellable) {
+            val created = DocumentsContract.createDocument(resolver, uri(parent.documentId), mime, path.name)
+                ?: fail(WorkspaceFailure.Reason.PROVIDER)
+            onCreated(created)
+            val confirmed = returnedChild(parent, created)
+            if (mime != Document.MIME_TYPE_DIR && confirmed.path.name != path.name &&
+                confirmed.capabilities.rename && childQuery(parent, 1) { it.path.name == path.name }.isEmpty()) {
+                // One correction, within the same approved create. A refusal must
+                // not turn a successful create into a retry that duplicates it.
+                val renamed = try {
+                    DocumentsContract.renameDocument(resolver, uri(confirmed.documentId), path.name)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (renamed != null) onCreated(renamed)
+                returnedChild(parent, renamed ?: uri(confirmed.documentId))
+            } else confirmed
         }
     }
 
@@ -330,14 +464,14 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             val entry = if (approved == null) resolve(path) else requireStructural(path, approved)
             if (!entry.capabilities.delete) fail(WorkspaceFailure.Reason.UNSUPPORTED)
             if (entry.directory) {
-                if (requireEmpty && children(entry, 5000).isNotEmpty()) fail(WorkspaceFailure.Reason.CONFLICT)
+                if (requireEmpty && childQuery(entry, 1).isNotEmpty()) fail(WorkspaceFailure.Reason.CONFLICT)
             } else if (requireEmpty) {
                 if (expected == null || stream(entry, null) != expected) fail(WorkspaceFailure.Reason.CONFLICT)
             }
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
                 if (!DocumentsContract.deleteDocument(resolver, uri(entry.documentId))) fail(WorkspaceFailure.Reason.PROVIDER)
-                if (children(resolve(path.parent()), 5000).any { it.documentId == entry.documentId }) {
+                if (childQuery(resolve(path.parent()), 1) { it.documentId == entry.documentId }.isNotEmpty()) {
                     fail(WorkspaceFailure.Reason.PROVIDER)
                 }
             }
@@ -386,7 +520,7 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                 val moved = DocumentsContract.moveDocument(resolver, uri(entry.documentId), uri(parent.documentId), uri(target.documentId))
                     ?: fail(WorkspaceFailure.Reason.PROVIDER)
                 val confirmed = returnedChild(target, moved)
-                if (children(parent, 5000).any { it.documentId == entry.documentId }) fail(WorkspaceFailure.Reason.PROVIDER)
+                if (childQuery(parent, 1) { it.documentId == entry.documentId }.isNotEmpty()) fail(WorkspaceFailure.Reason.PROVIDER)
                 confirmed
             }
         }
@@ -395,17 +529,17 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
     suspend fun search(query: String, startPath: WorkspacePath = WorkspacePath.ROOT,
         limits: SearchLimits = SearchLimits()): SearchReport = io {
         searchWorkspace(query, resolve(startPath), limits,
-            { directory, cap -> io { children(directory, cap, truncate = true) } },
+            { directory, cap -> io { children(directory, cap) } },
             { entry, cap -> io { read(entry, cap) } })
     }
 
     private suspend fun absent(parent: WorkspaceEntry, name: String) {
-        if (children(parent, 5000).any { it.path.name == name }) fail(WorkspaceFailure.Reason.DUPLICATE)
+        if (childQuery(parent, 1) { it.path.name == name }.isNotEmpty()) fail(WorkspaceFailure.Reason.DUPLICATE)
     }
     private suspend fun returnedChild(parent: WorkspaceEntry, returned: Uri): WorkspaceEntry {
         if (returned.authority != tree.authority) fail(WorkspaceFailure.Reason.PROVIDER)
         val id = DocumentsContract.getDocumentId(returned)
-        return children(parent, 5000).singleOrNull { it.documentId == id }
+        return childQuery(parent, 2) { it.documentId == id }.singleOrNull()
             ?: fail(WorkspaceFailure.Reason.PROVIDER)
     }
 
@@ -415,7 +549,7 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         var entry = root
         val seen = mutableSetOf(root.documentId)
         for (segment in path.segments) {
-            val matches = children(entry, 5000).filter { it.path.name == segment }
+            val matches = childQuery(entry, 2) { it.path.name == segment }
             if (matches.isEmpty()) fail(WorkspaceFailure.Reason.MISSING)
             if (matches.size != 1) fail(WorkspaceFailure.Reason.DUPLICATE)
             entry = matches.single()
@@ -423,13 +557,21 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         }
         return entry
     }
-    private suspend fun children(parent: WorkspaceEntry, cap: Int, truncate: Boolean = false): List<WorkspaceEntry> {
+    private suspend fun children(parent: WorkspaceEntry, cap: Int = Int.MAX_VALUE): List<WorkspaceEntry> =
+        childQuery(parent, cap).sortedWith(WorkspaceEntry.ORDER)
+
+    private suspend fun childQuery(
+        parent: WorkspaceEntry, cap: Int, offset: Int = 0, select: (WorkspaceEntry) -> Boolean = { true },
+    ): List<WorkspaceEntry> {
         if (!parent.directory) fail(WorkspaceFailure.Reason.NOT_DIRECTORY)
-        return query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent.documentId), parent.path, true, cap, truncate)
-            .sortedWith(WorkspaceEntry.ORDER)
+        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent.documentId)
+        return query(uri, parent.path, true, cap, offset, select)
     }
 
-    private suspend fun query(target: Uri, path: WorkspacePath, childQuery: Boolean, cap: Int, truncate: Boolean = false): List<WorkspaceEntry> {
+    private suspend fun query(
+        target: Uri, path: WorkspacePath, childQuery: Boolean, cap: Int,
+        offset: Int = 0, select: (WorkspaceEntry) -> Boolean = { true },
+    ): List<WorkspaceEntry> {
         val writable = requireGrant()
         val context = currentCoroutineContext()
         return signalled { signal ->
@@ -446,13 +588,9 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                     if (cursor.isNull(it)) null else cursor.getLong(it)
                 }
                 val entries = mutableListOf<WorkspaceEntry>()
-                while (true) {
+                if (offset > 0 && !cursor.moveToPosition(offset - 1)) return@use entries
+                while (entries.size < cap && cursor.moveToNext()) {
                     context.ensureActive()
-                    if (entries.size >= cap) {
-                        if (!childQuery || truncate) break
-                        fail(WorkspaceFailure.Reason.LIMIT)
-                    }
-                    if (!cursor.moveToNext()) break
                     val id = string(0) ?: fail(WorkspaceFailure.Reason.PROVIDER)
                     val name = string(1) ?: fail(WorkspaceFailure.Reason.PROVIDER)
                     val mime = string(2) ?: "application/octet-stream"
@@ -460,7 +598,7 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                     fun flag(value: Int) = writable && flags and value != 0
                     val entryPath = if (childQuery) path.child(name) else path
                     val directory = mime == Document.MIME_TYPE_DIR
-                    entries.add(WorkspaceEntry(entryPath, id, directory, mime,
+                    val entry = WorkspaceEntry(entryPath, id, directory, mime,
                         number(3)?.takeIf { it >= 0 },
                         number(4)?.takeIf { it > 0 },
                         WorkspaceCapabilities(
@@ -468,7 +606,8 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
                             write = !directory && flag(Document.FLAG_SUPPORTS_WRITE),
                             delete = !entryPath.isRoot && flag(Document.FLAG_SUPPORTS_DELETE),
                             rename = !entryPath.isRoot && flag(Document.FLAG_SUPPORTS_RENAME),
-                            move = !entryPath.isRoot && flag(Document.FLAG_SUPPORTS_MOVE))))
+                            move = !entryPath.isRoot && flag(Document.FLAG_SUPPORTS_MOVE)))
+                    if (select(entry)) entries.add(entry)
                 }
                 entries
             } ?: fail(WorkspaceFailure.Reason.PROVIDER)
@@ -493,8 +632,12 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         }
     }
 
-    private suspend fun stream(entry: WorkspaceEntry, output: OutputStream?, limitBytes: Long? = null): BinaryFingerprint {
-        requireGrant()
+    private suspend fun stream(
+        entry: WorkspaceEntry,
+        output: OutputStream?,
+        limitBytes: Long? = null,
+        buffer: ByteArray = ByteArray(64 * 1024),
+    ): BinaryFingerprint {
         if (entry.directory) fail(WorkspaceFailure.Reason.NOT_FILE)
         val context = currentCoroutineContext()
         val activeInput = AtomicReference<ParcelFileDescriptor.AutoCloseInputStream?>()
@@ -504,7 +647,6 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
                 activeInput.set(input)
                 val digest = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(64 * 1024)
                 var count = 0L
                 while (true) {
                     context.ensureActive()
@@ -548,14 +690,45 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         }
     }
 
+    // Puts back the bytes that were there before a failed write. Best effort: a
+    // failed restore must not hide the write failure the caller needs to see.
+    private suspend fun restore(entry: WorkspaceEntry, original: ByteArray?) {
+        if (original == null) return
+        try {
+            val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "rwt") ?: return
+            ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { it.write(original); it.flush() }
+        } catch (_: Exception) { }
+    }
+
     private fun requireNonRoot(path: WorkspacePath) {
         if (path.isRoot) fail(WorkspaceFailure.Reason.ROOT)
     }
 
     private fun fail(reason: WorkspaceFailure.Reason): Nothing = throw WorkspaceFailure(reason)
 
-    private companion object {
-        const val MAX_STRUCTURAL_ENTRIES = 50_000
-        const val MAX_STRUCTURAL_BYTES = 1024L * 1024 * 1024
+}
+
+internal const val SAF_ROLLBACK_BYTES = 8 * 1024 * 1024
+
+private class RollbackBuffer(size: Long?, private val limit: Int) : OutputStream() {
+    private val bytes = ByteArrayOutputStream(
+        if (size != null && size in 0..limit.toLong()) size.toInt() else 0,
+    )
+    private var overflowed = false
+
+    override fun write(b: Int) {
+        if (bytes.size() >= limit) overflowed = true else bytes.write(b)
     }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        val room = limit - bytes.size()
+        if (len > room) {
+            overflowed = true
+            if (room > 0) bytes.write(b, off, room)
+        } else {
+            bytes.write(b, off, len)
+        }
+    }
+
+    fun take(): ByteArray? = if (overflowed) null else bytes.toByteArray()
 }

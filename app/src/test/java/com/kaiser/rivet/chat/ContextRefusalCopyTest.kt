@@ -9,20 +9,12 @@ import org.junit.Test
 // for hours off to a new conversation. These pins are the wording, and the words that must never
 // come back into it.
 class ContextRefusalCopyTest {
-    private val family = listOf(contextUnavailableMessage(), contextTooSmallMessage(), ChatViewModel.CONTEXT_LIMIT_ERROR)
+    private val family = listOf(contextUnavailableMessage())
 
     @Test fun aRefusalSaysWhatHappenedThatNothingWasLostAndOneThingToTry() {
         assertEquals(
-            "This chat is too long for the model to read all at once, even after Rivet shortened it. " +
-                "Your messages are safe. Try again, and if it keeps stopping here, remove the longest message.",
+            "Rivet couldn't read the saved conversation context. Your messages are safe. Try again.",
             contextUnavailableMessage())
-        assertEquals(
-            "The newest message is too big for this model to read. Your earlier messages are safe. " +
-                "Shorten it and send it again.",
-            contextTooSmallMessage())
-        assertEquals(
-            "This chat is full. Your messages are safe. Start a new chat to keep working.",
-            ChatViewModel.CONTEXT_LIMIT_ERROR)
     }
 
     @Test fun noRefusalQuotesANumberOrSpeaksJargon() {
@@ -36,10 +28,6 @@ class ContextRefusalCopyTest {
     }
 
     @Test fun noRefusalTellsTheUserToAbandonTheConversation() {
-        // The session cap is the one case that genuinely needs a new chat, and it says "chat", not
-        // "conversation", and never in the imperative that the old dead-end used.
         assertFalse(contextUnavailableMessage().contains("new conversation"))
-        assertFalse(contextTooSmallMessage().contains("new conversation"))
-        assertFalse(ChatViewModel.CONTEXT_LIMIT_ERROR.contains("new conversation"))
     }
 }

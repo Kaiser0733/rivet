@@ -1,6 +1,20 @@
 package com.kaiser.rivet.ui.chat
 
+import com.kaiser.rivet.provider.ReasoningLevel
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.kaiser.rivet.ui.dismissOnEscape
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import com.kaiser.rivet.ui.RivetMotion
+import com.kaiser.rivet.ui.motionDisabled
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -106,6 +120,7 @@ fun ModelSheet(
     // the picker goes away instead of blanking the sections still on screen.
     val commitPending: () -> Unit = {
         if (reasoningTouched && editorConfig.id.isNotEmpty() && editorConfig.model.isNotBlank()) {
+            reasoningTouched = false
             providersViewModel.save {}
         }
     }
@@ -114,11 +129,23 @@ fun ModelSheet(
         onDismiss()
     }
 
+    var selectionMotion by remember { mutableStateOf<ReasoningLevel?>(null) }
+    val signalProgress = remember { Animatable(0f) }
+    val instant = motionDisabled()
+    LaunchedEffect(selectionMotion, instant) {
+        selectionMotion?.let {
+            if (!instant) {
+                signalProgress.snapTo(0f)
+                signalProgress.animateTo(1f, tween(RivetMotion.EFFORT_MS, easing = RivetMotion.easing))
+            }
+            close()
+        }
+    }
+
     LaunchedEffect(openedFor) {
         if (openedFor != null) load(openedFor)
     }
 
-    // fetchModels reports a missing credential through `test`, not `fetchError`.
     val loadError = editorState.fetchError
         ?: editorState.test?.takeIf { !it.ok }?.message
     val filteredModels = remember(editorState.models, editorConfig.model, query) {
@@ -138,10 +165,13 @@ fun ModelSheet(
     ) {
         // Back leaves a sub-view first and only dismisses from the root, so the
         // staged save always runs on the way out.
-        BackHandler {
-            if (pane == PickerPane.Root) close() else pane = PickerPane.Root
+        val back: () -> Unit = {
+            if (pane == PickerPane.Root || selectionMotion != null) close() else pane = PickerPane.Root
         }
-        Box(Modifier.fillMaxSize()) {
+        BackHandler(onBack = back)
+        val panelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { panelFocus.requestFocus() }
+        Box(Modifier.fillMaxSize().dismissOnEscape(dismiss = back)) {
             // Outside tap dismisses, like the retired sheet's scrim.
             Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { close() } })
             Column(
@@ -150,7 +180,7 @@ fun ModelSheet(
                     .imePadding()
                     .padding(start = 12.dp, end = 12.dp, bottom = 96.dp)
                     .widthIn(max = 320.dp)
-                    .fillMaxWidth()
+                    .fillMaxWidth().focusRequester(panelFocus).focusable()
                     .shadow(10.dp, cardShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh, cardShape)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
@@ -186,24 +216,8 @@ fun ModelSheet(
                                 onManageProviders()
                             }
 
-                            editorState.fetching -> Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                CircularProgressIndicator(Modifier.size(20.dp))
-                            }
-
-                            loadError != null -> Column(Modifier.padding(horizontal = 12.dp)) {
-                                Text(loadError, color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                TextButton(onClick = providersViewModel::fetchModels) {
-                                    Text(stringResource(R.string.provider_fetch_models))
-                                }
-                            }
-
                             else -> {
-                                if (editorState.models.isNotEmpty()) {
+                                if (!editorState.fetching && loadError == null && editorState.models.isNotEmpty()) {
                                     OutlinedTextField(value = query, onValueChange = { query = it },
                                         placeholder = { Text(stringResource(R.string.provider_search_models)) },
                                         singleLine = true,
@@ -218,6 +232,26 @@ fun ModelSheet(
                                                 GroupLabel(displaySafeText(config.name))
                                             }
                                             when {
+                                                editorState.fetching -> item(key = "fetching-${config.id}") {
+                                                    Row(
+                                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        CircularProgressIndicator(Modifier.size(20.dp))
+                                                    }
+                                                }
+
+                                                loadError != null -> item(key = "error-${config.id}") {
+                                                    Column(Modifier.padding(horizontal = 12.dp)) {
+                                                        Text(loadError, color = MaterialTheme.colorScheme.error,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                                        TextButton(onClick = providersViewModel::fetchModels) {
+                                                            Text(stringResource(R.string.provider_fetch_models))
+                                                        }
+                                                    }
+                                                }
+
                                                 editorState.models.isEmpty() -> {
                                                     if (editorConfig.model.isNotBlank()) {
                                                         item(key = "current-${config.id}") {
@@ -282,15 +316,24 @@ fun ModelSheet(
                         PaneHeader(stringResource(R.string.provider_reasoning_label)) {
                             pane = PickerPane.Root
                         }
-                        // Applying a level also closes, so the staged change is written.
-                        reasoningOptions.forEach { level ->
-                            SelectableRow(
-                                title = stringResource(level.labelRes()),
-                                selected = editorConfig.reasoning == level,
-                            ) {
-                                reasoningTouched = true
-                                providersViewModel.updateConfig { it.copy(reasoning = level) }
-                                close()
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            reasoningOptions.forEach { level ->
+                                SelectableRow(
+                                    title = stringResource(level.labelRes()),
+                                    selected = editorConfig.reasoning == level,
+                                    signal = {
+                                        if (selectionMotion == level && !instant) {
+                                            ReasoningSignal(level, signalProgress.value, Modifier.matchParentSize())
+                                        }
+                                    },
+                                ) {
+                                    if (selectionMotion == null) {
+                                        reasoningTouched = true
+                                        providersViewModel.updateConfig { it.copy(reasoning = level) }
+                                        if (instant || effortGraduations(level) == 0) close()
+                                        else selectionMotion = level
+                                    }
+                                }
                             }
                         }
                     }
@@ -306,14 +349,12 @@ private fun PopoverRow(label: String, value: String, onClick: () -> Unit) {
         .clickable(onClick = onClick)
         .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f).padding(start = 12.dp))
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(label, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface)
+        }
         Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 6.dp).size(18.dp))
@@ -350,11 +391,9 @@ private fun ModelOptionRow(title: String, subtitle: String, selected: Boolean, o
         .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.bodyMedium)
             Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (selected) {
             Text("✓", style = MaterialTheme.typography.titleMedium,
@@ -372,10 +411,8 @@ private fun ProviderJumpRow(name: String, model: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(model, style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(model, style = MaterialTheme.typography.bodyMedium)
         }
         Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -384,7 +421,12 @@ private fun ProviderJumpRow(name: String, model: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SelectableRow(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun SelectableRow(
+    title: String,
+    selected: Boolean,
+    signal: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
+    onClick: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
         .padding(horizontal = 12.dp),
@@ -392,10 +434,13 @@ private fun SelectableRow(title: String, selected: Boolean, onClick: () -> Unit)
         Text(title, style = MaterialTheme.typography.bodyMedium,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
-        if (selected) {
-            Text("✓", style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 8.dp))
+        Box(Modifier.width(RivetMotion.effortSignalWidth).height(RivetMotion.effortSignalHeight)
+            .clipToBounds(), content = signal)
+        Box(Modifier.width(24.dp), contentAlignment = Alignment.CenterEnd) {
+            if (selected) {
+                Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }

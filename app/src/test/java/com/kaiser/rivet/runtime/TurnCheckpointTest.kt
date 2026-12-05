@@ -1,6 +1,8 @@
 package com.kaiser.rivet.runtime
 
 import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -17,6 +19,34 @@ import org.junit.rules.TemporaryFolder
 class TurnCheckpointTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun successiveCheckpointsOnlyStoreNewFileContents() = runBlocking {
+        val worktree = Files.createTempDirectory("checkpoint-worktree").toFile()
+        val storage = Files.createTempDirectory("checkpoint-objects").toFile()
+        try {
+            repeat(600) { File(worktree, "file-$it.txt").writeText("original $it") }
+            fun objectCount() = storage.walkTopDown().filter { it.extension == "pack" }.sumOf { pack ->
+                java.util.zip.ZipFile(pack).use { it.size() }
+            }
+            val first = TurnCheckpoint(storage, "project")
+            val firstId = first.begin(worktree)
+            assertEquals(600, objectCount())
+            File(worktree, "file-1.txt").writeText("updated")
+            first.recordPost(firstId, worktree)
+            assertTrue(first.finish(firstId, worktree))
+
+            val reopened = TurnCheckpoint(storage, "project")
+            reopened.begin(worktree)
+            assertEquals(601, objectCount())
+            val archived = requireNotNull(reopened.record(firstId))
+            val undo = reopened.stageUndo(archived, worktree)
+            assertEquals("original 1", File(undo, "file-1.txt").readText())
+            assertEquals("original 599", File(undo, "file-599.txt").readText())
+        } finally {
+            worktree.deleteRecursively()
+            storage.deleteRecursively()
+        }
+    }
+
     @Test fun noChangeLeavesNoVisibleCheckpoint() = runTest {
         val root = temp.newFolder("worktree")
         File(root, "file.txt").writeText("original")
@@ -25,6 +55,30 @@ class TurnCheckpointTest {
         val id = store.begin(root)
         assertFalse(store.finish(id, root))
         assertEquals(null, store.latest())
+    }
+
+    @Test fun automaticGoalProgressDoesNotTurnAReadIntoAChangeOrPoisonUndo() = runTest {
+        val root = temp.newFolder("worktree")
+        val goal = File(root, ".rivet/goal.md").apply { parentFile!!.mkdirs(); writeText("goal") }
+        val essay = File(root, "essay.txt").apply { writeText("original") }
+        val store = TurnCheckpoint(temp.newFolder("private-checkpoints"), "workspace-A")
+
+        val read = store.begin(root)
+        store.recordPost(read, root)
+        goal.writeText("progress after read")
+        assertFalse(store.finish(read, root))
+        assertEquals(null, store.latest())
+
+        val write = store.begin(root)
+        essay.writeText("edited")
+        store.recordPost(write, root)
+        goal.writeText("progress after write")
+        assertTrue(store.finish(write, root))
+        val record = requireNotNull(store.latest())
+        assertEquals(listOf("essay.txt"), store.changes(record).map { it.path })
+        val restored = store.stageUndo(record, root)
+        assertEquals("original", File(restored, "essay.txt").readText())
+        assertEquals("progress after write", File(restored, ".rivet/goal.md").readText())
     }
 
     @Test fun binaryCreateDeleteAndEditRestoreExactlyWithoutGitMetadata() = runTest {
@@ -174,5 +228,58 @@ class TurnCheckpointTest {
         assertTrue(before.none { it.startsWith("dist") })
         assertTrue(before.contains("src/main.kt"))
         assertTrue(before.contains(".gitignore"))
+    }
+
+    @Test fun stageUndoPreservesIgnoredDirectories() = runTest {
+        val root = temp.newFolder("worktree")
+        File(root, "src").mkdirs()
+        File(root, "src/main.kt").writeText("val a = 1\n")
+        File(root, "node_modules/pkg").mkdirs()
+        File(root, "node_modules/pkg/index.js").writeText("module.exports = 1\n")
+        File(root, ".gitignore").writeText("node_modules/\n")
+        val store = TurnCheckpoint(temp.newFolder("private-checkpoints"), "workspace-A")
+
+        val id = store.begin(root)
+        File(root, "src/main.kt").writeText("val a = 2\n")
+        assertTrue(store.finish(id, root))
+
+        val staged = store.stageUndo(store.latest()!!, root)
+        assertEquals("val a = 1\n", File(staged, "src/main.kt").readText())
+        assertEquals("module.exports = 1\n", File(staged, "node_modules/pkg/index.js").readText())
+    }
+
+    @Test fun stageUndoRestoresPosixFilenamesThatEndWithDot() = runTest {
+        val root = temp.newFolder("worktree")
+        File(root, "foo.").writeText("before\n")
+        val store = TurnCheckpoint(temp.newFolder("private-checkpoints"), "workspace-A")
+
+        val id = store.begin(root)
+        File(root, "foo.").writeText("after\n")
+        assertTrue(store.finish(id, root))
+
+        val staged = store.stageUndo(store.latest()!!, root)
+        assertEquals("before\n", File(staged, "foo.").readText())
+    }
+
+    @Test fun appStateUnderRivetCreatedAfterRecordPostDoesNotConflictOnFinish() = runTest {
+        val root = temp.newFolder("worktree")
+        val store = TurnCheckpoint(temp.newFolder("private-checkpoints"), "workspace-A")
+
+        val id = store.begin(root)
+        File(root, "A.kt").writeText("class A\n")
+        store.recordPost(id, root)
+
+        // Persist run journal and run-checkpoint state after recordPost when .rivet did not yet exist.
+        File(root, ".rivet/runs/run-1").mkdirs()
+        File(root, ".rivet/runs/run-1/run.json").writeText("{}\n")
+        File(root, ".rivet/checkpoints/cp-1").mkdirs()
+        File(root, ".rivet/checkpoints/cp-1/meta.json").writeText("{}\n")
+
+        assertTrue(store.matchesPost(id, root))
+        assertTrue(store.finish(id, root))
+        val record = store.latest()!!
+        assertEquals(setOf("A.kt"), store.changes(record).map { it.path }.toSet())
+        val staged = store.stageUndo(record, root)
+        assertFalse(File(staged, "A.kt").exists())
     }
 }

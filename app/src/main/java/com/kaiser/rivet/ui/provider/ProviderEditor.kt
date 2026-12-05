@@ -24,18 +24,21 @@ import androidx.compose.foundation.verticalScroll
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,12 +50,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
-import com.kaiser.rivet.provider.DEFAULT_CONTEXT_WINDOW_TOKENS
+import com.kaiser.rivet.provider.resolveLimits
 import com.kaiser.rivet.provider.detectedContextWindowForModel
 import com.kaiser.rivet.provider.manualContextWindowForModel
 import com.kaiser.rivet.provider.offeredReasoning
@@ -60,7 +66,9 @@ import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.selectListedModel
 import com.kaiser.rivet.provider.withModelId
+import com.kaiser.rivet.ui.FoldReveal
 import com.kaiser.rivet.ui.RivetOutlinedButton
+import com.kaiser.rivet.ui.RivetLayout
 import com.kaiser.rivet.ui.chat.displaySafeText
 import java.util.Locale
 
@@ -89,6 +97,18 @@ fun ProviderEditor(
         filterModels(state.models, config.model, modelSearch)
     }
 
+    if (state.showChatGptIntro) {
+        val closeIntro = { viewModel.dismissChatGptPlanIntro(); onDone() }
+        BackHandler(onBack = closeIntro)
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            .verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(stringResource(R.string.chatgpt_plan_intro_title), style = MaterialTheme.typography.headlineSmall)
+            Text(stringResource(R.string.chatgpt_plan_intro_body))
+            RivetOutlinedButton(onClick = closeIntro) { Text(stringResource(R.string.got_it)) }
+        }
+        return
+    }
+
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.widthIn(max = MAX_WIDTH).fillMaxWidth().align(Alignment.CenterHorizontally)
             .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
@@ -100,23 +120,24 @@ fun ProviderEditor(
             Text(if (state.isNew) "Add provider" else "Change model",
                 style = MaterialTheme.typography.titleLarge)
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.24f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Column(Modifier.widthIn(max = MAX_WIDTH).fillMaxWidth().weight(1f)
             .align(Alignment.CenterHorizontally).padding(bottom = 12.dp)
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp)) {
-            OutlinedTextField(
+            .padding(horizontal = RivetLayout.pageGutter)
+            .padding(top = 16.dp, bottom = 32.dp)) {
+            ProviderEditorField(
                 value = config.name,
                 onValueChange = { v -> viewModel.updateConfig { it.copy(name = v) } },
-                label = { Text(stringResource(R.string.provider_name_label)) },
+                label = stringResource(R.string.provider_name_label),
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
-            if (config.type == ProviderType.OpenAiCompatible || advanced) {
-                OutlinedTextField(
+            FoldReveal(expanded = config.type == ProviderType.OpenAiCompatible || advanced) {
+                ProviderEditorField(
                     value = config.baseUrl,
                     onValueChange = { v -> viewModel.updateConfig { it.copy(baseUrl = v) } },
-                    label = { Text(stringResource(R.string.provider_base_url_label)) },
+                    label = stringResource(R.string.provider_base_url_label),
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     singleLine = true,
                     supportingText = if (config.type == ProviderType.OpenAiCompatible) {
@@ -189,10 +210,10 @@ fun ProviderEditor(
                     )
                 }
             } else {
-                OutlinedTextField(
+                ProviderEditorField(
                     value = state.keyInput,
                     onValueChange = viewModel::setKeyInput,
-                    label = { Text(stringResource(R.string.provider_api_key_label)) },
+                    label = stringResource(R.string.provider_api_key_label),
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     singleLine = true,
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -215,7 +236,7 @@ fun ProviderEditor(
                 )
             }
 
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+            Row(Modifier.fillMaxWidth().padding(top = RivetLayout.sectionGap),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RivetOutlinedButton(onClick = viewModel::testConnection,
                     enabled = !state.busy && !state.fetching) {
@@ -244,52 +265,86 @@ fun ProviderEditor(
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
             }
 
-            OutlinedTextField(
+            HorizontalDivider(
+                Modifier.padding(top = RivetLayout.sectionGap, bottom = 4.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            ProviderEditorField(
                 value = config.model,
                 onValueChange = { v -> viewModel.updateConfig {
                     it.withModelId(v, state.models)
                 } },
-                label = { Text(stringResource(R.string.provider_model_label)) },
+                label = stringResource(R.string.provider_model_label),
                 placeholder = { Text(stringResource(R.string.provider_model_hint)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
 
-            val detectedContextWindow = config.detectedContextWindowForModel()
-            val manualContextWindow = config.manualContextWindowForModel()
-            OutlinedTextField(
+            val resolvedLimits = config.resolveLimits()
+            val activeWindow = resolvedLimits.input.tokens
+            val activeFormatted = String.format(Locale.US, "%,d", activeWindow)
+            val windowSource = when (resolvedLimits.input.source) {
+                com.kaiser.rivet.provider.LimitSource.Manual -> "Manual limit"
+                com.kaiser.rivet.provider.LimitSource.Learned -> "Learned from a provider error"
+                com.kaiser.rivet.provider.LimitSource.Provider -> "From provider"
+                com.kaiser.rivet.provider.LimitSource.KnownTable -> "Known model"
+                com.kaiser.rivet.provider.LimitSource.Local -> "Local model"
+                com.kaiser.rivet.provider.LimitSource.UsageFloor -> "Lower bound from a successful request"
+                com.kaiser.rivet.provider.LimitSource.Default -> "Assumed — this model was not detected"
+            }
+            ProviderEditorField(
                 value = state.contextWindowInput,
                 onValueChange = viewModel::setContextWindowInput,
-                label = { Text(stringResource(R.string.provider_context_window_label)) },
+                label = stringResource(R.string.provider_context_window_label),
                 placeholder = {
                     Text(
-                        if (detectedContextWindow != null) {
-                            String.format(Locale.US, "%,d (auto-detected)", detectedContextWindow)
-                        } else {
+                        if (resolvedLimits.input.source == com.kaiser.rivet.provider.LimitSource.Default) {
                             stringResource(R.string.provider_context_window_hint)
+                        } else {
+                            "$activeFormatted (auto-detected)"
                         }
                     )
                 },
                 supportingText = {
-                    val activeWindow = manualContextWindow ?: detectedContextWindow ?: DEFAULT_CONTEXT_WINDOW_TOKENS
-                    val formatted = String.format(Locale.US, "%,d", activeWindow)
-                    Text(
-                        when {
-                            manualContextWindow != null -> "Manual limit: $formatted tokens"
-                            detectedContextWindow != null -> "Auto-detected: $formatted tokens"
-                            else -> "Default: $formatted tokens (256K)"
-                        }
-                    )
+                    Text("$windowSource: $activeFormatted tokens")
+                    if (config.type == com.kaiser.rivet.provider.ProviderType.Local &&
+                        config.manualContextWindowForModel() == null
+                    ) {
+                        Text("Device-capped; the GGUF's own training context is the ceiling.")
+                    }
+                    if (config.modelLimitLearning.containsKey(config.model)) {
+                        Text(
+                            "Reset learned limit",
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { viewModel.resetLearnedLimits() },
+                        )
+                    }
                 },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
 
-            OutlinedTextField(
+            val resolvedOutput = resolvedLimits.output
+            ProviderEditorField(
                 value = state.maxOutputTokensInput,
                 onValueChange = viewModel::setMaxOutputTokensInput,
-                label = { Text(stringResource(R.string.provider_max_output_tokens_label)) },
-                placeholder = { Text(stringResource(R.string.provider_max_output_tokens_hint)) },
+                label = stringResource(R.string.provider_max_output_tokens_label),
+                placeholder = {
+                    Text(
+                        resolvedOutput?.let { String.format(Locale.US, "%,d (auto-detected)", it.tokens) }
+                            ?: stringResource(R.string.provider_max_output_tokens_hint)
+                    )
+                },
+                supportingText = if (resolvedOutput == null) null else {
+                    val source = when (resolvedOutput.source) {
+                        com.kaiser.rivet.provider.LimitSource.Manual -> "Manual limit"
+                        com.kaiser.rivet.provider.LimitSource.Learned -> "Learned from a provider error"
+                        com.kaiser.rivet.provider.LimitSource.Provider -> "From provider"
+                        com.kaiser.rivet.provider.LimitSource.KnownTable -> "Known model"
+                        else -> "Local model"
+                    }
+                    { Text("$source: ${String.format(Locale.US, "%,d", resolvedOutput.tokens)} tokens") }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
@@ -306,10 +361,10 @@ fun ProviderEditor(
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp))
                 }
-                OutlinedTextField(
+                ProviderEditorField(
                     value = modelSearch,
                     onValueChange = { modelSearch = it },
-                    label = { Text(stringResource(R.string.provider_search_models)) },
+                    label = stringResource(R.string.provider_search_models),
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     singleLine = true,
                 )
@@ -372,7 +427,7 @@ fun ProviderEditor(
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.24f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             TextButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
                 Icon(painterResource(R.drawable.ic_settings), null, Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onBackground)
@@ -382,10 +437,10 @@ fun ProviderEditor(
                 Icon(painterResource(R.drawable.ic_chevron_down), null, Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onBackground)
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.24f))
-            if (advanced) {
-                OutlinedTextField(value = state.headersText, onValueChange = viewModel::updateHeadersText,
-                    label = { Text(stringResource(R.string.provider_headers_label)) },
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            FoldReveal(expanded = advanced) {
+                ProviderEditorField(value = state.headersText, onValueChange = viewModel::updateHeadersText,
+                    label = stringResource(R.string.provider_headers_label),
                     placeholder = { Text(stringResource(R.string.provider_headers_hint)) },
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp))
             }
@@ -399,7 +454,7 @@ fun ProviderEditor(
         Column(Modifier.widthIn(max = MAX_WIDTH).fillMaxWidth().align(Alignment.CenterHorizontally)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)) {
             HorizontalDivider(color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.3f))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            Row(Modifier.fillMaxWidth().padding(horizontal = RivetLayout.pageGutter, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 RivetOutlinedButton(onClick = { viewModel.save(onSaved = onDone) },
@@ -413,19 +468,55 @@ fun ProviderEditor(
             }
         }
     }
-    if (state.showChatGptIntro) {
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissChatGptPlanIntro(); onDone() },
-            title = { Text(stringResource(R.string.chatgpt_plan_intro_title),
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)) },
-            text = { Text(stringResource(R.string.chatgpt_plan_intro_body),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)) },
-            confirmButton = {
-                RivetOutlinedButton(onClick = { viewModel.dismissChatGptPlanIntro(); onDone() }) {
-                    Text(stringResource(R.string.got_it))
-                }
-            },
+
+}
+
+@Composable
+internal fun ProviderEditorField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = false,
+    placeholder: (@Composable () -> Unit)? = null,
+    supportingText: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.onSurface,
         )
+        TextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            singleLine = singleLine,
+            placeholder = placeholder,
+            trailingIcon = trailingIcon,
+            visualTransformation = visualTransformation,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            shape = MaterialTheme.shapes.medium,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = colors.surfaceContainerHigh,
+                unfocusedContainerColor = colors.surfaceContainerLow,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+        if (supportingText != null) {
+            Column(Modifier.padding(horizontal = 4.dp)) {
+                CompositionLocalProvider(
+                    LocalContentColor provides colors.onSurfaceVariant,
+                ) {
+                    ProvideTextStyle(MaterialTheme.typography.bodySmall, supportingText)
+                }
+            }
+        }
     }
 }
 

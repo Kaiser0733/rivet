@@ -5,6 +5,8 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -50,6 +52,7 @@ internal class GeminiClient(
                     models.putIfAbsent(id, ModelInfo(
                         id, model["displayName"]?.str() ?: name, model["inputTokenLimit"].positiveInt(),
                         outputLimitTokens = model["outputTokenLimit"].positiveInt(),
+                        supportsVision = VisionCapability.metadataVisionOrTrue(model),
                     ))
                 }
                 if (models.size >= MAX_RETAINED_MODELS) {
@@ -81,10 +84,16 @@ internal class GeminiClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
+        val source = modelMessages(request.messages)
+        val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
+            withContext(Dispatchers.IO) {
+                ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
+            }
+        } else source to emptyMap()
         val body = buildJsonObject {
             put("contents", buildJsonArray {
-                modelMessages(request.messages).forEach { m ->
-                    add(geminiMessage(m))
+                messages.forEach { m ->
+                    add(geminiMessage(m, images))
                 }
             })
             if (request.system.isNotEmpty()) {
@@ -102,7 +111,7 @@ internal class GeminiClient(
                     }) }
                 }) })
             })
-            config.resolvedManualMaxOutputTokens(request.model)?.let { maxOutput ->
+            config.requestOutputLimit(request.model)?.let { maxOutput ->
                 put("generationConfig", buildJsonObject {
                     put("maxOutputTokens", maxOutput)
                 })
@@ -126,7 +135,10 @@ internal class GeminiClient(
     }
 }
 
-private fun geminiMessage(message: AgentMessage): JsonObject {
+internal fun geminiMessage(
+    message: AgentMessage,
+    images: Map<String, EncodedImage> = emptyMap(),
+): JsonObject {
     val state = message.transportState?.let { raw ->
         parseJsonObject(raw)
     } ?: buildJsonObject {}
@@ -137,7 +149,15 @@ private fun geminiMessage(message: AgentMessage): JsonObject {
     return when (message.role) {
         AgentRole.Context -> throw ProviderError.InvalidResponse("unprojected internal context")
         AgentRole.User -> buildJsonObject {
-            put("role", "user"); put("parts", buildJsonArray { add(buildJsonObject { put("text", message.text) }) })
+            put("role", "user")
+            put("parts", buildJsonArray {
+                add(buildJsonObject { put("text", message.text) })
+                ProviderVisionAttachments.userImages(message, images).forEach { image ->
+                    add(buildJsonObject { put("inlineData", buildJsonObject {
+                        put("mimeType", image.mime); put("data", image.base64)
+                    }) })
+                }
+            })
         }
         AgentRole.Assistant -> buildJsonObject {
             put("role", "model")
@@ -168,6 +188,12 @@ private fun geminiMessage(message: AgentMessage): JsonObject {
                     if (!result.callId.startsWith(GEMINI_LOCAL_ID_PREFIX)) put("id", result.callId)
                     put("name", result.name); put("response", response)
                 }) })
+                ProviderVisionAttachments.toolImages(result, images, "Screenshot for").forEach { (label, image) ->
+                    add(buildJsonObject { put("text", label) })
+                    add(buildJsonObject { put("inlineData", buildJsonObject {
+                        put("mimeType", image.mime); put("data", image.base64)
+                    }) })
+                }
             } })
         }
     }

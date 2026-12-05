@@ -24,9 +24,12 @@ import kotlin.coroutines.resumeWithException
 // One client, one connection pool for the whole app; per-call timeouts are
 // derived with quick().
 internal val http: OkHttpClient = OkHttpClient.Builder()
+    .callTimeout(10, TimeUnit.MINUTES)
     .connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(300, TimeUnit.SECONDS) // SSE streams idle between deltas
     .writeTimeout(30, TimeUnit.SECONDS)
+    .followRedirects(false)
+    .followSslRedirects(false)
     .addInterceptor { chain ->
         try {
             chain.proceed(chain.request())
@@ -83,46 +86,59 @@ internal fun Response.errorText(): String? {
 }
 
 // Best-effort extraction of a human-readable message from any of the error
-// body shapes in use ({"error":{"message"}}, {"message"}).
-private fun errorBodyText(body: String?): String? = try {
+// body shapes in use ({"error":{"message"}}, {"error":"..."}, {"message"}).
+internal fun errorBodyText(body: String?): String? {
     val obj = parseJsonObject(body ?: return null) ?: return null
-    when {
-        "error" in obj -> obj["error"]!!.jsonObject["message"]?.jsonPrimitive?.content
-        "message" in obj -> obj["message"]?.jsonPrimitive?.content
-        else -> null
-    }
-} catch (e: IllegalArgumentException) {
-    null
+    val errorElement = obj["error"]
+    return errorElement?.obj()?.get("message")?.str()
+        ?: errorElement?.str()
+        ?: obj["message"]?.str()
 }
 
-private fun errorBodyCode(body: String?): String? = try {
-    val error = parseJsonObject(body ?: return null)?.get("error")?.jsonObject
+internal fun errorBodyCode(body: String?): String? {
+    val error = parseJsonObject(body ?: return null)?.get("error")?.obj()
     // Providers disagree on where the machine-readable code lives, and a numeric HTTP code
     // says nothing that the status line did not: prefer the first value that is a word.
     val values = listOf("status", "type", "code")
-        .mapNotNull { key -> error?.get(key)?.jsonPrimitive?.content }
-    values.firstOrNull { value -> value.any(Char::isLetter) } ?: values.firstOrNull()
-} catch (e: IllegalArgumentException) {
-    null
+        .mapNotNull { key -> error?.get(key)?.str() }
+    return values.firstOrNull { value -> value.any(Char::isLetter) } ?: values.firstOrNull()
 }
 
-fun httpError(code: Int, body: String?): ProviderError {
+internal fun parseRetryAfter(value: String, nowMillis: Long = System.currentTimeMillis()): Long? {
+    val header = value.trim()
+    val delay = header.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { (it * 1000).toLong() }
+        ?: runCatching {
+            java.time.ZonedDateTime.parse(header, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant().toEpochMilli() - nowMillis
+        }.getOrNull()
+    return delay?.takeIf { it > 0 }
+}
+
+fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderError {
+    val retryAfterMs = retryAfter?.let(::parseRetryAfter)
     val detail = errorBodyText(body)
     val providerCode = errorBodyCode(body)
+    val evidence = ModelLimitEvidence.parse(code, body, providerCode)
     return when {
         // The body says what the key is missing (an unpaid plan, a disabled API, a region
         // block); the fixed sentence alone sent users to re-check a working key.
         code == 401 -> ProviderError.Unauthorized(detail)
         code == 403 -> ProviderError.Forbidden(detail)
-        code in setOf(400, 413, 422) && isContextOverflow(body.orEmpty()) -> ProviderError.ContextOverflow()
+        code in setOf(400, 413, 422) && evidence?.outputLimitTokens != null ->
+            ProviderError.OutputLimitExceeded(
+                evidence.outputLimitTokens,
+                evidence.attemptedTokens,
+            )
+        code in setOf(400, 413, 422) && isContextOverflow(body.orEmpty()) ->
+            ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens)
         // Resource exhaustion is the per-minute capacity signal, so it must be read before
         // the billing words: Google says "Quota exceeded … per minute" for a limit that
         // clears on its own, and "check your billing" is the wrong advice for it.
         code == 429 && isResourceExhausted(providerCode.orEmpty() + " " + detail.orEmpty()) ->
-            ProviderError.ResourceExhausted()
+            ProviderError.ResourceExhausted(retryAfterMs)
         code == 429 && isUsageLimit(providerCode.orEmpty() + " " + detail.orEmpty()) -> ProviderError.UsageLimit()
-        code == 429 -> ProviderError.RateLimited()
-        code in 500..599 -> ProviderError.Server(code, detail)
+        code == 429 -> ProviderError.RateLimited(retryAfterMs)
+        code in 500..599 -> ProviderError.Server(code, detail, retryAfterMs)
         // Wrong-model bodies arrive as 400 or 404 depending on the service
         // (OpenAI 400 "model 'x' does not exist", others 404 with the id
         // in the message); check the body before assuming endpoint shape.
@@ -138,7 +154,10 @@ fun httpError(code: Int, body: String?): ProviderError {
 private class StreamCallbackFailure(cause: Throwable) : Exception(cause)
 
 internal fun providerMessage(message: String, code: String? = null): ProviderError = when {
-    isContextOverflow(listOfNotNull(code, message).joinToString(" ")) -> ProviderError.ContextOverflow()
+    isContextOverflow(listOfNotNull(code, message).joinToString(" ")) -> {
+        val evidence = ModelLimitEvidence.parse(null, message, code)
+        ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens)
+    }
     // Same rule as httpError: a per-minute capacity rejection is read before the billing words,
     // because "quota exceeded … per minute" contains both and clears on its own.
     isResourceExhausted(listOfNotNull(code, message).joinToString(" ")) -> ProviderError.ResourceExhausted()
@@ -302,7 +321,7 @@ internal fun requireEventStream(response: okhttp3.Response) {
     val body = try { response.peekBody(MAX_ERROR_BODY_BYTES.toLong()).string() }
         catch (_: Exception) { "" }
     val detail = errorBodyText(body)
-    throw if (detail != null) httpError(response.code, body)
+    throw if (detail != null) httpError(response.code, body, response.header("Retry-After"))
     else ProviderError.InvalidResponse("not a stream", NOT_A_STREAM)
 }
 
@@ -332,7 +351,7 @@ internal suspend fun OkHttpClient.sse(
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     try {
-                        if (!it.isSuccessful) throw httpError(it.code, it.errorText())
+                        if (!it.isSuccessful) throw httpError(it.code, it.errorText(), it.header("Retry-After"))
                         requireEventStream(it)
                         val source = it.body?.source() ?: throw ProviderError.InvalidResponse("no body")
                         var completed = false
@@ -388,6 +407,8 @@ internal suspend fun OkHttpClient.sse(
                             }
                         }
                         if (terminal.compareAndSet(false, true)) cont.resume(completed)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (terminal.compareAndSet(false, true)) cont.resumeWithException(e)
                     } catch (e: IOException) {
                         if (terminal.compareAndSet(false, true)) {
                             cont.resumeWithException(networkError(e))

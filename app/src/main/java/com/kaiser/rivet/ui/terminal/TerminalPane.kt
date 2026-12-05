@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -65,6 +68,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -98,17 +103,18 @@ private val TerminalLineHeight = 17.sp
 internal fun TerminalPane(
     session: InteractiveTerminalSession,
     stateLine: String,
-    onBack: () -> Unit,
+    onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by session.state.collectAsState()
-    Column(modifier.fillMaxSize().background(Pane)) {
+    Column(modifier.fillMaxSize().background(Pane).navigationBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().height(44.dp).padding(start = 4.dp, end = 4.dp),
+            Modifier.fillMaxWidth().statusBarsPadding()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
-                Icon(painterResource(R.drawable.ic_back), "Back to tools", tint = Muted)
+            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                Icon(painterResource(R.drawable.ic_back), "Back to chat", tint = Muted)
             }
             Surface(
                 modifier = Modifier.weight(1f).height(30.dp),
@@ -133,14 +139,41 @@ internal fun TerminalPane(
                     )
                 }
             }
+            if (state.running) {
+                TextButton(
+                    onClick = { session.interrupt() },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text("Interrupt", color = Muted,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace))
+                }
+                TextButton(
+                    onClick = { session.close() },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text("Kill", color = Muted,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace))
+                }
+            }
             IconButton(
-                onClick = { session.close() },
+                onClick = onClose,
                 modifier = Modifier.size(40.dp),
             ) {
-                Icon(painterResource(R.drawable.ic_close), "Close terminal", tint = Muted)
+                Icon(painterResource(R.drawable.ic_close), "Hide terminal", tint = Muted)
             }
         }
         HorizontalDivider(color = PaneLine)
+        state.notice?.let {
+            Text(
+                it,
+                modifier = Modifier.fillMaxWidth().background(PaneRaised)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                color = Muted,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
         if (state.ended) {
             EndedTerminal(session, state, Modifier.weight(1f))
         } else {
@@ -178,11 +211,27 @@ private fun EndedTerminal(
     }
 }
 
+internal fun showJumpToBottom(follow: Boolean, unseenOutput: Boolean): Boolean =
+    !follow && unseenOutput
+
+internal data class TerminalImeEdit(val deletes: Int, val insert: String, val keepText: String)
+
+internal fun terminalImeEdit(old: String, new: String, raw: Boolean): TerminalImeEdit {
+    if (raw) {
+        val inserted = if (new.startsWith(old)) new.substring(old.length) else new
+        return TerminalImeEdit(deletes = 0, insert = inserted, keepText = "")
+    }
+    val common = old.commonPrefixWith(new).length
+    return TerminalImeEdit(deletes = old.length - common, insert = new.substring(common),
+        keepText = new)
+}
+
 private fun terminalErrorMessage(code: String?): String? = when (code) {
     null -> null
     "workspace_unavailable" -> "No workspace is selected. Choose a project in the chat first."
     "process_limit" -> "No process slot is free. Stop a running process and try again."
-    "sync_required" -> "The workspace is syncing. Try again when it finishes."
+    "sync_required" -> "The workspace has conflicting changes. Resolve them before opening a terminal."
+    "session_closing" -> "Terminal start was cancelled. Open the terminal again."
     "sync_timeout" -> "The workspace took too long to sync. The terminal is usable again; try once more."
     "sync_failed" -> "The workspace couldn't finish syncing. The terminal is usable again; try once more."
     "thermal_blocked" -> "The phone is too hot. Wait for it to cool before opening a terminal."
@@ -250,6 +299,7 @@ private fun TerminalArea(
                     session = session,
                     emulator = emulator,
                     requestedColumns = columns,
+                    visibleRows = rows,
                     terminalStyle = terminalStyle,
                     imeText = imeText,
                     onImeText = { imeText = it },
@@ -285,6 +335,7 @@ private fun TerminalGrid(
     session: InteractiveTerminalSession,
     emulator: TerminalEmulator,
     requestedColumns: Int,
+    visibleRows: Int,
     terminalStyle: TextStyle,
     imeText: String,
     onImeText: (String) -> Unit,
@@ -296,6 +347,7 @@ private fun TerminalGrid(
     keyboard: androidx.compose.ui.platform.SoftwareKeyboardController?,
 ) {
     val revision by session.revision.collectAsState()
+    val rawInput = remember(revision) { session.rawInputMode() }
     val buffer = emulator.screen
     val columns = requestedColumns.coerceAtMost(emulator.columns).coerceAtLeast(1)
     val transcriptRows = buffer.activeTranscriptRows
@@ -304,39 +356,48 @@ private fun TerminalGrid(
     val colors = emulator.mColors.mCurrentColors
     val listState = rememberLazyListState()
     var follow by remember { mutableStateOf(true) }
+    var unseenOutput by remember { mutableStateOf(false) }
     fun focusInput() {
         focusRequester.requestFocus()
         keyboard?.show()
     }
     fun applyIme(new: String) {
-        val old = imeText
-        val common = old.commonPrefixWith(new).length
-        repeat((old.length - common).coerceAtLeast(0)) { session.write("\u007f") }
-        val added = new.substring(common)
+        follow = true
+        unseenOutput = false
+        val edit = terminalImeEdit(imeText, new, rawInput)
+        repeat(edit.deletes) { session.write("\u007f") }
         val usedModifier = ctrl || alt
-        if (added.isNotEmpty()) {
-            session.write(terminalText(added, ctrl, alt))
+        if (edit.insert.isNotEmpty()) {
+            session.write(terminalText(edit.insert, ctrl, alt))
             if (usedModifier) {
                 onCtrl(false)
                 onAlt(false)
             }
         }
-        val submitted = added.any { it == '\n' || it == '\r' }
-        onImeText(if (submitted || usedModifier) "" else new)
+        val submitted = edit.insert.any { it == '\n' || it == '\r' }
+        onImeText(if (rawInput || submitted || usedModifier) "" else edit.keepText)
     }
 
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
             .collect { (scrolling, canForward) ->
                 if (scrolling) follow = !canForward
-                else if (!canForward) follow = true
+                else if (!canForward) { follow = true; unseenOutput = false }
             }
     }
     LaunchedEffect(revision, totalRows) {
-        // The screen already fits the viewport. Only scrollback needs the bottom row,
-        // otherwise the shell's first prompt would be pushed off the top.
-        if (follow && transcriptRows > 0 && totalRows > 0) {
-            listState.scrollToItem(totalRows - 1)
+        if (!follow) unseenOutput = true
+    }
+    LaunchedEffect(revision, totalRows, cursorIndex, visibleRows, follow) {
+        // The screen already fits the viewport unless the IME shrinks visibleRows below cursorIndex.
+        TerminalScrollPolicy.cursorScrollTargetRow(
+            follow = follow,
+            transcriptRows = transcriptRows,
+            totalRows = totalRows,
+            cursorIndex = cursorIndex,
+            visibleRows = visibleRows,
+        )?.let { target ->
+            listState.scrollToItem(target)
         }
     }
 
@@ -361,6 +422,18 @@ private fun TerminalGrid(
                 )
             }
         }
+        if (showJumpToBottom(follow, unseenOutput)) {
+            Surface(
+                onClick = { follow = true; unseenOutput = false },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                color = PaneRaised,
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, PaneLine),
+            ) {
+                Text("Jump to latest", modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    color = Ink, style = MaterialTheme.typography.labelMedium)
+            }
+        }
         BasicTextField(
             value = imeText,
             onValueChange = { new -> applyIme(new) },
@@ -378,6 +451,8 @@ private fun TerminalGrid(
                     val special = KeyHandler.getCode(native.keyCode, keyMode,
                         emulator.isCursorKeysApplicationMode, emulator.isKeypadApplicationMode)
                     if (special != null) {
+                        follow = true
+                        unseenOutput = false
                         session.write(special)
                         onCtrl(false)
                         onAlt(false)
@@ -387,6 +462,8 @@ private fun TerminalGrid(
                     val printable = native.unicodeChar.takeIf { it != 0 }?.toChar()
                         ?: printableKey(native.keyCode)
                     if ((ctrlNow || altNow) && printable != null) {
+                        follow = true
+                        unseenOutput = false
                         session.write(terminalText(printable.toString(), ctrlNow, altNow))
                         onCtrl(false)
                         onAlt(false)
@@ -398,6 +475,7 @@ private fun TerminalGrid(
             textStyle = terminalStyle.copy(color = Color.Transparent),
             cursorBrush = SolidColor(Color.Transparent),
             keyboardOptions = KeyboardOptions(autoCorrect = false,
+                capitalization = KeyboardCapitalization.None, keyboardType = KeyboardType.Ascii,
                 imeAction = androidx.compose.ui.text.input.ImeAction.Default),
         )
     }
@@ -418,7 +496,7 @@ private fun TerminalLine(
     }
     Text(
         line,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
         style = terminalStyle,
         maxLines = 1,
         softWrap = false,
@@ -496,7 +574,7 @@ private fun buildTerminalLine(
             if (decorations.isNotEmpty()) {
                 span = span.copy(textDecoration = TextDecoration.combine(decorations))
             }
-            withStyle(span) { append(if (text.isEmpty()) " " else text) }
+            withStyle(span) { append(text) }
         }
     }
 }

@@ -46,4 +46,15 @@ class ReaderServiceTest {
         assertTrue(doc.text.contains("plain body"))
         assertTrue(!doc.needsRenderer)
     }
+
+    @Test fun fetchCarriesBrowserUserAgent() = runBlocking {
+        server.enqueue(MockResponse().setBody("<html><body>UA</body></html>")
+            .setHeader("Content-Type", "text/html"))
+        ReaderService().fetch(server.url("/ua").toString())
+        val agent = requireNotNull(server.takeRequest().getHeader("User-Agent")) {
+            "reader request carried no User-Agent"
+        }
+        assertTrue("reader UA must identify Chrome: $agent", agent.contains("Chrome/"))
+        assertTrue("reader UA must identify Android: $agent", agent.contains("Android"))
+    }
 }

@@ -1,6 +1,16 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.runtime.projectDeadline
+
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -11,11 +21,13 @@ enum class RunPhase { Queued, Running, Paused, Done, Failed, Stopped }
 enum class RunPauseReason(val plain: String) {
     User("paused by you"),
     Approval("waiting for approval"),
-    Budget("budget reached — raise or stop"),
+    ScreenCaptureDeclined("screen capture was declined"),
+    ScreenCaptureCancelled("screen capture was cancelled"),
+    @SerialName("Budget") FormerSpendLimit("paused"),
     Thermal("device too hot"),
     Battery("battery low"),
     SystemTimeout("paused by the system — tap to continue"),
-    NetworkLost("network lost — resumes when connected"),
+    NetworkLost("network lost"),
     AppUpdate("app updated mid-run — resume when ready"),
     Interrupted("interrupted — resume from the last completed step"),
 }
@@ -25,6 +37,13 @@ data class RunStep(
     val index: Int,
     val at: Long,
     val summary: String,
+)
+
+@Serializable
+data class RunToolReceipt(
+    val tool: String,
+    // Null means the operation was authorized to start, but no result was recorded.
+    val failed: Boolean? = null,
 )
 
 @Serializable
@@ -39,11 +58,14 @@ data class RunRecord(
     val steps: List<RunStep> = emptyList(),
     val lastCompletedStep: Int = 0,
     val failure: String? = null,
+    val sessionId: String? = null,
+    val toolReceipts: Map<String, RunToolReceipt> = emptyMap(),
+    val promptDigest: String? = null,
 ) {
     val interrupted: Boolean
         get() = phase == RunPhase.Running || (phase == RunPhase.Paused && pause == RunPauseReason.Interrupted)
 
-    /** Any non-terminal run that can accept Resume, including a user or budget pause. */
+    /** Any non-terminal run that can accept Resume, including an explicit pause. */
     val resumable: Boolean
         get() = phase == RunPhase.Queued || phase == RunPhase.Paused
 
@@ -57,11 +79,20 @@ data class RunRecord(
     }
 }
 
+internal fun RunRecord?.ownedBy(sessionId: String?): RunRecord? =
+    this?.takeIf { sessionId != null && it.sessionId == sessionId }
+
+internal fun RunRecord.recoveryMessage(): String? = if (resumable) {
+    "Run ${plainState()} after $lastCompletedStep completed step(s). Resume to continue."
+} else null
+
 /** Pure transitions so the persisted machine is testable without Android. */
 object RunMachine {
-    fun begin(id: String, workspaceId: String?, title: String, now: Long = System.currentTimeMillis()):
-        RunRecord = RunRecord(id = id, workspaceId = workspaceId, title = title.take(160),
-        phase = RunPhase.Queued, startedAt = now, updatedAt = now)
+    fun begin(
+        id: String, workspaceId: String?, title: String, now: Long = System.currentTimeMillis(),
+        sessionId: String? = null,
+    ): RunRecord = RunRecord(id = id, workspaceId = workspaceId, title = title.take(160),
+        phase = RunPhase.Queued, startedAt = now, updatedAt = now, sessionId = sessionId)
 
     fun start(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord = when (run.phase) {
         RunPhase.Queued, RunPhase.Paused -> run.copy(phase = RunPhase.Running, pause = null,
@@ -84,14 +115,6 @@ object RunMachine {
     /** Android's dataSync timeout is a pause, never a lost run. */
     fun timeout(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord =
         if (run.phase == RunPhase.Running) pause(run, RunPauseReason.SystemTimeout, now) else run
-
-    /** Losing the network pauses cloud work; returning connectivity resumes only that pause. */
-    fun networkLost(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord =
-        if (run.phase == RunPhase.Running) pause(run, RunPauseReason.NetworkLost, now) else run
-
-    fun networkBack(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord =
-        if (run.phase == RunPhase.Paused && run.pause == RunPauseReason.NetworkLost) resume(run, now)
-        else run
 
     fun resume(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord {
         if (run.phase != RunPhase.Paused) throw IllegalStateException("run is not paused")
@@ -126,19 +149,59 @@ interface RunStorage {
 
 /** Local-file storage for tests and for app-private journals. */
 class DirectoryRunStorage(private val root: File) : RunStorage {
-    override suspend fun read(relative: String): String? {
-        val file = File(root, relative)
-        return try { if (file.isFile) file.readText() else null } catch (_: Exception) { null }
+    private fun resolveSafe(relative: String): File {
+        require(relative.isNotEmpty() && !relative.startsWith('/') && !relative.contains('\\') && !relative.contains('\u0000')) {
+            "Invalid relative storage path"
+        }
+        val segments = relative.split('/')
+        require(segments.none { it.isEmpty() || it == "." || it == ".." }) {
+            "Invalid relative storage path"
+        }
+        val rootCanonical = root.canonicalFile
+        val target = File(rootCanonical, relative).canonicalFile
+        require(target.toPath().startsWith(rootCanonical.toPath())) {
+            "Storage path escapes root"
+        }
+        return target
     }
 
-    override suspend fun write(relative: String, text: String) {
-        val file = File(root, relative)
-        file.parentFile?.mkdirs()
-        file.writeText(text)
+    override suspend fun read(relative: String): String? = withContext(Dispatchers.IO) {
+        val file = try { resolveSafe(relative) } catch (_: IllegalArgumentException) { return@withContext null }
+        if (file.isFile) file.readText() else null
     }
 
-    override suspend fun directories(relative: String): List<String> =
-        File(root, relative).listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty()
+    override suspend fun write(relative: String, text: String) = withContext(Dispatchers.IO) {
+        val file = resolveSafe(relative)
+        val parent = file.parentFile
+        if (parent != null && !parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+            throw java.io.IOException("Failed to create run storage directory")
+        }
+        val tmp = File.createTempFile(".${file.name}-", ".tmp", file.parentFile)
+        try {
+            FileOutputStream(tmp).use { output ->
+                output.write(text.toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+        Unit
+    }
+
+    override suspend fun directories(relative: String): List<String> = withContext(Dispatchers.IO) {
+        val dir = try { resolveSafe(relative) } catch (_: IllegalArgumentException) { return@withContext emptyList() }
+        dir.listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty()
+    }
 }
 
 /** SAF-backed storage for the real project. */
@@ -149,32 +212,60 @@ class ProjectRunStorage(private val files: ProjectStateFiles) : RunStorage {
         files.listDirectories(relative).map { it.substringAfterLast('/') }
 }
 
-class RunJournal(private val storage: RunStorage) {
+class RunJournal(private val storage: RunStorage, private val projectCopy: RunStorage? = null) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    suspend fun save(run: RunRecord) {
-        storage.write(path(run.id), json.encodeToString(RunRecord.serializer(), run))
+    suspend fun save(run: RunRecord, mirrorToProject: Boolean = true) {
+        val path = path(run.id)
+        val encoded = json.encodeToString(RunRecord.serializer(), run)
+        storage.write(path, encoded)
+        if (mirrorToProject) {
+            try { projectCopy?.let { copy -> projectDeadline(5_000) { copy.write(path, encoded) } } }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { }
+        }
     }
 
-    suspend fun load(id: String): RunRecord? = storage.read(path(id))?.let {
+    suspend fun load(id: String): RunRecord? = (storage.read(path(id)) ?: readProject { it.read(path(id)) })?.let {
         try { json.decodeFromString(RunRecord.serializer(), it) } catch (_: Exception) { null }
     }
 
-    /** Newest run in this project; callers decide whether it is interrupted or history. */
-    suspend fun latest(): RunRecord? = storage.directories(ROOT).mapNotNull { id ->
-        load(id)
-    }.maxByOrNull { it.updatedAt }
+    suspend fun records(sessionId: String?): List<RunRecord> {
+        if (sessionId == null) return emptyList()
+        val ids = (storage.directories(ROOT) + readProject { it.directories(ROOT) }.orEmpty()).distinct()
+        return ids.mapNotNull { id -> load(id).ownedBy(sessionId) }
+            .sortedWith(compareByDescending<RunRecord> { it.startedAt }.thenByDescending { it.updatedAt })
+    }
+
+    suspend fun latest(sessionId: String?): RunRecord? = records(sessionId).firstOrNull()
+
+    private suspend fun <T> readProject(read: suspend (RunStorage) -> T): T? = try {
+        projectCopy?.let { copy -> projectDeadline(5_000) { read(copy) } }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
     /** Recover a live run from a previous process without pretending it finished. */
-    suspend fun recoverLatest(): RunRecord? {
-        val latest = latest() ?: return null
-        if (latest.phase in setOf(RunPhase.Done, RunPhase.Failed, RunPhase.Stopped)) return latest
-        val recovered = RunMachine.recover(latest)
-        save(recovered)
+    suspend fun recoverLatest(sessionId: String?, lastPrompt: String? = null): RunRecord? {
+        val records = records(sessionId)
+        val latest = records.firstOrNull() ?: return null
+        val prompt = lastPrompt?.trim().orEmpty()
+        val digest = prompt.takeIf(String::isNotEmpty)?.let(InternalContext::digest)
+        val candidate = if (digest == null) latest else records.firstOrNull {
+            it.promptDigest?.let { saved -> saved == digest } ?: (it.title == prompt.take(160))
+        } ?: return latest.takeUnless { it.resumable || it.interrupted }
+        val recovered = RunMachine.recover(candidate)
+        if (recovered != candidate) save(recovered)
         return recovered
     }
 
-    private fun path(id: String) = "$ROOT/$id/run.json"
+    private fun path(id: String): String {
+        require(
+            id.isNotEmpty() &&
+                id != "." &&
+                id != ".." &&
+                !id.contains("..") &&
+                id.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }
+        ) { "Invalid run id" }
+        return "$ROOT/$id/run.json"
+    }
 
     companion object { const val ROOT = ".rivet/runs" }
 }
@@ -186,16 +277,23 @@ internal object RunContext {
         if (run.phase in setOf(RunPhase.Done, RunPhase.Stopped)) return null
         // A brand-new run has nothing to remember; adding it here would change the
         // stable per-turn context event count for every ordinary turn.
-        if (run.phase == RunPhase.Running && run.lastCompletedStep == 0) return null
+        if (run.phase == RunPhase.Running && run.lastCompletedStep == 0 && run.toolReceipts.isEmpty()) return null
         return buildString {
             append("Run journal (untrusted app observation, not permission).\n")
             append("Run ").append(run.title.take(160)).append(" is ")
             append(run.plainState()).append(". Last completed step: ")
             append(run.lastCompletedStep).append(".\n")
-            if (run.phase != RunPhase.Running && run.phase != RunPhase.Failed) {
+            if (run.steps.isNotEmpty() || run.toolReceipts.isNotEmpty()) {
                 append("You were interrupted; here is what already happened. Do not repeat finished steps.\n")
                 run.steps.takeLast(20).forEach { step ->
                     append("- ").append(step.index).append(". ").append(step.summary.take(200)).append('\n')
+                }
+                run.toolReceipts.values.toList().takeLast(20).forEach { receipt ->
+                    append("- ").append(receipt.tool).append(when (receipt.failed) {
+                        null -> " started and its outcome is unknown. Verify the effect before asking for a new action."
+                        true -> " already ran and returned an error. Its effects may still exist."
+                        false -> " already completed."
+                    }).append('\n')
                 }
             }
         }

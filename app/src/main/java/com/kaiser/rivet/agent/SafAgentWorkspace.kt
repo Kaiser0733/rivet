@@ -22,6 +22,12 @@ class SafAgentWorkspace(private val workspace: SafWorkspace) : AgentWorkspace {
         }
     }
 
+    override suspend fun listPage(path: String, offset: Int, limit: Int): List<AgentWorkspaceEntry> = call {
+        workspace.listDirectoryPage(WorkspacePath.parse(path), offset, limit).map {
+            AgentWorkspaceEntry(it.path.value, it.directory, it.size)
+        }
+    }
+
     override suspend fun read(path: String): AgentFileSnapshot = call {
         workspace.readTextFile(WorkspacePath.parse(path)).let {
             AgentFileSnapshot(it.path.value, it.text, it.sha256, it.size)
@@ -101,6 +107,14 @@ class SafAgentWorkspace(private val workspace: SafWorkspace) : AgentWorkspace {
             // when this provider refuses the follow-up inspection.
             AgentCreatedFile(created.path.value, inspectionError = e.reason.name.lowercase())
         }
+    }
+
+    override suspend fun createFileWithParents(path: String): AgentCreatedFile = createFileWithParents(path, null)
+
+    override suspend fun createFileWithParents(path: String, content: String?): AgentCreatedFile = call {
+        val created = workspace.createToolFile(WorkspacePath.parse(path), content)
+        AgentCreatedFile(created.entry.path.value, created.snapshot?.sha256, created.snapshot?.size,
+            created.inspectionError?.name?.lowercase())
     }
 
     override suspend fun createDirectory(path: String): AgentWorkspaceEntry = call {

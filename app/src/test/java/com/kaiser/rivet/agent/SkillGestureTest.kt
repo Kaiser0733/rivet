@@ -49,6 +49,8 @@ class SkillGestureTest {
         assertNull(skillGesture("/notes do the thing", null))
     }
 
+
+
     @Test fun invocationIsAValidContextCarryingTheRenderedBlock() {
         val message = SkillContext.invocation(skill("notes"), "ws")
         val context = message.validatedContext()
