@@ -2,6 +2,7 @@ package com.kaiser.rivet.agent
 
 import android.graphics.BitmapFactory
 import com.kaiser.rivet.provider.VisionSupport
+import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import java.io.File
@@ -13,6 +14,7 @@ data class ProjectImageRead(
     val isImage: Boolean,
     val note: String,
     val input: ProjectImageInput? = null,
+    val size: Long? = null,
 )
 
 private const val PROJECT_IMAGE_BYTES = 8L * 1024 * 1024
@@ -35,7 +37,9 @@ internal suspend fun projectImageRead(
         return@withContext ProjectImageRead(false, "This file is not an image.")
     }
     when (support) {
-        is VisionSupport.Unsupported -> return@withContext ProjectImageRead(true, "This model cannot view images.")
+        is VisionSupport.Unsupported -> return@withContext ProjectImageRead(
+            true, VisionCapability.CANNOT_VIEW_IMAGES, size = entry.size,
+        )
         VisionSupport.Unknown -> return@withContext ProjectImageRead(true,
             "Rivet could not confirm that this model can view images.")
         VisionSupport.Supported -> Unit

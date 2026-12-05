@@ -240,6 +240,7 @@ class AgentToolExecutor(
                         success(call, buildJsonObject {
                             put("path", path)
                             put("image_input", result.note)
+                            result.size?.let { put("size", it) }
                         }, "Read image $path").copy(projectImages = listOfNotNull(result.input))
                     }
                 }

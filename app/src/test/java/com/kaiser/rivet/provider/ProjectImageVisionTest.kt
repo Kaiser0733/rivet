@@ -43,13 +43,27 @@ class ProjectImageVisionTest {
         }
     }
 
-    @Test fun textOnlyModelGetsAPlainFailureInsteadOfImageBytes() = runTest {
-        val read = AgentToolCall("read", "read_image", """{"path":"shots/example.png"}""")
+    @Test fun readImageToleratesAnExtraKey() = runTest {
+        val read = AgentToolCall("read", "read_image", """{"path":"shots/example.png","format":"png"}""")
         val executor = AgentToolExecutor(FakeWorkspace(), readProjectImage = {
-            ProjectImageRead(true, "This model cannot view images.")
+            assertEquals(image.path, it)
+            ProjectImageRead(true, "Attached for vision.", image)
         })
         val result = executor.prepare(read).execute()
+        assertFalse(result.error)
+        assertEquals(listOf(image), result.projectImages)
+    }
+
+    @Test fun textOnlyModelGetsAPlainResultWithTheFilePathAndSize() = runTest {
+        val read = AgentToolCall("read", "read_image", """{"path":"shots/example.png"}""")
+        val executor = AgentToolExecutor(FakeWorkspace(), readProjectImage = {
+            ProjectImageRead(true, "This model cannot view images.", size = 42)
+        })
+        val result = executor.prepare(read).execute()
+        assertFalse(result.error)
         assertTrue(result.content.contains("This model cannot view images."))
+        assertTrue(result.content.contains("shots/example.png"))
+        assertTrue(result.content.contains(""""size":42"""))
         assertTrue(result.projectImages.isEmpty())
     }
 
