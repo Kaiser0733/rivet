@@ -6,9 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -114,22 +112,20 @@ internal fun LaunchUpdateReminder(
         }
         Unit
     }
-    val buttonShape = RoundedCornerShape(14.dp)
     AlertDialog(
         onDismissRequest = dismiss,
-        shape = RoundedCornerShape(28.dp),
         title = { Text("Update available", style = MaterialTheme.typography.titleMedium) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Rivet v$version is available. You're on v$versionName.",
                     style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = dismiss, shape = buttonShape) { Text("Later") }
-                    Button(onClick = {
+                    TextButton(onClick = dismiss) { Text("Later") }
+                    RivetOutlinedButton(onClick = {
                         dismissed = true
                         showDownload = true
                         updates.download()
-                    }, shape = buttonShape) { Text("Update") }
+                    }) { Text("Update") }
                 }
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
