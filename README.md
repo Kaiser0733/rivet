@@ -16,7 +16,7 @@ Built by [Vastraa Labs](https://vastraalabs.online).
 
 ## See it
 
-https://github.com/user-attachments/assets/b83108c7-88a5-41f8-a440-a76f53d872a5
+**[▶ Watch the 20-second demo](https://github.com/Kaiser0733/rivet/releases/download/v2.0.0/rivet-launch.mp4)**
 
 <p>
   <img src="docs/screenshots/home.jpg" width="32%" alt="Rivet home screen — pick a project and ask">
@@ -39,6 +39,8 @@ https://github.com/user-attachments/assets/b83108c7-88a5-41f8-a440-a76f53d872a5
 - Switch provider, model, or thinking level mid-chat. No restart.
 - Three modes: **Ask** (asks before everything), **Basic YOLO** (small
   stuff runs on its own), **YOLO** (no prompts).
+- Has a browser inside the app. The agent can open pages in it, and you can browse in it too.
+- Can run a model on the phone itself. No account, no cloud bill.
 - Reads `AGENTS.md` in your project, so your rules stick.
 
 ## Providers
