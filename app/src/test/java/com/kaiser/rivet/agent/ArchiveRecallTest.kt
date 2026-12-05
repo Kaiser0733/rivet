@@ -7,6 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ArchiveRecallTest {
+    @Test fun onlyShortQuestionsWithAnArchivedFactCanAnswerDirectly() {
+        val question = "What was the code word I gave you?"
+        val hit = ArchiveWindow("You", 1, 0, "The code word is juniper.", emptyList())
+        assertFalse(ArchiveRecall.shouldRecall(question, hasHistory = false))
+        assertTrue(ArchiveRecall.shouldRecall(question, hasHistory = true))
+        assertEquals(null, ArchiveRecall.exactAnswer(question, emptyList()))
+        assertEquals(null, ArchiveRecall.exactAnswer(question, listOf(hit.copy(match = "A different fact."))))
+        assertEquals(null, ArchiveRecall.exactAnswer("Review this paste.\n$question", listOf(hit)))
+        assertEquals("From you, turn 1:\n\nThe code word is juniper.", ArchiveRecall.exactAnswer(question, listOf(hit)))
+    }
+
     @Test fun referencesToPriorFactsRequireRecall() {
         assertTrue(ArchiveRecall.required("What was the code word I gave you?"))
         assertTrue(ArchiveRecall.required("What did I say earlier?"))

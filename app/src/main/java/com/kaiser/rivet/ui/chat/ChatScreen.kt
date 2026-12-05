@@ -153,6 +153,7 @@ import com.kaiser.rivet.chat.draftToSend
 import com.kaiser.rivet.chat.liveStatusLabel
 import com.kaiser.rivet.chat.withDraft
 import com.kaiser.rivet.chat.liveStatusLine
+import com.kaiser.rivet.chat.selectSessionModel
 import com.kaiser.rivet.agent.RunPhase
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.AgentApprovalRequest
@@ -183,6 +184,7 @@ import com.kaiser.rivet.ui.foldChevronRotation
 import com.kaiser.rivet.ui.RivetOutlinedButton
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
+import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -202,10 +204,11 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
     val skillCatalog by chatViewModel.skillCatalog.collectAsState()
     val providers by providersViewModel.listState.collectAsState()
+    val chatModel = selectSessionModel(state.modelSelection, providers.activeId, providers.configs)
     val projectBinding = projectBindingState(state.currentSessionId, state.currentSessionWorkspaceId,
         state.projectIdentity, state.projectLoading)
-    LaunchedEffect(state.ready, state.currentSessionId, state.projectIdentity, state.projectLoading, providers.activeId) {
-        if (providers.activeId != null) chatViewModel.openPendingStarter()
+    LaunchedEffect(state.ready, state.currentSessionId, state.projectIdentity, state.projectLoading, chatModel?.id) {
+        if (chatModel != null) chatViewModel.openPendingStarter()
     }
     var modelSheetVisible by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -246,7 +249,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
             }) { Text("Discard pending changes") } },
             dismissButton = { TextButton(onClick = { confirmDiscard = null }) { Text("Cancel") } })
     }
-    val activeProvider = providers.configs.firstOrNull { it.id == providers.activeId }
+    val activeProvider = chatModel
     val contextReading = activeProvider?.let { config -> state.contextMeter?.takeIf { it.matches(config) } }
     LaunchedEffect(activeProvider, state.currentSessionId, state.ready, state.projectLoading, state.streaming) {
         if (activeProvider != null) chatViewModel.refreshContextMeter(activeProvider)
@@ -286,10 +289,16 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     }
 
     if (modelSheetVisible) {
+        val pickerSession = remember { state.currentSessionId }
+        LaunchedEffect(state.currentSessionId) {
+            if (state.currentSessionId != pickerSession) modelSheetVisible = false
+        }
         ProtectedControls {
             ModelSheet(
                 providersViewModel = providersViewModel,
-                activeId = providers.activeId,
+                activeId = chatModel?.id,
+                activeModel = chatModel?.model,
+                onModelSelected = { chatViewModel.setSessionModel(pickerSession, it) },
                 onDismiss = { modelSheetVisible = false },
                 onManageProviders = {
                     modelSheetVisible = false
@@ -413,7 +422,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 }
                 val modelSelector: (@Composable () -> Unit)? =
                     if (providers.configs.isNotEmpty()) {
-                        { ProtectedControls { ModelSelector(providersViewModel) { modelSheetVisible = true } } }
+                        { ProtectedControls { ModelSelector(chatModel) { modelSheetVisible = true } } }
                     } else null
                 val sharedContent by chatViewModel.sharedContent.collectAsState()
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
@@ -537,9 +546,7 @@ private fun WorkingFolder(name: String?, path: String?, onOpen: () -> Unit, comp
 // The composer's one quiet control: current model, and its effort when the provider
 // offers a choice. Both are changed in ModelSheet; this only shows and opens it.
 @Composable
-private fun ModelSelector(providersViewModel: ProvidersViewModel, onOpen: () -> Unit) {
-    val state by providersViewModel.listState.collectAsState()
-    val active = state.configs.firstOrNull { it.id == state.activeId }
+private fun ModelSelector(active: ProviderConfig?, onOpen: () -> Unit) {
     val modelLabel = active?.let {
         if (it.type == ProviderType.Local) it.name.removePrefix("Local · ")
         else displayModelName(it.model)

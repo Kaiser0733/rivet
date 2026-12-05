@@ -1,5 +1,7 @@
 package com.kaiser.rivet.provider
 
+import com.kaiser.rivet.agent.MediaInput
+import kotlinx.coroutines.CancellationException
 import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
@@ -26,6 +28,10 @@ internal class GeminiClient(
     private val config: ProviderConfig,
     private val apiKey: String,
 ) : ProviderClient {
+    private var inputConfig = config
+    var onInputObserved: suspend (String, InputModality, Boolean, Long) -> Unit = { _, _, _, _ -> }
+
+    fun resolvedInputs(model: String): ResolvedInputs = InputCapability.resolve(inputConfig, model)
 
     override suspend fun listModels(): List<ModelInfo> {
         val endpoint = requestBuilder(Endpoints.geminiModels(config.baseUrl)).build().url
@@ -53,6 +59,7 @@ internal class GeminiClient(
                         id, model["displayName"]?.str() ?: name, model["inputTokenLimit"].positiveInt(),
                         outputLimitTokens = model["outputTokenLimit"].positiveInt(),
                         supportsVision = VisionCapability.metadataVisionOrTrue(model),
+                        inputModalities = InputCapability.metadata(model),
                     ))
                 }
                 if (models.size >= MAX_RETAINED_MODELS) {
@@ -90,10 +97,49 @@ internal class GeminiClient(
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
             }
         } else source to emptyMap()
+        val media = withContext(Dispatchers.IO) { ProviderMediaAttachments.prepare(messages, inputConfig, request.model) }
+        val sent = media.payloads.keys.map { it.modality }.toSet()
+        val response = try {
+            stream(request, media, images, onReasoning, onDelta)
+        } catch (error: ProviderError) {
+            val rejected = InputCapability.rejectedInput(error, sent)
+                ?.takeIf { InputCapability.canLearn(inputConfig, request.model, it) } ?: throw error
+            observeInput(request.model, rejected, false)
+            val retry = withContext(Dispatchers.IO) {
+                ProviderMediaAttachments.prepare(messages, inputConfig, request.model, omit = rejected)
+            }
+            val reply = stream(request, retry, images, onReasoning, onDelta)
+            val note = "This model rejected the ${rejected.label.lowercase()} attachment."
+            return reply.copy(text = listOf(note, reply.text).filter(String::isNotBlank).joinToString("\n\n"))
+        }
+        for (input in sent) {
+            if (InputCapability.canLearn(inputConfig, request.model, input)) observeInput(request.model, input, true)
+        }
+        return response
+    }
+
+    private suspend fun observeInput(model: String, input: InputModality, accepted: Boolean) {
+        val now = System.currentTimeMillis()
+        val previous = inputConfig.inputLearning[model]?.get(input)
+        if (accepted && previous?.supportsVision == true && now < previous.expiresAt) return
+        inputConfig = InputCapability.learn(inputConfig, model, config.baseUrl, input, accepted, now)
+        try {
+            onInputObserved(model, input, accepted, now)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A failed settings write does not invalidate the reply.
+        }
+    }
+
+    private suspend fun stream(
+        request: AgentRequest, media: PreparedMedia, images: Map<String, EncodedImage>,
+        onReasoning: (String) -> Unit, onDelta: (String) -> Unit,
+    ): AgentResponse {
         val body = buildJsonObject {
             put("contents", buildJsonArray {
-                messages.forEach { m ->
-                    add(geminiMessage(m, images))
+                media.messages.forEach { m ->
+                    add(geminiMessage(m, images, media.payloads))
                 }
             })
             if (request.system.isNotEmpty()) {
@@ -138,6 +184,7 @@ internal class GeminiClient(
 internal fun geminiMessage(
     message: AgentMessage,
     images: Map<String, EncodedImage> = emptyMap(),
+    media: Map<MediaInput, String> = emptyMap(),
 ): JsonObject {
     val state = message.transportState?.let { raw ->
         parseJsonObject(raw)
@@ -157,6 +204,7 @@ internal fun geminiMessage(
                         put("mimeType", image.mime); put("data", image.base64)
                     }) })
                 }
+                message.mediaInputs.forEach { input -> media[input]?.let { add(geminiMediaPart(input.mime, it)) } }
             })
         }
         AgentRole.Assistant -> buildJsonObject {
@@ -194,9 +242,14 @@ internal fun geminiMessage(
                         put("mimeType", image.mime); put("data", image.base64)
                     }) })
                 }
+                result.mediaInputs.forEach { input -> media[input]?.let { add(geminiMediaPart(input.mime, it)) } }
             } })
         }
     }
+}
+
+private fun geminiMediaPart(mime: String, data: String): JsonObject = buildJsonObject {
+    put("inlineData", buildJsonObject { put("mimeType", mime); put("data", data) })
 }
 
 internal class GeminiAgentStream(

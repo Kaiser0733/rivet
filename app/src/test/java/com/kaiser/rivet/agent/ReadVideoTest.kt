@@ -1,0 +1,65 @@
+package com.kaiser.rivet.agent
+
+import com.kaiser.rivet.agent.AgentToolExecutorTest.FakeWorkspace
+import com.kaiser.rivet.provider.EncodedImage
+import com.kaiser.rivet.provider.ProviderVisionAttachments
+import com.kaiser.rivet.provider.VisionSupport
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ReadVideoTest {
+    @Test fun videoFramesUseTheImagePathInTimelineOrderWithoutTheStillImageCap() = runTest {
+        val frames = (0 until 12).map { ProjectImageInput("clip.mp4 (0:$it)", "/cache/frame-$it.jpg") }
+        val executor = AgentToolExecutor(FakeWorkspace(), readProjectVideo = {
+            assertEquals("clip.mp4", it)
+            ProjectVideoRead("Attached video (0:12). Frames in order: 0:00, 0:02.", 120, frames)
+        })
+        val call = AgentToolCall("video", "read_video", """{"path":"clip.mp4","format":"frames"}""")
+        val result = executor.prepare(call).execute()
+        assertFalse(result.error)
+        assertEquals(frames, result.videoFrames)
+        assertTrue(result.content.contains("Frames in order"))
+        val message = AgentMessage.tools(listOf(result))
+        val (_, images) = ProviderVisionAttachments.prepare(listOf(message), VisionSupport.Supported) {
+            EncodedImage("image/jpeg", it)
+        }
+        assertEquals(frames.map { it.cachePath },
+            ProviderVisionAttachments.toolImages(result, images).map { it.image.base64 })
+    }
+
+    @Test fun unsupportedVideoReturnsItsPathAndSizeAsAPlainResult() = runTest {
+        val executor = AgentToolExecutor(FakeWorkspace(), readProjectVideo = {
+            ProjectVideoRead("This model can't watch videos.", 120)
+        })
+        val result = executor.prepare(AgentToolCall("video", "read_video", """{"path":"clip.mp4"}""")).execute()
+        assertFalse(result.error)
+        assertTrue(result.content.contains("can't watch videos"))
+        assertTrue(result.content.contains("clip.mp4"))
+        assertTrue(result.content.contains("120"))
+        assertTrue(result.videoFrames.isEmpty())
+    }
+
+    @Test fun malformedReadVideoCallsTripTheExistingBreaker() = runTest {
+        val executor = AgentToolExecutor(FakeWorkspace(), readProjectVideo = {
+            error("A missing path can't reach the file reader.")
+        })
+        var requests = 0
+        var attempts = 0
+        val run = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (++requests <= 4) AgentResponse(toolCalls = listOf(AgentToolCall("video-$requests", "read_video", "{}")))
+                else AgentResponse(text = "Continued")
+            },
+            prepareTool = { attempts++; executor.prepare(it) },
+            requestApproval = { false },
+        ).run(listOf(AgentMessage.user("Watch the project clip")), AgentToolExecutor.definitions)
+        val results = run.messages.flatMap { it.toolResults }
+        assertEquals(3, attempts)
+        assertTrue(results.take(3).all { it.error && it.content.contains("path (string)") })
+        assertFalse(results.last().error)
+        assertTrue(results.last().content.contains("Continue without this call."))
+    }
+}

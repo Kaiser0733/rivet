@@ -126,14 +126,31 @@ internal class CodingSessions(
         val interrupted = hasPendingToolCall(active.lastOrNull()) ||
             (header.interrupted && hasUnfinishedTurn(active))
         val messages = if (recover) recoverInterrupted(db, id, interrupted, active) else active
-        return AgentSession(messages, interrupted, id, header.title, header.workspaceId, summary)
+        return AgentSession(messages, interrupted, id, header.title, header.workspaceId, summary, modelSelection(db, id))
     }
+
+    suspend fun modelSelection(id: String): SessionModelSelection? = onDatabase { modelSelection(it, id) }
+
+    private fun modelSelection(db: SQLiteDatabase, id: String): SessionModelSelection? =
+        db.rawQuery("SELECT provider_id, model_id FROM sessions WHERE id=?", arrayOf(id)).use {
+            if (it.moveToFirst() && !it.isNull(0) && !it.isNull(1)) {
+                SessionModelSelection(it.getString(0), it.getString(1))
+            } else null
+        }
 
     override suspend fun save(messages: List<AgentMessage>, interrupted: Boolean) =
         save(messages, interrupted, expectedSessionId = null)
 
     suspend fun setWorkspace(id: String, workspaceId: String) = onDatabase { db ->
         val values = ContentValues().apply { put("workspace_id", workspaceId) }
+        check(db.update("sessions", values, "id=?", arrayOf(id)) == 1) { "Unknown conversation" }
+    }
+
+    suspend fun setModelSelection(id: String, selection: SessionModelSelection) = onDatabase { db ->
+        val values = ContentValues().apply {
+            put("provider_id", selection.providerId)
+            put("model_id", selection.modelId)
+        }
         check(db.update("sessions", values, "id=?", arrayOf(id)) == 1) { "Unknown conversation" }
     }
 
@@ -489,6 +506,14 @@ internal class CodingSessions(
         } finally { db.endTransaction() }
         val active = activeId(db)
         load(db, active, recover = active != liveSessionId)
+    }
+
+    suspend fun hasArchiveHistory(id: String, excludeLastUser: Boolean): Boolean = onDatabase { db ->
+        indexArchive(db, id)
+        db.rawQuery(
+            "SELECT COUNT(DISTINCT CAST(turn AS INTEGER)) FROM archive_fts " +
+                "WHERE session_id=? AND source IN ('You','Rivet')", arrayOf(id),
+        ).use { it.moveToFirst(); it.getInt(0) > if (excludeLastUser) 1 else 0 }
     }
 
     suspend fun searchArchive(id: String, queries: List<String>, excludeLastUser: Boolean = false):
@@ -1336,9 +1361,9 @@ internal object InterruptedTurnRecovery {
     }
 }
 
-private class SessionDatabase(context: Context) : SQLiteOpenHelper(context, "coding-sessions.db", null, 9) {
+private class SessionDatabase(context: Context) : SQLiteOpenHelper(context, "coding-sessions.db", null, 10) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, interrupted INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '', active_generation INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, interrupted INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '', active_generation INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, provider_id TEXT, model_id TEXT)")
         db.execSQL("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, payload TEXT NOT NULL)")
         db.execSQL("CREATE INDEX events_session_id ON events(session_id,id)")
         db.execSQL("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -1383,6 +1408,10 @@ private class SessionDatabase(context: Context) : SQLiteOpenHelper(context, "cod
         if (oldVersion <= 6) addMeterUsageColumn(db)
         if (oldVersion <= 7) createArchive(db)
         if (oldVersion <= 8) createComposerInbox(db)
+        if (oldVersion <= 9) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN provider_id TEXT")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN model_id TEXT")
+        }
     }
 
     private fun createComposerInbox(db: SQLiteDatabase) {

@@ -61,7 +61,8 @@ import com.kaiser.rivet.R
 import com.kaiser.rivet.provider.resolveLimits
 import com.kaiser.rivet.provider.detectedContextWindowForModel
 import com.kaiser.rivet.provider.manualContextWindowForModel
-import com.kaiser.rivet.provider.manualVisionForModel
+import com.kaiser.rivet.provider.InputModality
+import com.kaiser.rivet.provider.manualInput
 import com.kaiser.rivet.provider.offeredReasoning
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.ProviderType
@@ -350,18 +351,20 @@ fun ProviderEditor(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
 
-            if (config.type != ProviderType.Local) {
-                Text("Image input", style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(top = 12.dp))
-                val selected = config.manualVisionForModel()
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Auto" to null, "On" to true, "Off" to false).forEach { (label, value) ->
-                        FilterChip(
-                            selected = selected == value,
-                            enabled = config.model.isNotBlank(),
-                            onClick = { viewModel.setImageInput(value) },
-                            label = { Text(label) },
-                        )
+            Text("Input types", style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+            for (input in InputModality.entries) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(input.label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("Auto" to null, "On" to true, "Off" to false).forEach { (label, value) ->
+                            FilterChip(
+                                selected = config.manualInput(input) == value,
+                                enabled = config.model.isNotBlank() && config.type != ProviderType.Local,
+                                onClick = { viewModel.setModelInput(input, value) },
+                                label = { Text(label) },
+                            )
+                        }
                     }
                 }
             }

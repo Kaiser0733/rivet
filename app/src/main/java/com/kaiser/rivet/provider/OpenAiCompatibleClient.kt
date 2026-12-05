@@ -46,6 +46,7 @@ internal class OpenAiCompatibleClient(
                     id, id, inputLimit,
                     outputLimitTokens = outputLimit,
                     supportsVision = VisionCapability.openAiVisionSupport(model),
+                    inputModalities = InputCapability.metadata(model),
                 )
             }.take(MAX_RETAINED_MODELS).sortedBy { it.id.lowercase() }.toList()
         }
@@ -71,7 +72,7 @@ internal class OpenAiCompatibleClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = modelMessages(request.messages)
+        val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
         val support = visionSupport(request.model)
         val learnable = VisionCapability.canLearn(config, request.model)
         val response = try {

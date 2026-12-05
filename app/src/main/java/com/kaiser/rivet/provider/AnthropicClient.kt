@@ -65,6 +65,7 @@ internal class AnthropicClient(
                                 ?.get("supported").booleanValue(),
                         ),
                         supportsVision = VisionCapability.metadataVisionOrTrue(model),
+                        inputModalities = InputCapability.metadata(model),
                     )
                 }
                 if (models.size >= MAX_RETAINED_MODELS || page["has_more"]?.jsonPrimitive?.booleanOrNull != true) {
@@ -99,7 +100,7 @@ internal class AnthropicClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = modelMessages(request.messages)
+        val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
         val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))

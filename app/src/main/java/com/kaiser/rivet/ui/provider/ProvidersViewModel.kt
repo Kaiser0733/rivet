@@ -21,6 +21,8 @@ import com.kaiser.rivet.provider.resolveSignInClientId
 import com.kaiser.rivet.provider.resolvedManualMaxOutputTokens
 import com.kaiser.rivet.provider.runSignIn
 import com.kaiser.rivet.provider.selectListedModel
+import com.kaiser.rivet.provider.refreshRememberedModels
+import com.kaiser.rivet.provider.withChatModel
 import com.kaiser.rivet.provider.LimitSource
 import com.kaiser.rivet.provider.ModelIdNormalizer
 import com.kaiser.rivet.provider.ModelInfo
@@ -29,7 +31,8 @@ import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.provider.withMatchedLimits
 import com.kaiser.rivet.provider.withManualContextWindow
 import com.kaiser.rivet.provider.withManualMaxOutputTokens
-import com.kaiser.rivet.provider.withManualVision
+import com.kaiser.rivet.provider.InputModality
+import com.kaiser.rivet.provider.withManualInput
 import com.kaiser.rivet.provider.withModelId
 import com.kaiser.rivet.runtime.Toolchain
 import com.kaiser.rivet.subagent.PoolEntry
@@ -318,8 +321,9 @@ class ProvidersViewModel private constructor(
         )
     }
 
-    fun startEdit(id: String) {
-        val config = _listState.value.configs.firstOrNull { it.id == id } ?: return
+    fun startEdit(id: String, model: String? = null) {
+        val saved = _listState.value.configs.firstOrNull { it.id == id } ?: return
+        val config = model?.let { saved.withChatModel(it) } ?: saved
         cancelChatGptSignIn()
         cancelEditorRequests()
         val email = if (config.type == ProviderType.ChatGptPlan) {
@@ -757,7 +761,8 @@ class ProvidersViewModel private constructor(
         }
     }
 
-    fun setImageInput(supportsVision: Boolean?) = updateConfig { it.withManualVision(supportsVision) }
+    fun setModelInput(modality: InputModality, value: Boolean?) =
+        updateConfig { it.withManualInput(modality, value) }
 
     // Blank means "keep the existing stored key" for an edit; only a
     // non-empty value replaces it.
@@ -922,6 +927,14 @@ class ProvidersViewModel private constructor(
                 try {
                     val models = loadProviderModels(state.config, state.keyInput)
                     if (isCurrent(ticket)) {
+                        if (state.config.rememberedModels.isNotEmpty()) {
+                            store.mutate(state.config.id) { current ->
+                                if (current.type == state.config.type && current.baseUrl == state.config.baseUrl) {
+                                    current.refreshRememberedModels(models)
+                                } else current
+                            }
+                        }
+                        if (!isCurrent(ticket)) return@tryLaunch
                         _editorState.update {
                             val nextConfig = when {
                                 it.config.model.isBlank() && models.isNotEmpty() ->
@@ -939,7 +952,7 @@ class ProvidersViewModel private constructor(
                             val modelChanged = nextConfig.model != it.config.model
                             it.copy(
                                 models = models,
-                                config = nextConfig,
+                                config = nextConfig.refreshRememberedModels(models),
                                 contextWindowInput = if (modelChanged) {
                                     nextConfig.manualContextWindowForModel()?.toString().orEmpty()
                                 } else it.contextWindowInput,

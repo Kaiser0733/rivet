@@ -137,7 +137,7 @@ internal class WorkerRunner(
         val tools = buildList {
             if (services.browserTools != null) addAll(BrowserTools.definitions)
             if (executor != null) addAll(AgentToolExecutor.definitions.filterNot {
-                it.name in AgentToolExecutor.phoneOnlyNames || it.name == "present" || it.name == "read_image"
+                it.name in AgentToolExecutor.phoneOnlyNames || it.name in setOf("present", "read_image", "read_video")
             })
             addAll(services.extraTools)
         }.filterNot {
