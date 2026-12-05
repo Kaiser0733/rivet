@@ -2,9 +2,12 @@ package com.kaiser.rivet.chat
 
 import android.app.Application
 import com.kaiser.rivet.provider.ChatGptTokenResult
+import com.kaiser.rivet.provider.OpenAiCompatibleClient
+import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
+import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.resolveChatGptToken
 import com.kaiser.rivet.runtime.CheckpointFailure
 import com.kaiser.rivet.runtime.MirrorFailure
@@ -51,6 +54,16 @@ internal fun interface ProviderRuntimeSource {
         (load() as? ProviderRuntimeResult.Ready)?.let { listOf(it.config) }.orEmpty()
     suspend fun updateReasoning(providerId: String, level: ReasoningLevel) {}
     suspend fun updateLimits(providerId: String, transform: (ProviderConfig) -> ProviderConfig) {}
+}
+
+internal fun ProviderRuntimeSource.observeVision(client: ProviderClient, config: ProviderConfig) {
+    if (client is OpenAiCompatibleClient) client.onVisionObserved = { model, supportsVision, observedAt ->
+        updateLimits(config.id) { current ->
+            if (current.type == config.type) {
+                VisionCapability.learn(current, model, config.baseUrl, supportsVision, observedAt)
+            } else current
+        }
+    }
 }
 
 internal class StoredProviderRuntimeSource(

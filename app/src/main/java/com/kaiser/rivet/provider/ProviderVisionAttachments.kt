@@ -46,7 +46,7 @@ internal object ProviderVisionAttachments {
                         else "Rivet could not confirm that this model accepts images."
                     withImageNotes(message, message.imagePaths, note, emptyList())
                 }
-            } to trailingImages(messages, encode)
+            } to if (support is VisionSupport.Unsupported) emptyMap() else trailingImages(messages, encode)
         }
         val projectEncoded = projectImages.mapNotNull { (key, input) ->
             encode(input.cachePath)?.let { key to it }
@@ -105,7 +105,8 @@ internal object ProviderVisionAttachments {
         val missing = result.projectImages.filter { projectKey(result, it) in unavailable }
         if (missing.isEmpty()) result else {
             val original = parseJsonObject(result.content) ?: JsonObject(mapOf("output" to JsonPrimitive(result.content)))
-            result.copy(content = JsonObject(original + ("vision_note" to JsonPrimitive(
+            val adjusted = if ("image_input" in original) original + ("image_input" to JsonPrimitive(note)) else original
+            result.copy(content = JsonObject(adjusted + ("vision_note" to JsonPrimitive(
                 "$note Files: ${missing.joinToString { it.path }}",
             ))).toString())
         }

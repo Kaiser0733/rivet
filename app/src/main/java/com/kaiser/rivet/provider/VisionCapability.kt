@@ -1,8 +1,10 @@
 package com.kaiser.rivet.provider
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import java.util.concurrent.TimeUnit
 
 /** Whether the selected provider/model can accept image input. Unknown must not be claimed as support. */
 sealed interface VisionSupport {
@@ -20,39 +22,81 @@ data class VisionShotAttachment(
 
 internal object VisionCapability {
     const val LOCAL_TEXT_ONLY = "Local GGUF models run text-only and cannot view images."
+    const val CANNOT_VIEW_IMAGES = "This model cannot view images."
     const val IMAGE_REJECTION_MESSAGE =
         "This model rejected image input. Use browser_eval, browser_read, and browser_console " +
             "instead of browser_shot vision, or switch to a vision model."
 
-    fun assess(config: ProviderConfig): VisionSupport {
+    private val visionFamilies = listOf(
+        Regex("""gpt-4o(?:-mini)?|gpt-4-1(?:-mini|-nano)?"""),
+        Regex("""gpt-5(?:-[1-5])?(?:-mini|-nano|-pro|-chat-latest)?"""),
+        Regex("""claude-(?:3(?:-[57])?-(?:haiku|sonnet|opus)|(?:haiku|sonnet|opus)-4(?:-\d+)?)(?:-latest)?"""),
+        Regex("""gemini-(?:1-5|2-0|2-5)-(?:pro|flash|flash-lite)(?:-00[12]|-latest)?"""),
+        Regex(""".+-(?:vl|vision)(?:-instruct)?|llama-3-2-(?:11|90)b-vision-instruct"""),
+        Regex("""pixtral-(?:12b(?:-\d{4})?|large(?:-\d{4}|-latest)?)"""),
+    )
+    private val learningTtl = TimeUnit.DAYS.toMillis(90)
+
+    fun assess(config: ProviderConfig): VisionSupport =
+        assess(config, config.model, KnownModelLimits.bundled, System.currentTimeMillis())
+
+    fun assess(config: ProviderConfig, model: String, table: KnownModelLimits = KnownModelLimits.bundled,
+               now: Long = System.currentTimeMillis()): VisionSupport {
         if (config.type == ProviderType.Local) return VisionSupport.Unsupported(LOCAL_TEXT_ONLY)
-        val limit = config.modelContextLimit?.takeIf {
-            it.model == config.model && it.baseUrl == config.baseUrl
+        config.manualVisionForModel(model)?.let { return support(it, "Image input is turned off for $model.") }
+        metadata(config, model)?.let {
+            return support(it, "$model is marked text-only by the provider's model metadata.")
         }
-        return when (limit?.supportsVision) {
-            true -> VisionSupport.Supported
-            false -> VisionSupport.Unsupported(
-                "${config.model} is marked text-only by the provider's model metadata."
-            )
-            null -> VisionSupport.Unknown
+        if (!config.type.usesOpenAiVisionDetection()) return VisionSupport.Unknown
+        config.visionLearning[model]?.takeIf { it.baseUrl == config.baseUrl && now < it.expiresAt }?.let {
+            return support(it.supportsVision, "$model rejected image input.")
         }
+        table.lookupVision(model, config.knownProviderKey())?.let {
+            return support(it, "$model is listed as text-only.")
+        }
+        return if (likelyVision(model)) VisionSupport.Supported else VisionSupport.Unknown
     }
 
-    /** OpenAI-compatible model listing: architecture modalities, modality, then capabilities. */
+    private fun likelyVision(model: String): Boolean {
+        val id = ModelIdNormalizer.normalize(model)
+        return visionFamilies.any { it.matches(id) }
+    }
+
+    fun canLearn(config: ProviderConfig, model: String): Boolean =
+        config.type.usesOpenAiVisionDetection() &&
+            config.manualVisionForModel(model) == null && metadata(config, model) == null
+
+    fun learn(config: ProviderConfig, model: String, baseUrl: String, supportsVision: Boolean,
+              now: Long = System.currentTimeMillis()): ProviderConfig {
+        if (config.baseUrl != baseUrl || !canLearn(config, model)) return config
+        val observation = VisionLearning(baseUrl, supportsVision, now + learningTtl)
+        val previous = config.visionLearning[model]
+        if (previous != null && previous.baseUrl == baseUrl && previous.expiresAt > observation.expiresAt) return config
+        return config.copy(visionLearning = config.visionLearning + (model to observation))
+    }
+
+    private fun ProviderType.usesOpenAiVisionDetection() =
+        this == ProviderType.OpenAiCompatible || this == ProviderType.OpenRouter || this == ProviderType.OpenAi
+
+    private fun metadata(config: ProviderConfig, model: String): Boolean? =
+        config.modelContextLimit?.takeIf { it.model == model && it.baseUrl == config.baseUrl }?.supportsVision
+
+    private fun support(value: Boolean, reason: String): VisionSupport =
+        if (value) VisionSupport.Supported else VisionSupport.Unsupported(reason)
+
     fun openAiVisionSupport(model: JsonObject): Boolean? {
+        (model["supports_vision"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull?.let { return it }
         val architecture = model["architecture"]?.let { it as? JsonObject }
-        val input = architecture?.get("input_modalities")?.let { it as? kotlinx.serialization.json.JsonArray }
-        if (input != null) {
-            if (input.any {
-                    (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)
-                        ?.content.equals("image", ignoreCase = true)
-                }) return true
-            if (input.isNotEmpty()) return false
-        }
+        imageInput(architecture?.get("input_modalities") as? JsonArray)?.let { return it }
         val modality = (architecture?.get("modality") as? JsonPrimitive)?.content
         if (modality?.contains("image", ignoreCase = true) == true) return true
         val capabilities = model["capabilities"]?.let { it as? JsonObject }
         return (capabilities?.get("vision") as? JsonPrimitive)?.booleanOrNull
+            ?: imageInput((model["modalities"] as? JsonObject)?.get("input") as? JsonArray)
+    }
+
+    private fun imageInput(input: JsonArray?): Boolean? = input?.takeIf { it.isNotEmpty() }?.any {
+        (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content.equals("image", ignoreCase = true)
     }
 
     /** Anthropic/Gemini metadata may omit vision entirely; modern models still accept it. */

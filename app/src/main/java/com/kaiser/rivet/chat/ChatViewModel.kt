@@ -98,6 +98,8 @@ import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.VisionCapability
+import com.kaiser.rivet.provider.VisionSupport
+import com.kaiser.rivet.provider.OpenAiCompatibleClient
 import com.kaiser.rivet.provider.ProviderVisionAttachments
 import com.kaiser.rivet.local.LocalPrompt
 import com.kaiser.rivet.provider.isUnsupportedReasoningError
@@ -2339,6 +2341,9 @@ class ChatViewModel internal constructor(
             providerKnown = true
             apiKey = snapshot.apiKey
             val client = clientFactory(snapshot.config, snapshot.apiKey)
+            providerSource.observeVision(client, snapshot.config)
+            fun visionSupport() = (client as? OpenAiCompatibleClient)?.visionSupport(snapshot.config.model)
+                ?: VisionCapability.assess(snapshot.config)
             val runPool = turnSupport("worker settings") { subagentPoolStore.state.first() } ?: SubagentPoolState()
             _subagentPool.value = runPool
             turnToken = turnSupport("notification startup") {
@@ -2457,7 +2462,7 @@ class ChatViewModel internal constructor(
             }
             val prepareCapture = capture?.let { coordinator ->
                 { call: AgentToolCall ->
-                    PhoneCaptureTool.prepare(call, { VisionCapability.assess(snapshot.config) }, saveCapture) {
+                    PhoneCaptureTool.prepare(call, ::visionSupport, saveCapture) {
                         coordinator.capture { status ->
                             if (status == com.kaiser.rivet.ui.phone.PHONE_SHOT_WAITING_FOREGROUND) owner.update {
                                 it.copy(activity = "Waiting for Rivet to return to the screen to ask for capture permission.")
@@ -2516,8 +2521,11 @@ class ChatViewModel internal constructor(
                     preparePhoneShot = if (coordinator) prepareCapture else null,
                     preparePhoneIntent = if (coordinator) phone?.let { it::prepare } else null,
                     readProjectImage = if (coordinator) { path ->
+                        val support = visionSupport()
                         projectImageRead(selectedWorkspace, getApplication<Application>().cacheDir,
-                            VisionCapability.assess(snapshot.config), path)
+                            if (support == VisionSupport.Unknown && client is OpenAiCompatibleClient) {
+                                VisionSupport.Supported
+                            } else support, path)
                     } else null,
                     rememberMemory = { fact -> saveRememberedFacts(selectedWorkspace, listOf(fact)) },
                     externalDeletes = externalDeletes,
@@ -2826,7 +2834,7 @@ class ChatViewModel internal constructor(
                             call = call,
                             owner = RunCheckpointGate.COORDINATOR,
                             lease = browserLease,
-                            visionSupport = { VisionCapability.assess(snapshot.config) },
+                            visionSupport = ::visionSupport,
                         )
                         ?: executor?.prepare(call) ?: phone?.prepare(call) ?: PreparedAgentTool(
                         call,

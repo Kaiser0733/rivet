@@ -89,6 +89,14 @@ data class ModelLimitLearning(
 data class ModelTokenSettings(
     val manualContextWindowTokens: Int? = null,
     val manualMaxOutputTokens: Int? = null,
+    val supportsVision: Boolean? = null,
+)
+
+@Serializable
+data class VisionLearning(
+    val baseUrl: String,
+    val supportsVision: Boolean,
+    val expiresAt: Long,
 )
 
 @Serializable
@@ -123,6 +131,7 @@ data class ProviderConfig(
      * device budget; a manual value cannot raise the native context above it.
      */
     val localContextCeilingTokens: Int? = null,
+    val visionLearning: Map<String, VisionLearning> = emptyMap(),
 )
 
 fun parseTokenCount(raw: String): Int? {
@@ -187,42 +196,34 @@ fun ProviderConfig.resolvedMaxOutputTokens(targetModel: String = model): Int? =
 fun ProviderConfig.resolvedManualMaxOutputTokens(targetModel: String = model): Int? =
     manualMaxOutputForModel(targetModel)
 
+internal fun ProviderConfig.manualVisionForModel(targetModel: String = model): Boolean? =
+    modelTokenSettings[targetModel]?.supportsVision
+
+internal fun ProviderConfig.withManualVision(supportsVision: Boolean?): ProviderConfig {
+    if (model.isBlank()) return this
+    val settings = (modelTokenSettings[model] ?: ModelTokenSettings()).copy(supportsVision = supportsVision)
+    return withModelTokenSettings(settings)
+}
+
+private fun ProviderConfig.withModelTokenSettings(settings: ModelTokenSettings): ProviderConfig = copy(
+    modelTokenSettings = if (settings == ModelTokenSettings()) modelTokenSettings - model
+    else modelTokenSettings + (model to settings),
+)
+
 fun ProviderConfig.withManualContextWindow(tokens: Int?): ProviderConfig {
     val normalized = tokens?.takeIf { it > 0 }
-    val nextMap = if (model.isBlank()) {
-        modelTokenSettings
-    } else {
-        val current = modelTokenSettings[model] ?: ModelTokenSettings()
-        val updated = current.copy(manualContextWindowTokens = normalized)
-        if (updated.manualContextWindowTokens == null && updated.manualMaxOutputTokens == null) {
-            modelTokenSettings - model
-        } else {
-            modelTokenSettings + (model to updated)
-        }
-    }
-    return copy(
-        manualContextWindowTokens = normalized,
-        modelTokenSettings = nextMap,
-    )
+    val config = copy(manualContextWindowTokens = normalized)
+    if (model.isBlank()) return config
+    val settings = modelTokenSettings[model] ?: ModelTokenSettings()
+    return config.withModelTokenSettings(settings.copy(manualContextWindowTokens = normalized))
 }
 
 fun ProviderConfig.withManualMaxOutputTokens(tokens: Int?): ProviderConfig {
     val normalized = tokens?.takeIf { it > 0 }
-    val nextMap = if (model.isBlank()) {
-        modelTokenSettings
-    } else {
-        val current = modelTokenSettings[model] ?: ModelTokenSettings()
-        val updated = current.copy(manualMaxOutputTokens = normalized)
-        if (updated.manualContextWindowTokens == null && updated.manualMaxOutputTokens == null) {
-            modelTokenSettings - model
-        } else {
-            modelTokenSettings + (model to updated)
-        }
-    }
-    return copy(
-        manualMaxOutputTokens = normalized,
-        modelTokenSettings = nextMap,
-    )
+    val config = copy(manualMaxOutputTokens = normalized)
+    if (model.isBlank()) return config
+    val settings = modelTokenSettings[model] ?: ModelTokenSettings()
+    return config.withModelTokenSettings(settings.copy(manualMaxOutputTokens = normalized))
 }
 
 internal fun ProviderConfig.openRouterOutputCeiling(targetModel: String = model): Int? {
@@ -359,6 +360,7 @@ fun ProviderConfig.withEndpoint(type: ProviderType, baseUrl: String): ProviderCo
     modelContextLimit = null,
     anthropicModelMetadata = null,
     modelLimitLearning = emptyMap(),
+    visionLearning = emptyMap(),
     localContextCeilingTokens = if (type == ProviderType.Local) localContextCeilingTokens else null,
 )
 

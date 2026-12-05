@@ -61,6 +61,7 @@ import com.kaiser.rivet.R
 import com.kaiser.rivet.provider.resolveLimits
 import com.kaiser.rivet.provider.detectedContextWindowForModel
 import com.kaiser.rivet.provider.manualContextWindowForModel
+import com.kaiser.rivet.provider.manualVisionForModel
 import com.kaiser.rivet.provider.offeredReasoning
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.ProviderType
@@ -348,6 +349,22 @@ fun ProviderEditor(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
+
+            if (config.type != ProviderType.Local) {
+                Text("Image input", style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 12.dp))
+                val selected = config.manualVisionForModel()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Auto" to null, "On" to true, "Off" to false).forEach { (label, value) ->
+                        FilterChip(
+                            selected = selected == value,
+                            enabled = config.model.isNotBlank(),
+                            onClick = { viewModel.setImageInput(value) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
 
             if (state.models.isNotEmpty()) {
                 Text(stringResource(R.string.provider_models_loaded, filteredModels.totalCount),

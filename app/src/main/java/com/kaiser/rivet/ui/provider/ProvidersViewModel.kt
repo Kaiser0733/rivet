@@ -29,6 +29,7 @@ import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.provider.withMatchedLimits
 import com.kaiser.rivet.provider.withManualContextWindow
 import com.kaiser.rivet.provider.withManualMaxOutputTokens
+import com.kaiser.rivet.provider.withManualVision
 import com.kaiser.rivet.provider.withModelId
 import com.kaiser.rivet.runtime.Toolchain
 import com.kaiser.rivet.subagent.PoolEntry
@@ -755,6 +756,8 @@ class ProvidersViewModel private constructor(
             )
         }
     }
+
+    fun setImageInput(supportsVision: Boolean?) = updateConfig { it.withManualVision(supportsVision) }
 
     // Blank means "keep the existing stored key" for an edit; only a
     // non-empty value replaces it.
