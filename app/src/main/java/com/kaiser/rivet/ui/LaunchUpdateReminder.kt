@@ -41,7 +41,13 @@ internal data class UpdateReminderSnooze(val version: String, val date: LocalDat
 internal fun dismissedUpdate(version: String, today: LocalDate, checked: Boolean): UpdateReminderSnooze? =
     if (checked) UpdateReminderSnooze(version, today) else null
 
-internal fun launchUpdate(state: UpdateUiState, snooze: UpdateReminderSnooze?, today: LocalDate): ReleaseUpdate? {
+internal fun launchUpdate(
+    state: UpdateUiState,
+    snooze: UpdateReminderSnooze?,
+    today: LocalDate,
+    runActive: Boolean = false,
+): ReleaseUpdate? {
+    if (runActive) return null
     val release = (state as? UpdateUiState.Available)?.release ?: return null
     return release.takeUnless { snooze == UpdateReminderSnooze(release.version.toString(), today) }
 }
@@ -89,8 +95,8 @@ internal fun LaunchUpdateReminder(
         )
         return
     }
-    if (dismissed || runActive || !settingsReady) return
-    val release = launchUpdate(state, snooze, LocalDate.now()) ?: return
+    if (dismissed || !settingsReady) return
+    val release = launchUpdate(state, snooze, LocalDate.now(), runActive) ?: return
     val version = release.version.toString()
     if (version != launchVersion) return
     val dismiss = {

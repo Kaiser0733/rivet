@@ -35,4 +35,9 @@ class LaunchUpdateReminderTest {
         assertNull(snooze)
         assertEquals(release, launchUpdate(available, snooze, today))
     }
+
+    @Test fun anActiveRunDelaysTheReminder() {
+        assertNull(launchUpdate(available, null, today, runActive = true))
+        assertEquals(release, launchUpdate(available, null, today, runActive = false))
+    }
 }

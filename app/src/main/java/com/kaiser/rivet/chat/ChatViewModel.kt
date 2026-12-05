@@ -357,7 +357,8 @@ class ChatViewModel internal constructor(
         get() = selectedState.activeSupervisor
         set(value) { selectedState.activeSupervisor = value }
 
-    private val backgroundWorkers = mutableMapOf<SubagentSupervisor, SessionRun>()
+    private val backgroundWorkers = MutableStateFlow<Map<SubagentSupervisor, SessionRun>>(emptyMap())
+    internal val backgroundWorkersRunning = backgroundWorkers.map { it.isNotEmpty() }.distinctUntilChanged()
     private val selectedRun = MutableStateFlow(SessionRun())
     private val selectedState get() = selectedRun.value
     private val _uiState = MutableStateFlow(ChatUiState())
@@ -3648,7 +3649,7 @@ class ChatViewModel internal constructor(
     private fun finishWorkersInBackground(
         owner: SessionRun, supervisor: SubagentSupervisor, collector: Job?, scope: Job?,
     ) {
-        backgroundWorkers[supervisor] = owner
+        backgroundWorkers.update { it + (supervisor to owner) }
         viewModelScope.launch {
             suspend fun publishResults() = withContext(NonCancellable) {
                 val ownerState = owner.value
@@ -3668,7 +3669,7 @@ class ChatViewModel internal constructor(
                     publishResults()
                 }
             } finally {
-                backgroundWorkers.remove(supervisor)
+                backgroundWorkers.update { it - supervisor }
                 collector?.cancel()
                 scope?.cancel()
             }
@@ -3678,7 +3679,7 @@ class ChatViewModel internal constructor(
     fun stopSubagent(workerId: String) {
         viewModelScope.launch {
             val owner = selectedState
-            val background = backgroundWorkers.keys.firstOrNull { supervisor ->
+            val background = backgroundWorkers.value.keys.firstOrNull { supervisor ->
                 supervisor.state.value.any { it.id == workerId }
             }
             (background ?: owner.activeSupervisor)?.stop(workerId)
@@ -3759,7 +3760,7 @@ class ChatViewModel internal constructor(
     }
 
     private fun hasLiveSubagents(): Boolean =
-        activeSupervisor?.hasLiveWorkers() == true || backgroundWorkers.keys.any { it.hasLiveWorkers() }
+        activeSupervisor?.hasLiveWorkers() == true || backgroundWorkers.value.keys.any { it.hasLiveWorkers() }
 
     fun undoLastTurn() {
         val id = selectedState.value.undoCheckpointId ?: return
@@ -3847,7 +3848,7 @@ class ChatViewModel internal constructor(
 
     fun deleteSession(id: String) {
         if (runRegistry.activeRuns.value.containsKey(id) || runRegistry.isQueued(id) ||
-            backgroundWorkers.values.any { it.value.currentSessionId == id }) return
+            backgroundWorkers.value.values.any { it.value.currentSessionId == id }) return
         runRegistry.forget(id)
         changeSession { store -> store.delete(id, liveSession?.value?.currentSessionId) }
         viewModelScope.launch {
@@ -3907,7 +3908,7 @@ class ChatViewModel internal constructor(
                 val history = store.list()
                 if (ticket != generation) return@launch
                 fun liveOwner(): SessionRun? = runRegistry.activeRuns.value[selected.id]
-                    ?: backgroundWorkers.values.firstOrNull { it.value.currentSessionId == selected.id }
+                    ?: backgroundWorkers.value.values.firstOrNull { it.value.currentSessionId == selected.id }
                     ?: inboxDrains.keys.firstOrNull { it.value.currentSessionId == selected.id }
                     ?: inboxWrites.keys.firstOrNull { it.value.currentSessionId == selected.id }
                     ?: queuedLocalTurns.firstOrNull { it.owner.value.currentSessionId == selected.id }?.owner

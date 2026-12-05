@@ -502,7 +502,10 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
 
         if (context is RivetApplication) {
             val activeRuns by chatViewModel.runRegistry.activeRuns.collectAsState()
-            LaunchUpdateReminder(versionName, appearanceStore, activeRuns.isNotEmpty(), context::claimLaunchUpdateCheck)
+            val backgroundWorkers by chatViewModel.backgroundWorkersRunning.collectAsState(initial = false)
+            LaunchUpdateReminder(
+                versionName, appearanceStore, activeRuns.isNotEmpty() || backgroundWorkers, context::claimLaunchUpdateCheck,
+            )
         }
 
         if (confirmYolo) {
