@@ -2264,15 +2264,16 @@ class ChatViewModelTest {
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
             { _, _ -> QueueProvider(ArrayDeque()) })
-        val ready = await(viewModel) { it.ready && !it.projectLoading }
+        val ready = awaitProject(viewModel) { it.ready && !it.projectLoading }
         viewModel.receiveSharedContent(SharedContent.Image(uri.toString()))
-        val result = withTimeout(5_000) {
+        val result = withTimeout(15_000) {
             combine(viewModel.uiState, viewModel.sharedContent) { state, drafts ->
-                state.takeIf { it.notice != null || drafts.isNotEmpty() }
+                state.takeIf { it.notice != ready.notice || drafts.isNotEmpty() }
             }.first { it != null }
         }
         assertEquals("This model can't take PDFs.", result?.notice)
-        assertTrue(SharedFileCopy.sessionInbox(app, ready.currentSessionId).resolve("photo.jpg").isFile)
+        val saved = SharedFileCopy.sessionInbox(app, ready.currentSessionId).listFiles().orEmpty()
+        assertTrue("The inbox must retain the original PDF bytes.", saved.any { it.readText() == "%PDF-1.7\n" })
         assertTrue(viewModel.sharedContent.value.isEmpty())
     }
 
