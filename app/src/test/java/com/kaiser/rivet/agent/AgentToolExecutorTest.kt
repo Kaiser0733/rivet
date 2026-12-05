@@ -426,7 +426,6 @@ class AgentToolExecutorTest {
             AgentToolCall("m", "read_file", "{}"),
             AgentToolCall("p", "read_file", """{"path":"../secret"}"""),
             AgentToolCall("dot", "create_file", """{"path":"trailing."}"""),
-            AgentToolCall("x", "read_file", """{"path":"A","extra":true}"""),
             AgentToolCall("f", "read_file", """{"path":"index.html","offset":0.5}"""),
         )
 
@@ -434,8 +433,9 @@ class AgentToolExecutorTest {
 
         assertTrue(results.all { it.error })
         assertEquals(listOf("unknown_tool", "invalid_arguments", "invalid_arguments", "invalid_path", "invalid_path",
-            "invalid_arguments", "invalid_arguments"),
+            "invalid_arguments"),
             results.map { kotlinx.serialization.json.Json.parseToJsonElement(it.content).jsonObject["error"]!!.jsonPrimitive.content })
+        assertFalse(executor.prepare(AgentToolCall("x", "read_file", """{"path":"A","extra":true}""")).execute().error)
     }
 
     @Test

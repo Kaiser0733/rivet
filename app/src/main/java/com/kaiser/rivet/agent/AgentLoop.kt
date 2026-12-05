@@ -107,7 +107,7 @@ class AgentLoop(
         private var mutationsCompleted = 0
         private val memoryProposals = mutableListOf<MemoryProposal>()
         private val toolDefinitions = tools.associateBy { it.name }
-        private val blockedTools = mutableMapOf<String, String>()
+        private val blockedFailures = mutableSetOf<Pair<String, String>>()
         private var lastFailure: Pair<String, String>? = null
         private var consecutiveFailures = 0
 
@@ -436,7 +436,7 @@ class AgentLoop(
                     else -> 1
                 }
                 lastFailure = failure
-                if (consecutiveFailures == 3 && code != null) blockedTools[call.name] = code
+                if (consecutiveFailures == 3 && failure != null) blockedFailures += failure
                 return if (code == "invalid_arguments" && error != null) {
                     AgentToolError.withExpectedArguments(result, error, toolDefinitions[call.name])
                 } else result
@@ -450,7 +450,15 @@ class AgentLoop(
                 }
                 toolCalls++
                 lifecycle(call, AgentToolLifecycleStage.Queued)
-                blockedTools[call.name]?.let { code ->
+                val invalidCode = invalid[call.id]
+                val blockedFailure = if (invalidCode != null) {
+                    invalidCode.takeIf { (call.name to it) in blockedFailures }
+                } else {
+                    blockedFailures.firstOrNull { (name, code) ->
+                        name == call.name && code != "invalid_tool_call_id"
+                    }?.second
+                }
+                blockedFailure?.let { code ->
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     results += AgentToolResult(
                         call.id, call.name,
@@ -459,7 +467,6 @@ class AgentLoop(
                     )
                     return null
                 }
-                val invalidCode = invalid[call.id]
                 if (invalidCode != null) {
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     results += stopped(call, invalidCode)

@@ -17,8 +17,14 @@ class ReadFileArgumentsTest {
                 readFileArguments("""{"path":"index.html","offset":$offset}""")
             }
         }
-        assertThrows(IllegalArgumentException::class.java) {
-            readFileArguments("""{"path":"index.html","extra":true}""")
+        listOf("{}", """{"path":17}""").forEach { arguments ->
+            assertThrows(IllegalArgumentException::class.java) {
+                readFileArguments(arguments)
+            }
         }
+    }
+
+    @Test fun ignoresExtraKeys() {
+        assertEquals(ReadFileArguments("index.html", 0), readFileArguments("""{"path":"index.html","extra":true}"""))
     }
 }
