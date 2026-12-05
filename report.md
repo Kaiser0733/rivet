@@ -33,3 +33,29 @@ Branch `fix/vision-2.0.1` starts at `2160ff81`.
 ## Unverified
 
 The NVIDIA catalog row was checked against models.dev. The request and retry cases used a simulated provider, and the reminder and update flow used mocked release responses. An authenticated NVIDIA chat request, the reminder on physical Android hardware, and a live update download and save remain unverified.
+
+## Phase 2
+
+Phase 2 starts at `b61bfd12`.
+
+| Work | Commit | Files and behavior |
+|---|---|---|
+| Input modalities | `52b8d3cb`, `753f3e63` | `InputCapability.kt`, `ProviderConfig.kt`, `ProviderClient.kt`, `KnownModelLimits.kt`, `ProviderStore.kt`, the provider clients, and the models.dev generator and TSV. Text, image, audio, video, and PDF resolve independently. Older image settings, observations, and TSV rows still decode. Gemini retries a rejected provisional media input once and stores the result for that model, endpoint, and modality. |
+| Attachment typing and video | `753f3e63`, `10964355`, `e4f0c601`, `784d4438` | `AttachmentType.kt`, `AttachmentIntake.kt`, `ShareIntake.kt`, `SharedFileCopy.kt`, `VideoInput.kt`, `ProjectVideoRead.kt`, `AgentProtocol.kt`, `AgentToolExecutor.kt`, and the provider attachment serializers. Picker and share intake inspect file bytes and keep refusals in the session inbox. The video path samples up to 20 JPEG frames at 768 px or less and sends their timeline with the images. Gemini can carry supported inline audio, PDF, and native video formats. The frames route can remux AAC audio without re-encoding when the model takes audio and the track fits. `read_video` uses the same pipeline and tool breaker. |
+| Conversation models | `52b8d3cb`, `753f3e63`, `e4f0c601`, `219920d1` | `AgentSessionStore.kt`, `CodingSessions.kt`, `ProviderRuntimeSource.kt`, `ChatViewModel.kt`, `SessionRun.kt`, `ProvidersViewModel.kt`, `ModelSheet.kt`, and `ChatScreen.kt`. Conversation rows store a provider ID and model ID. New chats and conversations without a saved model adopt the last-used choice. A missing saved choice falls back to the global one. Catalog refreshes mark previously listed models unavailable when they disappear. |
+| Archive recall | `753f3e63` | `ArchiveRecall.kt`, `CodingSessions.kt`, and `ChatViewModel.kt`. Empty history skips recall. Empty results reach the model, and ordinary recall questions pass archive evidence as context. An anchored code-word, pinned-number, or goal question can answer directly when a matching archived assertion exists. |
+| UI consistency | `753f3e63`, `6642c39e` | `ProviderEditor.kt` uses the existing provider choice chips and header spacing for all five rows. The attach refusal uses the chat's existing notice row. `LaunchUpdateReminder.kt` uses the app's default alert dialog, outlined primary button, and text secondary action. The buttons sit above the checkbox and away from the dialog corners. |
+| Request budget | `b4e55008` | `CoordinatorBudgetTest.kt` measured and pinned the 90-token cost of the new tool declaration. Both tested coordinator requests remain below 8,000 tokens. |
+
+### Verification
+
+- The four Python generator tests passed. The scoped and split-vote fixture failed on the phase 1 generator because it had no non-image input columns. Compared all 5,540 TSV rows against phase 1 and verified that every context, output, and image cell was preserved. [models.dev API](https://models.dev/api.json)
+- Three integration regressions ran against phase 1 classes from `b61bfd12` with the phase 2 test fixtures. The disguised PDF produced a staged image without a refusal, the pasted prompt returned the canned archive answer, and reopened session A used session B's model. Each assertion failed as expected.
+- The first completed foreground Gradle run reported six failures among 2,067 tests. The corrections preserve the model selection in the live projection, allow older SQLite schemas to upgrade to the model-selection schema, include `read_video` in the tool catalog assertion, and check the retained PDF bytes independently of the document provider's display name. A focused run verified the projection correction.
+
+- The final foreground Gradle 8.13 run, `:app:testDebugUnitTest` at `219920d1`, finished with `BUILD SUCCESSFUL` in 14m 47s. JUnit XML reports 2,067 passed, zero failed, and zero skipped across 343 classes. The provider, agent, chat, and storage suites passed 288, 388, 249, and 104 tests respectively. This includes the three older-database migration fixtures, the sampling and attachment decision matrices, the read-video breaker, and the simulated Gemini audio and PDF requests.
+- A second generation matched the committed TSV byte for byte. The four generator tests passed again.
+
+### Unverified on a device
+
+Android video decoding, AAC track extraction with the platform muxer, the reminder and editor appearance on physical hardware, and live provider requests remain unverified. The 50 MiB video limit runs after the existing 64 MiB shared-file copy limit. Gemini inline media is capped at 8 MiB per request.
