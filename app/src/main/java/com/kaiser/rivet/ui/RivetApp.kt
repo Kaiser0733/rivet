@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.kaiser.rivet.agent.AutonomyMode
+import com.kaiser.rivet.RivetApplication
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.local.ModelsViewModel
 import com.kaiser.rivet.storage.AutonomyStore
@@ -497,6 +498,11 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                 )
             }
 
+        }
+
+        if (context is RivetApplication) {
+            val activeRuns by chatViewModel.runRegistry.activeRuns.collectAsState()
+            LaunchUpdateReminder(versionName, appearanceStore, activeRuns.isNotEmpty(), context::claimLaunchUpdateCheck)
         }
 
         if (confirmYolo) {

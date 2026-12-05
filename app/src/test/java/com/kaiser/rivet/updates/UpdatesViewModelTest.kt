@@ -5,8 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.ui.launchUpdate
 import java.io.File
 import java.net.Proxy
+import java.time.LocalDate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -71,6 +73,14 @@ class UpdatesViewModelTest {
         vm.check()
         withTimeout(5000) { vm.state.first { it == UpdateUiState.Current } }
         assertEquals(1, server.requestCount)
+    }
+
+    @Test fun failedCheckHasNoLaunchCard() = runBlocking<Unit> {
+        val vm = model()
+        server.enqueue(MockResponse().setResponseCode(403))
+        vm.check()
+        val state = withTimeout(5000) { vm.state.first { it is UpdateUiState.Error } }
+        assertNull(launchUpdate(state, null, LocalDate.of(2026, 12, 5)))
     }
 
     @Test fun retainedViewModelCannotDuplicateActiveDownloadOrSavePicker() = runBlocking<Unit> {

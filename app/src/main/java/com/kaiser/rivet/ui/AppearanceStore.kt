@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import java.time.LocalDate
 
 internal const val MIN_ROSE_INTENSITY = 70
 internal const val MAX_ROSE_INTENSITY = 100
@@ -34,9 +35,13 @@ class AppearanceStore(
     private val intensityKey = intPreferencesKey("rose_intensity")
 
     private val themeKey = stringPreferencesKey("theme_mode")
+    private val reminderVersionKey = stringPreferencesKey("update_reminder_version")
+    private val reminderDateKey = stringPreferencesKey("update_reminder_date")
 
-    val appearance: Flow<RivetAppearance> = dataStore.data
+    private val preferences = dataStore.data
         .catch { error -> if (error is IOException) emit(emptyPreferences()) else throw error }
+
+    val appearance: Flow<RivetAppearance> = preferences
         .map { preferences ->
             val storedTheme = preferences.asMap()[themeKey] as? String
             RivetAppearance(
@@ -52,6 +57,21 @@ class AppearanceStore(
                 roseIntensity = clampRoseIntensity(preferences[intensityKey] ?: DEFAULT_ROSE_INTENSITY),
             )
         }
+
+    internal val updateReminderSnooze: Flow<UpdateReminderSnooze?> = preferences.map {
+        val version = it[reminderVersionKey] ?: return@map null
+        val date = it[reminderDateKey]?.let { value ->
+            runCatching { LocalDate.parse(value) }.getOrNull()
+        } ?: return@map null
+        UpdateReminderSnooze(version, date)
+    }
+
+    internal suspend fun snoozeUpdateReminder(snooze: UpdateReminderSnooze) {
+        dataStore.edit {
+            it[reminderVersionKey] = snooze.version
+            it[reminderDateKey] = snooze.date.toString()
+        }
+    }
 
     suspend fun setThemeMode(value: RivetThemeMode) {
         dataStore.edit { it[themeKey] = value.name }
