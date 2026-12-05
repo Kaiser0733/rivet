@@ -701,6 +701,9 @@ class CodingSessionsTest {
         upgraded.recordUsage(id, "after-upgrade", "provider", "model", AgentUsage(3, 2))
         assertEquals(1, CodingSessions(app).usage(id).reportedRequests)
         assertEquals(listOf(original), CodingSessions(app).load().messages)
+        val selection = SessionModelSelection("route", "model")
+        upgraded.setModelSelection(id, selection)
+        assertEquals(selection, CodingSessions(app).load(id).modelSelection)
     }
 
     @Test fun versionFiveSessionsGainAnUnpinnedDefaultWithoutLosingHistory() = runBlocking {
