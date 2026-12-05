@@ -65,6 +65,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -2265,8 +2266,12 @@ class ChatViewModelTest {
             { _, _ -> QueueProvider(ArrayDeque()) })
         val ready = await(viewModel) { it.ready && !it.projectLoading }
         viewModel.receiveSharedContent(SharedContent.Image(uri.toString()))
-        val result = await(viewModel) { it.notice != null || viewModel.sharedContent.value.isNotEmpty() }
-        assertEquals("This model can't take PDFs.", result.notice)
+        val result = withTimeout(5_000) {
+            combine(viewModel.uiState, viewModel.sharedContent) { state, drafts ->
+                state.takeIf { it.notice != null || drafts.isNotEmpty() }
+            }.first { it != null }
+        }
+        assertEquals("This model can't take PDFs.", result?.notice)
         assertTrue(SharedFileCopy.sessionInbox(app, ready.currentSessionId).resolve("photo.jpg").isFile)
         assertTrue(viewModel.sharedContent.value.isEmpty())
     }
