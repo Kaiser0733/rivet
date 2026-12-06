@@ -81,6 +81,15 @@ internal object SharedFileCopy {
         name?.substringAfterLast('/')?.replace(Regex("[\\\\\\p{Cntrl}]"), "_")?.take(120)?.trimEnd('.')
             ?.takeIf { it.isNotBlank() && it !in setOf(".", "..") }
 
+    fun chip(file: File): String =
+        "Shared file `inbox/${file.name}` (${formatSize(file.length())})."
+
+    private fun formatSize(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "${(bytes + 1023) / 1024} KB"
+        else -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
     fun draft(file: File, mime: String, trustFileName: Boolean = true): String {
         val path = "inbox/${file.name}"
         val text = mime.startsWith("text/") ||

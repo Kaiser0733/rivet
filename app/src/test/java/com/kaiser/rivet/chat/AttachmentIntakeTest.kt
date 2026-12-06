@@ -11,6 +11,7 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ResolvedInputs
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -53,6 +54,25 @@ class AttachmentIntakeTest {
         assertEquals("Videos must be 50 MB or smaller.", refusal.refusal)
         assertEquals("Videos must be 10 minutes or shorter.", videoRefusal(MAX_VIDEO_BYTES, MAX_VIDEO_DURATION_MS + 1))
         assertNull(videoRefusal(MAX_VIDEO_BYTES, MAX_VIDEO_DURATION_MS))
+    }
+
+    @Test fun aSharedTextFileEntersTheRequestAsAChipNotInlineContent() = runTest {
+        val content = "This text must wait until the model reads the file."
+        val saved = files.newFile("notes.txt").apply { writeText(content) }
+        val config = ProviderConfig("route", ProviderType.OpenAiCompatible, "Route", "https://example.invalid", "custom")
+        val (attachment, refusal) = prepareAttachment(saved, files.root, config)
+        assertNull(refusal)
+        assertTrue(attachment != null)
+        val message = composerMessage("", listOf(attachment!!), null) { it }
+        assertFalse(message.text.contains(content))
+        assertTrue(message.text.contains("notes.txt"))
+        assertTrue(message.text.contains("${saved.length()} B"))
+    }
+
+    @Test fun anOldInlineSharedFileMessageStillLoadsUnchanged() = runTest {
+        val old = "Shared file `inbox/old.txt`\n\n```\nold contents\n```"
+        val message = com.kaiser.rivet.agent.AgentMessage.user(old)
+        assertEquals(old, message.text)
     }
 
     @Test fun byteSignaturesDisambiguateTheNameAndARefusedFileStaysInTheInbox() = runTest {

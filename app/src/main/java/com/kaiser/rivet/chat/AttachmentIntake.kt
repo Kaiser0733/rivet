@@ -64,7 +64,7 @@ internal suspend fun prepareAttachment(file: File, cache: File, config: Provider
     val placement = "inbox/${file.name}"
     val attachment = when (route) {
         AttachmentRoute.File -> ComposerAttachment(file.name, false,
-            SharedFileCopy.draft(file, type?.mime.orEmpty(), trustFileName = false), size)
+            SharedFileCopy.chip(file), size)
         AttachmentRoute.Image -> ComposerAttachment(file.name, true, bytes = size)
         AttachmentRoute.Inline -> {
             val media = requireNotNull(type)
