@@ -693,7 +693,12 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         )
     }
     var openTurns by rememberSaveable { mutableStateOf(emptyList<Int>()) }
-    val liveTurnIndex = segmentedTurns.lastOrNull()?.takeIf { it.spec.isLive }?.turnIndex
+    val liveTurn = segmentedTurns.lastOrNull()?.takeIf { it.spec.isLive }
+    val liveTurnIndex = liveTurn?.turnIndex
+    val lastLiveProcess = liveTurn?.parts?.indexOfLast { it is TurnPart.Process } ?: -1
+    var expandedLivePart by rememberSaveable(liveTurnIndex, lastLiveProcess) {
+        mutableStateOf(lastLiveProcess)
+    }
     LaunchedEffect(liveTurnIndex) {
         liveTurnIndex?.let { openTurns = openTurns - it }
     }
@@ -833,7 +838,15 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                             body.forEachIndexed { index, part ->
                                 item(key = "process-${turn.turnIndex}-$index") {
                                     if (part is TurnPart.Process) {
-                                        TurnActivityPart(part, isLive = turn.spec.isLive && index == body.lastIndex)
+                                        val isLiveTurn = turn.spec.isLive
+                                        TurnActivityPart(
+                                            part,
+                                            isLive = isLiveTurn && index == lastLiveProcess,
+                                            expanded = if (isLiveTurn) expandedLivePart == index else null,
+                                            onToggle = if (isLiveTurn) {
+                                                { expandedLivePart = if (expandedLivePart == index) -1 else index }
+                                            } else null,
+                                        )
                                     } else TurnTextPart(part, state)
                                 }
                             }
@@ -1139,11 +1152,16 @@ private fun TurnHeader(
 }
 
 @Composable
-private fun TurnActivityPart(part: TurnPart.Process<TimelineDisplayEntry>, isLive: Boolean) {
+private fun TurnActivityPart(
+    part: TurnPart.Process<TimelineDisplayEntry>,
+    isLive: Boolean,
+    expanded: Boolean?,
+    onToggle: (() -> Unit)?,
+) {
     val groups = part.items.mapNotNull { (it.item as? AgentConversationItem.Activity)?.group }
     val thinking = part.items.mapNotNull { it.standaloneThinking }.filter { it.isNotBlank() }
     if (groups.isNotEmpty() || thinking.isNotEmpty()) {
-        ActivityRow(groups, thinking, isLive)
+        ActivityRow(groups, thinking, isLive, expanded, onToggle)
     }
 }
 
@@ -1248,20 +1266,16 @@ private fun ProcessGroupHeader(
 @Composable
 private fun ActivityRow(
     groups: List<AgentActivityGroup>,
-    thinking: List<String> = emptyList(),
-    isLive: Boolean = false,
+    thinking: List<String>,
+    isLive: Boolean,
+    expanded: Boolean?,
+    onToggle: (() -> Unit)?,
 ) {
     val groupKey = remember(groups, thinking) {
         groups.joinToString("|") { it.id } + "#thinking=" + thinking.joinToString("|")
     }
-    var expanded by rememberSaveable(groupKey) {
-        mutableStateOf(initialFoldOpen(canFold = !isLive))
-    }
-    var wasLive by remember(groupKey) { mutableStateOf(isLive) }
-    LaunchedEffect(isLive) {
-        expanded = nextFoldOpenAfterState(expanded, canFold = !isLive, wasLive = wasLive, isLive = isLive)
-        wasLive = isLive
-    }
+    var opened by rememberSaveable(groupKey) { mutableStateOf(false) }
+    val isExpanded = expanded ?: opened
 
     val operations = remember(groups) { groups.flatMap { it.operations } }
     val summary = remember(operations, thinking, isLive) {
@@ -1278,11 +1292,11 @@ private fun ActivityRow(
         ProcessGroupHeader(
             title = title,
             activityKind = primaryKind,
-            open = expanded,
+            open = isExpanded,
             isLive = isLive,
-            onToggle = { expanded = !expanded }
+            onToggle = onToggle ?: { opened = !opened }
         )
-        FoldReveal(expanded = expanded) {
+        FoldReveal(expanded = isExpanded) {
             Column(
                 Modifier
                     .fillMaxWidth()

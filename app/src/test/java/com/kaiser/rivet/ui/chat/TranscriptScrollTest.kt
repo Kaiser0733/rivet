@@ -174,6 +174,19 @@ class TranscriptScrollTest {
     }
 
     @Test fun liveProcessPartsHaveTheirOwnListPositions() {
+        val list = showLiveProcessParts()
+        compose.runOnIdle { assertEquals(5, list.layoutInfo.totalItemsCount) }
+    }
+
+    @Test fun openingAnOlderProcessPartClosesTheCurrentOne() {
+        showLiveProcessParts()
+        compose.onNodeWithText("second.txt").assertExists()
+        compose.onNodeWithText("Read files").performClick()
+        compose.onNodeWithText("first.txt").assertExists()
+        compose.onNodeWithText("second.txt").assertDoesNotExist()
+    }
+
+    private fun showLiveProcessParts(): LazyListState {
         val browser = BrowserSession(RuntimeEnvironment.getApplication(), models = null)
         val messages = listOf(
             AgentMessage.user("Check the project"),
@@ -192,6 +205,6 @@ class TranscriptScrollTest {
                 onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
-        compose.runOnIdle { assertEquals(5, list.layoutInfo.totalItemsCount) }
+        return list
     }
 }
