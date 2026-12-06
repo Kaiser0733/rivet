@@ -2623,6 +2623,11 @@ class ChatViewModel internal constructor(
                         checkpointGate = checkpoints, coordinatorConfig = { snapshot.config },
                         browserTools = browserTools, browserLease = browserLease,
                         createExecutor = { createExecutor(it) },
+                        storeToolResult = { content ->
+                            withContext(Dispatchers.IO) {
+                                ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).save(content)
+                            }
+                        },
                         projectInstructions = project, skills = { skills }, workspace = workspace, runtime = runtime,
                         managedProcesses = managedProcesses, browser = requireNotNull(runBrowser), workspaceSelection = workspaceSelection,
                         secretValues = { secrets.sensitiveValues().toList() },

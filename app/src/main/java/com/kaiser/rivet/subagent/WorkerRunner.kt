@@ -78,6 +78,7 @@ internal class RunServices(
     val browserTools: BrowserTools? = null,
     val browserLease: BrowserDrivingLease = BrowserDrivingLease(),
     val createExecutor: (loadedSkills: Set<String>) -> AgentToolExecutor? = { null },
+    val storeToolResult: suspend (String) -> String? = { null },
     val extraTools: List<AgentToolDefinition> = emptyList(),
     val customPrepareTool: (suspend (workerId: String, call: AgentToolCall) -> PreparedAgentTool?)? = null,
     val projectInstructions: ProjectInstructions? = null,
@@ -442,6 +443,7 @@ internal class WorkerRunner(
                         ?.let { persistLearning(it.learning) }
                 },
                 applyOutputLimit = { cap -> context.outputLimitOverride = cap },
+                storeToolResult = { _, content -> services.storeToolResult(content) },
                 compactContext = { candidate, force ->
                     val compacted = context.prepare(candidate, force)
                     if (compacted != candidate) {

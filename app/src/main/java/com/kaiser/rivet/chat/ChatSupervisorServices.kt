@@ -47,6 +47,7 @@ internal object ChatSupervisorServices {
         browserTools: BrowserTools,
         browserLease: BrowserDrivingLease,
         createExecutor: (Set<String>) -> AgentToolExecutor?,
+        storeToolResult: suspend (String) -> String? = { null },
         projectInstructions: ProjectInstructions?,
         skills: () -> SkillCatalog?,
         workspace: SafWorkspace,
@@ -76,6 +77,7 @@ internal object ChatSupervisorServices {
         browserTools = browserTools,
         browserLease = browserLease,
         createExecutor = createExecutor,
+        storeToolResult = storeToolResult,
         projectInstructions = projectInstructions,
         skills = skills,
         loadMemoryMarkdown = {

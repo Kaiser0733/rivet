@@ -1,6 +1,11 @@
 package com.kaiser.rivet.subagent
 
 import com.kaiser.rivet.agent.AgentApprovalGate
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolDefinition
+import com.kaiser.rivet.agent.AgentToolResult
+import com.kaiser.rivet.agent.PreparedAgentTool
+import com.kaiser.rivet.agent.ToolOutputStore
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
@@ -156,6 +161,9 @@ class SubagentSupervisorTest {
         clientFactory: (ProviderConfig, String) -> ProviderClient = { _, _ -> ControllableClient() },
         skillsCatalog: SkillCatalog? = null,
         coordinatorConfig: ProviderConfig? = configs.firstOrNull(),
+        extraTools: List<AgentToolDefinition> = emptyList(),
+        customPrepareTool: (suspend (String, AgentToolCall) -> PreparedAgentTool?)? = null,
+        storeToolResult: suspend (String) -> String? = { null },
     ): RunServices = RunServices(
         workspaceId = "test-workspace",
         runId = "test-run",
@@ -173,7 +181,57 @@ class SubagentSupervisorTest {
         },
         coordinatorConfig = { coordinatorConfig },
         skills = { skillsCatalog },
+        extraTools = extraTools,
+        customPrepareTool = customPrepareTool,
+        storeToolResult = storeToolResult,
     )
+
+    @Test
+    fun workerSpillsAnOversizedToolResultAndLeavesAFetchId() = runBlocking {
+        val directory = java.nio.file.Files.createTempDirectory("worker-spill").toFile()
+        try {
+            val outputStore = ToolOutputStore(directory)
+            val huge = "worker-huge ".repeat(4_000)
+            val cloud = cloudConfig("worker-spill")
+            val workerStore = WorkerSessionStore.inMemory()
+            var calls = 0
+            val client = object : ProviderClient {
+                override suspend fun listModels(): List<ModelInfo> = emptyList()
+                override suspend fun testConnection(): TestResult = TestResult(true, "ok")
+                override suspend fun streamAgent(
+                    request: AgentRequest,
+                    onReasoning: (String) -> Unit,
+                    onDelta: (String) -> Unit,
+                ): AgentResponse {
+                    calls++
+                    return if (calls == 1) AgentResponse(toolCalls = listOf(AgentToolCall("big", "big_result", "{}")))
+                    else AgentResponse(text = "Summary: Done.\nFindings:\n- done\nOpen questions: none")
+                }
+            }
+            val services = testServices(workerStore, listOf(cloud), clientFactory = { _, _ -> client },
+                extraTools = listOf(AgentToolDefinition("big_result", "Return a fixture.", kotlinx.serialization.json.JsonObject(emptyMap()))),
+                customPrepareTool = { _, call ->
+                    if (call.name == "big_result") PreparedAgentTool(call, null) {
+                        AgentToolResult(call.id, call.name, huge)
+                    } else null
+                },
+                storeToolResult = { content -> outputStore.save(content) })
+            val supervisor = SubagentSupervisor(services, CoroutineScope(SupervisorJob()))
+            val spawn = supervisor.validateSpawn("""{"job":"inspect","brief":"Inspect the huge file"}""") as SpawnValidation.Valid
+            supervisor.executeSpawn(spawn.brief, spawn.entry, spawn.skill)
+            val finished = withTimeout(10_000) {
+                supervisor.state.first { rows -> rows.any { it.state == RunPhase.Done } }
+            }
+            val worker = finished.first { it.state == RunPhase.Done }
+            val result = workerStore.loadTranscript(worker.id).messages
+                .flatMap { it.toolResults }.first { it.callId == "big" }
+            val id = Regex("\"output_id\":\"([^\"]+)\"").find(result.content)?.groupValues?.get(1)
+            assertNotNull("worker result should carry a fetch id: ${result.content.take(200)}", id)
+            assertEquals(huge, outputStore.read(requireNotNull(id)))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
 
     @Test
     fun killedWorkerIsFailedAndDoesNotHoldTheResumedCoordinator() = runBlocking {
