@@ -59,3 +59,34 @@ Phase 2 starts at `b61bfd12`.
 ### Unverified on a device
 
 Android video decoding, AAC track extraction with the platform muxer, the reminder and editor appearance on physical hardware, and live provider requests remain unverified. The 50 MiB video limit runs after the existing 64 MiB shared-file copy limit. Gemini inline media is capped at 8 MiB per request.
+
+## Follow-on
+
+The plan ends during A3's test note. A1–A3 use the available plan, and A4 and B1–B4 use the fallback requirements in the brief. A5 and A6 were derived from the verified eval failure path because their original plan text was lost.
+
+| Item | Commits | Change |
+|---|---|---|
+| A1 | `3ddf2fcc`, `504a99ef` | Reads and finds reuse the extracted document for the active URL and visibility setting. Navigation and browser interactions dirty the document. |
+| A2 | `22294578`, `817c1b7f`, `17f9bc07`, `fbc21314` | A `browser_find` offset overrides the supplied read chunk. Offsets outside the text select the nearest readable chunk. |
+| A3 | `16f79a6c` | Browser error results include the page URL and title. The fixture exercises origin mismatch and script exceptions through the tool. |
+| A4 | `39f911af` | The sign-in handoff carries the interrupted tool, last read URL and chunk, and browser run marker. The recovery line carries those details into the agent's tool transcript. |
+| A5 | `683d6a68` | Eval checks for cross-origin navigation or handoff before interpreting an unreliable callback. An origin mismatch identifies the starting page so the agent can reopen it and check its state before retrying. |
+| A6 | `6a4f403d` | Oversized objects retain a serialized value preview. Clipping preserves complete Unicode characters at the cutoff. |
+| B1 | `b09d4102`, `62369b8f`, `817c1b7f` | The transcript gives visible process parts their own lazy rows. An earlier reply keeps its row key when new activity follows it. |
+| B2 | `114c1892` | Opening a different process part during a live turn closes the previous one. |
+| B3 | `61d8ee73` | Scrolling up latches the running turn's follow state. Jump to latest restores it. |
+| B4 | `d669e3e8` | Reasoning previews use an 80 ms window and flush when the answer starts and when the provider stream ends. |
+
+### Verification
+
+- Ten regression methods failed against `4f19da23` with the expected behavioral assertions across A1–A6 and B1–B4. This includes the real `browser_read` tool path for A2 and both fake WebView and Compose transcript fixtures. A2's direct offset mapping test covers new surface.
+- The row-key fixture failed against `d669e3e8`. Adding a process part changed the earlier reply key from `reply-0-0` to `process-0-1`. The focused test passed with stable keys.
+- The standalone JavaScript fixture failed against `4f19da23` with a preview of `[object Object]`. The updated wrapper retained the object's checkpoint and body prefix.
+- The first full app run passed 2,073 of 2,076 tests, including all ten regression methods. It failed the source assertion for the previous reader behavior and the two coordinator-budget snapshots. The new read schema adds 31 tokens to each measured request, bringing the device and synthetic estimates to 7,766 and 7,752 tokens.
+- The next run caught the rounded device context meter crossing from 48% to 49%. I stopped that run after the failure and verified both budget fixtures passed with the updated rounding expectation.
+- The final foreground Gradle 8.13 run at `fbc21314` finished with `BUILD SUCCESSFUL` in 10m 43s. JUnit XML reports 2,078 app tests and two terminal-emulator tests passed, with zero failures and zero skips. The toolchain module had no unit-test sources. All eleven regression methods and the direct offset boundary test passed.
+- Python generator tests passed all four with `python3 -B -m unittest discover -s scripts -p test_model_limits.py`.
+
+### Unverified on a device
+
+The original device transcript was not inspected, so the observed eval error mix and the number of repeated handoff errors remain unknown. Physical-device WebView handoff and scrolling during a long live run were not exercised.
