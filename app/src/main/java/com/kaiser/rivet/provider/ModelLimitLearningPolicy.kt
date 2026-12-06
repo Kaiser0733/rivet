@@ -54,6 +54,7 @@ object ModelLimitLearningPolicy {
         val learning = ModelLimitLearning(
             baseUrl = config.baseUrl,
             contextWindowTokens = limit,
+            contextKind = error.inputLimitKind,
             maxOutputTokens = existing?.maxOutputTokens,
             attemptedTokens = attempted,
             observedInputTokens = existing?.observedInputTokens,
@@ -113,6 +114,7 @@ object ModelLimitLearningPolicy {
             return ModelLimitLearning(
                 baseUrl = config.baseUrl,
                 contextWindowTokens = null,
+                contextKind = existing.contextKind,
                 maxOutputTokens = existing.maxOutputTokens,
                 attemptedTokens = existing.attemptedTokens,
                 observedInputTokens = maxOf(reportedInputTokens, existing.observedInputTokens ?: 0),
@@ -135,6 +137,7 @@ object ModelLimitLearningPolicy {
         return ModelLimitLearning(
             baseUrl = config.baseUrl,
             contextWindowTokens = learnedContext,
+            contextKind = existing?.contextKind ?: LimitKind.Unknown,
             maxOutputTokens = existing?.maxOutputTokens,
             attemptedTokens = existing?.attemptedTokens,
             observedInputTokens = observed,

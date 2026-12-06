@@ -41,6 +41,16 @@ class ModelLimitLearningPolicyTest {
     }
 
     @Test
+    fun aVagueOverflowTeachesNothing() {
+        assertNull(ModelLimitLearningPolicy.observeContext(
+            base(), "gpt-4o", ProviderError.ContextOverflow(), 69_000, now,
+        ))
+        assertNull(ModelLimitLearningPolicy.observeContext(
+            base(), "gpt-4o", ProviderError.ContextOverflow(null, 70_000), 69_000, now,
+        ))
+    }
+
+    @Test
     fun aMismatchedAttemptIsRejected() {
         assertNull(ModelLimitLearningPolicy.observeContext(
             base(), "gpt-4o", ProviderError.ContextOverflow(64_000, 10_000), 69_000, now,

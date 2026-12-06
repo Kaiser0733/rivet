@@ -77,6 +77,8 @@ data class ModelContextLimit(
 data class ModelLimitLearning(
     val baseUrl: String = "",
     val contextWindowTokens: Int? = null,
+    /** Whether the reported context number covers input only or input plus generation. */
+    val contextKind: LimitKind = LimitKind.Unknown,
     val maxOutputTokens: Int? = null,
     val attemptedTokens: Long? = null,
     val observedInputTokens: Long? = null,
@@ -198,7 +200,7 @@ fun ProviderConfig.resolveLimits(
  */
 fun ProviderConfig.trustedInputLimitTokens(targetModel: String = model): Int? {
     val resolved = resolveLimits(targetModel)
-    return resolved.input.tokens.takeIf { resolved.inputIsTrusted }
+    return resolved.input.tokens.takeIf { resolved.windowKnown }
 }
 
 fun ProviderConfig.resolvedContextWindowTokens(targetModel: String = model): Int =

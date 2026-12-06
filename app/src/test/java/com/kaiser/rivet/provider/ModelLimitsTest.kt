@@ -134,15 +134,35 @@ class ModelLimitsTest {
     }
 
     @Test
-    fun successfulUsageRaisesOnlyAnAssumedOrTableValue() {
+    fun aSuccessfulUsageIsALowerBoundNotAWindow() {
         val floor = ModelLimitLearning(baseUrl = "https://api.example/v1", observedInputTokens = 100_000)
         val assumed = config().copy(modelLimitLearning = mapOf("unknown-model" to floor))
-        val raised = assumed.resolveLimits()
-        assertEquals(131_072, raised.input.tokens)
-        assertEquals(LimitSource.UsageFloor, raised.input.source)
+        val resolved = assumed.resolveLimits()
+        assertEquals(32_768, resolved.input.tokens)
+        assertEquals(LimitSource.Default, resolved.input.source)
+        assertTrue(resolved.windowIsGuessed)
+        assertFalse(resolved.preCompactAllowed)
 
         val manual = assumed.withManualContextWindow(32_000)
         assertEquals(32_000, manual.resolveLimits().input.tokens)
+    }
+
+    @Test
+    fun aCatalogHintForACustomEndpointIsNotAllowedToDriveProactiveCompaction() {
+        val resolved = config("step-5-preview").resolveLimits()
+        assertEquals(1_000_000, resolved.input.tokens)
+        assertFalse("a canonical catalog row is a hint, not endpoint truth", resolved.windowKnown)
+        assertFalse(resolved.preCompactAllowed)
+        assertEquals(LimitConfidence.Curated, resolved.input.confidence)
+    }
+
+    @Test
+    fun anUnknownWindowStaysAnHonestGuess() {
+        val resolved = config("step-5-preview-custom-zzz").resolveLimits()
+        assertEquals(32_768, resolved.input.tokens)
+        assertFalse(resolved.windowKnown)
+        assertFalse(resolved.preCompactAllowed)
+        assertEquals(LimitConfidence.Guess, resolved.input.confidence)
     }
 
     @Test

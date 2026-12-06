@@ -130,7 +130,7 @@ fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderErr
                 evidence.attemptedTokens,
             )
         code in setOf(400, 413, 422) && isContextOverflow(body.orEmpty()) ->
-            ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens)
+            ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens, evidence?.limitKind ?: LimitKind.Unknown)
         // Resource exhaustion is the per-minute capacity signal, so it must be read before
         // the billing words: Google says "Quota exceeded … per minute" for a limit that
         // clears on its own, and "check your billing" is the wrong advice for it.
@@ -156,7 +156,7 @@ private class StreamCallbackFailure(cause: Throwable) : Exception(cause)
 internal fun providerMessage(message: String, code: String? = null): ProviderError = when {
     isContextOverflow(listOfNotNull(code, message).joinToString(" ")) -> {
         val evidence = ModelLimitEvidence.parse(null, message, code)
-        ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens)
+        ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens, evidence?.limitKind ?: LimitKind.Unknown)
     }
     // Same rule as httpError: a per-minute capacity rejection is read before the billing words,
     // because "quota exceeded … per minute" contains both and clears on its own.
