@@ -49,8 +49,7 @@ internal object SharedFileCopy {
             resolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull()
-        val name = cleanName(displayName) ?: fallback
-        onName(name)
+        val name = cleanName(displayName)?.also(onName) ?: fallback
         val dir = inbox(context)
         dir.mkdirs()
         val preferred = File(dir, name)

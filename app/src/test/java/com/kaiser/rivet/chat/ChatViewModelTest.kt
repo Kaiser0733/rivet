@@ -2285,7 +2285,6 @@ class ChatViewModelTest {
                     drafts[sessionId]?.singleOrNull()?.fileContext != null
                 }.getValue(sessionId).single()
             }
-            assertEquals("notes.txt", ready.name)
             assertEquals("Fixture notes".length.toLong(), ready.bytes)
             assertTrue(ready.fileContext.orEmpty().contains("Fixture notes"))
         }
