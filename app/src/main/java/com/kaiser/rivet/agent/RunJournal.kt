@@ -1,7 +1,6 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.runtime.projectDeadline
-
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -145,6 +144,7 @@ interface RunStorage {
     suspend fun read(relative: String): String?
     suspend fun write(relative: String, text: String)
     suspend fun directories(relative: String): List<String>
+    suspend fun delete(relative: String)
 }
 
 /** Local-file storage for tests and for app-private journals. */
@@ -202,6 +202,12 @@ class DirectoryRunStorage(private val root: File) : RunStorage {
         val dir = try { resolveSafe(relative) } catch (_: IllegalArgumentException) { return@withContext emptyList() }
         dir.listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty()
     }
+
+    override suspend fun delete(relative: String) = withContext(Dispatchers.IO) {
+        val file = try { resolveSafe(relative) } catch (_: IllegalArgumentException) { return@withContext }
+        Files.deleteIfExists(file.toPath())
+        Unit
+    }
 }
 
 /** SAF-backed storage for the real project. */
@@ -210,37 +216,76 @@ class ProjectRunStorage(private val files: ProjectStateFiles) : RunStorage {
     override suspend fun write(relative: String, text: String) = files.write(relative, text)
     override suspend fun directories(relative: String): List<String> =
         files.listDirectories(relative).map { it.substringAfterLast('/') }
+    override suspend fun delete(relative: String) = files.deleteRunFile(relative)
 }
 
-class RunJournal(private val storage: RunStorage, private val projectCopy: RunStorage? = null) {
+/**
+ * The journal is app-private. [legacyProject] is only the one-time source of
+ * pre-2.0.2 workspace copies; it is never written and stops being read as soon
+ * as the migrated files are removed.
+ */
+class RunJournal(private val storage: RunStorage, private val legacyProject: RunStorage? = null) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private var legacyChecked = false
 
-    suspend fun save(run: RunRecord, mirrorToProject: Boolean = true) {
-        val path = path(run.id)
-        val encoded = json.encodeToString(RunRecord.serializer(), run)
-        storage.write(path, encoded)
-        if (mirrorToProject) {
-            try { projectCopy?.let { copy -> projectDeadline(5_000) { copy.write(path, encoded) } } }
-            catch (e: CancellationException) { throw e } catch (_: Exception) { }
-        }
+    suspend fun save(run: RunRecord) {
+        storage.write(path(run.id), json.encodeToString(RunRecord.serializer(), run))
     }
 
-    suspend fun load(id: String): RunRecord? = (storage.read(path(id)) ?: readProject { it.read(path(id)) })?.let {
-        try { json.decodeFromString(RunRecord.serializer(), it) } catch (_: Exception) { null }
+    suspend fun load(id: String): RunRecord? {
+        importLegacyOnce()
+        return storage.read(path(id))?.let {
+            try { json.decodeFromString(RunRecord.serializer(), it) } catch (_: Exception) { null }
+        }
     }
 
     suspend fun records(sessionId: String?): List<RunRecord> {
         if (sessionId == null) return emptyList()
-        val ids = (storage.directories(ROOT) + readProject { it.directories(ROOT) }.orEmpty()).distinct()
-        return ids.mapNotNull { id -> load(id).ownedBy(sessionId) }
+        importLegacyOnce()
+        return storage.directories(ROOT).mapNotNull { id -> load(id).ownedBy(sessionId) }
             .sortedWith(compareByDescending<RunRecord> { it.startedAt }.thenByDescending { it.updatedAt })
     }
 
     suspend fun latest(sessionId: String?): RunRecord? = records(sessionId).firstOrNull()
 
-    private suspend fun <T> readProject(read: suspend (RunStorage) -> T): T? = try {
-        projectCopy?.let { copy -> projectDeadline(5_000) { read(copy) } }
-    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    private suspend fun importLegacyOnce() {
+        if (legacyChecked) return
+        legacyChecked = true
+        val legacy = legacyProject ?: return
+        try {
+            importLegacy(legacy)
+        } catch (e: CancellationException) {
+            legacyChecked = false
+            throw e
+        } catch (_: Exception) {
+            legacyChecked = false
+        }
+    }
+
+    private suspend fun importLegacy(legacy: RunStorage) {
+        val directories = try { projectDeadline(5_000) { legacy.directories(ROOT) } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { return }
+        for (directory in directories) {
+            val relative = "$ROOT/$directory/run.json"
+            val text = try { projectDeadline(5_000) { legacy.read(relative) } }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { continue } ?: continue
+            val record = try { json.decodeFromString(RunRecord.serializer(), text) }
+                catch (_: Exception) { continue }
+            val target = try { path(record.id) } catch (_: IllegalArgumentException) { continue }
+            val existing = storage.read(target)?.let {
+                try { json.decodeFromString(RunRecord.serializer(), it) } catch (_: Exception) { null }
+            }
+            if (existing == null || record.updatedAt > existing.updatedAt) {
+                try { storage.write(target, text) } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { continue }
+            }
+            try { projectDeadline(5_000) { legacy.delete(relative) } }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { }
+        }
+    }
 
     /** Recover a live run from a previous process without pretending it finished. */
     suspend fun recoverLatest(sessionId: String?, lastPrompt: String? = null): RunRecord? {

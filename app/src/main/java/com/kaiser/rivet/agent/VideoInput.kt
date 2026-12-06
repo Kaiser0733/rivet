@@ -12,6 +12,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -23,10 +24,22 @@ internal const val MAX_VIDEO_DURATION_MS = 10 * 60 * 1000L
 internal const val MAX_VIDEO_FRAMES = 20
 private const val MAX_FRAME_EDGE = 768
 
-internal fun videoSamplingPlan(durationMs: Long): List<Long> {
+internal fun videoSamplingPlan(durationMs: Long, maxFrames: Int = MAX_VIDEO_FRAMES): List<Long> {
     if (durationMs !in 1..MAX_VIDEO_DURATION_MS) return emptyList()
-    val interval = maxOf(2_000L, (durationMs + MAX_VIDEO_FRAMES - 1) / MAX_VIDEO_FRAMES)
-    return (0 until MAX_VIDEO_FRAMES).map { it * interval }.takeWhile { it < durationMs }
+    val frames = maxFrames.coerceIn(1, MAX_VIDEO_FRAMES)
+    val interval = maxOf(2_000L, (durationMs + frames - 1) / frames)
+    return (0 until frames).map { it * interval }.takeWhile { it < durationMs }
+}
+
+/** Keeps the first and last item and spreads the rest evenly; never exceeds [limit]. */
+internal fun <T> evenlySpaced(items: List<T>, limit: Int): List<T> {
+    if (limit <= 0) return emptyList()
+    if (items.size <= limit) return items
+    if (limit == 1) return listOf(items.first())
+    val step = (items.size - 1).toDouble() / (limit - 1)
+    return (0 until limit).map { index ->
+        items[(index * step).roundToInt().coerceIn(0, items.lastIndex)]
+    }
 }
 
 internal fun videoTimestamp(milliseconds: Long): String {
@@ -56,6 +69,7 @@ internal data class PreparedVideo(val note: String, val durationMs: Long? = null
 
 internal suspend fun prepareVideo(
     file: File, cache: File, route: VideoRoute, audioBytes: Long? = null,
+    maxFrames: Int = MAX_VIDEO_FRAMES,
 ): PreparedVideo = withContext(Dispatchers.IO) {
     videoRefusal(file.length())?.let { return@withContext PreparedVideo(it) }
     if (route == VideoRoute.Refused) {
@@ -74,7 +88,7 @@ internal suspend fun prepareVideo(
         val (targetWidth, targetHeight) = frameSize(width, height)
         check(width > 0 && height > 0)
         cache.mkdirs()
-        for (time in videoSamplingPlan(duration)) {
+        for (time in videoSamplingPlan(duration, maxFrames)) {
             coroutineContext.ensureActive()
             val bitmap = if (Build.VERSION.SDK_INT >= 27) {
                 retriever.getScaledFrameAtTime(time * 1_000, MediaMetadataRetriever.OPTION_CLOSEST, targetWidth, targetHeight)

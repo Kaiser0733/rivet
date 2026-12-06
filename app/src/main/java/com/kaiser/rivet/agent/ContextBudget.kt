@@ -49,7 +49,8 @@ internal object ContextBudget {
         val trailing = messages.lastOrNull() ?: return 0
         val trailingCount = if (trailing.role == AgentRole.User) trailing.imagePaths.size
             else ProviderVisionAttachments.trailingImageResults(messages).size
-        return trailingCount + ProviderVisionAttachments.projectImageInputs(messages).size
+        return trailingCount + ProviderVisionAttachments.projectImageInputs(messages).size +
+            ProviderVisionAttachments.historyVideoFrames(messages).size
     }
 
     private fun historyBytes(messages: List<AgentMessage>): Long =

@@ -2,6 +2,7 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.agent.MediaInput
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.VideoAttachment
 import java.net.URI
 import java.util.Locale
 
@@ -67,6 +68,9 @@ internal data class ComposerAttachment(
     val bytes: Long = 0,
     val frames: List<String> = emptyList(),
     val media: List<MediaInput> = emptyList(),
+    val video: VideoAttachment? = null,
+    val key: String = name,
+    val preparing: Boolean = false,
 ) {
     fun messageText(draft: String): String = if (image) draft.ifBlank { "Attached image: $name" }
     else listOf(draft, fileContext ?: "Attached file: inbox/$name").filter(String::isNotBlank).joinToString("\n\n")
@@ -88,5 +92,6 @@ internal fun composerMessage(
         userImagePath = imagePaths.firstOrNull(),
         userImagePaths = imagePaths.drop(1),
         mediaInputs = attachments.flatMap { it.media },
+        videoAttachments = attachments.mapNotNull { it.video },
     )
 }

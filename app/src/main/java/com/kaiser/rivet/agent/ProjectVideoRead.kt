@@ -6,6 +6,7 @@ import com.kaiser.rivet.provider.InputCapability
 import com.kaiser.rivet.provider.InputModality
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ResolvedInputs
+import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import java.io.File
@@ -51,7 +52,8 @@ internal suspend fun projectVideoRead(
         }
         val audioBytes = if (inputs[InputModality.Audio] == true &&
             config.hasMediaWire(AttachmentType(InputModality.Audio, "audio/m4a"))) MAX_INLINE_MEDIA_BYTES else null
-        val prepared = prepareVideo(file, cache, route, audioBytes)
+        val prepared = prepareVideo(file, cache, route, audioBytes,
+            VisionCapability.learnedImageCap(config) ?: MAX_VIDEO_FRAMES)
         retain = route == VideoRoute.Native && prepared.durationMs != null
         val media = if (retain) listOf(MediaInput(InputModality.Video, file.absolutePath, type.mime))
             else listOfNotNull(prepared.audio)

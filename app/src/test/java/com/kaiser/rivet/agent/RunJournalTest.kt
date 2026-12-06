@@ -188,4 +188,39 @@ class RunJournalTest {
         assertTrue(threw)
         assertFalse(File(root.parentFile, "escape/run.json").exists())
     }
+
+    @Test fun savingARunWritesNothingToTheWorkspaceStorage() = runBlocking {
+        val privateRoot = temp.newFolder("private-journal")
+        val workspaceRoot = temp.newFolder("workspace-journal")
+        val journal = RunJournal(DirectoryRunStorage(privateRoot), DirectoryRunStorage(workspaceRoot))
+        val run = RunMachine.start(RunMachine.begin("run-private", "ws", "Keep it private", sessionId = "chat"))
+        journal.save(run)
+
+        assertTrue(File(privateRoot, "${RunJournal.ROOT}/run-private/run.json").isFile)
+        assertFalse("the run journal must not be mirrored into the project: " +
+            "$workspaceRoot/${RunJournal.ROOT}/run-private/run.json",
+            File(workspaceRoot, "${RunJournal.ROOT}/run-private/run.json").exists())
+    }
+
+    @Test fun aLegacyWorkspaceRunIsImportedOnceAndItsMirrorFileRemoved() = runBlocking {
+        val privateRoot = temp.newFolder("private-import")
+        val workspaceRoot = temp.newFolder("workspace-import")
+        val workspace = DirectoryRunStorage(workspaceRoot)
+        val legacy = RunMachine.pause(
+            RunMachine.start(RunMachine.begin("run-legacy", "ws", "Paused on 2.0.1", now = 1, sessionId = "chat"), now = 2),
+            RunPauseReason.User, now = 3,
+        )
+        val legacyJson = kotlinx.serialization.json.Json { encodeDefaults = true }
+            .encodeToString(RunRecord.serializer(), legacy)
+        workspace.write("${RunJournal.ROOT}/run-legacy/run.json", legacyJson)
+
+        val journal = RunJournal(DirectoryRunStorage(privateRoot), workspace)
+        val recovered = journal.recoverLatest("chat")
+
+        assertEquals("run-legacy", recovered?.id)
+        assertTrue("an interrupted legacy run must stay resumable", recovered?.resumable == true)
+        assertTrue(File(privateRoot, "${RunJournal.ROOT}/run-legacy/run.json").isFile)
+        assertFalse("the mirrored run file must be removed after import",
+            File(workspaceRoot, "${RunJournal.ROOT}/run-legacy/run.json").exists())
+    }
 }

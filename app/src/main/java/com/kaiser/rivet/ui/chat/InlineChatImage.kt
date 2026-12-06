@@ -36,6 +36,14 @@ internal val LocalOpenChatImage = staticCompositionLocalOf<((String) -> Unit)?> 
 internal fun isAppChatImagePath(path: String): Boolean =
     path.startsWith('/') || path.startsWith("file://")
 
+internal fun appChatFile(context: Context, path: String): File? {
+    val file = File(path.removePrefix("file://")).canonicalFile
+    return file.takeIf {
+        it.isFile && (it.path.startsWith(context.filesDir.canonicalPath + "/") ||
+            it.path.startsWith(context.cacheDir.canonicalPath + "/"))
+    }
+}
+
 internal suspend fun loadAppChatImage(
     context: Context,
     path: String,
@@ -43,10 +51,7 @@ internal suspend fun loadAppChatImage(
     onImageBounds: suspend (Size) -> Unit = {},
 ): FilePreviewResult = withContext(Dispatchers.IO) {
     try {
-        val file = File(path.removePrefix("file://")).canonicalFile
-        val allowed = file.path.startsWith(context.filesDir.canonicalPath + "/") ||
-            file.path.startsWith(context.cacheDir.canonicalPath + "/")
-        if (!allowed || !file.isFile) return@withContext FilePreviewResult.Missing
+        val file = appChatFile(context, path) ?: return@withContext FilePreviewResult.Missing
 
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, options)

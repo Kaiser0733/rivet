@@ -165,6 +165,7 @@ import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.offeredReasoning
 import com.kaiser.rivet.ui.provider.labelRes
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.userDisplay
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.AgentConversationItem
@@ -427,7 +428,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     } else null
                 val sharedContent by chatViewModel.sharedContent.collectAsState()
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
-                val composerImports by chatViewModel.composerImports.collectAsState()
                 if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
                     modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
                 val cost = state.spendLabel?.takeIf { it.startsWith("$") }
@@ -471,9 +471,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
                     sharedDraft = sharedContent[state.currentSessionId],
                     attachments = composerAttachments[state.currentSessionId].orEmpty(),
-                    importingAttachments = state.currentSessionId in composerImports,
                     onStageAttachments = chatViewModel::stageComposerAttachments,
-                    onDropAttachment = { name -> chatViewModel.removeComposerAttachment(state.currentSessionId, name) },
+                    onDropAttachment = { key -> chatViewModel.removeComposerAttachment(state.currentSessionId, key) },
                     onPickerUnavailable = chatViewModel::attachmentPickerUnavailable,
                     ready = state.ready && !state.undoing && !state.recoveringProjectChanges,
                     composerAckCount = state.composerAckCount,
@@ -1409,6 +1408,7 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
             ReasoningRow(reasoning, streaming = false, id = "thinking-$messageKey")
         }
         if (message.role == AgentRole.User) {
+            val display = remember(message) { message.userDisplay() }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
                     modifier = Modifier.widthIn(max = 525.dp).fillMaxWidth(0.82f),
@@ -1417,8 +1417,9 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(message.text, style = MaterialTheme.typography.bodyMedium)
-                        message.imagePaths.forEach { path ->
+                        if (display.text.isNotBlank()) Text(display.text, style = MaterialTheme.typography.bodyMedium)
+                        display.videos.forEach { VideoAttachmentContent(it, Modifier.fillMaxWidth()) }
+                        display.images.forEach { path ->
                             BrowserImage(ChatMarkdownBlock.Image("Shared image", path),
                                 unavailable = "Shared image no longer available.")
                         }
@@ -1959,7 +1960,6 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      error: String?, notice: String?, sessionId: String?,
                      sharedDraft: SharedDraft? = null,
                      attachments: List<ComposerAttachment>,
-                     importingAttachments: Boolean,
                      onStageAttachments: (String?, List<android.net.Uri>, Boolean, File?) -> Unit,
                      onDropAttachment: (String) -> Unit,
                      onPickerUnavailable: () -> Unit,
@@ -1982,6 +1982,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
     val draft = draftFor(drafts, sessionId)
     var attachmentsOpen by rememberSaveable(sessionId) { mutableStateOf(false) }
     val pickAttachment = rememberComposerPickers(sessionId, onStageAttachments, onPickerUnavailable)
+    val importingAttachments = attachments.any { it.preparing }
     var appliedShares by rememberSaveable(stateSaver = DRAFT_SAVER) {
         mutableStateOf(emptyMap<String, String>())
     }
@@ -2006,12 +2007,12 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
         }
     }
     fun canSubmit(text: String): Boolean =
-        (text.isNotBlank() || attachments.isNotEmpty() || importingAttachments) && pendingText == null
+        (text.isNotBlank() || attachments.isNotEmpty()) && pendingText == null
     val canSend = canSubmit(draft)
     val submit = {
         val latest = draftFor(drafts, sessionId)
         val allowed = canSubmit(latest)
-        val text = if (allowed && (attachments.isNotEmpty() || importingAttachments) && latest.isBlank()) "" else draftToSend(latest, allowed)
+        val text = if (allowed && attachments.isNotEmpty() && latest.isBlank()) "" else draftToSend(latest, allowed)
         if (text != null) {
             pendingText = latest
             submittedAt = ackCount
@@ -2153,7 +2154,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                         }
                         WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)
                         val showStop = streaming && draft.isBlank() && pendingText == null &&
-                            attachments.isEmpty() && !importingAttachments
+                            attachments.isEmpty()
                         if (streaming && !showStop) {
                             IconButton(onClick = onCancel) {
                                 Icon(painterResource(R.drawable.ic_stop), stringResource(R.string.chat_stop))
