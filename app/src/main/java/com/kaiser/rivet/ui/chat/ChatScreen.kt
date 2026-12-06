@@ -108,6 +108,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.semantics.Role
@@ -723,10 +724,16 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     var lastCommandCount by rememberSaveable { mutableStateOf(state.commandAckCount) }
     var userScrolling by remember { mutableStateOf(false) }
     var programmaticScroll by remember { mutableStateOf(false) }
+    var pausedTurnStart by rememberSaveable { mutableStateOf<Long?>(null) }
+    val liveTurnStart by rememberUpdatedState(state.turnStartedAt.takeIf { streaming })
+    val pausedForLiveTurn = liveTurnStart != null && pausedTurnStart == liveTurnStart
     val transcriptScrollConnection = remember(listState) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    if (available.y > 0f && listState.canScrollBackward) {
+                        pausedTurnStart = liveTurnStart
+                    }
                     userScrolling = true
                     followBottom = false
                 }
@@ -741,7 +748,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     userScrolling = true
                     followBottom = false
                 } else if (!scrolling && manual) {
-                    followBottom = !listState.canScrollForward
+                    followBottom = !listState.canScrollForward &&
+                        (liveTurnStart == null || pausedTurnStart != liveTurnStart)
                     userScrolling = false
                 }
             }
@@ -752,6 +760,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         val newReply = lastCommandCount != state.commandAckCount &&
             state.messages.lastOrNull()?.internalContext?.kind == CompactionNotice.COMMAND_KIND
         if (lastAcceptedCount != state.acceptedMessageCount || newReply) {
+            pausedTurnStart = null
             followBottom = true
         }
         lastAcceptedCount = state.acceptedMessageCount
@@ -918,11 +927,12 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                 }
             }
         }
-        if (listState.canScrollForward) {
+        if (listState.canScrollForward || pausedForLiveTurn) {
             Surface(
                 onClick = {
                     jumpScope.launch {
                         userScrolling = false
+                        pausedTurnStart = null
                         followBottom = true
                         programmaticScroll = true
                         try {

@@ -84,21 +84,6 @@ class TranscriptScrollTest {
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
 
-        // A slow finger drag, so no fling: a positive direction moves the finger down and
-        // walks the transcript toward older turns, a negative one back toward the end.
-        fun drag(direction: Float, steps: Int) {
-            compose.onNode(hasScrollToIndexAction()).performTouchInput {
-                down(center)
-                repeat(steps) {
-                    advanceEventTime(250)
-                    moveBy(Offset(0f, direction * visibleSize.height / 6f))
-                }
-                advanceEventTime(600)
-                up()
-            }
-            compose.waitForIdle()
-        }
-
         compose.runOnIdle { assertFalse(list.canScrollForward) }
         drag(direction = 1f, steps = 4)
         compose.runOnIdle { assertTrue(list.canScrollForward) }
@@ -135,6 +120,52 @@ class TranscriptScrollTest {
             state.value = state.value.copy(streamingText = "Followed again. ".repeat(20))
         }
         compose.runOnIdle { assertFalse(list.canScrollForward) }
+    }
+
+    @Test fun scrollingUpLatchesFollowForTheRunningTurn() {
+        val browser = BrowserSession(RuntimeEnvironment.getApplication(), models = null)
+        val state = mutableStateOf(ChatUiState(
+            messages = (1..12).flatMap { turn ->
+                listOf(AgentMessage.user("Question $turn"), AgentMessage.assistant("Answer $turn"))
+            } + AgentMessage.user("Read this again"),
+            streaming = true,
+            turnStartedAt = 1,
+        ))
+        val list = LazyListState()
+        compose.setContent {
+            MessageList(state.value, onDismissError = {}, onOpenSettings = {},
+                onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
+                onDismissInterruptedTurn = {}, onAttachGoal = {}, onRetryTurn = {},
+                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
+                modifier = Modifier.size(340.dp, 360.dp), listState = list)
+        }
+        drag(direction = 1f, steps = 3)
+        compose.runOnIdle { assertTrue(list.canScrollForward) }
+        drag(direction = -1f, steps = 6)
+        compose.runOnIdle { assertFalse(list.canScrollForward) }
+
+        compose.runOnIdle {
+            state.value = state.value.copy(streamingText = "The reply keeps growing. ".repeat(30))
+        }
+        compose.runOnIdle { assertTrue(list.canScrollForward) }
+
+        compose.onNodeWithText("Jump to latest").performClick()
+        compose.runOnIdle { assertFalse(list.canScrollForward) }
+    }
+
+    // A slow finger drag, so no fling: a positive direction moves the finger down and
+    // walks the transcript toward older turns, a negative one back toward the end.
+    fun drag(direction: Float, steps: Int) {
+        compose.onNode(hasScrollToIndexAction()).performTouchInput {
+            down(center)
+            repeat(steps) {
+                advanceEventTime(250)
+                moveBy(Offset(0f, direction * visibleSize.height / 6f))
+            }
+            advanceEventTime(600)
+            up()
+        }
+        compose.waitForIdle()
     }
 
     @Test fun aGoalReplyInACompactedChatScrollsIntoView() {
