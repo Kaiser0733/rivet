@@ -28,6 +28,8 @@ data class AgentRequest(
     val system: String,
     val reasoning: ReasoningLevel,
     val tools: List<AgentToolDefinition>,
+    /** A same-turn output-limit retry may clamp the request below the configured cap. */
+    val outputLimitOverride: Int? = null,
 )
 
 interface ProviderClient {

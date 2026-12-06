@@ -48,6 +48,30 @@ class AgentToolExecutorTest {
         }
     }
 
+    @Test fun readToolOutputPagesTheStoredFullBody() = runTest {
+        val directory = kotlin.io.path.createTempDirectory("rivet-fetch").toFile()
+        try {
+            val full = "fetch-me ".repeat(3_000)
+            val store = ToolOutputStore(directory)
+            val id = store.save(full)
+            val executor = AgentToolExecutor(FakeWorkspace(), readToolOutput = { store.read(it) })
+            val first = executor.prepare(AgentToolCall("read", "read_tool_output",
+                """{"output_id":"$id","offset":0,"limit":8000}""")).execute()
+            assertFalse(first.error)
+            val firstJson = Json.parseToJsonElement(first.content).jsonObject
+            assertEquals(full.take(8_000), firstJson["content"]!!.jsonPrimitive.content)
+            assertEquals(8_000, firstJson["next_offset"]!!.jsonPrimitive.int)
+            val second = executor.prepare(AgentToolCall("read2", "read_tool_output",
+                """{"output_id":"$id","offset":${full.length - 10},"limit":8000}""")).execute()
+            assertFalse(second.error)
+            assertEquals(full.takeLast(10),
+                Json.parseToJsonElement(second.content).jsonObject["content"]!!.jsonPrimitive.content)
+            assertNull(Json.parseToJsonElement(second.content).jsonObject["next_offset"])
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun presentIsReadOnlyAndRejectsDirectoriesAndWorkerCalls() = kotlinx.coroutines.runBlocking {
         val files = FakeWorkspace()
         val call = AgentToolCall("present-1", "present",
@@ -519,7 +543,7 @@ class AgentToolExecutorTest {
         assertEquals(listOf("git_status", "git_diff", "list_directory", "read_file", "present", "read_image",
             "read_video", "search_files", "skill", "remember", "write_file", "apply_patch",
             "create_file", "create_directory", "rename_path", "move_path", "delete_path", "run_command",
-            "spawn_process", "process_output", "list_processes", "stop_process", "start_preview", "download_file",
+            "spawn_process", "read_tool_output", "process_output", "list_processes", "stop_process", "start_preview", "download_file",
             "open_app", "open_url", "open_file", "share_out", "compose_intent",
             "termux_command", "phone_shot"), names)
         assertTrue(names.none { it in setOf("shell", "terminal", "exec", "bash") })

@@ -149,7 +149,7 @@ internal class AnthropicClient(
         if (thinkingMode == AnthropicThinkingMode.Manual && budget < MIN_MANUAL_THINKING_BUDGET) {
             throw ProviderError.UnsupportedConfiguration()
         }
-        put("max_tokens", anthropicOutputCeiling(turnConfig))
+        put("max_tokens", request.outputLimitOverride ?: anthropicOutputCeiling(turnConfig))
         if (request.system.isNotEmpty()) put("system", request.system)
         when (thinkingMode) {
             AnthropicThinkingMode.Manual -> put("thinking", buildJsonObject {

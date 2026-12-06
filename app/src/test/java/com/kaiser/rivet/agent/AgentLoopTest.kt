@@ -18,6 +18,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.nio.file.Files
 import org.junit.Test
 
 class AgentLoopTest {
@@ -76,6 +77,123 @@ class AgentLoopTest {
                 release.complete(Unit)
             }
         }
+
+    @Test fun aHugeNonCommandResultIsStoredAndCanBeFetchedInFull() = runTest {
+        val directory = Files.createTempDirectory("rivet-tool-output").toFile()
+        try {
+            val store = ToolOutputStore(directory)
+            val full = "record-42 ".repeat(8_000)
+            val fetched = StringBuilder()
+            var requests = 0
+            var storedId: String? = null
+            val loop = AgentLoop(
+                requestModel = { messages, _, _ ->
+                    requests++
+                    if (requests == 1) {
+                        AgentResponse(toolCalls = listOf(AgentToolCall("big", "read_file", "{}")))
+                    } else {
+                        val results = messages.flatMap { it.toolResults }
+                        val big = results.firstOrNull { it.callId == "big" }
+                        if (big != null && storedId == null) {
+                            val raw = big.content
+                            assertFalse("the full body must not remain in the transcript", raw.contains(full))
+                            assertTrue(raw.contains("\"output_id\""))
+                            assertTrue(raw.contains("\"excerpt\""))
+                            storedId = Regex("\"output_id\":\"([^\"]+)\"").find(raw)?.groupValues?.get(1)
+                            assertTrue(storedId != null)
+                        }
+                        val last = results.lastOrNull()
+                        val next = last?.content?.let {
+                            Regex("\"next_offset\":(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull()
+                        }
+                        if (last?.name == "read_tool_output" && next == null) {
+                            AgentResponse(text = "Done")
+                        } else {
+                            val offset = next ?: 0
+                            AgentResponse(toolCalls = listOf(AgentToolCall("fetch-$offset", "read_tool_output",
+                                """{"output_id":"${storedId}","offset":$offset,"limit":16000}""")))
+                        }
+                    }
+                },
+                prepareTool = { call ->
+                    if (call.name == "read_file") {
+                        PreparedAgentTool(call, null) {
+                            AgentToolResult(call.id, call.name, full)
+                        }
+                    } else {
+                        val offset = Regex("\"offset\":(\\d+)").find(call.arguments)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                        val end = minOf(full.length, offset + 16_000)
+                        val content = full.substring(offset, end)
+                        fetched.append(content)
+                        PreparedAgentTool(call, null) {
+                            AgentToolResult(call.id, call.name, buildString {
+                                append("{\"content\":\"").append(content).append("\"")
+                                if (end < full.length) append(",\"next_offset\":").append(end)
+                                append("}")
+                            })
+                        }
+                    }
+                },
+                requestApproval = { false },
+                storeToolResult = { _, content -> store.save(content) },
+            )
+
+            val result = loop.run(listOf(AgentMessage.user("Inspect the file")), emptyList())
+
+            assertEquals(AgentStopReason.Completed, result.stopReason)
+            assertEquals(full, fetched.toString())
+            assertTrue(store.read(requireNotNull(storedId)) == full)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun outputLimitRetriesOnceWithTheClampedCapAndNoDoubledText() = runTest {
+        var requests = 0
+        var clamped: Int? = null
+        val loop = AgentLoop(
+            requestModel = { _, _, _ ->
+                requests++
+                if (requests == 1) throw ProviderError.OutputLimitExceeded(4096, 16_384)
+                assertEquals("the retry must use the learned cap", 4096, clamped)
+                AgentResponse(text = "Done")
+            },
+            prepareTool = { error("no tools expected") },
+            requestApproval = { false },
+            applyOutputLimit = { clamped = it },
+        )
+
+        val result = loop.run(listOf(AgentMessage.user("Answer briefly")), emptyList())
+
+        assertEquals(2, requests)
+        assertEquals(4096, clamped)
+        assertEquals("Done", result.messages.last().text)
+        assertEquals("a retry must not duplicate the answer", 1,
+            result.messages.count { it.text == "Done" })
+    }
+
+    @Test fun aPartialAnswerIsNeverRetriedAfterAnOutputLimit() = runTest {
+        var requests = 0
+        var clamped: Int? = null
+        val loop = AgentLoop(
+            requestModel = { _, _, onText ->
+                requests++
+                onText("Already visible")
+                throw ProviderError.OutputLimitExceeded(4096, 16_384)
+            },
+            prepareTool = { error("no tools expected") },
+            requestApproval = { false },
+            applyOutputLimit = { clamped = it },
+        )
+
+        var failure: Throwable? = null
+        try { loop.run(listOf(AgentMessage.user("Answer")), emptyList()) }
+        catch (error: Throwable) { failure = error }
+
+        assertTrue(failure is ProviderError.OutputLimitExceeded)
+        assertEquals(1, requests)
+        assertEquals(null, clamped)
+    }
 
     @Test fun resumedWriteIsReportedAsAlreadyDoneAndNeverOverwritesTheFileAgain() = runTest {
         val file = kotlin.io.path.createTempFile().toFile()

@@ -156,7 +156,7 @@ internal class OpenAiCompatibleClient(
         val body = buildJsonObject {
             put("model", request.model)
             put("stream", true)
-            config.requestOutputLimit(request.model)?.let {
+            (request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let {
                 put("max_completion_tokens", it)
             }
             if (config.type == ProviderType.OpenAi || config.type == ProviderType.OpenRouter) {

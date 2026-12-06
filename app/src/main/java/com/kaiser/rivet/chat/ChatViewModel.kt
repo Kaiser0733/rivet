@@ -27,6 +27,7 @@ import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.AgentToolError
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.ContextBudget
+import com.kaiser.rivet.agent.ToolOutputStore
 import com.kaiser.rivet.agent.AgentToolEffect
 import com.kaiser.rivet.agent.AgentToolLifecycle
 import com.kaiser.rivet.agent.AgentRunControl
@@ -2571,6 +2572,11 @@ class ChatViewModel internal constructor(
                     skills = skills,
                     loadedSkills = loadedSkills,
                     readCommandOutput = { id, identity -> identity?.let { runtime.cachedCommandOutput(id, it) } },
+                    readToolOutput = { id ->
+                        withContext(Dispatchers.IO) {
+                            ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).read(id)
+                        }
+                    },
                     readProcessOutput = { id, identity, offset, tail, grep, maxLines ->
                         identity?.let { runtime.outputFor(id, it) }
                     },
@@ -2979,6 +2985,12 @@ class ChatViewModel internal constructor(
                     ModelLimitLearningPolicy.observeOutput(
                         snapshot.config, snapshot.config.model, error,
                     )?.let { persistLearning(it.learning) }
+                },
+                applyOutputLimit = { cap -> context.outputLimitOverride = cap },
+                storeToolResult = { _, content ->
+                    withContext(Dispatchers.IO) {
+                        ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).save(content)
+                    }
                 },
                 compactContext = compact@{ candidate, force ->
                     if (recalledAnswer != null && !force) return@compact candidate

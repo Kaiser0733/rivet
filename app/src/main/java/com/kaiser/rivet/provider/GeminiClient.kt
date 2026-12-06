@@ -157,7 +157,7 @@ internal class GeminiClient(
                     }) }
                 }) })
             })
-            config.requestOutputLimit(request.model)?.let { maxOutput ->
+            (request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let { maxOutput ->
                 put("generationConfig", buildJsonObject {
                     put("maxOutputTokens", maxOutput)
                 })

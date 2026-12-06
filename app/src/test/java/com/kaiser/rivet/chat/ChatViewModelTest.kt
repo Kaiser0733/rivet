@@ -2285,7 +2285,7 @@ class ChatViewModelTest {
                 }.getValue(sessionId).single()
             }
             assertEquals("Fixture notes".length.toLong(), ready.bytes)
-            assertTrue(ready.fileContext.orEmpty().contains("Fixture notes"))
+            assertTrue("fileContext=${ready.fileContext}", ready.fileContext.orEmpty().contains("inbox/"))
         }
     }
 
@@ -2299,7 +2299,8 @@ class ChatViewModelTest {
             release.countDown()
             awaitProject(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Reviewed" }
             val message = provider.requests.first().messages.last { it.role == AgentRole.User }
-            assertTrue(message.text.contains("Fixture notes"))
+            assertTrue("message=${message.text}", message.text.contains("Shared file"))
+            assertFalse(message.text.contains("Fixture notes"))
             assertTrue(viewModel.composerAttachments.value[sessionId].isNullOrEmpty())
         }
     }
@@ -2400,7 +2401,7 @@ class ChatViewModelTest {
                 AgentMessage.assistant("Part $index " + "x".repeat(1_300)))
         }
         sessions.save(history, interrupted = false)
-        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "{}"), AgentResponse(text = "number"))))
+        val provider = QueueProvider(ArrayDeque(List(20) { AgentResponse(text = "{}") }))
         val endpoint = "https://example.invalid"
         val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
             modelContextLimit = ModelContextLimit("small", endpoint, 8192))

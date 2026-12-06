@@ -441,6 +441,7 @@ internal class WorkerRunner(
                     ModelLimitLearningPolicy.observeOutput(config, config.model, error)
                         ?.let { persistLearning(it.learning) }
                 },
+                applyOutputLimit = { cap -> context.outputLimitOverride = cap },
                 compactContext = { candidate, force ->
                     val compacted = context.prepare(candidate, force)
                     if (compacted != candidate) {

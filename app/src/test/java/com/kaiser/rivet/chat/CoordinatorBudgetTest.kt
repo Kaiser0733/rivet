@@ -27,11 +27,11 @@ class CoordinatorBudgetTest {
 
     // The browser_read offset adds 31 tokens to the coordinator request.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_766, expectedPercent = 49)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_908, expectedPercent = 49)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_752, expectedPercent = 48)
+        assertEmptyCloudProjectBaseline("test-model", 7_894, expectedPercent = 49)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long, expectedPercent: Int) {

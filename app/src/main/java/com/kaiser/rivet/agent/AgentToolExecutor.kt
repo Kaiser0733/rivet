@@ -1,5 +1,6 @@
 package com.kaiser.rivet.agent
 
+
 import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.runtime.RuntimeCommandResult
 import com.kaiser.rivet.runtime.RepositoryDiff
@@ -114,6 +115,8 @@ interface AgentWorkspace {
     suspend fun delete(path: String, approved: WorkspaceStructuralStamp)
 }
 
+private val OUTPUT_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+private const val MAX_FETCH_CHARS = 16_000
 class AgentToolExecutor(
     private val workspace: AgentWorkspace,
     private val runCommand: (suspend (String, String, Long) -> RuntimeCommandResult)? = null,
@@ -130,6 +133,7 @@ class AgentToolExecutor(
     // Durable project memory writes; null when no project is open. Refusals are tool errors.
     private val rememberMemory: (suspend (String) -> MemoryFormat.Append)? = null,
     private val readCommandOutput: (suspend (String, String?) -> CommandOutputCache.CachedOutput?)? = null,
+    private val readToolOutput: (suspend (String) -> String?)? = null,
     private val readProcessOutput: (suspend (String, String?, Int?, Int?, String?, Int?) -> ProcessOutputSnapshot?)? = null,
     private val spawnProcess: (suspend (String, String, Long, String?) -> BackgroundLaunch)? = null,
     private val worker: Boolean = false,
@@ -535,6 +539,25 @@ class AgentToolExecutor(
                                 result.readyMatched?.let { put("ready_matched", it) }
                             }, "Started background process")
                         }
+                    }
+                }
+                "read_tool_output" -> {
+                    val args = json.decodeFromString<ReadToolOutputArgs>(call.arguments)
+                    require(OUTPUT_ID.matches(args.outputId)) { "invalid output_id" }
+                    require(args.offset >= 0) { "offset must be zero or greater" }
+                    require(args.limit in 1..MAX_FETCH_CHARS) { "limit is out of range" }
+                    readOnly(call) {
+                        val full = readToolOutput?.invoke(args.outputId)
+                            ?: throw AgentWorkspaceFailure("output_unavailable")
+                        val end = minOf(full.length, args.offset + args.limit)
+                        val content = if (args.offset >= full.length) "" else full.substring(args.offset, end)
+                        success(call, buildJsonObject {
+                            put("output_id", args.outputId)
+                            put("offset", args.offset)
+                            put("content", content)
+                            if (end < full.length) put("next_offset", end)
+                            put("total_chars", full.length)
+                        }, "Read stored tool output")
                     }
                 }
                 "process_output" -> {
@@ -1128,6 +1151,11 @@ class AgentToolExecutor(
         @kotlinx.serialization.SerialName("ready_pattern") val readyPattern: String? = null,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
     )
+    @Serializable private data class ReadToolOutputArgs(
+        @kotlinx.serialization.SerialName("output_id") val outputId: String,
+        val offset: Int = 0,
+        val limit: Int = 8_000,
+    )
     @Serializable private data class ProcessOutputArgs(
         @kotlinx.serialization.SerialName("process_id") val processId: String,
         val offset: Int? = null,
@@ -1251,6 +1279,10 @@ class AgentToolExecutor(
                     "ready_wait_ms" to buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 10000) },
                     "ready_pattern" to string, askUser),
                 guidance = ToolGuidance.BACKGROUND),
+            AgentToolDefinition("read_tool_output", "Read the full stored output named by an output_id from a trimmed tool result. Page with offset and limit.",
+                schema(listOf("output_id"), "output_id" to string,
+                    "offset" to nonNegativeInteger,
+                    "limit" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", MAX_FETCH_CHARS) })),
             AgentToolDefinition("process_output", "Read background stdout/stderr. offset/tail/grep/max_lines select lines.",
                 schema(listOf("process_id"), processId,
                     "offset" to nonNegativeInteger,

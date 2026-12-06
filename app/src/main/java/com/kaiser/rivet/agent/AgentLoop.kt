@@ -65,11 +65,13 @@ class AgentLoop(
     private val afterMutation: suspend (AgentToolCall, AgentToolResult?) -> Unit = { _, _ -> },
     private val onContextLimitObserved: suspend (ProviderError.ContextOverflow, Long) -> Unit = { _, _ -> },
     private val onOutputLimitObserved: suspend (ProviderError.OutputLimitExceeded) -> Unit = { },
+    private val applyOutputLimit: suspend (Int) -> Unit = { },
     private val onRequestRetry: () -> Unit = {},
     private val writeMemoryBatch: (suspend (AgentToolCall, List<String>) -> AgentToolResult)? = null,
     private val resumeReceipts: Map<String, RunToolReceipt> = emptyMap(),
     private val journalTool: suspend (String, RunToolReceipt) -> Unit = { _, _ -> },
     private val canPersistOptionalContext: (suspend (List<AgentMessage>) -> Boolean)? = null,
+    private val storeToolResult: suspend (AgentToolCall, String) -> String? = { _, _ -> null },
     private val canUndoProjectDelete: (String) -> Boolean = { false },
 ) {
     private data class MemoryProposal(val tool: PreparedAgentTool, val fact: String, val asksUser: Boolean)
@@ -145,6 +147,7 @@ class AgentLoop(
 
         private suspend fun step(): AgentRunResult? {
             val streamed = StringBuffer()
+            var outputLimitRetried = false
             val response = try {
                 try { requestWithRetry(streamed) }
                 catch (overflow: ProviderError.ContextOverflow) {
@@ -175,6 +178,14 @@ class AgentLoop(
             } catch (limit: ProviderError.OutputLimitExceeded) {
                 try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
+                val cap = limit.reportedLimitTokens?.takeIf { it > 0 }
+                if (!outputLimitRetried && streamed.isEmpty() && cap != null) {
+                    outputLimitRetried = true
+                    try { applyOutputLimit(cap) } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { throw limit }
+                    onRequestRetry()
+                    return applyResponse(requestWithRetry(streamed))
+                }
                 throw limit
             } catch (incomplete: ProviderError.IncompleteGeneration) {
                 return recoverIncomplete(incomplete, streamed)
@@ -652,7 +663,7 @@ class AgentLoop(
                     reportDeleteUndo(result, checkpointRecorded)
                 } else result
                 val redacted = SecretRedactor.redact(reported, secretValues)
-                val bounded = boundResult(redacted, prepared.resultContentLimitBytes)
+                val bounded = boundResult(call, redacted, prepared.resultContentLimitBytes)
                 results += bounded
                 if (!bounded.error) recordProvenance(
                     call, redacted, createdPaths, createdDirectories, movedExistingPaths,
@@ -786,11 +797,33 @@ class AgentLoop(
 
     private fun failed(call: AgentToolCall) = stopped(call, "tool_failed")
 
-    private fun boundResult(result: AgentToolResult, contentLimit: Int): AgentToolResult {
+    private suspend fun boundResult(call: AgentToolCall, result: AgentToolResult,
+                                    contentLimit: Int): AgentToolResult {
         val limit = minOf(contentLimit, MAX_TOOL_RESULT_BYTES)
         val content = result.content
         val summary = result.summary.take(256).dropLastWhile { it.isHighSurrogate() }
         if (content.toByteArray(Charsets.UTF_8).size <= limit) return result.copy(summary = summary)
+        val stored = try { storeToolResult(call, content) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        if (stored != null) {
+            var excerpt = content.take(minOf(content.length, limit / 3))
+                .dropLastWhile(Char::isHighSurrogate)
+            while (excerpt.isNotEmpty()) {
+                val candidate = JsonObject(mapOf(
+                    "truncated" to JsonPrimitive(true),
+                    "output_id" to JsonPrimitive(stored),
+                    "fetch" to JsonPrimitive("read_tool_output"),
+                    "original_bytes" to JsonPrimitive(content.toByteArray(Charsets.UTF_8).size),
+                    "excerpt" to JsonPrimitive(excerpt),
+                )).toString()
+                if (candidate.toByteArray(Charsets.UTF_8).size <= limit) {
+                    return result.copy(content = candidate, summary = summary)
+                }
+                excerpt = excerpt.dropLast(excerpt.length / 2)
+                    .dropLastWhile(Char::isHighSurrogate)
+            }
+        }
         var low = 0
         var high = minOf(content.length / 2, limit / 2)
         var retained = "{\"truncated\":true}"
