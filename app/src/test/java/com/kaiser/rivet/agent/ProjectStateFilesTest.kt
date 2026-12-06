@@ -5,11 +5,13 @@ import android.content.pm.ProviderInfo
 import android.provider.DocumentsContract
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.TestDocumentsProvider
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import com.kaiser.rivet.storage.SessionGoalStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -62,21 +64,28 @@ class ProjectStateFilesTest {
         assertEquals(3, MemoryFormat.lineCount(ProjectStateFiles(workspace).loadMemory()))
     }
 
-    @Test fun runJournalPersistsUnderRivetAndRecoversInterrupted() = runBlocking {
+    @Test fun aLegacyWorkspaceRunJournalIsImportedAndTheMirrorRemoved() = runBlocking {
         val files = ProjectStateFiles(workspace)
-        val journal = RunJournal(ProjectRunStorage(files))
         var run = RunMachine.begin("run-1", workspace.tree.toString(), "Build the feature",
             now = 1, sessionId = "chat")
         run = RunMachine.start(run, now = 2)
         run = RunMachine.step(run, "read the fixture", now = 3)
-        journal.save(run)
-
-        val recovered = RunJournal(ProjectRunStorage(ProjectStateFiles(workspace))).recoverLatest("chat")
-        assertNotNull(recovered)
-        assertEquals(RunPauseReason.Interrupted, recovered!!.pause)
-        assertEquals(1, recovered.lastCompletedStep)
-        assertTrue(ProjectStateFiles(workspace).read(".rivet/runs/run-1/run.json").orEmpty()
-            .contains("run-1"))
+        val legacy = kotlinx.serialization.json.Json { encodeDefaults = true }
+            .encodeToString(RunRecord.serializer(), run)
+        files.write("${RunJournal.ROOT}/run-1/run.json", legacy)
+        val privateDir = File(RuntimeEnvironment.getApplication().filesDir,
+            "run-journal-import-${System.nanoTime()}")
+        try {
+            val recovered = RunJournal(DirectoryRunStorage(privateDir), ProjectRunStorage(files))
+                .recoverLatest("chat")
+            assertNotNull(recovered)
+            assertEquals(RunPauseReason.Interrupted, recovered!!.pause)
+            assertEquals(1, recovered.lastCompletedStep)
+            assertTrue(File(privateDir, "${RunJournal.ROOT}/run-1/run.json").isFile)
+            assertNull(files.read("${RunJournal.ROOT}/run-1/run.json"))
+        } finally {
+            privateDir.deleteRecursively()
+        }
     }
 
     @Test fun memoryRefusalAndForgetDoNotTouchTheOriginalFile() = runBlocking {

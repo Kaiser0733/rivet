@@ -65,6 +65,18 @@ class ProjectStateFiles(private val workspace: SafWorkspace) {
         }
     }
 
+    /** Deletes one migrated run journal file; project state is read-only otherwise. */
+    suspend fun deleteRunFile(relative: String) {
+        require(relative.startsWith(".rivet/runs/") && relative.endsWith("/run.json")) {
+            "Only run journal files can be deleted"
+        }
+        try {
+            workspace.delete(WorkspacePath.parse(relative))
+        } catch (error: WorkspaceFailure) {
+            if (error.reason != WorkspaceFailure.Reason.MISSING) throw error
+        }
+    }
+
     suspend fun listDirectories(relative: String): List<String> {
         val path = WorkspacePath.parse(relative)
         return try {

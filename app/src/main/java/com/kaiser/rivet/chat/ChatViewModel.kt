@@ -724,7 +724,10 @@ class ChatViewModel internal constructor(
     private fun workspaceRunJournal(workspaceId: String, files: ProjectStateFiles): RunJournal {
         val workspaceKey = InternalContext.digest(workspaceId)
         val filesDir = getApplication<Application>().filesDir
-        return RunJournal(DirectoryRunStorage(File(filesDir, "run-journal/$workspaceKey")), ProjectRunStorage(files))
+        return RunJournal(
+            DirectoryRunStorage(File(filesDir, "run-journal/$workspaceKey")),
+            legacyProject = ProjectRunStorage(files),
+        )
     }
     private var projectGoal: GoalDocument?
         get() = selectedState.projectGoal
@@ -1874,7 +1877,7 @@ class ChatViewModel internal constructor(
                 promptDigest = InternalContext.digest(originalPrompt.trim()))
         currentRun = next
         runResumeContext = previous != null
-        if (journal != null && !saveRunProgress(next, mirrorToProject = false)) runJournal = null
+        if (journal != null && !saveRunProgress(next)) runJournal = null
         turnSupport("run notifications") {
             if (resumed == null && batteryAskStore.shouldAsk()) {
                 batteryAskStore.markAsked()
@@ -1943,7 +1946,7 @@ class ChatViewModel internal constructor(
         val seal = if (finishCheckpoint) checkpointGate.detachRunSeal(next.workspaceId) else null
         currentRun = next
         runResumeContext = false
-        if (saveRunProgress(next, mirrorToProject = next.lastCompletedStep > 0 || next.toolReceipts.isNotEmpty()) &&
+        if (saveRunProgress(next) &&
             (phase == RunPhase.Done || phase == RunPhase.Stopped)) {
             spendStore.clearRunTotals(next.id)
         }
@@ -1976,10 +1979,10 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private suspend fun SessionRun.saveRunProgress(run: RunRecord, mirrorToProject: Boolean = true): Boolean {
+    private suspend fun SessionRun.saveRunProgress(run: RunRecord): Boolean {
         val journal = runJournal ?: return false
         return turnSupport("run journal save") {
-            journal.save(run, mirrorToProject)
+            journal.save(run)
             true
         } ?: false
     }
