@@ -29,6 +29,14 @@ internal object SharedFileCopy {
         return destination
     }
 
+    fun isZip(file: File): Boolean = file.inputStream().use {
+        it.read() == 0x50 && it.read() == 0x4b && when (it.read()) {
+            3 -> it.read() == 4
+            5 -> it.read() == 6
+            else -> false
+        }
+    }
+
     suspend fun copy(context: Context, source: Uri, fallback: String): File = withContext(Dispatchers.IO) {
         if (source.scheme != "content") throw IOException("Rivet couldn't open this attachment. Share it from its app.")
         val resolver = context.contentResolver
@@ -65,12 +73,12 @@ internal object SharedFileCopy {
         target
     }
 
-    fun draft(file: File, mime: String): String {
+    fun draft(file: File, mime: String, trustFileName: Boolean = true): String {
         val path = "inbox/${file.name}"
         val text = mime.startsWith("text/") ||
             mime in setOf("application/json", "application/xml", "application/javascript", "application/x-shellscript") ||
-            file.extension.lowercase() in setOf("kt", "kts", "java", "py", "js", "ts", "rs", "go", "sh", "md", "txt",
-                "json", "xml", "yaml", "yml", "toml", "html", "css", "c", "cpp", "h", "rb", "sql")
+            (trustFileName && file.extension.lowercase() in setOf("kt", "kts", "java", "py", "js", "ts", "rs", "go", "sh", "md", "txt",
+                "json", "xml", "yaml", "yml", "toml", "html", "css", "c", "cpp", "h", "rb", "sql"))
         if (!text) return "Shared file saved as `$path`."
         val size = file.length()
         val bytes = ByteArray(minOf(size, INLINE_BYTES.toLong()).toInt())

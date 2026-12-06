@@ -426,7 +426,6 @@ class AgentToolExecutorTest {
             AgentToolCall("m", "read_file", "{}"),
             AgentToolCall("p", "read_file", """{"path":"../secret"}"""),
             AgentToolCall("dot", "create_file", """{"path":"trailing."}"""),
-            AgentToolCall("x", "read_file", """{"path":"A","extra":true}"""),
             AgentToolCall("f", "read_file", """{"path":"index.html","offset":0.5}"""),
         )
 
@@ -434,8 +433,9 @@ class AgentToolExecutorTest {
 
         assertTrue(results.all { it.error })
         assertEquals(listOf("unknown_tool", "invalid_arguments", "invalid_arguments", "invalid_path", "invalid_path",
-            "invalid_arguments", "invalid_arguments"),
+            "invalid_arguments"),
             results.map { kotlinx.serialization.json.Json.parseToJsonElement(it.content).jsonObject["error"]!!.jsonPrimitive.content })
+        assertFalse(executor.prepare(AgentToolCall("x", "read_file", """{"path":"A","extra":true}""")).execute().error)
     }
 
     @Test
@@ -516,7 +516,8 @@ class AgentToolExecutorTest {
     @Test
     fun catalogContainsWorkspaceToolsAndApprovedCommand() {
         val names = AgentToolExecutor.definitions.map { it.name }
-        assertEquals(listOf("git_status", "git_diff", "list_directory", "read_file", "present", "read_image", "search_files", "skill", "remember", "write_file", "apply_patch",
+        assertEquals(listOf("git_status", "git_diff", "list_directory", "read_file", "present", "read_image",
+            "read_video", "search_files", "skill", "remember", "write_file", "apply_patch",
             "create_file", "create_directory", "rename_path", "move_path", "delete_path", "run_command",
             "spawn_process", "process_output", "list_processes", "stop_process", "start_preview", "download_file",
             "open_app", "open_url", "open_file", "share_out", "compose_intent",

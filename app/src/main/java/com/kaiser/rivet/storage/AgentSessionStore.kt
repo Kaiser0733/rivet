@@ -16,6 +16,9 @@ import kotlinx.serialization.json.Json
 internal val Context.chatData: DataStore<Preferences> by preferencesDataStore("chat")
 
 @Serializable
+data class SessionModelSelection(val providerId: String, val modelId: String)
+
+@Serializable
 data class AgentSession(
     val messages: List<AgentMessage> = emptyList(),
     val interrupted: Boolean = false,
@@ -23,6 +26,7 @@ data class AgentSession(
     val title: String? = null,
     val workspaceId: String? = null,
     val summary: String = "",
+    val modelSelection: SessionModelSelection? = null,
 )
 
 internal interface AgentSessionPersistence {

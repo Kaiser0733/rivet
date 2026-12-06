@@ -108,6 +108,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.semantics.Role
@@ -153,6 +154,7 @@ import com.kaiser.rivet.chat.draftToSend
 import com.kaiser.rivet.chat.liveStatusLabel
 import com.kaiser.rivet.chat.withDraft
 import com.kaiser.rivet.chat.liveStatusLine
+import com.kaiser.rivet.chat.selectSessionModel
 import com.kaiser.rivet.agent.RunPhase
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.AgentApprovalRequest
@@ -183,6 +185,7 @@ import com.kaiser.rivet.ui.foldChevronRotation
 import com.kaiser.rivet.ui.RivetOutlinedButton
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
+import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -202,10 +205,11 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
     val skillCatalog by chatViewModel.skillCatalog.collectAsState()
     val providers by providersViewModel.listState.collectAsState()
+    val chatModel = selectSessionModel(state.modelSelection, providers.activeId, providers.configs)
     val projectBinding = projectBindingState(state.currentSessionId, state.currentSessionWorkspaceId,
         state.projectIdentity, state.projectLoading)
-    LaunchedEffect(state.ready, state.currentSessionId, state.projectIdentity, state.projectLoading, providers.activeId) {
-        if (providers.activeId != null) chatViewModel.openPendingStarter()
+    LaunchedEffect(state.ready, state.currentSessionId, state.projectIdentity, state.projectLoading, chatModel?.id) {
+        if (chatModel != null) chatViewModel.openPendingStarter()
     }
     var modelSheetVisible by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -246,7 +250,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
             }) { Text("Discard pending changes") } },
             dismissButton = { TextButton(onClick = { confirmDiscard = null }) { Text("Cancel") } })
     }
-    val activeProvider = providers.configs.firstOrNull { it.id == providers.activeId }
+    val activeProvider = chatModel
     val contextReading = activeProvider?.let { config -> state.contextMeter?.takeIf { it.matches(config) } }
     LaunchedEffect(activeProvider, state.currentSessionId, state.ready, state.projectLoading, state.streaming) {
         if (activeProvider != null) chatViewModel.refreshContextMeter(activeProvider)
@@ -286,10 +290,16 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     }
 
     if (modelSheetVisible) {
+        val pickerSession = remember { state.currentSessionId }
+        LaunchedEffect(state.currentSessionId) {
+            if (state.currentSessionId != pickerSession) modelSheetVisible = false
+        }
         ProtectedControls {
             ModelSheet(
                 providersViewModel = providersViewModel,
-                activeId = providers.activeId,
+                activeId = chatModel?.id,
+                activeModel = chatModel?.model,
+                onModelSelected = { chatViewModel.setSessionModel(pickerSession, it) },
                 onDismiss = { modelSheetVisible = false },
                 onManageProviders = {
                     modelSheetVisible = false
@@ -413,7 +423,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 }
                 val modelSelector: (@Composable () -> Unit)? =
                     if (providers.configs.isNotEmpty()) {
-                        { ProtectedControls { ModelSelector(providersViewModel) { modelSheetVisible = true } } }
+                        { ProtectedControls { ModelSelector(chatModel) { modelSheetVisible = true } } }
                     } else null
                 val sharedContent by chatViewModel.sharedContent.collectAsState()
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
@@ -537,9 +547,7 @@ private fun WorkingFolder(name: String?, path: String?, onOpen: () -> Unit, comp
 // The composer's one quiet control: current model, and its effort when the provider
 // offers a choice. Both are changed in ModelSheet; this only shows and opens it.
 @Composable
-private fun ModelSelector(providersViewModel: ProvidersViewModel, onOpen: () -> Unit) {
-    val state by providersViewModel.listState.collectAsState()
-    val active = state.configs.firstOrNull { it.id == state.activeId }
+private fun ModelSelector(active: ProviderConfig?, onOpen: () -> Unit) {
     val modelLabel = active?.let {
         if (it.type == ProviderType.Local) it.name.removePrefix("Local · ")
         else displayModelName(it.model)
@@ -685,8 +693,20 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             hasError = state.error != null,
         )
     }
+    var openTurns by rememberSaveable { mutableStateOf(emptyList<Int>()) }
+    val liveTurn = segmentedTurns.lastOrNull()?.takeIf { it.spec.isLive }
+    val liveTurnIndex = liveTurn?.turnIndex
+    val lastLiveProcess = liveTurn?.parts?.indexOfLast { it is TurnPart.Process } ?: -1
+    var expandedLivePart by rememberSaveable(liveTurnIndex, lastLiveProcess) {
+        mutableStateOf(lastLiveProcess)
+    }
+    LaunchedEffect(liveTurnIndex) {
+        liveTurnIndex?.let { openTurns = openTurns - it }
+    }
     val transcriptItems = segmentedTurns.sumOf { turn ->
-        1 + turn.replyTail.size + deliverables[turn.userItem?.messageIndex].orEmpty().size
+        val open = !turn.spec.canFold || turn.turnIndex in openTurns
+        val hidden = if (open) 0 else turn.processBodySize
+        1 + turn.parts.size - hidden + deliverables[turn.userItem?.messageIndex].orEmpty().size
     }
     val totalItems = transcriptItems + (if (showBrowserCard) 1 else 0) +
         (if (state.goalLine != null) 1 else 0) +
@@ -704,10 +724,16 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     var lastCommandCount by rememberSaveable { mutableStateOf(state.commandAckCount) }
     var userScrolling by remember { mutableStateOf(false) }
     var programmaticScroll by remember { mutableStateOf(false) }
+    var pausedTurnStart by rememberSaveable { mutableStateOf<Long?>(null) }
+    val liveTurnStart by rememberUpdatedState(state.turnStartedAt.takeIf { streaming })
+    val pausedForLiveTurn = liveTurnStart != null && pausedTurnStart == liveTurnStart
     val transcriptScrollConnection = remember(listState) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    if (available.y > 0f && listState.canScrollBackward) {
+                        pausedTurnStart = liveTurnStart
+                    }
                     userScrolling = true
                     followBottom = false
                 }
@@ -722,7 +748,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     userScrolling = true
                     followBottom = false
                 } else if (!scrolling && manual) {
-                    followBottom = !listState.canScrollForward
+                    followBottom = !listState.canScrollForward &&
+                        (liveTurnStart == null || pausedTurnStart != liveTurnStart)
                     userScrolling = false
                 }
             }
@@ -733,6 +760,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         val newReply = lastCommandCount != state.commandAckCount &&
             state.messages.lastOrNull()?.internalContext?.kind == CompactionNotice.COMMAND_KIND
         if (lastAcceptedCount != state.acceptedMessageCount || newReply) {
+            pausedTurnStart = null
             followBottom = true
         }
         lastAcceptedCount = state.acceptedMessageCount
@@ -800,16 +828,38 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         )
                     }
                     segmentedTurns.forEach { turn ->
+                        val isLastTurn = turn.turnIndex == segmentedTurns.lastIndex
+                        val isOpen = !turn.spec.canFold || turn.turnIndex in openTurns
                         item(key = turn.turnIndex) {
-                            TurnBlockView(
+                            TurnHeader(
                                 turn = turn,
                                 state = state,
-                                isLastTurn = turn.turnIndex == segmentedTurns.lastIndex,
-                                messageProgress = if (turn.turnIndex == segmentedTurns.lastIndex) messageProgress else 1f,
+                                isLastTurn = isLastTurn,
+                                messageProgress = if (isLastTurn) messageProgress else 1f,
+                                isOpen = isOpen,
+                                onToggle = {
+                                    openTurns = if (isOpen) openTurns - turn.turnIndex else openTurns + turn.turnIndex
+                                },
                             )
                         }
-                        turn.replyTail.forEachIndexed { index, part ->
-                            item(key = "reply-${turn.turnIndex}-$index") { TurnTextPart(part, state) }
+                        val firstPart = if (isOpen) 0 else turn.processBodySize
+                        items(
+                            count = turn.parts.size - firstPart,
+                            key = { index -> "part-${turn.turnIndex}-${firstPart + index}" },
+                        ) { row ->
+                            val index = firstPart + row
+                            val part = turn.parts[index]
+                            if (part is TurnPart.Process) {
+                                val isLiveTurn = turn.spec.isLive
+                                TurnActivityPart(
+                                    part,
+                                    isLive = isLiveTurn && index == lastLiveProcess,
+                                    expanded = if (isLiveTurn) expandedLivePart == index else null,
+                                    onToggle = if (isLiveTurn) {
+                                        { expandedLivePart = if (expandedLivePart == index) -1 else index }
+                                    } else null,
+                                )
+                            } else TurnTextPart(part, state)
                         }
                         items(deliverables[turn.userItem?.messageIndex].orEmpty()) { file ->
                             if (file.inlineImage) {
@@ -875,11 +925,12 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                 }
             }
         }
-        if (listState.canScrollForward) {
+        if (listState.canScrollForward || pausedForLiveTurn) {
             Surface(
                 onClick = {
                     jumpScope.launch {
                         userScrolling = false
+                        pausedTurnStart = null
                         followBottom = true
                         programmaticScroll = true
                         try {
@@ -1032,22 +1083,14 @@ private fun TurnProcessRow(
 }
 
 @Composable
-private fun TurnBlockView(
+private fun TurnHeader(
     turn: SegmentedTurn<TimelineDisplayEntry>,
     state: ChatUiState,
     isLastTurn: Boolean,
     messageProgress: Float,
+    isOpen: Boolean,
+    onToggle: () -> Unit,
 ) {
-    var turnOpen by rememberSaveable(turn.turnIndex) {
-        mutableStateOf(initialFoldOpen(turn.spec.canFold))
-    }
-    var wasLive by remember(turn.turnIndex) { mutableStateOf(turn.spec.isLive) }
-    LaunchedEffect(turn.spec.canFold, turn.spec.isLive) {
-        turnOpen = nextFoldOpenAfterState(turnOpen, turn.spec.canFold, wasLive, turn.spec.isLive)
-        wasLive = turn.spec.isLive
-    }
-    val isOpen = !turn.spec.canFold || turnOpen
-
     val lastAnswer = turn.answerItem?.item as? AgentConversationItem.Message
     val hasAnswer = lastAnswer?.message?.text?.isNotBlank() == true
     val outcome = FoldOutcomeObservation(
@@ -1091,52 +1134,42 @@ private fun TurnBlockView(
             }
         }
 
-        if (turn.processItems.isNotEmpty()) {
-            if (!turn.spec.isLive) {
-                val stoppedNotice = isLastTurn && (state.notice == "Stopped. Any saved project changes remain." ||
-                    state.notice == "Stopped. Any completed changes remain in the project.")
-                val label = when {
-                    isLastTurn && turn.spec.isStopped && state.runRecovery != null &&
-                        state.run?.phase == RunPhase.Paused -> state.run.plainState().replaceFirstChar { it.titlecase() }
-                    turn.spec.isError -> "Failed"
-                    turn.spec.isStopped || stoppedNotice -> "Stopped"
-                    hasAnswer && turn.spec.durationMs != null -> turn.spec.foldLabel()
-                    else -> stringResource(R.string.open_tools)
-                }
-                val progress = key(outcome.turnStartedAt, outcome.acceptedMessageCount) {
-                    foldOutcomeProgress(revealOutcome && label.startsWith("Completed in "))
-                }
-                TurnProcessRow(
-                    spec = turn.spec,
-                    label = label,
-                    labelColor = lerp(MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurface, progress),
-                    open = isOpen,
-                    onToggle = { if (turn.spec.canFold) turnOpen = !turnOpen },
-                )
+        if (turn.processBodySize > 0 && !turn.spec.isLive) {
+            val stoppedNotice = isLastTurn && (state.notice == "Stopped. Any saved project changes remain." ||
+                state.notice == "Stopped. Any completed changes remain in the project.")
+            val label = when {
+                isLastTurn && turn.spec.isStopped && state.runRecovery != null &&
+                    state.run?.phase == RunPhase.Paused -> state.run.plainState().replaceFirstChar { it.titlecase() }
+                turn.spec.isError -> "Failed"
+                turn.spec.isStopped || stoppedNotice -> "Stopped"
+                hasAnswer && turn.spec.durationMs != null -> turn.spec.foldLabel()
+                else -> stringResource(R.string.open_tools)
             }
-            val lastProcess = turn.parts.lastOrNull { it is TurnPart.Process }
-            turn.processBody.forEach { part ->
-                when (part) {
-                    is TurnPart.Process -> {
-                        FoldReveal(expanded = isOpen) {
-                            val groups = part.items.mapNotNull { entry ->
-                                (entry.item as? AgentConversationItem.Activity)?.group
-                            }
-                            val thinking = part.items.mapNotNull { it.standaloneThinking }
-                                .filter { it.isNotBlank() }
-                            if (groups.isNotEmpty() || thinking.isNotEmpty()) {
-                                ActivityRow(
-                                    groups = groups,
-                                    thinking = thinking,
-                                    isLive = state.streaming && isLastTurn && part == lastProcess,
-                                )
-                            }
-                        }
-                    }
-                    is TurnPart.Answer, is TurnPart.Notice -> TurnTextPart(part, state)
-                }
+            val progress = key(outcome.turnStartedAt, outcome.acceptedMessageCount) {
+                foldOutcomeProgress(revealOutcome && label.startsWith("Completed in "))
             }
+            TurnProcessRow(
+                spec = turn.spec,
+                label = label,
+                labelColor = lerp(MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurface, progress),
+                open = isOpen,
+                onToggle = { if (turn.spec.canFold) onToggle() },
+            )
         }
+    }
+}
+
+@Composable
+private fun TurnActivityPart(
+    part: TurnPart.Process<TimelineDisplayEntry>,
+    isLive: Boolean,
+    expanded: Boolean?,
+    onToggle: (() -> Unit)?,
+) {
+    val groups = part.items.mapNotNull { (it.item as? AgentConversationItem.Activity)?.group }
+    val thinking = part.items.mapNotNull { it.standaloneThinking }.filter { it.isNotBlank() }
+    if (groups.isNotEmpty() || thinking.isNotEmpty()) {
+        ActivityRow(groups, thinking, isLive, expanded, onToggle)
     }
 }
 
@@ -1241,20 +1274,16 @@ private fun ProcessGroupHeader(
 @Composable
 private fun ActivityRow(
     groups: List<AgentActivityGroup>,
-    thinking: List<String> = emptyList(),
-    isLive: Boolean = false,
+    thinking: List<String>,
+    isLive: Boolean,
+    expanded: Boolean?,
+    onToggle: (() -> Unit)?,
 ) {
     val groupKey = remember(groups, thinking) {
         groups.joinToString("|") { it.id } + "#thinking=" + thinking.joinToString("|")
     }
-    var expanded by rememberSaveable(groupKey) {
-        mutableStateOf(initialFoldOpen(canFold = !isLive))
-    }
-    var wasLive by remember(groupKey) { mutableStateOf(isLive) }
-    LaunchedEffect(isLive) {
-        expanded = nextFoldOpenAfterState(expanded, canFold = !isLive, wasLive = wasLive, isLive = isLive)
-        wasLive = isLive
-    }
+    var opened by rememberSaveable(groupKey) { mutableStateOf(false) }
+    val isExpanded = expanded ?: opened
 
     val operations = remember(groups) { groups.flatMap { it.operations } }
     val summary = remember(operations, thinking, isLive) {
@@ -1271,11 +1300,11 @@ private fun ActivityRow(
         ProcessGroupHeader(
             title = title,
             activityKind = primaryKind,
-            open = expanded,
+            open = isExpanded,
             isLive = isLive,
-            onToggle = { expanded = !expanded }
+            onToggle = onToggle ?: { opened = !opened }
         )
-        FoldReveal(expanded = expanded) {
+        FoldReveal(expanded = isExpanded) {
             Column(
                 Modifier
                     .fillMaxWidth()

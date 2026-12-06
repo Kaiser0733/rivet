@@ -67,7 +67,21 @@ data class BrowserWindowSummary(
     val favicon: android.graphics.Bitmap? = null,
 )
 
-data class BrowserHandoffState(val url: String, val reason: String)
+data class BrowserHandoffState(
+    val url: String,
+    val reason: String,
+    val interruptedTool: String? = null,
+    val lastReadUrl: String? = null,
+    val lastReadChunk: Int? = null,
+    val runMarker: Long? = null,
+)
+
+private data class BrowserRunProgress(
+    val marker: Long,
+    val tool: String? = null,
+    val readUrl: String? = null,
+    val readChunk: Int? = null,
+)
 
 data class BrowserDownloadPrompt(
     val url: String,
@@ -328,6 +342,7 @@ class BrowserSession(
     private var baselineAvailMem = 0L
     private var lastOwnGrowthBytes = 0L
     private var observedBrowserBytes = 0L
+    @Volatile private var readerDirty = true
     private var elementRefs: List<BrowserElementRef> = emptyList()
     private var historyView: WebView? = null
     private var resetNativeHistoryOnFinish = false
@@ -385,6 +400,7 @@ class BrowserSession(
     }
 
     fun beginAgentRun(sessionId: String? = null) {
+        runProgress.value = BrowserRunProgress(nextRunMarker.incrementAndGet())
         _state.update { it.copy(agentRunActive = true, agentRendererUse = false,
             watchVisible = it.watchVisible && it.watchSessionId == sessionId, watchSessionId = sessionId,
             chatPage = if (it.watchSessionId == sessionId) it.chatPage else null,
@@ -404,10 +420,20 @@ class BrowserSession(
     }
 
     fun endAgentRun() {
+        runProgress.value = null
         releaseJob?.cancel()
         releaseJob = null
         _state.update { it.copy(agentRunActive = false, agentRendererUse = false,
             chatBrowserWorking = false, driving = BrowserDriving.Agent) }
+    }
+
+    private val nextRunMarker = java.util.concurrent.atomic.AtomicLong()
+    private val runProgress = MutableStateFlow<BrowserRunProgress?>(null)
+
+    internal fun noteAgentTool(name: String) {
+        if (_state.value.handoff == null && name != "browser_status") {
+            runProgress.update { it?.copy(tool = name) }
+        }
     }
 
     /** Human open: always the full-screen visual browser, never the reader face. */
@@ -530,6 +556,7 @@ class BrowserSession(
                 lastUsedAt = System.currentTimeMillis()))
         }
         saveActiveSnapshot()
+        readerDirty = true
         readerCache.invalidate()
         unparkRenderer()
         elementRefs = emptyList()
@@ -739,9 +766,10 @@ class BrowserSession(
             val url = BrowserUrlPolicy.normalize(rawUrl)
             historyView = null
             startMemoryBudget()
+            activeTitle = ""
             activeUrl = url
             elementRefs = emptyList()
-            readerCache.navigate()
+            navigateReader()
             refreshBudget(publish = false)
             if (BrowserAuthGuard.isAuthSurface(url)) {
                 stateHandoff(url, "identity")
@@ -788,7 +816,7 @@ class BrowserSession(
                 lastHttpWarning = probe.warning
             }
             elementRefs = emptyList()
-            readerCache.navigate()
+            navigateReader()
             refreshBudget(publish = true)
             if (BrowserAuthGuard.isAuthSurface(url)) {
                 stateHandoff(url, "identity")
@@ -894,9 +922,19 @@ class BrowserSession(
             throw BrowserFailure("invalid_arguments", e.message ?: "The JS expression is invalid or too large.")
         }
         val timeout = timeoutMs.coerceIn(100L, 5_000L)
+        readerDirty = true
         val raw = withTimeoutOrNull(timeout) { evalScript(view, wrapped) }
-            ?: throw BrowserFailure("browser_eval_timeout",
-                "Script evaluation timed out after ${timeout}ms. Simplify the expression or call browser_reset(reopen=true) if page JS hung.")
+        val afterUrl = withContext(Dispatchers.Main) { view.url } ?: activeUrl
+        if (BrowserAuthGuard.isAuthSurface(afterUrl) || _state.value.handoff != null) {
+            throw BrowserFailure("browser_handoff",
+                "The page moved to an identity surface during evaluation. Continue in the phone's browser.")
+        }
+        if (BrowserEvalPolicy.originOf(afterUrl) != actualOrigin) {
+            throw BrowserFailure("browser_origin_mismatch",
+                "The page navigated to ${BrowserEvalPolicy.originOf(afterUrl) ?: "an unknown origin"} during evaluation. Re-open $liveUrl and check the page before retrying.")
+        }
+        if (raw == null) throw BrowserFailure("browser_eval_timeout",
+            "Script evaluation timed out after ${timeout}ms. Simplify the expression or call browser_reset(reopen=true) if page JS hung.")
         val clean = BrowserElementRefs.unwrapJsResult(raw)
         val bounded = BrowserEvalPolicy.boundJson(clean)
         val payload = runCatching { org.json.JSONObject(bounded.json) }.getOrElse {
@@ -905,15 +943,6 @@ class BrowserSession(
         }
         payload.put("origin", actualOrigin)
         payload.put("truncated", payload.optBoolean("truncated", bounded.truncated))
-        val afterUrl = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-        if (BrowserAuthGuard.isAuthSurface(afterUrl) || _state.value.handoff != null) {
-            throw BrowserFailure("browser_handoff",
-                "The page moved to an identity surface during evaluation. Continue in the phone's browser.")
-        }
-        if (BrowserEvalPolicy.originOf(afterUrl) != actualOrigin) {
-            throw BrowserFailure("browser_origin_mismatch",
-                "The page navigated to ${BrowserEvalPolicy.originOf(afterUrl) ?: "an unknown origin"} during evaluation. Re-open the expected page and retry.")
-        }
         BrowserEvalResult(payload.toString(), actualOrigin)
     }
 
@@ -1029,6 +1058,7 @@ class BrowserSession(
         lastPaintedFrame = null
         rendererFailure = null
         pageLoading = false
+        readerDirty = true
         readerCache.invalidate()
         reader = null
         elementRefs = emptyList()
@@ -1321,6 +1351,7 @@ class BrowserSession(
             throw BrowserFailure("browser_target",
                 "Rivet couldn't find that key target. Check the selector or omit it to use the focused element.")
         }
+        readerDirty = true
         val clampedHold = holdMs.coerceIn(0, 2_000)
         val native = withContext(Dispatchers.Main) {
             view.isAttachedToWindow && view.hasWindowFocus()
@@ -1443,38 +1474,43 @@ class BrowserSession(
         })()
     """.trimIndent()
 
-    suspend fun read(chunk: Int = 0, visibleOnly: Boolean = true): BrowserReadResult = actionLock.withLock {
-        markChatBrowserWork()
-        val document = if (renderer != null && activeUrl.isNotBlank()) {
-            // A live DOM may have changed since the last read; never serve a stale cache
-            // over it just because the URL stayed the same.
-            readRenderedDocument(visibleOnly)
-        } else {
-            val cached = readerCache.cached(visibleOnly)
-            cached ?: readerCache.rawHtml()?.let { raw ->
-                ReaderExtractor.extract(raw, activeUrl, visibleOnly).also {
-                    readerCache.record(readerCache.navigationToken, it, visibleOnly)
-                }
-            } ?: throw BrowserFailure("browser_not_open",
-                "Open a page first, or retry with visible_only=${!visibleOnly} after a text open.")
+    suspend fun read(chunk: Int = 0, visibleOnly: Boolean = true, offset: Int? = null): BrowserReadResult =
+        actionLock.withLock {
+            val runMarker = runProgress.value?.marker
+            markChatBrowserWork()
+            val document = if (renderer != null && activeUrl.isNotBlank()) {
+                renderedReaderDocument(visibleOnly)
+            } else {
+                val cached = readerCache.cached(visibleOnly)
+                cached ?: readerCache.rawHtml()?.let { raw ->
+                    ReaderExtractor.extract(raw, activeUrl, visibleOnly).also {
+                        readerCache.record(readerCache.navigationToken, it, visibleOnly)
+                    }
+                } ?: throw BrowserFailure("browser_not_open",
+                    "Open a page first, or retry with visible_only=${!visibleOnly} after a text open.")
+            }
+            if (document.needsRenderer) throw BrowserFailure("browser_needs_renderer",
+                "This page needs the renderer for readable text. Rivet will start a quiet visual session.")
+            if (document.chunks.isEmpty()) throw BrowserFailure("browser_empty",
+                "This page has no readable text.")
+            val index = offset?.let { ReaderExtractor.chunkIndexForOffset(document.text.length, it) } ?: chunk
+            if (index !in document.chunks.indices) {
+                throw BrowserFailure("browser_chunk_out_of_range",
+                    "Chunk ${chunk} is outside 0..${document.chunks.lastIndex}.")
+            }
+            val selected = document.chunks[index]
+            runProgress.update { progress ->
+                progress?.takeIf { it.marker == runMarker }?.copy(readUrl = document.url, readChunk = index)
+                    ?: progress
+            }
+            BrowserReadResult(document.url, document.title, index, document.chunks.size,
+                selected.anchor, selected.text, index == document.chunks.lastIndex, elementRefs)
         }
-        if (document.needsRenderer) throw BrowserFailure("browser_needs_renderer",
-            "This page needs the renderer for readable text. Rivet will start a quiet visual session.")
-        if (document.chunks.isEmpty()) throw BrowserFailure("browser_empty",
-            "This page has no readable text.")
-        if (chunk !in document.chunks.indices) {
-            throw BrowserFailure("browser_chunk_out_of_range",
-                "Chunk ${chunk} is outside 0..${document.chunks.lastIndex}.")
-        }
-        val selected = document.chunks[chunk]
-        BrowserReadResult(document.url, document.title, chunk, document.chunks.size,
-            selected.anchor, selected.text, chunk == document.chunks.lastIndex, elementRefs)
-    }
 
     suspend fun find(text: String): List<ReaderHit> = actionLock.withLock {
         markChatBrowserWork()
         val document = if (renderer != null && activeUrl.isNotBlank()) {
-            readRenderedDocument(visibleOnly = true)
+            renderedReaderDocument(visibleOnly = true)
         } else {
             readerCache.cached(visibleOnly = true) ?: readerCache.rawHtml()?.let { raw ->
                 ReaderExtractor.extract(raw, activeUrl, true).also {
@@ -1782,12 +1818,21 @@ class BrowserSession(
         """.trimIndent()
     }
 
+    private fun navigateReader() {
+        readerDirty = true
+        readerCache.navigate()
+    }
+
+    private suspend fun renderedReaderDocument(visibleOnly: Boolean): ReaderDocument =
+        readerCache.cached(visibleOnly)?.takeIf { !readerDirty && it.url == activeUrl }
+            ?: readRenderedDocument(visibleOnly)
+
     private suspend fun readRenderedDocument(visibleOnly: Boolean = true): ReaderDocument {
         val token = readerCache.navigationToken
         val view = renderer ?: throw BrowserFailure("browser_renderer_unavailable",
             "Open the visual browser so the page renderer can start.")
         val pageUrl = view.url ?: activeUrl
-        val rawHtml = evaluate(view, renderedHtmlScript(visibleOnly))
+        val rawHtml = evalScript(view, renderedHtmlScript(visibleOnly))
         val html = runCatching { org.json.JSONTokener(rawHtml).nextValue() as? String }
             .getOrNull().orEmpty()
         val document = if (html.length in 80..2_000_000) {
@@ -1795,14 +1840,14 @@ class BrowserSession(
                 .getOrNull()?.takeIf { it.text.isNotBlank() }?.copy(needsRenderer = false)
         } else null
         val fallbackText = if (document == null) {
-            val raw = evaluate(view, if (visibleOnly) "document.body.innerText" else "document.body.textContent")
+            val raw = evalScript(view, if (visibleOnly) "document.body.innerText" else "document.body.textContent")
             runCatching { org.json.JSONTokener(raw).nextValue() as? String }
                 .getOrNull()?.trim().orEmpty()
         } else ""
         val result = document ?: ReaderDocument(pageUrl, view.title.orEmpty().ifBlank { pageUrl },
             fallbackText, ReaderExtractor.chunk(fallbackText), needsRenderer = false)
         elementRefs = runCatching {
-            val raw = evaluate(view, """
+            val raw = evalScript(view, """
                 JSON.stringify([].slice.call(document.querySelectorAll(
                   'a,button,input,[role=button]')).slice(0,40).map(function(e){
                   return {label:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim(),tag:(e.tagName||'').toLowerCase()};
@@ -1816,12 +1861,24 @@ class BrowserSession(
             throw BrowserFailure("browser_page_loading",
                 "The page changed while Rivet was reading it. Retry browser_read after the page finishes loading.")
         }
+        readerDirty = false
         reader = result
         recordVisit(pageUrl, publish = false)
         return result
     }
 
     fun currentUrl(): String = _state.value.url
+
+    internal fun errorPageIdentity(): Pair<String, String> {
+        val state = _state.value
+        val url = state.handoff?.url ?: activeUrl.ifBlank { currentUrl() }
+        val title = when (url) {
+            state.url -> state.title
+            activeUrl -> activeTitle
+            else -> ""
+        }
+        return url to title
+    }
     fun changeLine(beforeUrl: String, beforeTitle: String): String {
         val state = _state.value
         val url = if (state.url != beforeUrl) "URL ${state.url}" else "URL unchanged"
@@ -1839,6 +1896,7 @@ class BrowserSession(
     }
 
     suspend fun tap(x: Int, y: Int): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1852,6 +1910,7 @@ class BrowserSession(
     }
 
     suspend fun swipe(fromX: Int, fromY: Int, toX: Int, toY: Int): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1902,6 +1961,7 @@ class BrowserSession(
         }
 
     suspend fun click(selector: String?, text: String?): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1915,6 +1975,7 @@ class BrowserSession(
     }
 
     suspend fun type(field: String, text: String): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1932,6 +1993,7 @@ class BrowserSession(
     }
 
     suspend fun scroll(direction: String, amount: Int = 1): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1945,6 +2007,7 @@ class BrowserSession(
     suspend fun back(): String = back(userInitiated = false)
 
     suspend fun back(userInitiated: Boolean): String = actionLock.withLock {
+        readerDirty = true
         traverseHistory(back = true, userInitiated = userInitiated)
     }
 
@@ -1984,6 +2047,7 @@ class BrowserSession(
 
     /** Thin chrome action: reload the live page without changing its history. */
     suspend fun reload(): String = actionLock.withLock {
+        readerDirty = true
         historyView = null
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -2028,6 +2092,7 @@ class BrowserSession(
         rendererFailure = null
         resolvePageModal()
         releasedRenderer = null
+        readerDirty = true
         renderer = view
         recordRenderProcess(view)
         baselineAvailMem = availableMemBytes() ?: 0L
@@ -2226,6 +2291,7 @@ class BrowserSession(
         paintRecoveryJob?.cancel(); paintRecoveryJob = null
         readerSampleJob?.cancel(); readerSampleJob = null
         consoleBuffer.clear()
+        readerDirty = true
         readerCache.invalidate()
         reader = null
         elementRefs = emptyList()
@@ -2275,7 +2341,7 @@ class BrowserSession(
         shotStore.directory.deleteRecursively()
         trail.clear()
         consoleBuffer.clear()
-        readerCache.navigate()
+        navigateReader()
         windows.clear()
         activeWindowId = null
         activeUrl = ""
@@ -2393,7 +2459,7 @@ class BrowserSession(
         pendingMainFrameError = null
         pageLoading = false
         reader = null
-        readerCache.navigate()
+        navigateReader()
         _state.update { it.copy(activeWindowId = activeWindowId, windows = windowSummaries(),
             url = "", title = "", readerMode = false, rendererVisible = false, pageReady = false,
             visualScreenshot = null, error = null, errorRetry = false, notice = null,
@@ -2485,8 +2551,12 @@ class BrowserSession(
     private fun stateHandoff(url: String, reason: String) {
         val first = !authLimitStated
         authLimitStated = true
+        val progress = runProgress.value
         _state.update {
-            it.copy(visible = true, handoff = BrowserHandoffState(url, reason),
+            val resume = it.handoff ?: BrowserHandoffState(
+                url, reason, progress?.tool, progress?.readUrl, progress?.readChunk, progress?.marker,
+            )
+            it.copy(visible = true, handoff = resume.copy(url = url, reason = reason),
                 authNotice = if (first) "Signing in your browser does not sign in Rivet's browser." else it.authNotice,
                 error = null, notice = if (first) {
                     "Signing in your browser does not sign in Rivet's browser. Share the page back to continue."
@@ -2644,6 +2714,7 @@ class BrowserSession(
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             if (view !== renderer || view !== historyView || _state.value.teardownRequested || url == null) return
+            navigateReader()
             activeUrl = url
             updateActiveWindow(url, activeTitle, publish = false)
             _state.update { it.copy(url = url, windows = windowSummaries()) }
@@ -2653,6 +2724,7 @@ class BrowserSession(
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             if (view !== renderer || _state.value.teardownRequested) return
+            navigateReader()
             recordRenderProcess(view)
             resolvePageModal()
             pageLoading = true
@@ -2675,7 +2747,7 @@ class BrowserSession(
             installNetworkHook(view)
             val actual = url ?: view.url ?: activeUrl
             activeUrl = actual
-            readerCache.navigate()
+            navigateReader()
             if (actual == "about:blank" && activeWindowId == null) {
                 activeTitle = ""
                 pageFinished?.complete(Unit)

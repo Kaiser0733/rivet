@@ -46,7 +46,7 @@ internal object ProviderVisionAttachments {
                         else "Rivet could not confirm that this model accepts images."
                     withImageNotes(message, message.imagePaths, note, emptyList())
                 }
-            } to trailingImages(messages, encode)
+            } to if (support is VisionSupport.Unsupported) emptyMap() else trailingImages(messages, encode)
         }
         val projectEncoded = projectImages.mapNotNull { (key, input) ->
             encode(input.cachePath)?.let { key to it }
@@ -82,7 +82,7 @@ internal object ProviderVisionAttachments {
         result: AgentToolResult, images: Map<String, EncodedImage>, screenshotPrefix: String = "Screenshot from",
     ): List<ToolImage> = buildList {
         images[result.callId]?.let { add(ToolImage("[$screenshotPrefix ${result.name}]", it)) }
-        result.projectImages.forEach { input ->
+        (result.projectImages + result.videoFrames).forEach { input ->
             images[projectKey(result, input)]?.let { add(ToolImage("[Project image: ${input.path}]", it)) }
         }
     }
@@ -90,22 +90,28 @@ internal object ProviderVisionAttachments {
     private fun projectKey(result: AgentToolResult, input: ProjectImageInput): String =
         "\u0000project-image:${result.callId}:${input.path}"
 
-    internal fun projectImageInputs(messages: List<AgentMessage>): Map<String, ProjectImageInput> =
-        messages.asReversed().asSequence().takeWhile { it.role != AgentRole.User }
+    internal fun projectImageInputs(messages: List<AgentMessage>): Map<String, ProjectImageInput> {
+        val results = messages.asReversed().asSequence().takeWhile { it.role != AgentRole.User }
             .filter { it.role == AgentRole.Tool }
             .flatMap { it.toolResults.asReversed().asSequence() }
+        val frames = results.firstOrNull { it.videoFrames.isNotEmpty() }?.let { result ->
+            result.videoFrames.map { projectKey(result, it) to it }
+        }.orEmpty()
+        val images = results
             .flatMap { result -> result.projectImages.asReversed().asSequence().map { projectKey(result, it) to it } }
             .distinctBy { (_, input) -> input.path }
             .take(4)
-            .toMap()
+        return (images.toList() + frames).toMap()
+    }
 
     private fun withProjectImageStatus(
         message: AgentMessage, unavailable: Map<String, ProjectImageInput>, note: String,
     ): AgentMessage = message.copy(toolResults = message.toolResults.map { result ->
-        val missing = result.projectImages.filter { projectKey(result, it) in unavailable }
+        val missing = (result.projectImages + result.videoFrames).filter { projectKey(result, it) in unavailable }
         if (missing.isEmpty()) result else {
             val original = parseJsonObject(result.content) ?: JsonObject(mapOf("output" to JsonPrimitive(result.content)))
-            result.copy(content = JsonObject(original + ("vision_note" to JsonPrimitive(
+            val adjusted = if ("image_input" in original) original + ("image_input" to JsonPrimitive(note)) else original
+            result.copy(content = JsonObject(adjusted + ("vision_note" to JsonPrimitive(
                 "$note Files: ${missing.joinToString { it.path }}",
             ))).toString())
         }

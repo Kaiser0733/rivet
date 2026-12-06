@@ -106,6 +106,10 @@ class AgentLoop(
         private var mutationsAttempted = 0
         private var mutationsCompleted = 0
         private val memoryProposals = mutableListOf<MemoryProposal>()
+        private val toolDefinitions = tools.associateBy { it.name }
+        private val blockedFailures = mutableSetOf<Pair<String, String>>()
+        private var lastFailure: Pair<String, String>? = null
+        private var consecutiveFailures = 0
 
         suspend fun run(): AgentRunResult {
             while (true) {
@@ -401,7 +405,9 @@ class AgentLoop(
                 var stopReason: AgentStopReason? = null
                 try {
                     for (call in calls) {
+                        val index = results.size
                         stopReason = executeCall(call)
+                        results.getOrNull(index)?.let { results[index] = recordToolOutcome(call, it) }
                         if (stopReason != null) break
                     }
                 } catch (e: CancellationException) {
@@ -420,6 +426,22 @@ class AgentLoop(
                 return stopReason?.let(::result)
             }
 
+            private fun recordToolOutcome(call: AgentToolCall, result: AgentToolResult): AgentToolResult {
+                val error = AgentToolError.details(result)
+                val code = (error?.get("error") as? JsonPrimitive)?.content
+                val failure = code?.let { call.name to it }
+                consecutiveFailures = when {
+                    failure == null -> 0
+                    failure == lastFailure -> consecutiveFailures + 1
+                    else -> 1
+                }
+                lastFailure = failure
+                if (consecutiveFailures == 3 && failure != null) blockedFailures += failure
+                return if (code == "invalid_arguments" && error != null) {
+                    AgentToolError.withExpectedArguments(result, error, toolDefinitions[call.name])
+                } else result
+            }
+
             private suspend fun executeCall(call: AgentToolCall): AgentStopReason? {
                 currentCoroutineContext().ensureActive()
                 if (!workspaceIsCurrent()) {
@@ -429,6 +451,22 @@ class AgentLoop(
                 toolCalls++
                 lifecycle(call, AgentToolLifecycleStage.Queued)
                 val invalidCode = invalid[call.id]
+                val blockedFailure = if (invalidCode != null) {
+                    invalidCode.takeIf { (call.name to it) in blockedFailures }
+                } else {
+                    blockedFailures.firstOrNull { (name, code) ->
+                        name == call.name && code != "invalid_tool_call_id"
+                    }?.second
+                }
+                blockedFailure?.let { code ->
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += AgentToolResult(
+                        call.id, call.name,
+                        "This tool stopped after three consecutive $code failures. Continue without this call.",
+                        summary = "Stopped  ${call.name}",
+                    )
+                    return null
+                }
                 if (invalidCode != null) {
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     results += stopped(call, invalidCode)

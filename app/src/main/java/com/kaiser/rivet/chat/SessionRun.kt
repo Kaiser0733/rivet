@@ -13,6 +13,7 @@ import com.kaiser.rivet.runtime.RunCheckpointInfo
 import com.kaiser.rivet.runtime.TurnRunContext
 import com.kaiser.rivet.storage.CodingSessionHeader
 import com.kaiser.rivet.storage.ContextEstimate
+import com.kaiser.rivet.storage.SessionModelSelection
 import com.kaiser.rivet.storage.SessionUsage
 import com.kaiser.rivet.agent.ProjectStateFiles
 import com.kaiser.rivet.agent.RunJournal
@@ -38,6 +39,7 @@ internal data class SessionRunUi(
     val unsupportedReasoning: UnsupportedReasoningNotice? = null,
     val currentSessionId: String? = null,
     val currentSessionTitle: String? = null,
+    val modelSelection: SessionModelSelection? = null,
     val currentSessionWorkspaceId: String? = null,
     val usage: SessionUsage? = null,
     val contextEstimate: ContextEstimate? = null,
@@ -157,6 +159,7 @@ private data class SessionRunSnapshot(
         sessions = screen.sessions,
         currentSessionId = run.currentSessionId,
         currentSessionTitle = run.currentSessionTitle,
+        modelSelection = run.modelSelection,
         currentSessionWorkspaceId = run.currentSessionWorkspaceId,
         usage = run.usage,
         contextEstimate = run.contextEstimate,
@@ -218,6 +221,7 @@ private data class SessionRunSnapshot(
                 unsupportedReasoning = state.unsupportedReasoning,
                 currentSessionId = state.currentSessionId,
                 currentSessionTitle = state.currentSessionTitle,
+                modelSelection = state.modelSelection,
                 currentSessionWorkspaceId = state.currentSessionWorkspaceId,
                 usage = state.usage,
                 contextEstimate = state.contextEstimate,

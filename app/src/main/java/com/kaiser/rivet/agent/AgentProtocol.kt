@@ -1,5 +1,6 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.provider.InputModality
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -32,10 +33,15 @@ data class AgentToolResult(
     val imageMime: String? = null,
     val presentedFiles: List<PresentedFile> = emptyList(),
     val projectImages: List<ProjectImageInput> = emptyList(),
+    val videoFrames: List<ProjectImageInput> = emptyList(),
+    val mediaInputs: List<MediaInput> = emptyList(),
 )
 
 @Serializable
 data class ProjectImageInput(val path: String, val cachePath: String)
+
+@Serializable
+data class MediaInput(val modality: InputModality, val path: String, val mime: String, val extractedTrack: Boolean = false)
 
 @Serializable
 data class AgentMessage(
@@ -47,6 +53,7 @@ data class AgentMessage(
     val internalContext: InternalContext? = null,
     val userImagePath: String? = null,
     val userImagePaths: List<String> = emptyList(),
+    val mediaInputs: List<MediaInput> = emptyList(),
 ) {
     val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
 

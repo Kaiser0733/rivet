@@ -36,6 +36,7 @@ import com.kaiser.rivet.browser.BrowserDrivingLease
 import com.kaiser.rivet.browser.BrowserTools
 import com.kaiser.rivet.chat.ContextPreparation
 import com.kaiser.rivet.chat.ProviderRuntimeSource
+import com.kaiser.rivet.chat.observeVision
 import com.kaiser.rivet.local.LocalPrompt
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelLimitLearningPolicy
@@ -44,6 +45,8 @@ import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.VisionCapability
+import com.kaiser.rivet.provider.VisionSupport
+import com.kaiser.rivet.provider.OpenAiCompatibleClient
 import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import com.kaiser.rivet.provider.withLimitLearning
@@ -134,7 +137,7 @@ internal class WorkerRunner(
         val tools = buildList {
             if (services.browserTools != null) addAll(BrowserTools.definitions)
             if (executor != null) addAll(AgentToolExecutor.definitions.filterNot {
-                it.name in AgentToolExecutor.phoneOnlyNames || it.name == "present" || it.name == "read_image"
+                it.name in AgentToolExecutor.phoneOnlyNames || it.name in setOf("present", "read_image", "read_video")
             })
             addAll(services.extraTools)
         }.filterNot {
@@ -143,6 +146,9 @@ internal class WorkerRunner(
         }
 
         val client = services.clientFactory(config, apiKey)
+        services.providerSource.observeVision(client, config)
+        fun visionSupport() = (client as? OpenAiCompatibleClient)?.visionSupport(config.model)
+            ?: VisionCapability.assess(config)
         val turnId = UUID.randomUUID().toString()
         val observedPaths = linkedMapOf(WorkspacePath.ROOT to true)
         var omittedObservedPaths = false
@@ -333,7 +339,7 @@ internal class WorkerRunner(
                             )
                         }
                     } else {
-                        val basePrepared = prepareBrowser(call, currentWorker.id, config, coordinatorContext)
+                        val basePrepared = prepareBrowser(call, currentWorker.id, ::visionSupport, coordinatorContext)
                             ?: services.customPrepareTool?.invoke(currentWorker.id, call)
                             ?: executor?.prepare(call)
                             ?: PreparedAgentTool(
@@ -526,13 +532,13 @@ internal class WorkerRunner(
     private suspend fun prepareBrowser(
         call: AgentToolCall,
         workerId: String,
-        config: ProviderConfig,
+        visionSupport: () -> VisionSupport,
         coordinatorContext: CoroutineContext,
     ): PreparedAgentTool? {
         val browser = services.browserTools ?: return null
         if (call.name !in BrowserTools.NAMES) return null
         return withContext(coordinatorContext) {
-            browser.prepare(call, workerId, services.browserLease) { VisionCapability.assess(config) }
+            browser.prepare(call, workerId, services.browserLease, visionSupport)
         }?.let { prepared ->
             prepared.withExecute { withContext(coordinatorContext) { prepared.execute() } }
         }

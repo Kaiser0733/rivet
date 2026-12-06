@@ -75,7 +75,15 @@ class ProviderStore(
         dataStore.edit { prefs ->
             val current = decodeOrThrow(prefs[configsKey]).toMutableList()
             val idx = current.indexOfFirst { it.id == protected.id }
-            if (idx >= 0) current[idx] = protected else current.add(protected)
+            if (idx >= 0) {
+                val saved = current[idx]
+                current[idx] = if (saved.baseUrl == protected.baseUrl && saved.type == protected.type) {
+                    protected.copy(
+                        visionLearning = protected.visionLearning + saved.visionLearning,
+                        inputLearning = protected.inputLearning + saved.inputLearning,
+                    )
+                } else protected
+            } else current.add(protected)
             prefs[configsKey] = json.encodeToString(ListSerializer(ProviderConfig.serializer()), current)
         }
     }

@@ -96,4 +96,17 @@ class BrowserEvalPolicyTest {
         assertTrue(bounded.truncated)
         assertTrue(bounded.json.toByteArray(Charsets.UTF_8).size <= 512)
     }
+
+    @Test fun clippedValueEndsAtACompleteCharacter() {
+        val input = JsonObject(mapOf(
+            "ok" to JsonPrimitive(true),
+            "value" to JsonPrimitive("🙂".repeat(9)),
+            "truncated" to JsonPrimitive(false),
+        )).toString()
+        val bounded = BrowserEvalPolicy.boundJson(input, maxBytes = 70)
+        val preview = Json.parseToJsonElement(bounded.json).jsonObject["value"]!!.jsonPrimitive.content
+        assertEquals("🙂".repeat(6) + "…", preview)
+        assertTrue(bounded.truncated)
+        assertTrue(bounded.json.toByteArray(Charsets.UTF_8).size <= 70)
+    }
 }

@@ -25,16 +25,16 @@ class CoordinatorBudgetTest {
         assertTrue(tools.size >= 45)
     }
 
-    // The browser-routing rule and open_url guidance add 232 tokens to the request.
+    // The browser_read offset adds 31 tokens to the coordinator request.
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_645)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_766, expectedPercent = 49)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_631)
+        assertEmptyCloudProjectBaseline("test-model", 7_752, expectedPercent = 48)
     }
 
-    private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long) {
+    private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long, expectedPercent: Int) {
         val config = ProviderConfig(id = "baseline", name = "Baseline", type = ProviderType.OpenAiCompatible,
             baseUrl = "https://example.invalid/v1", model = model, manualContextWindowTokens = 16_000)
         val tools = BrowserTools.definitions + AgentToolExecutor.definitions +
@@ -58,7 +58,7 @@ class CoordinatorBudgetTest {
         assertEquals(baseline, reading.usedTokens)
         assertEquals(expectedTokens, reading.usedTokens)
         assertEquals(16_000, reading.contextWindow)
-        assertEquals(48, reading.percent)
+        assertEquals(expectedPercent, reading.percent)
         println("Empty cloud project: ${tools.size} tools, system=$systemBytes B, tools=$toolBytes B, " +
             "estimated framing=$framingBytes B, model=$modelBytes B, history=$historyBytes B, estimate=$baseline")
     }

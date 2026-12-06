@@ -2,9 +2,16 @@ package com.kaiser.rivet.chat
 
 import android.app.Application
 import com.kaiser.rivet.provider.ChatGptTokenResult
+import com.kaiser.rivet.provider.OpenAiCompatibleClient
+import com.kaiser.rivet.provider.GeminiClient
+import com.kaiser.rivet.provider.InputCapability
+import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
+import com.kaiser.rivet.provider.VisionCapability
+import com.kaiser.rivet.provider.withChatModel
+import com.kaiser.rivet.storage.SessionModelSelection
 import com.kaiser.rivet.provider.resolveChatGptToken
 import com.kaiser.rivet.runtime.CheckpointFailure
 import com.kaiser.rivet.runtime.MirrorFailure
@@ -51,6 +58,38 @@ internal fun interface ProviderRuntimeSource {
         (load() as? ProviderRuntimeResult.Ready)?.let { listOf(it.config) }.orEmpty()
     suspend fun updateReasoning(providerId: String, level: ReasoningLevel) {}
     suspend fun updateLimits(providerId: String, transform: (ProviderConfig) -> ProviderConfig) {}
+    suspend fun restoreModel(selection: SessionModelSelection?): SessionModelSelection? = selection
+    suspend fun load(selection: SessionModelSelection?): ProviderRuntimeResult = load()
+    suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =
+        (load(selection) as? ProviderRuntimeResult.Ready)?.config
+}
+
+internal fun selectSessionModel(
+    saved: SessionModelSelection?,
+    activeProviderId: String?,
+    configs: List<ProviderConfig>,
+): ProviderConfig? {
+    val selected = saved?.let { selection ->
+        configs.firstOrNull { it.id == selection.providerId }?.withChatModel(selection.modelId)
+    }
+    return selected ?: configs.firstOrNull { it.id == activeProviderId && it.model.isNotBlank() }
+}
+
+internal fun ProviderRuntimeSource.observeVision(client: ProviderClient, config: ProviderConfig) {
+    if (client is OpenAiCompatibleClient) client.onVisionObserved = { model, supportsVision, observedAt ->
+        updateLimits(config.id) { current ->
+            if (current.type == config.type) {
+                VisionCapability.learn(current, model, config.baseUrl, supportsVision, observedAt)
+            } else current
+        }
+    }
+    if (client is GeminiClient) client.onInputObserved = { model, input, accepted, observedAt ->
+        updateLimits(config.id) { current ->
+            if (current.type == config.type) {
+                InputCapability.learn(current, model, config.baseUrl, input, accepted, observedAt)
+            } else current
+        }
+    }
 }
 
 internal class StoredProviderRuntimeSource(
@@ -72,6 +111,18 @@ internal class StoredProviderRuntimeSource(
     }
 
     override suspend fun configs(): List<ProviderConfig> = providerStore.configSnapshot()
+
+    private suspend fun selectedConfig(selection: SessionModelSelection?): ProviderConfig? =
+        selectSessionModel(selection, providerStore.activeIdSnapshot(), configs())
+
+    override suspend fun restoreModel(selection: SessionModelSelection?): SessionModelSelection? =
+        selectedConfig(selection)?.let { SessionModelSelection(it.id, it.model) }
+
+    override suspend fun load(selection: SessionModelSelection?): ProviderRuntimeResult =
+        selectedConfig(selection)?.let { resolveConfig(it) } ?: load()
+
+    override suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =
+        selectedConfig(selection)
 
     private suspend fun resolveConfig(config: ProviderConfig): ProviderRuntimeResult {
         if (config.type == ProviderType.Local) {

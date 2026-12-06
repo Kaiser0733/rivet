@@ -70,6 +70,7 @@ data class ModelContextLimit(
     val inputLimitKind: LimitKind = LimitKind.Unknown,
     /** When this snapshot was fetched, so a newer error can win. */
     val fetchedAt: Long = 0,
+    val inputModalities: Map<InputModality, Boolean> = emptyMap(),
 )
 
 @Serializable
@@ -89,6 +90,15 @@ data class ModelLimitLearning(
 data class ModelTokenSettings(
     val manualContextWindowTokens: Int? = null,
     val manualMaxOutputTokens: Int? = null,
+    val supportsVision: Boolean? = null,
+    val inputModalities: Map<InputModality, Boolean> = emptyMap(),
+)
+
+@Serializable
+data class VisionLearning(
+    val baseUrl: String,
+    val supportsVision: Boolean,
+    val expiresAt: Long,
 )
 
 @Serializable
@@ -123,6 +133,10 @@ data class ProviderConfig(
      * device budget; a manual value cannot raise the native context above it.
      */
     val localContextCeilingTokens: Int? = null,
+    val visionLearning: Map<String, VisionLearning> = emptyMap(),
+    val rememberedModels: Map<String, ModelInfo> = emptyMap(),
+    val unavailableModels: Set<String> = emptySet(),
+    val inputLearning: Map<String, Map<InputModality, VisionLearning>> = emptyMap(),
 )
 
 fun parseTokenCount(raw: String): Int? {
@@ -187,42 +201,46 @@ fun ProviderConfig.resolvedMaxOutputTokens(targetModel: String = model): Int? =
 fun ProviderConfig.resolvedManualMaxOutputTokens(targetModel: String = model): Int? =
     manualMaxOutputForModel(targetModel)
 
+internal fun ProviderConfig.manualVisionForModel(targetModel: String = model): Boolean? =
+    modelTokenSettings[targetModel]?.supportsVision
+
+internal fun ProviderConfig.manualInput(input: InputModality, targetModel: String = model): Boolean? =
+    if (input == InputModality.Image) manualVisionForModel(targetModel)
+    else modelTokenSettings[targetModel]?.inputModalities?.get(input)
+
+internal fun ProviderConfig.withManualInput(input: InputModality, value: Boolean?): ProviderConfig {
+    if (input == InputModality.Image) return withManualVision(value)
+    if (model.isBlank()) return this
+    val settings = modelTokenSettings[model] ?: ModelTokenSettings()
+    val inputs = if (value == null) settings.inputModalities - input else settings.inputModalities + (input to value)
+    return withModelTokenSettings(settings.copy(inputModalities = inputs))
+}
+
+internal fun ProviderConfig.withManualVision(supportsVision: Boolean?): ProviderConfig {
+    if (model.isBlank()) return this
+    val settings = (modelTokenSettings[model] ?: ModelTokenSettings()).copy(supportsVision = supportsVision)
+    return withModelTokenSettings(settings)
+}
+
+private fun ProviderConfig.withModelTokenSettings(settings: ModelTokenSettings): ProviderConfig = copy(
+    modelTokenSettings = if (settings == ModelTokenSettings()) modelTokenSettings - model
+    else modelTokenSettings + (model to settings),
+)
+
 fun ProviderConfig.withManualContextWindow(tokens: Int?): ProviderConfig {
     val normalized = tokens?.takeIf { it > 0 }
-    val nextMap = if (model.isBlank()) {
-        modelTokenSettings
-    } else {
-        val current = modelTokenSettings[model] ?: ModelTokenSettings()
-        val updated = current.copy(manualContextWindowTokens = normalized)
-        if (updated.manualContextWindowTokens == null && updated.manualMaxOutputTokens == null) {
-            modelTokenSettings - model
-        } else {
-            modelTokenSettings + (model to updated)
-        }
-    }
-    return copy(
-        manualContextWindowTokens = normalized,
-        modelTokenSettings = nextMap,
-    )
+    val config = copy(manualContextWindowTokens = normalized)
+    if (model.isBlank()) return config
+    val settings = modelTokenSettings[model] ?: ModelTokenSettings()
+    return config.withModelTokenSettings(settings.copy(manualContextWindowTokens = normalized))
 }
 
 fun ProviderConfig.withManualMaxOutputTokens(tokens: Int?): ProviderConfig {
     val normalized = tokens?.takeIf { it > 0 }
-    val nextMap = if (model.isBlank()) {
-        modelTokenSettings
-    } else {
-        val current = modelTokenSettings[model] ?: ModelTokenSettings()
-        val updated = current.copy(manualMaxOutputTokens = normalized)
-        if (updated.manualContextWindowTokens == null && updated.manualMaxOutputTokens == null) {
-            modelTokenSettings - model
-        } else {
-            modelTokenSettings + (model to updated)
-        }
-    }
-    return copy(
-        manualMaxOutputTokens = normalized,
-        modelTokenSettings = nextMap,
-    )
+    val config = copy(manualMaxOutputTokens = normalized)
+    if (model.isBlank()) return config
+    val settings = modelTokenSettings[model] ?: ModelTokenSettings()
+    return config.withModelTokenSettings(settings.copy(manualMaxOutputTokens = normalized))
 }
 
 internal fun ProviderConfig.openRouterOutputCeiling(targetModel: String = model): Int? {
@@ -285,13 +303,14 @@ fun ProviderConfig.selectListedModel(info: ModelInfo): ProviderConfig {
     val detectedInput = info.inputLimitTokens?.takeIf { it > 0 }
     return copy(
         model = info.id,
-        modelContextLimit = if (detectedInput != null || info.supportsVision != null) {
+        modelContextLimit = if (detectedInput != null || info.supportsVision != null || info.inputModalities.isNotEmpty()) {
             ModelContextLimit(
                 info.id, baseUrl, detectedInput ?: 0, detectedOutput, info.supportsVision,
                 inputLimitKind = if (type == ProviderType.Anthropic || type == ProviderType.Gemini) {
                     LimitKind.InputOnly
                 } else LimitKind.TotalWindow,
                 fetchedAt = System.currentTimeMillis(),
+                inputModalities = info.inputModalities,
             )
         } else null,
         anthropicModelMetadata = info.anthropicMetadata?.takeIf {
@@ -301,6 +320,45 @@ fun ProviderConfig.selectListedModel(info: ModelInfo): ProviderConfig {
         manualMaxOutputTokens = manualMaxOutput,
         modelTokenSettings = updatedSettings,
     )
+}
+
+internal fun ProviderConfig.withChatModel(id: String): ProviderConfig? = when {
+    id.isBlank() || id in unavailableModels -> null
+    id == model -> this
+    else -> rememberedModels[id]?.let { selectListedModel(it) }
+}
+
+internal fun ProviderConfig.selectChatModel(info: ModelInfo): ProviderConfig {
+    val prior = modelContextLimit?.takeIf { it.model == model && it.baseUrl == baseUrl }
+    val previous = rememberedModels[model] ?: ModelInfo(
+        model, model, prior?.inputLimitTokens, trustedAnthropicModelMetadata(),
+        prior?.maxOutputTokens, prior?.supportsVision, inputModalities = prior?.inputModalities.orEmpty(),
+    )
+    val saved = if (model.isNotBlank()) rememberedModels + (model to previous) else rememberedModels
+    return selectListedModel(info).copy(
+        rememberedModels = saved + (info.id to info),
+        unavailableModels = unavailableModels - info.id,
+    )
+}
+
+internal fun ProviderConfig.refreshRememberedModels(catalog: List<ModelInfo>): ProviderConfig {
+    if (catalog.size >= MAX_RETAINED_MODELS || rememberedModels.isEmpty()) return this
+    val unavailable = unavailableModels.toMutableSet()
+    val refreshed = rememberedModels.mapNotNull { (id, old) ->
+        val current = ModelIdNormalizer.matchListed(id, catalog)
+        when {
+            current != null -> {
+                unavailable.remove(id)
+                id to current.copy(id = id, selectedFromCatalog = true)
+            }
+            old.selectedFromCatalog -> {
+                unavailable.add(id)
+                id to old
+            }
+            else -> id to old
+        }
+    }.toMap()
+    return copy(rememberedModels = refreshed, unavailableModels = unavailable)
 }
 
 fun ProviderConfig.withModelId(newModel: String, listedModels: List<ModelInfo> = emptyList()): ProviderConfig {
@@ -336,7 +394,7 @@ internal fun ProviderConfig.withMatchedLimits(typedModel: String, info: ModelInf
     val detectedInput = info.inputLimitTokens?.takeIf { it > 0 }
     val detectedOutput = info.outputLimitTokens?.takeIf { it > 0 }
         ?: info.anthropicMetadata?.maxOutputTokens?.takeIf { it > 0 }
-    if (detectedInput == null && info.supportsVision == null) return copy(model = typedModel)
+    if (detectedInput == null && info.supportsVision == null && info.inputModalities.isEmpty()) return copy(model = typedModel)
     return copy(
         model = typedModel,
         modelContextLimit = ModelContextLimit(
@@ -345,6 +403,7 @@ internal fun ProviderConfig.withMatchedLimits(typedModel: String, info: ModelInf
                 LimitKind.InputOnly
             } else LimitKind.TotalWindow,
             fetchedAt = System.currentTimeMillis(),
+            inputModalities = info.inputModalities,
         ),
         anthropicModelMetadata = info.anthropicMetadata?.takeIf {
             type == ProviderType.Anthropic && it.model == typedModel && it.baseUrl == baseUrl
@@ -359,6 +418,10 @@ fun ProviderConfig.withEndpoint(type: ProviderType, baseUrl: String): ProviderCo
     modelContextLimit = null,
     anthropicModelMetadata = null,
     modelLimitLearning = emptyMap(),
+    visionLearning = emptyMap(),
+    rememberedModels = emptyMap(),
+    unavailableModels = emptySet(),
+    inputLearning = emptyMap(),
     localContextCeilingTokens = if (type == ProviderType.Local) localContextCeilingTokens else null,
 )
 

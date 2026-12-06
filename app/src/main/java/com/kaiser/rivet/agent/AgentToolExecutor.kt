@@ -137,6 +137,7 @@ class AgentToolExecutor(
     private val prepareTermuxCommand: ((AgentToolCall) -> PreparedAgentTool)? = null,
     private val preparePhoneIntent: ((AgentToolCall) -> PreparedAgentTool?)? = null,
     private val readProjectImage: (suspend (String) -> ProjectImageRead)? = null,
+    private val readProjectVideo: (suspend (String) -> ProjectVideoRead)? = null,
     // External-grant deletes are copied into app storage before the provider removes
     // them, because the project checkpoint never sees a grant tree.
     private val externalDeletes: ExternalDeleteGuard? = null,
@@ -232,6 +233,18 @@ class AgentToolExecutor(
                         success(call, value, "Read  $path")
                     }
                 }
+                "read_video" -> {
+                    val read = readProjectVideo ?: return invalid(call, "unknown_tool")
+                    val path = presentablePath(readFileArguments(call.arguments).path).value
+                    readOnly(call) {
+                        val result = read(path)
+                        success(call, buildJsonObject {
+                            put("path", path)
+                            put("video_input", result.note)
+                            result.size?.let { put("size", it) }
+                        }, "Read video $path").copy(videoFrames = result.frames, mediaInputs = result.media)
+                    }
+                }
                 "read_image" -> {
                     val read = readProjectImage ?: return invalid(call, "unknown_tool")
                     val path = presentablePath(readFileArguments(call.arguments).path).value
@@ -240,6 +253,7 @@ class AgentToolExecutor(
                         success(call, buildJsonObject {
                             put("path", path)
                             put("image_input", result.note)
+                            result.size?.let { put("size", it) }
                         }, "Read image $path").copy(projectImages = listOfNotNull(result.input))
                     }
                 }
@@ -1202,6 +1216,8 @@ class AgentToolExecutor(
             AgentToolDefinition("read_image", "View an existing image at a project-relative path.",
                 schema(listOf("path"), path),
                 guidance = "Use present or read_image before showing a project image; describe only the image input."),
+            AgentToolDefinition("read_video", "Watch a project video by sampling frames in timeline order.",
+                schema(listOf("path"), path)),
             AgentToolDefinition(
                 "search_files",
                 "Search literally and case-sensitively. A limited result may omit matches; check limited, files_scanned, entries_visited, bytes_scanned, and skipped.",

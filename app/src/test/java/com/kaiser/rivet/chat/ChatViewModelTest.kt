@@ -65,6 +65,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -2249,6 +2250,76 @@ class ChatViewModelTest {
         assertFalse(done.streaming)
     }
 
+    @Test fun pdfBytesAreRefusedAtShareTimeEvenWhenTaggedAsAnImage() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val authority = "com.kaiser.rivet.disguised-pdf"
+        val documents = projectDocuments(authority)
+        val file = java.io.File.createTempFile("disguised-pdf", ".jpg", app.cacheDir)
+        file.writeText("%PDF-1.7\n")
+        documents.nodes["attach"] = TestDocumentsProvider.Node("photo.jpg", "root", false, file)
+        val uri = DocumentsContract.buildDocumentUri(authority, "attach")
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "unlisted-fixture")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        val ready = awaitProject(viewModel) { it.ready && !it.projectLoading }
+        viewModel.receiveSharedContent(SharedContent.Image(uri.toString()))
+        val result = withTimeout(15_000) {
+            combine(viewModel.uiState, viewModel.sharedContent) { state, drafts ->
+                state.takeIf { it.notice != ready.notice || drafts.isNotEmpty() }
+            }.first { it != null }
+        }
+        assertEquals("This model can't take PDFs.", result?.notice)
+        val saved = SharedFileCopy.sessionInbox(app, ready.currentSessionId).listFiles().orEmpty()
+        assertTrue("The inbox must retain the original PDF bytes.", saved.any { it.readText() == "%PDF-1.7\n" })
+        assertTrue(viewModel.sharedContent.value.isEmpty())
+    }
+
+    @Test fun pastedRecallWordingInAnEmptyConversationGoesToTheModel() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Reviewed the pasted text."))))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading }
+        val pasted = "Review this exported chat.\n\n" + "Here is an unrelated line.\n".repeat(30) +
+            "What was the code word I gave you?\nThat was the first message in the export."
+        viewModel.send(pasted)
+        val result = await(viewModel) { !it.streaming && it.acceptedMessageCount == 1L }
+        assertEquals("Reviewed the pasted text.", result.messages.last().text)
+        assertTrue(provider.requests.any { request -> request.messages.any { it.text == pasted } })
+    }
+
+    @Test fun reopeningAConversationRestoresItsModelAfterAnotherChatSwitches() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val a = requireNotNull(sessions.load().id)
+        val b = requireNotNull(sessions.create(null).id)
+        sessions.select(a)
+        val store = com.kaiser.rivet.storage.ProviderStore(app)
+        val first = ProviderConfig("chat-a-model", ProviderType.Local, "First", "local://", "first-model")
+        val second = ProviderConfig("chat-b-model", ProviderType.Local, "Second", "local://", "second-model")
+        store.save(first)
+        store.save(second)
+        store.setActive(first.id)
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Used the conversation model."))))
+        val viewModel = newChatViewModel(app, sessions, StoredProviderRuntimeSource(app), { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == a }
+        store.setActive(second.id)
+        viewModel.resumeSession(b)
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == b }
+        viewModel.resumeSession(a)
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == a }
+        viewModel.send("Which model is used?")
+        await(viewModel) { !it.streaming && it.acceptedMessageCount == 1L }
+        assertEquals(first.model, provider.requests.first().model)
+    }
+
     @Test fun compactedLongChatRetainsItsPinnedNumberAndSavedGoal() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
@@ -2715,6 +2786,8 @@ class ChatViewModelTest {
 
     @Test fun streamingReasoningAccumulatesSeparatelyAndSurvivesTurnCompletion() = runBlocking {
         val reasoningEmitted = CompletableDeferred<Unit>()
+        val startAnswer = CompletableDeferred<Unit>()
+        val answerEmitted = CompletableDeferred<Unit>()
         val finishStream = CompletableDeferred<Unit>()
         val provider = object : ProviderClient {
             override suspend fun listModels(): List<ModelInfo> = emptyList()
@@ -2726,8 +2799,10 @@ class ChatViewModelTest {
             ): AgentResponse {
                 onReasoning("Analyzing ")
                 onReasoning("constraints")
-                onDelta("Partial ")
                 reasoningEmitted.complete(Unit)
+                startAnswer.await()
+                onDelta("Partial ")
+                answerEmitted.complete(Unit)
                 finishStream.await()
                 onDelta("answer")
                 return AgentResponse(text = "Partial answer")
@@ -2750,6 +2825,12 @@ class ChatViewModelTest {
 
         viewModel.send("Explain the fix")
         withTimeout(5_000) { reasoningEmitted.await() }
+        try {
+            assertEquals("Analyzing ", viewModel.uiState.value.streamingReasoning)
+        } finally {
+            startAnswer.complete(Unit)
+        }
+        withTimeout(5_000) { answerEmitted.await() }
         val midStream = await(viewModel) {
             it.streaming && it.streamingReasoning == "Analyzing constraints" && it.streamingText == "Partial "
         }

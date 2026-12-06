@@ -102,8 +102,13 @@ object BrowserEvalPolicy {
                 var __value = __clip(__r, 0);
                 var __out = JSON.stringify({ok:true, type:typeof __r, value:__value});
                 if (__out.length > __max) {
-                  var __preview = String(__value);
-                  if (__preview.length > __max) __preview = __preview.slice(0, __max);
+                  var __preview = typeof __value === 'string' ? __value : JSON.stringify(__value);
+                  if (__preview.length > __max) {
+                    var __end = __max;
+                    var __last = __preview.charCodeAt(__end - 1);
+                    if (__last >= 0xd800 && __last <= 0xdbff) __end--;
+                    __preview = __preview.slice(0, __end);
+                  }
                   __out = JSON.stringify({ok:true, type:typeof __r, value:__preview,
                     truncated:true});
                 }
@@ -144,8 +149,11 @@ object BrowserEvalPolicy {
         var keep = original.length
         while (keep >= 0) {
             val copy = obj.toMutableMap()
+            val end = if (keep in 1 until original.length &&
+                original[keep - 1].isHighSurrogate() && original[keep].isLowSurrogate()
+            ) keep - 1 else keep
             copy["value"] = JsonPrimitive(if (original.length > keep) {
-                original.take(keep) + "…"
+                original.take(end) + "…"
             } else original)
             copy["truncated"] = JsonPrimitive(true)
             val candidate = JsonObject(copy).toString()

@@ -64,7 +64,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.kaiser.rivet.R
 import com.kaiser.rivet.provider.offeredReasoning
-import com.kaiser.rivet.provider.selectListedModel
+import com.kaiser.rivet.provider.selectChatModel
+import com.kaiser.rivet.storage.SessionModelSelection
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import com.kaiser.rivet.ui.provider.filterModels
 import com.kaiser.rivet.ui.provider.labelRes
@@ -80,26 +81,30 @@ private enum class PickerPane { Root, Model, Effort }
 fun ModelSheet(
     providersViewModel: ProvidersViewModel,
     activeId: String?,
+    activeModel: String? = null,
+    onModelSelected: (SessionModelSelection) -> Unit,
     onDismiss: () -> Unit,
     onManageProviders: () -> Unit,
 ) {
     val listState by providersViewModel.listState.collectAsState()
     val editorState by providersViewModel.editorState.collectAsState()
     val editorConfig = editorState.config
-    // Only the id the picker opened for seeds the slot; provider-row taps reseed
-    // it themselves, so setActive's flow emission cannot trigger a second fetch.
     val openedFor = remember { activeId }
+    val openedModel = remember { activeModel }
     var query by rememberSaveable { mutableStateOf("") }
     var reasoningTouched by remember { mutableStateOf(false) }
     var pane by remember { mutableStateOf(PickerPane.Root) }
 
-    fun load(id: String) {
-        providersViewModel.startEdit(id)
+    fun load(id: String, model: String? = null) {
+        providersViewModel.startEdit(id, model)
         providersViewModel.fetchModels()
     }
 
     val reseed: (String) -> Unit = { id ->
         providersViewModel.setActive(id)
+        listState.configs.firstOrNull { it.id == id }?.let {
+            onModelSelected(SessionModelSelection(it.id, it.model))
+        }
         query = ""
         reasoningTouched = false
         load(id)
@@ -143,7 +148,7 @@ fun ModelSheet(
     }
 
     LaunchedEffect(openedFor) {
-        if (openedFor != null) load(openedFor)
+        if (openedFor != null) load(openedFor, openedModel)
     }
 
     val loadError = editorState.fetchError
@@ -285,9 +290,14 @@ fun ModelSheet(
                                                         subtitle = displaySafeText(model.id),
                                                         selected = editorConfig.model == model.id,
                                                     ) {
-                                                        providersViewModel.updateConfig { it.selectListedModel(model) }
-                                                        providersViewModel.save {}
-                                                        onDismiss()
+                                                        providersViewModel.updateConfig {
+                                                            it.selectChatModel(model.copy(selectedFromCatalog = true))
+                                                        }
+                                                        providersViewModel.save {
+                                                            providersViewModel.setActive(config.id)
+                                                            onModelSelected(SessionModelSelection(config.id, model.id))
+                                                            onDismiss()
+                                                        }
                                                     }
                                                 }
                                             }

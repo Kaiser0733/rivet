@@ -6,6 +6,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderExtractorTest {
+    @Test fun offsetsAtAChunkBoundarySelectTheNextChunk() {
+        val size = ReaderExtractor.CHUNK_CHARS
+        val length = 2 * size
+        assertEquals(0, ReaderExtractor.chunkIndexForOffset(0, size))
+        assertEquals(0, ReaderExtractor.chunkIndexForOffset(length, -1))
+        assertEquals(0, ReaderExtractor.chunkIndexForOffset(length, size - 1))
+        assertEquals(1, ReaderExtractor.chunkIndexForOffset(length, size))
+        assertEquals(1, ReaderExtractor.chunkIndexForOffset(length, length))
+    }
+
     @Test fun keepsTheArticleHeadingFromRemovedChrome() {
         val html = """<title>Tea - Wikipedia</title><main><header><h1 id="firstHeading">Tea</h1>
             <nav>Page actions</nav></header><p>Tea is a beverage.</p></main>"""

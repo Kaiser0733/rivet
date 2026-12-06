@@ -60,7 +60,7 @@ internal class ChatGptPlanClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = modelMessages(request.messages)
+        val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
         val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))

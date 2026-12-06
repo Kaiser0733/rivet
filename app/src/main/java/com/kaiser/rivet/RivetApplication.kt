@@ -5,10 +5,14 @@ import com.kaiser.rivet.local.LocalRuntime
 import com.kaiser.rivet.runtime.ManagedProcesses
 import com.kaiser.rivet.runtime.CommandNative
 import com.kaiser.rivet.ui.phone.PhoneCaptureCoordinator
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RivetApplication : Application() {
+    private val checkedLaunchUpdate = AtomicBoolean(false)
     internal val phoneCapture by lazy { PhoneCaptureCoordinator(this) }
     val managedProcesses by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ManagedProcesses() }
+
+    internal fun claimLaunchUpdateCheck(): Boolean = checkedLaunchUpdate.compareAndSet(false, true)
 
     override fun onCreate() {
         super.onCreate()

@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
@@ -46,7 +47,7 @@ class BrowserTools(private val session: BrowserSession) {
         claimRenderer: () -> Boolean,
     ): PreparedAgentTool? {
         if (call.name !in NAMES) return null
-        return try {
+        val prepared = try {
             val args = runCatching { json.parseToJsonElement(call.arguments).jsonObject }
                 .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
             when (call.name) {
@@ -74,6 +75,10 @@ class BrowserTools(private val session: BrowserSession) {
             else failed(call, e.code, e.message)
         } catch (_: Exception) {
             failed(call, "browser_error", "The browser action could not be prepared.")
+        }
+        return prepared?.withExecute {
+            session.noteAgentTool(call.name)
+            prepared.execute()
         }
     }
 
@@ -114,7 +119,10 @@ class BrowserTools(private val session: BrowserSession) {
                     put("width", result.viewportWidth); put("height", result.viewportHeight)
                 })
                 if (preview) put("visual", true)
-                if (result.handoff) put("handoff", true)
+                if (result.handoff) {
+                    put("handoff", true)
+                    handoffAction()?.let { put("required_action", it) }
+                }
             }, "Opened  ${result.title.ifBlank { result.url }}")
         }
     }
@@ -251,14 +259,12 @@ class BrowserTools(private val session: BrowserSession) {
 
     private suspend fun targetFailure(call: AgentToolCall, message: String): AgentToolResult {
         val shot = runCatching { session.screenshot() }.getOrNull()
-        return AgentToolResult(call.id, call.name, buildJsonObject {
-            put("error", "browser_target")
-            put("detail", message)
+        return failure(call, "browser_target", message, requiredAction = null) {
             if (shot != null) {
                 put("screenshot", shot.path)
                 put("markdown", "![browser](${shot.path})")
             }
-        }.toString(), true, "Failed  ${call.name}")
+        }
     }
 
     private fun visualValue(call: AgentToolCall, before: Pair<String, String>,
@@ -289,20 +295,12 @@ class BrowserTools(private val session: BrowserSession) {
                 "The page returned an unreadable JS result. Retry with a simpler expression.")
         }
         if (!payload.optBoolean("ok", false)) {
-            return AgentToolResult(
-                call.id, call.name,
-                buildJsonObject {
-                    put("error", "browser_eval_exception")
-                    put("origin", payload.optString("origin", result.origin))
-                    put("name", payload.optString("name", "Error"))
-                    put("detail", payload.optString("message", "The JS expression failed."))
-                    put("stack", payload.optString("stack", "").take(2_000))
-                    put("required_action",
-                        "Fix the JS expression or inspect page errors with browser_console.")
-                }.toString(),
-                error = true,
-                summary = "Failed  ${call.name}",
-            )
+            return failure(call, "browser_eval_exception", payload.optString("message", "The JS expression failed.")) {
+                put("origin", payload.optString("origin", result.origin))
+                put("name", payload.optString("name", "Error"))
+                put("stack", payload.optString("stack", "").take(2_000))
+                put("required_action", "Fix the JS expression or inspect page errors with browser_console.")
+            }
         }
         return value(call, buildJsonObject {
             put("ok", true)
@@ -427,13 +425,14 @@ class BrowserTools(private val session: BrowserSession) {
 
     private suspend fun read(call: AgentToolCall, args: JsonObject): AgentToolResult {
         val chunk = args.int("chunk") ?: 0
+        val offset = args.int("offset")
         val visibleOnly = args["visible_only"]?.jsonPrimitive?.booleanOrNull ?: true
         val result = try {
-            session.read(chunk, visibleOnly)
+            session.read(chunk, visibleOnly, offset)
         } catch (e: BrowserFailure) {
             if (e.code != "browser_needs_renderer") throw e
             session.escalateForRead()
-            session.read(chunk, visibleOnly)
+            session.read(chunk, visibleOnly, offset)
         }
         return value(call, buildJsonObject {
             put("url", result.url)
@@ -554,14 +553,35 @@ class BrowserTools(private val session: BrowserSession) {
         error = false, summary = "Browser paused: user driving",
     )
 
-    private fun failure(call: AgentToolCall, code: String, message: String) = AgentToolResult(
-        call.id, call.name,
-        buildJsonObject {
-            put("error", code); put("detail", message)
-            AgentToolError.action(code)?.let { put("required_action", it) }
-        }.toString(),
-        true, "Failed  ${call.name}",
-    )
+    private fun failure(
+        call: AgentToolCall,
+        code: String,
+        message: String,
+        requiredAction: String? = if (code == "browser_handoff") handoffAction() else AgentToolError.action(code),
+        details: JsonObjectBuilder.() -> Unit = {},
+    ): AgentToolResult {
+        val (url, title) = session.errorPageIdentity()
+        val content = buildJsonObject {
+            put("error", code)
+            put("detail", message)
+            put("url", url)
+            put("title", title)
+            requiredAction?.let { put("required_action", it) }
+            details()
+        }
+        return AgentToolResult(call.id, call.name, content.toString(), true, "Failed  ${call.name}")
+    }
+
+    private fun handoffAction(): String? {
+        val action = AgentToolError.action("browser_handoff") ?: return null
+        val handoff = session.state.value.handoff ?: return action
+        return buildString {
+            append(action)
+            handoff.interruptedTool?.let { append(" Resume $it after the page is shared back.") }
+            handoff.lastReadChunk?.let { append(" Last read chunk $it on ${handoff.lastReadUrl}.") }
+            handoff.runMarker?.let { append(" Browser run $it.") }
+        }
+    }
 
     private fun value(
         call: AgentToolCall,
@@ -646,8 +666,8 @@ class BrowserTools(private val session: BrowserSession) {
                 "Inspect renderer, viewport, resource tier (normal|strictdiet|readerfirst|norenderer), and handoff. Use browser_reset on a stuck viewport.",
                 schema(emptyList())),
             AgentToolDefinition("browser_read",
-                "Read page text with chunk (starts at 0). Only include hidden text when the user asks.",
-                schema(emptyList(), "chunk" to integer, "visible_only" to boolean)),
+                "Read page text by chunk (starts at 0). A character offset from browser_find overrides chunk. Only include hidden text when the user asks.",
+                schema(emptyList(), "chunk" to integer, "offset" to integer, "visible_only" to boolean)),
             AgentToolDefinition("browser_find",
                 "Find page text and return snippets with offsets.",
                 schema(listOf("text"), "text" to string)),

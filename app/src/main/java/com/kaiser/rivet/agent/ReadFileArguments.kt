@@ -8,7 +8,7 @@ internal data class ReadFileArguments(val path: String, val offset: Long)
 
 internal fun readFileArguments(raw: String): ReadFileArguments {
     val args = Json.parseToJsonElement(raw) as? JsonObject
-    require(args != null && args.keys.all { it == "path" || it == "offset" })
+    require(args != null)
     val path = args["path"] as? JsonPrimitive
     require(path != null && path.isString)
     val offset = args["offset"]?.let { value ->

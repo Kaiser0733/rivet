@@ -5,6 +5,7 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +26,10 @@ internal class OpenAiCompatibleClient(
     private val config: ProviderConfig,
     private val apiKey: String,
 ) : ProviderClient {
+    private var visionConfig = config
+    var onVisionObserved: suspend (String, Boolean, Long) -> Unit = { _, _, _ -> }
+
+    fun visionSupport(model: String): VisionSupport = VisionCapability.assess(visionConfig, model)
 
     override suspend fun listModels(): List<ModelInfo> {
         val request = base(Endpoints.openAiModels(config.baseUrl)).get().build()
@@ -41,6 +46,7 @@ internal class OpenAiCompatibleClient(
                     id, id, inputLimit,
                     outputLimitTokens = outputLimit,
                     supportsVision = VisionCapability.openAiVisionSupport(model),
+                    inputModalities = InputCapability.metadata(model),
                 )
             }.take(MAX_RETAINED_MODELS).sortedBy { it.id.lowercase() }.toList()
         }
@@ -66,10 +72,52 @@ internal class OpenAiCompatibleClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = modelMessages(request.messages)
+        val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
+        val support = visionSupport(request.model)
+        val learnable = VisionCapability.canLearn(config, request.model)
+        val response = try {
+            stream(request, source, if (support == VisionSupport.Unknown) VisionSupport.Supported else support,
+                onReasoning, onDelta)
+        } catch (e: ImageInputRejected) {
+            if (!learnable) throw e.providerError
+            observeVision(request.model, false)
+            val note = VisionCapability.CANNOT_VIEW_IMAGES
+            val withoutImages = stream(request, source, VisionSupport.Unsupported(note), onReasoning, onDelta).reply
+            return withoutImages.copy(text = listOf(note, withoutImages.text).filter(String::isNotBlank).joinToString("\n\n"))
+        }
+        if (learnable && response.imagesSent) observeVision(request.model, true)
+        return response.reply
+    }
+
+    private data class ImageResponse(val reply: AgentResponse, val imagesSent: Boolean)
+
+    private class ImageInputRejected(val providerError: ProviderError) : Exception()
+
+    private suspend fun observeVision(model: String, supportsVision: Boolean) {
+        val now = System.currentTimeMillis()
+        if (supportsVision && visionConfig.visionLearning[model]?.let {
+                it.baseUrl == config.baseUrl && it.supportsVision && now < it.expiresAt
+            } == true) return
+        visionConfig = VisionCapability.learn(visionConfig, model, config.baseUrl, supportsVision, now)
+        try {
+            onVisionObserved(model, supportsVision, now)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A failed settings write should leave the current turn usable.
+        }
+    }
+
+    private suspend fun stream(
+        request: AgentRequest,
+        source: List<AgentMessage>,
+        support: VisionSupport,
+        onReasoning: (String) -> Unit,
+        onDelta: (String) -> Unit,
+    ): ImageResponse {
         val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
-                ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
+                ProviderVisionAttachments.prepare(source, support)
             }
         } else source to emptyMap()
         val body = buildJsonObject {
@@ -112,10 +160,10 @@ internal class OpenAiCompatibleClient(
         val completed = try {
             http.sse(httpRequest) { payload -> stream.accept(payload) }
         } catch (e: ProviderError) {
-            VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw it }
+            VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw ImageInputRejected(it) }
             throw e
         }
-        return stream.response(completed)
+        return ImageResponse(stream.response(completed), images.isNotEmpty())
     }
 
     private fun base(url: String): Request.Builder {

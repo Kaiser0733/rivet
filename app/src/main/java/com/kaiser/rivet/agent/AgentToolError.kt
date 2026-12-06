@@ -1,8 +1,12 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.provider.parseJsonObject
 import com.kaiser.rivet.runtime.TermuxCommand
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 
 internal object AgentToolError {
@@ -136,4 +140,29 @@ internal object AgentToolError {
 
     fun action(code: String): String? =
         actions[if (code.startsWith("owned_by_worker:")) "owned_by_worker" else code]
+
+    fun withExpectedArguments(
+        result: AgentToolResult,
+        error: JsonObject,
+        tool: AgentToolDefinition?,
+    ): AgentToolResult {
+        val schema = tool?.parameters ?: return result
+        val required = schema["required"] as? JsonArray ?: return result
+        val properties = schema["properties"] as? JsonObject
+        val shape = required.mapNotNull { argument ->
+            val name = (argument as? JsonPrimitive)?.content ?: return@mapNotNull null
+            val type = (properties?.get(name) as? JsonObject)?.get("type")
+            val label = when (type) {
+                is JsonPrimitive -> type.content
+                is JsonArray -> type.filterIsInstance<JsonPrimitive>().joinToString(" or ") { it.content }
+                else -> "value"
+            }
+            "$name ($label)"
+        }.joinToString()
+        val expected = if (shape.isEmpty()) "No arguments are required." else "Required arguments: $shape."
+        val action = (error["required_action"] as? JsonPrimitive)?.content ?: actions.getValue("invalid_arguments")
+        return result.copy(content = JsonObject(error + ("required_action" to JsonPrimitive("$action $expected"))).toString())
+    }
+
+    fun details(result: AgentToolResult): JsonObject? = if (result.error) parseJsonObject(result.content) else null
 }

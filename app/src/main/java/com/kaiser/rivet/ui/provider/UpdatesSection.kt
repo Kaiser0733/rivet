@@ -13,6 +13,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -21,16 +24,31 @@ import com.kaiser.rivet.updates.UpdateUiState
 import com.kaiser.rivet.updates.UpdatesViewModel
 
 @Composable
-internal fun UpdatesSection(versionName: String, updates: UpdatesViewModel = viewModel()) {
+internal fun UpdatesSection(
+    versionName: String,
+    updates: UpdatesViewModel = viewModel(),
+    showCheckResult: Boolean = false,
+) {
     val state by updates.state.collectAsState()
+    var checkRequested by rememberSaveable { mutableStateOf(false) }
+    val showResult = showCheckResult || checkRequested
+    val check = {
+        checkRequested = true
+        updates.check()
+    }
     val savePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         updates.saveDocument(if (it.resultCode == Activity.RESULT_OK) it.data?.data else null)
     }
     Column(Modifier.fillMaxWidth()) {
         Text("Current version: $versionName", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        when (val current = state) {
-            UpdateUiState.Idle -> RivetOutlinedButton(onClick = updates::check) { Text("Check for updates") }
+        val visibleState = when (state) {
+            is UpdateUiState.Error, UpdateUiState.Checking, UpdateUiState.Current ->
+                if (showResult) state else UpdateUiState.Idle
+            else -> state
+        }
+        when (val current = visibleState) {
+            UpdateUiState.Idle -> RivetOutlinedButton(onClick = check) { Text("Check for updates") }
             UpdateUiState.Checking -> {
                 Text("Checking for updates…", Modifier.padding(vertical = 8.dp))
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -38,11 +56,14 @@ internal fun UpdatesSection(versionName: String, updates: UpdatesViewModel = vie
             }
             UpdateUiState.Current -> {
                 Text("Rivet is up to date.", Modifier.padding(vertical = 8.dp))
-                TextButton(onClick = updates::check) { Text("Check again") }
+                TextButton(onClick = check) { Text("Check again") }
             }
             is UpdateUiState.Available -> {
                 Text("Rivet v${current.release.version} is available.", Modifier.padding(vertical = 8.dp))
-                RivetOutlinedButton(onClick = updates::download) { Text("Download update") }
+                RivetOutlinedButton(onClick = {
+                    checkRequested = true
+                    updates.download()
+                }) { Text("Download update") }
             }
             is UpdateUiState.Downloading -> {
                 Text("Downloading Rivet v${current.release.version}…", Modifier.padding(vertical = 8.dp))
@@ -73,13 +94,13 @@ internal fun UpdatesSection(versionName: String, updates: UpdatesViewModel = vie
                 Text("Rivet v${current.release.version} downloaded.", Modifier.padding(top = 8.dp))
                 Text(current.location, style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = updates::openDownloads) { Text("Open Downloads") }
-                TextButton(onClick = updates::check) { Text("Check again") }
+                TextButton(onClick = check) { Text("Check again") }
                 current.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
             is UpdateUiState.Error -> {
                 Text(current.message, color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(vertical = 8.dp))
-                RivetOutlinedButton(onClick = updates::check) { Text("Retry") }
+                RivetOutlinedButton(onClick = check) { Text("Retry") }
             }
         }
     }

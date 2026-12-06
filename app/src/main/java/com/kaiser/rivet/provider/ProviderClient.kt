@@ -5,7 +5,9 @@ import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.local.LocalProviderClient
 import com.kaiser.rivet.local.LocalRuntime
+import kotlinx.serialization.Serializable
 
+@Serializable
 data class ModelInfo(
     val id: String,
     val label: String,
@@ -14,6 +16,8 @@ data class ModelInfo(
     val outputLimitTokens: Int? = null,
     /** null = unknown, true = image input, false = text-only. */
     val supportsVision: Boolean? = null,
+    val selectedFromCatalog: Boolean = false,
+    val inputModalities: Map<InputModality, Boolean> = emptyMap(),
 )
 
 data class TestResult(val ok: Boolean, val message: String)
