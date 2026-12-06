@@ -2758,9 +2758,6 @@ class ChatViewModel internal constructor(
             var lastSystem = ""
             val streamPreview = StringBuilder()
             val reasoningPreview = StringBuilder()
-            // The answer stream publishes at most once per window: a preview that trails
-            // a few tens of milliseconds is invisible while text keeps arriving. Reasoning
-            // cannot be held back that way, see its handler below.
             val textWindow = PreviewWindow()
 
             suspend fun persistLearning(learning: com.kaiser.rivet.provider.ModelLimitLearning) {
@@ -2782,9 +2779,19 @@ class ChatViewModel internal constructor(
                     lastSystem = request.system
                     val runtimePhase = owner.runtimeContext
                     val sawToken = AtomicBoolean()
+                    val reasoningWindow = PreviewWindow()
+                    var answerStarted = false
                     fun firstToken(delta: String) {
                         if (delta.isNotEmpty() && sawToken.compareAndSet(false, true)) {
                             runtimePhase?.log("model request first token")
+                        }
+                    }
+                    fun publishReasoning() {
+                        if (runRegistry.isActive(owner) && !userCancelled && reasoningPreview.isNotEmpty()) {
+                            val preview = reasoningPreview.toString()
+                            if (owner.value.streamingReasoning != preview) {
+                                owner.update { it.copy(streamingReasoning = preview) }
+                            }
                         }
                     }
                     runtimePhase?.log("model request start")
@@ -2795,23 +2802,19 @@ class ChatViewModel internal constructor(
                             firstToken(delta)
                             if (delta.isNotEmpty()) {
                                 reasoningPreview.append(delta)
-                                // Reasoning ends before the answer starts, so anything a
-                                // window held back would sit invisible for the whole answer
-                                // phase. Publish every delta; the collapsed row keeps the
-                                // cost of showing it small.
-                                if (runRegistry.isActive(owner) && !userCancelled) {
-                                    val preview = reasoningPreview.toString()
-                                    owner.update { it.copy(streamingReasoning = preview) }
-                                }
+                                if (reasoningWindow.shouldPublish(System.nanoTime())) publishReasoning()
                             }
                         },
                         onDelta = { delta ->
                             firstToken(delta)
+                            if (delta.isNotEmpty() && !answerStarted) {
+                                answerStarted = true
+                                publishReasoning()
+                            }
                             onText(delta)
                         },
                     ) } finally { runtimePhase?.log("model request end") }
-                    // Whatever the answer window held back must be visible the moment the
-                    // stream stops, not when the next delta or the turn happens to arrive.
+                    publishReasoning()
                     if (runRegistry.isActive(owner) && !userCancelled) {
                         val text = streamPreview.toString()
                         if (text.isNotEmpty() && owner.value.streamingText != text) {

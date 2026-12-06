@@ -2786,6 +2786,8 @@ class ChatViewModelTest {
 
     @Test fun streamingReasoningAccumulatesSeparatelyAndSurvivesTurnCompletion() = runBlocking {
         val reasoningEmitted = CompletableDeferred<Unit>()
+        val startAnswer = CompletableDeferred<Unit>()
+        val answerEmitted = CompletableDeferred<Unit>()
         val finishStream = CompletableDeferred<Unit>()
         val provider = object : ProviderClient {
             override suspend fun listModels(): List<ModelInfo> = emptyList()
@@ -2797,8 +2799,10 @@ class ChatViewModelTest {
             ): AgentResponse {
                 onReasoning("Analyzing ")
                 onReasoning("constraints")
-                onDelta("Partial ")
                 reasoningEmitted.complete(Unit)
+                startAnswer.await()
+                onDelta("Partial ")
+                answerEmitted.complete(Unit)
                 finishStream.await()
                 onDelta("answer")
                 return AgentResponse(text = "Partial answer")
@@ -2821,6 +2825,12 @@ class ChatViewModelTest {
 
         viewModel.send("Explain the fix")
         withTimeout(5_000) { reasoningEmitted.await() }
+        try {
+            assertEquals("Analyzing ", viewModel.uiState.value.streamingReasoning)
+        } finally {
+            startAnswer.complete(Unit)
+        }
+        withTimeout(5_000) { answerEmitted.await() }
         val midStream = await(viewModel) {
             it.streaming && it.streamingReasoning == "Analyzing constraints" && it.streamingText == "Partial "
         }
