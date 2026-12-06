@@ -328,6 +328,7 @@ class BrowserSession(
     private var baselineAvailMem = 0L
     private var lastOwnGrowthBytes = 0L
     private var observedBrowserBytes = 0L
+    @Volatile private var readerDirty = true
     private var elementRefs: List<BrowserElementRef> = emptyList()
     private var historyView: WebView? = null
     private var resetNativeHistoryOnFinish = false
@@ -530,6 +531,7 @@ class BrowserSession(
                 lastUsedAt = System.currentTimeMillis()))
         }
         saveActiveSnapshot()
+        readerDirty = true
         readerCache.invalidate()
         unparkRenderer()
         elementRefs = emptyList()
@@ -741,7 +743,7 @@ class BrowserSession(
             startMemoryBudget()
             activeUrl = url
             elementRefs = emptyList()
-            readerCache.navigate()
+            navigateReader()
             refreshBudget(publish = false)
             if (BrowserAuthGuard.isAuthSurface(url)) {
                 stateHandoff(url, "identity")
@@ -788,7 +790,7 @@ class BrowserSession(
                 lastHttpWarning = probe.warning
             }
             elementRefs = emptyList()
-            readerCache.navigate()
+            navigateReader()
             refreshBudget(publish = true)
             if (BrowserAuthGuard.isAuthSurface(url)) {
                 stateHandoff(url, "identity")
@@ -894,6 +896,7 @@ class BrowserSession(
             throw BrowserFailure("invalid_arguments", e.message ?: "The JS expression is invalid or too large.")
         }
         val timeout = timeoutMs.coerceIn(100L, 5_000L)
+        readerDirty = true
         val raw = withTimeoutOrNull(timeout) { evalScript(view, wrapped) }
             ?: throw BrowserFailure("browser_eval_timeout",
                 "Script evaluation timed out after ${timeout}ms. Simplify the expression or call browser_reset(reopen=true) if page JS hung.")
@@ -1029,6 +1032,7 @@ class BrowserSession(
         lastPaintedFrame = null
         rendererFailure = null
         pageLoading = false
+        readerDirty = true
         readerCache.invalidate()
         reader = null
         elementRefs = emptyList()
@@ -1321,6 +1325,7 @@ class BrowserSession(
             throw BrowserFailure("browser_target",
                 "Rivet couldn't find that key target. Check the selector or omit it to use the focused element.")
         }
+        readerDirty = true
         val clampedHold = holdMs.coerceIn(0, 2_000)
         val native = withContext(Dispatchers.Main) {
             view.isAttachedToWindow && view.hasWindowFocus()
@@ -1446,9 +1451,7 @@ class BrowserSession(
     suspend fun read(chunk: Int = 0, visibleOnly: Boolean = true): BrowserReadResult = actionLock.withLock {
         markChatBrowserWork()
         val document = if (renderer != null && activeUrl.isNotBlank()) {
-            // A live DOM may have changed since the last read; never serve a stale cache
-            // over it just because the URL stayed the same.
-            readRenderedDocument(visibleOnly)
+            renderedReaderDocument(visibleOnly)
         } else {
             val cached = readerCache.cached(visibleOnly)
             cached ?: readerCache.rawHtml()?.let { raw ->
@@ -1474,7 +1477,7 @@ class BrowserSession(
     suspend fun find(text: String): List<ReaderHit> = actionLock.withLock {
         markChatBrowserWork()
         val document = if (renderer != null && activeUrl.isNotBlank()) {
-            readRenderedDocument(visibleOnly = true)
+            renderedReaderDocument(visibleOnly = true)
         } else {
             readerCache.cached(visibleOnly = true) ?: readerCache.rawHtml()?.let { raw ->
                 ReaderExtractor.extract(raw, activeUrl, true).also {
@@ -1782,12 +1785,21 @@ class BrowserSession(
         """.trimIndent()
     }
 
+    private fun navigateReader() {
+        readerDirty = true
+        readerCache.navigate()
+    }
+
+    private suspend fun renderedReaderDocument(visibleOnly: Boolean): ReaderDocument =
+        readerCache.cached(visibleOnly)?.takeIf { !readerDirty && it.url == activeUrl }
+            ?: readRenderedDocument(visibleOnly)
+
     private suspend fun readRenderedDocument(visibleOnly: Boolean = true): ReaderDocument {
         val token = readerCache.navigationToken
         val view = renderer ?: throw BrowserFailure("browser_renderer_unavailable",
             "Open the visual browser so the page renderer can start.")
         val pageUrl = view.url ?: activeUrl
-        val rawHtml = evaluate(view, renderedHtmlScript(visibleOnly))
+        val rawHtml = evalScript(view, renderedHtmlScript(visibleOnly))
         val html = runCatching { org.json.JSONTokener(rawHtml).nextValue() as? String }
             .getOrNull().orEmpty()
         val document = if (html.length in 80..2_000_000) {
@@ -1795,14 +1807,14 @@ class BrowserSession(
                 .getOrNull()?.takeIf { it.text.isNotBlank() }?.copy(needsRenderer = false)
         } else null
         val fallbackText = if (document == null) {
-            val raw = evaluate(view, if (visibleOnly) "document.body.innerText" else "document.body.textContent")
+            val raw = evalScript(view, if (visibleOnly) "document.body.innerText" else "document.body.textContent")
             runCatching { org.json.JSONTokener(raw).nextValue() as? String }
                 .getOrNull()?.trim().orEmpty()
         } else ""
         val result = document ?: ReaderDocument(pageUrl, view.title.orEmpty().ifBlank { pageUrl },
             fallbackText, ReaderExtractor.chunk(fallbackText), needsRenderer = false)
         elementRefs = runCatching {
-            val raw = evaluate(view, """
+            val raw = evalScript(view, """
                 JSON.stringify([].slice.call(document.querySelectorAll(
                   'a,button,input,[role=button]')).slice(0,40).map(function(e){
                   return {label:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim(),tag:(e.tagName||'').toLowerCase()};
@@ -1816,6 +1828,7 @@ class BrowserSession(
             throw BrowserFailure("browser_page_loading",
                 "The page changed while Rivet was reading it. Retry browser_read after the page finishes loading.")
         }
+        readerDirty = false
         reader = result
         recordVisit(pageUrl, publish = false)
         return result
@@ -1839,6 +1852,7 @@ class BrowserSession(
     }
 
     suspend fun tap(x: Int, y: Int): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1852,6 +1866,7 @@ class BrowserSession(
     }
 
     suspend fun swipe(fromX: Int, fromY: Int, toX: Int, toY: Int): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1902,6 +1917,7 @@ class BrowserSession(
         }
 
     suspend fun click(selector: String?, text: String?): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1915,6 +1931,7 @@ class BrowserSession(
     }
 
     suspend fun type(field: String, text: String): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1932,6 +1949,7 @@ class BrowserSession(
     }
 
     suspend fun scroll(direction: String, amount: Int = 1): String = actionLock.withLock {
+        readerDirty = true
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -1945,6 +1963,7 @@ class BrowserSession(
     suspend fun back(): String = back(userInitiated = false)
 
     suspend fun back(userInitiated: Boolean): String = actionLock.withLock {
+        readerDirty = true
         traverseHistory(back = true, userInitiated = userInitiated)
     }
 
@@ -1984,6 +2003,7 @@ class BrowserSession(
 
     /** Thin chrome action: reload the live page without changing its history. */
     suspend fun reload(): String = actionLock.withLock {
+        readerDirty = true
         historyView = null
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
@@ -2028,6 +2048,7 @@ class BrowserSession(
         rendererFailure = null
         resolvePageModal()
         releasedRenderer = null
+        readerDirty = true
         renderer = view
         recordRenderProcess(view)
         baselineAvailMem = availableMemBytes() ?: 0L
@@ -2226,6 +2247,7 @@ class BrowserSession(
         paintRecoveryJob?.cancel(); paintRecoveryJob = null
         readerSampleJob?.cancel(); readerSampleJob = null
         consoleBuffer.clear()
+        readerDirty = true
         readerCache.invalidate()
         reader = null
         elementRefs = emptyList()
@@ -2275,7 +2297,7 @@ class BrowserSession(
         shotStore.directory.deleteRecursively()
         trail.clear()
         consoleBuffer.clear()
-        readerCache.navigate()
+        navigateReader()
         windows.clear()
         activeWindowId = null
         activeUrl = ""
@@ -2393,7 +2415,7 @@ class BrowserSession(
         pendingMainFrameError = null
         pageLoading = false
         reader = null
-        readerCache.navigate()
+        navigateReader()
         _state.update { it.copy(activeWindowId = activeWindowId, windows = windowSummaries(),
             url = "", title = "", readerMode = false, rendererVisible = false, pageReady = false,
             visualScreenshot = null, error = null, errorRetry = false, notice = null,
@@ -2644,6 +2666,7 @@ class BrowserSession(
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             if (view !== renderer || view !== historyView || _state.value.teardownRequested || url == null) return
+            navigateReader()
             activeUrl = url
             updateActiveWindow(url, activeTitle, publish = false)
             _state.update { it.copy(url = url, windows = windowSummaries()) }
@@ -2653,6 +2676,7 @@ class BrowserSession(
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             if (view !== renderer || _state.value.teardownRequested) return
+            navigateReader()
             recordRenderProcess(view)
             resolvePageModal()
             pageLoading = true
@@ -2675,7 +2699,7 @@ class BrowserSession(
             installNetworkHook(view)
             val actual = url ?: view.url ?: activeUrl
             activeUrl = actual
-            readerCache.navigate()
+            navigateReader()
             if (actual == "about:blank" && activeWindowId == null) {
                 activeTitle = ""
                 pageFinished?.complete(Unit)

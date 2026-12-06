@@ -1,6 +1,7 @@
 package com.kaiser.rivet.browser
 
 import android.app.Application
+import android.webkit.ValueCallback
 import android.webkit.WebView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,10 +38,13 @@ class BrowserEvalSessionTest {
     private fun newSession(app: Application): BrowserSession =
         BrowserSession(app, models = null).also { session = it }
 
-    private fun readySession(url: String = "http://127.0.0.1:45179/"): Pair<BrowserSession, WebView> {
+    private fun readySession(
+        url: String = "http://127.0.0.1:45179/",
+        renderer: ((Application) -> WebView)? = null,
+    ): Pair<BrowserSession, WebView> {
         val app: Application = RuntimeEnvironment.getApplication()
         val session = newSession(app)
-        val view = WebView(app)
+        val view = renderer?.invoke(app) ?: WebView(app)
         view.layout(0, 0, 720, 1480)
         session.attach(view)
         // width/height are frame fields; pin them after attach, as the paint test does.
@@ -50,6 +54,36 @@ class BrowserEvalSessionTest {
         session.rendererLayoutTimeoutMs = 100
         session.loadInteraction = { }
         return session to view
+    }
+
+    @Test fun repeatReadsAndFindReuseExtractionUntilNavigation() = runTest {
+        var extractions = 0
+        val url = "http://127.0.0.1:45179/"
+        val text = "first page of the article ".repeat(600) + "needle"
+        val (session, view) = readySession(url) { app ->
+            object : WebView(app) {
+                override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {
+                    val value = when {
+                        "outerHTML" in script -> {
+                            extractions++
+                            JSONObject.quote("<html><body><article><p>$text</p></article></body></html>")
+                        }
+                        "a,button,input" in script -> "[]"
+                        else -> "null"
+                    }
+                    callback?.onReceiveValue(value)
+                }
+            }
+        }
+        assertEquals(0, session.read(0).chunk)
+        assertEquals(1, session.read(1).chunk)
+        assertTrue(session.find("needle").isNotEmpty())
+        assertEquals(1, extractions)
+
+        view.webViewClient.onPageStarted(view, url, null)
+        view.webViewClient.onPageFinished(view, url)
+        session.read(0)
+        assertEquals(2, extractions)
     }
 
     @Test fun evalReturnsBoundedSuccessAndOrigin() = runTest {
