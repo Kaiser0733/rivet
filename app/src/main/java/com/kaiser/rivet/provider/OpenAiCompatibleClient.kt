@@ -28,6 +28,7 @@ internal class OpenAiCompatibleClient(
 ) : ProviderClient {
     private var visionConfig = config
     var onVisionObserved: suspend (String, Boolean, Long) -> Unit = { _, _, _ -> }
+    var onImageCapObserved: suspend (String, Int, Long) -> Unit = { _, _, _ -> }
 
     fun visionSupport(model: String): VisionSupport = VisionCapability.assess(visionConfig, model)
 
@@ -75,23 +76,42 @@ internal class OpenAiCompatibleClient(
         val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
         val support = visionSupport(request.model)
         val learnable = VisionCapability.canLearn(config, request.model)
+        val imageCap = VisionCapability.learnedImageCap(visionConfig, request.model)
         val response = try {
             stream(request, source, if (support == VisionSupport.Unknown) VisionSupport.Supported else support,
-                onReasoning, onDelta)
+                onReasoning, onDelta, imageCap)
         } catch (e: ImageInputRejected) {
             if (!learnable) throw e.providerError
             observeVision(request.model, false)
             val note = VisionCapability.CANNOT_VIEW_IMAGES
             val withoutImages = stream(request, source, VisionSupport.Unsupported(note), onReasoning, onDelta).reply
             return withoutImages.copy(text = listOf(note, withoutImages.text).filter(String::isNotBlank).joinToString("\n\n"))
+        } catch (e: ImageInputCountRejected) {
+            if (e.imageCount <= VisionCapability.RETRY_IMAGE_LIMIT) throw e.providerError
+            val retry = try {
+                stream(request, source,
+                    if (support == VisionSupport.Unknown) VisionSupport.Supported else support,
+                    onReasoning, onDelta, VisionCapability.RETRY_IMAGE_LIMIT)
+            } catch (e: ImageInputRejected) {
+                throw e.providerError
+            } catch (e: ImageInputCountRejected) {
+                throw e.providerError
+            }
+            if (learnable && retry.imageCount > 0) observeVision(request.model, true)
+            if (VisionCapability.canLearnImageCap(config, request.model) && retry.imageCount > 0) {
+                observeImageCap(request.model, retry.imageCount)
+            }
+            return retry.reply
         }
-        if (learnable && response.imagesSent) observeVision(request.model, true)
+        if (learnable && response.imageCount > 0) observeVision(request.model, true)
         return response.reply
     }
 
-    private data class ImageResponse(val reply: AgentResponse, val imagesSent: Boolean)
+    private data class ImageResponse(val reply: AgentResponse, val imageCount: Int)
 
     private class ImageInputRejected(val providerError: ProviderError) : Exception()
+
+    private class ImageInputCountRejected(val providerError: ProviderError, val imageCount: Int) : Exception()
 
     private suspend fun observeVision(model: String, supportsVision: Boolean) {
         val now = System.currentTimeMillis()
@@ -108,16 +128,29 @@ internal class OpenAiCompatibleClient(
         }
     }
 
+    private suspend fun observeImageCap(model: String, maxImages: Int) {
+        val now = System.currentTimeMillis()
+        visionConfig = VisionCapability.learnImageCap(visionConfig, model, config.baseUrl, maxImages, now)
+        try {
+            onImageCapObserved(model, maxImages, now)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A failed settings write should leave the current turn usable.
+        }
+    }
+
     private suspend fun stream(
         request: AgentRequest,
         source: List<AgentMessage>,
         support: VisionSupport,
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
+        videoFrameLimit: Int? = null,
     ): ImageResponse {
         val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
-                ProviderVisionAttachments.prepare(source, support)
+                ProviderVisionAttachments.prepare(source, support, videoFrameLimit = videoFrameLimit)
             }
         } else source to emptyMap()
         val body = buildJsonObject {
@@ -160,10 +193,13 @@ internal class OpenAiCompatibleClient(
         val completed = try {
             http.sse(httpRequest) { payload -> stream.accept(payload) }
         } catch (e: ProviderError) {
+            if (VisionCapability.imageCountRejection(e, images.size, videoFrameLimit ?: VisionCapability.RETRY_IMAGE_LIMIT)) {
+                throw ImageInputCountRejected(e, images.size)
+            }
             VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw ImageInputRejected(it) }
             throw e
         }
-        return ImageResponse(stream.response(completed), images.isNotEmpty())
+        return ImageResponse(stream.response(completed), images.size)
     }
 
     private fun base(url: String): Request.Builder {

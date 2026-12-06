@@ -101,6 +101,14 @@ data class VisionLearning(
     val expiresAt: Long,
 )
 
+/** A learned ceiling on how many images one request may carry to an endpoint. */
+@Serializable
+data class ImageCountLearning(
+    val baseUrl: String,
+    val maxImages: Int,
+    val expiresAt: Long,
+)
+
 @Serializable
 data class AnthropicModelMetadata(
     val model: String,
@@ -134,6 +142,7 @@ data class ProviderConfig(
      */
     val localContextCeilingTokens: Int? = null,
     val visionLearning: Map<String, VisionLearning> = emptyMap(),
+    val imageCountLearning: Map<String, ImageCountLearning> = emptyMap(),
     val rememberedModels: Map<String, ModelInfo> = emptyMap(),
     val unavailableModels: Set<String> = emptySet(),
     val inputLearning: Map<String, Map<InputModality, VisionLearning>> = emptyMap(),
@@ -419,6 +428,7 @@ fun ProviderConfig.withEndpoint(type: ProviderType, baseUrl: String): ProviderCo
     anthropicModelMetadata = null,
     modelLimitLearning = emptyMap(),
     visionLearning = emptyMap(),
+    imageCountLearning = emptyMap(),
     rememberedModels = emptyMap(),
     unavailableModels = emptySet(),
     inputLearning = emptyMap(),

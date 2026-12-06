@@ -2,6 +2,7 @@ package com.kaiser.rivet.provider
 
 import android.graphics.Bitmap
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.VideoAttachment
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.chat.observeVision
@@ -68,7 +69,40 @@ class OpenAiVisionTrialTest {
         }
     }
 
-    private fun image(): File = files.newFile("image.png").also { file ->
+    @Test fun anImageCountScreeningRejectionThinsVideoFramesAndKeepsTheCap() = runBlocking {
+        MockWebServer().use { server ->
+            val config = config(server)
+            val frames = (0 until 20).map { index -> image("frame-$index.png") }
+            val message = AgentMessage.user("Watch the clip").copy(
+                userImagePath = frames.first().path,
+                userImagePaths = frames.drop(1).map { it.path },
+                videoAttachments = listOf(VideoAttachment("clip.mp4", 20_000, "Attached video", frameCount = 20)),
+            )
+            val request = AgentRequest(
+                config.model, listOf(message), "", ReasoningLevel.Default, emptyList(),
+            )
+            server.enqueue(MockResponse().setResponseCode(400)
+                .setBody("""{"error":{"message":"input rejected by content safety screening"}}"""))
+            server.enqueue(reply())
+            server.enqueue(reply())
+            val store = Runtime(config)
+            val first = OpenAiCompatibleClient(config, "test")
+            store.observeVision(first, config)
+
+            val result = withTimeout(10_000) { first.streamAgent(request) {} }
+            assertEquals("Answer", result.text)
+            assertEquals(20, imageCount(server.body()))
+            assertEquals(8, imageCount(server.body()))
+
+            // A later request from a fresh client must sample under the learned cap from the start.
+            val reopened = OpenAiCompatibleClient(store.config, "test")
+            val again = withTimeout(10_000) { reopened.streamAgent(request) {} }
+            assertEquals("Answer", again.text)
+            assertEquals(8, imageCount(server.body()))
+        }
+    }
+
+    private fun image(name: String = "image.png"): File = files.newFile(name).also { file ->
         val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
         try {
             file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
@@ -92,6 +126,8 @@ class OpenAiVisionTrialTest {
         .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 
     private fun MockWebServer.body() = requireNotNull(takeRequest(2, TimeUnit.SECONDS)).body.readUtf8()
+
+    private fun imageCount(body: String) = Regex("\"type\":\"image_url\"").findAll(body).count()
 
     private class Runtime(var config: ProviderConfig) : ProviderRuntimeSource {
         override suspend fun load() = ProviderRuntimeResult.Ready(config, "test")

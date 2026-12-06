@@ -83,6 +83,13 @@ internal fun ProviderRuntimeSource.observeVision(client: ProviderClient, config:
             } else current
         }
     }
+    if (client is OpenAiCompatibleClient) client.onImageCapObserved = { model, maxImages, observedAt ->
+        updateLimits(config.id) { current ->
+            if (current.type == config.type) {
+                VisionCapability.learnImageCap(current, model, config.baseUrl, maxImages, observedAt)
+            } else current
+        }
+    }
     if (client is GeminiClient) client.onInputObserved = { model, input, accepted, observedAt ->
         updateLimits(config.id) { current ->
             if (current.type == config.type) {

@@ -2,6 +2,7 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.agent.AttachmentType
 import com.kaiser.rivet.agent.MediaInput
+import com.kaiser.rivet.agent.MAX_VIDEO_FRAMES
 import com.kaiser.rivet.agent.VideoAttachment
 import com.kaiser.rivet.agent.VideoRoute
 import com.kaiser.rivet.agent.attachmentType
@@ -12,6 +13,7 @@ import com.kaiser.rivet.provider.InputCapability
 import com.kaiser.rivet.provider.InputModality
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ResolvedInputs
+import com.kaiser.rivet.provider.VisionCapability
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,7 +81,8 @@ internal suspend fun prepareAttachment(file: File, cache: File, config: Provider
         AttachmentRoute.Frames -> {
             val audioBytes = if (inputs[InputModality.Audio] == true &&
                 config?.hasMediaWire(AttachmentType(InputModality.Audio, "audio/m4a")) == true) MAX_INLINE_MEDIA_BYTES else null
-            val video = prepareVideo(file, cache, VideoRoute.Frames, audioBytes)
+            val video = prepareVideo(file, cache, VideoRoute.Frames, audioBytes,
+                config?.let { VisionCapability.learnedImageCap(it) } ?: MAX_VIDEO_FRAMES)
             if (video.frames.isEmpty()) return@withContext null to video.note
             val note = "${video.note}\nVideo: $placement"
             ComposerAttachment(file.name, false, note, size,

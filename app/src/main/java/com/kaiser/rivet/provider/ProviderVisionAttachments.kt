@@ -4,6 +4,7 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.ProjectImageInput
+import com.kaiser.rivet.agent.evenlySpaced
 import com.kaiser.rivet.agent.videoFramePaths
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -35,9 +36,15 @@ internal object ProviderVisionAttachments {
     fun prepare(
         messages: List<AgentMessage>,
         support: VisionSupport,
+        videoFrameLimit: Int? = null,
         encode: (String) -> EncodedImage? = ImageAttachmentEncoder::encodeForWire,
     ): Pair<List<AgentMessage>, Map<String, EncodedImage>> {
         val projectImages = projectImageInputs(messages)
+        val frameKeys = projectFrameKeys(messages)
+        val projectFrames = projectImages.keys.filter { it in frameKeys }
+        val keptProjectFrames = videoFrameLimit?.let { evenlySpaced(projectFrames, it).toSet() }
+        val selectedProject = if (keptProjectFrames == null) projectImages else
+            projectImages.filterKeys { it !in frameKeys || it in keptProjectFrames }
         if (support != VisionSupport.Supported) {
             return messages.map { message ->
                 if (message.role == AgentRole.Tool && projectImages.isNotEmpty()) {
@@ -49,10 +56,10 @@ internal object ProviderVisionAttachments {
                 }
             } to if (support is VisionSupport.Unsupported) emptyMap() else trailingImages(messages, encode)
         }
-        val projectEncoded = projectImages.mapNotNull { (key, input) ->
+        val projectEncoded = selectedProject.mapNotNull { (key, input) ->
             encode(input.cachePath)?.let { key to it }
         }.toMap()
-        val unavailable = projectImages.filterKeys { it !in projectEncoded }
+        val unavailable = selectedProject.filterKeys { it !in projectEncoded }
         val withProjectStatus = if (unavailable.isEmpty()) messages else messages.map { message ->
             if (message.role == AgentRole.Tool) {
                 withProjectImageStatus(message, unavailable, "Rivet couldn't load these images for the model.")
@@ -60,14 +67,37 @@ internal object ProviderVisionAttachments {
         }
         val historicPaths = historyVideoFrames(messages)
         val last = messages.lastOrNull()?.takeIf { it.role == AgentRole.User && it.imagePaths.isNotEmpty() }
-        val encoded = (historicPaths + last?.imagePaths.orEmpty()).distinct()
+        val framePaths = videoFramePaths(messages)
+        val userPaths = (historicPaths + last?.imagePaths.orEmpty()).distinct()
+        val userFrames = userPaths.filter { it in framePaths }
+        val keptUserFrames = videoFrameLimit?.let { evenlySpaced(userFrames, it).toSet() }
+        val selectedUserPaths = if (keptUserFrames == null) userPaths else
+            userPaths.filter { it !in framePaths || it in keptUserFrames }
+        val encoded = selectedUserPaths
             .mapNotNull { path -> encode(path)?.let { path to it } }.toMap()
         val userImages = encoded.mapKeys { userKey(it.key) }
         if (last == null) return withProjectStatus to (trailingImages(messages, encode) + projectEncoded + userImages)
-        val missing = last.imagePaths.filterNot { it in encoded }
+        val missing = last.imagePaths.filter { it in selectedUserPaths && it !in encoded }
         val prepared = if (missing.isEmpty()) messages else messages.dropLast(1) +
             withImageNotes(last, missing, "Shared image no longer available.", last.imagePaths.filter { it in encoded })
         return prepared to userImages
+    }
+
+    private fun videoFramePaths(messages: List<AgentMessage>): Set<String> = buildSet {
+        for (message in messages) {
+            if (message.role == AgentRole.User) addAll(message.videoFramePaths())
+            if (message.role == AgentRole.Tool) message.toolResults.forEach { result ->
+                result.videoFrames.forEach { add(it.path) }
+            }
+        }
+    }
+
+    private fun projectFrameKeys(messages: List<AgentMessage>): Set<String> = buildSet {
+        messages.filter { it.role == AgentRole.Tool }.forEach { message ->
+            message.toolResults.forEach { result ->
+                result.videoFrames.forEach { add(projectKey(result, it)) }
+            }
+        }
     }
 
     internal fun historyVideoFrames(messages: List<AgentMessage>): List<String> =

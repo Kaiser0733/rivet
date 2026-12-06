@@ -36,6 +36,19 @@ internal object VisionCapability {
         Regex("""pixtral-(?:12b(?:-\d{4})?|large(?:-\d{4}|-latest)?)"""),
     )
     private val learningTtl = TimeUnit.DAYS.toMillis(90)
+    const val RETRY_IMAGE_LIMIT = 8
+    private val imageCountRejections = listOf(
+        "content safety screening",
+        "too many images",
+        "too many image inputs",
+        "number of images",
+        "image count",
+        "image limit",
+        "images limit",
+        "maximum images",
+        "max images",
+        "images per request",
+    )
 
     fun assess(config: ProviderConfig): VisionSupport =
         assess(config, config.model, KnownModelLimits.bundled, System.currentTimeMillis())
@@ -73,6 +86,37 @@ internal object VisionCapability {
         val previous = config.visionLearning[model]
         if (previous != null && previous.baseUrl == baseUrl && previous.expiresAt > observation.expiresAt) return config
         return config.copy(visionLearning = config.visionLearning + (model to observation))
+    }
+
+    /** A learned per-endpoint image ceiling; a manual image setting always wins. */
+    fun learnedImageCap(config: ProviderConfig, model: String = config.model,
+                        now: Long = System.currentTimeMillis()): Int? {
+        if (config.manualVisionForModel(model) != null) return null
+        return config.imageCountLearning[model]
+            ?.takeIf { it.baseUrl == config.baseUrl && now < it.expiresAt && it.maxImages > 0 }
+            ?.maxImages
+    }
+
+    fun canLearnImageCap(config: ProviderConfig, model: String): Boolean =
+        config.type.usesOpenAiVisionDetection() && config.manualVisionForModel(model) == null
+
+    fun learnImageCap(config: ProviderConfig, model: String, baseUrl: String, maxImages: Int,
+                      now: Long = System.currentTimeMillis()): ProviderConfig {
+        if (config.baseUrl != baseUrl || maxImages <= 0 || !canLearnImageCap(config, model)) return config
+        val observation = ImageCountLearning(baseUrl, maxImages, now + learningTtl)
+        val previous = config.imageCountLearning[model]
+        if (previous != null && previous.baseUrl == baseUrl && previous.expiresAt > observation.expiresAt) return config
+        return config.copy(imageCountLearning = config.imageCountLearning + (model to observation))
+    }
+
+    /** Only the screening message or an explicit image-count complaint qualifies. */
+    fun imageCountRejection(error: ProviderError, imageCount: Int,
+                            limit: Int = RETRY_IMAGE_LIMIT): Boolean {
+        if (imageCount <= limit) return false
+        val message = error as? ProviderError.ProviderMessage ?: return false
+        if (message.statusCode != 400) return false
+        val lowered = message.text.lowercase()
+        return imageCountRejections.any { it in lowered }
     }
 
     private fun ProviderType.usesOpenAiVisionDetection() =
