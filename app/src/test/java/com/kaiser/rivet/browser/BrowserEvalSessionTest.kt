@@ -92,6 +92,15 @@ class BrowserEvalSessionTest {
         view.webViewClient.onPageFinished(view, url)
         session.read(0)
         assertEquals(2, extractions)
+
+        val evaluate = session.evalScript
+        session.evalScript = { target, script ->
+            if ("__fn.call" in script) JSONObject.quote("""{"ok":true,"value":1}""")
+            else evaluate(target, script)
+        }
+        session.eval("1")
+        session.read(0)
+        assertEquals(3, extractions)
     }
 
     @Test fun readToolUsesFindOffsetAheadOfChunk() = runTest {

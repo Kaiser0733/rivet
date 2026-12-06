@@ -183,12 +183,15 @@ class BrowserSourceSafetyTest {
         assertFalse(host.contains("surfaceReattacher"))
     }
 
-    @Test fun liveRendererReadsAreNeverServedFromAStaleCache() {
+    @Test fun liveRendererReadsCheckCacheFreshnessAndVisibility() {
         val session = source("BrowserSession.kt")
         val read = session.substringAfter("suspend fun read(").substringBefore("suspend fun find(")
-        assertTrue(read.contains("if (renderer != null && activeUrl.isNotBlank())"))
-        assertTrue(read.contains("readRenderedDocument(visibleOnly)"))
-        assertTrue(read.contains("readerCache.cached(visibleOnly)"))
+        assertTrue(read.contains("renderedReaderDocument(visibleOnly)"))
+        val cache = session.substringAfter("private suspend fun renderedReaderDocument(")
+            .substringBefore("private suspend fun readRenderedDocument(")
+        assertTrue(cache.contains("readerCache.cached(visibleOnly)"))
+        assertTrue(cache.contains("!readerDirty && it.url == activeUrl"))
+        assertTrue(cache.contains("readRenderedDocument(visibleOnly)"))
         assertTrue(session.contains("data-rivet-hidden"))
         assertTrue(session.contains("document.body.textContent"))
     }
