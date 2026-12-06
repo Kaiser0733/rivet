@@ -26,6 +26,7 @@ import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.AgentToolError
 import com.kaiser.rivet.agent.AgentToolResult
+import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.AgentToolEffect
 import com.kaiser.rivet.agent.AgentToolLifecycle
 import com.kaiser.rivet.agent.AgentRunControl
@@ -2873,6 +2874,7 @@ class ChatViewModel internal constructor(
                     )
                     recordSpend(snapshot.config, responseUsage, estimated = response.usage == null)
                     response.usage?.inputTokens?.let { observed ->
+                        context.observeReportedUsage(ContextBudget.estimateRequestTokens(request), observed)
                         ModelLimitLearningPolicy.observeUsage(
                             snapshot.config, snapshot.config.model, observed,
                         )?.let { persistLearning(it) }
@@ -2982,7 +2984,11 @@ class ChatViewModel internal constructor(
                     if (recalledAnswer != null && !force) return@compact candidate
                     val compacted = try {
                         if (!requestStarted && !force) {
-                            turnSupport("request context preparation") { context.prepare(candidate, force) } ?: candidate
+                            try {
+                                context.prepare(candidate, force)
+                            } catch (e: com.kaiser.rivet.provider.ProviderError.ContextUnfit) {
+                                throw e
+                            }
                         } else context.prepare(candidate, force)
                     } finally {
                         if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = false) }
@@ -3177,7 +3183,7 @@ class ChatViewModel internal constructor(
                     ChatErrorAction.RetryTurn
                 } else if (snapshot.config.type == ProviderType.Local ||
                     e is ProviderError.Unauthorized || e is ProviderError.Forbidden ||
-                    e is ProviderError.ModelNotFound) {
+                    e is ProviderError.ModelNotFound || e is ProviderError.ContextUnfit) {
                     ChatErrorAction.OpenSettings
                 } else ChatErrorAction.RetryTurn
                 releaseTurn()

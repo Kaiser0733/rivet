@@ -515,15 +515,13 @@ class CodingSessionsTest {
         fun pending(size: Int) = checkpointed + listOf(AgentMessage.user("x".repeat(size)),
             AgentMessage.assistant("", listOf(call)))
         var low = 0
-        var high = AgentSessionCodec.MAX_SERIALIZED_BYTES
+        var high = 1_000_000
         while (low < high) {
             val middle = (low + high + 1) / 2
             if (AgentSessionCodec.fits(pending(middle), "Keep the earlier objective".toByteArray().size))
                 low = middle else high = middle - 1
         }
         val nearLimit = pending(low)
-        assertFalse(AgentSessionCodec.fits(nearLimit + synthetic,
-            "Keep the earlier objective".toByteArray().size))
         sessions.save(nearLimit, interrupted = true)
 
         val firstLoad = CodingSessions(app).load()
@@ -792,7 +790,7 @@ class CodingSessionsTest {
         assertEquals(1, restored.messages.count { it.internalContext?.kind == "summary" })
         assertEquals("summary through 3", restored.summary)
         assertEquals(12, reopened.fullEventCount(id))
-        assertTrue(reopened.recent(id, 100).sumOf { it.text.length } > AgentSessionCodec.MAX_SERIALIZED_BYTES)
+        assertTrue(reopened.recent(id, 100).sumOf { it.text.length } > 512 * 1024)
     }
 
     @Test fun failedCompactionLeavesActiveAndFullEventsUnchanged() = runBlocking {

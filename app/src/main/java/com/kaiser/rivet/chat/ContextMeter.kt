@@ -17,7 +17,8 @@ data class ContextMeterReading(
     val contextWindow: Int,
     val estimatedWindow: Boolean,
 ) {
-    val percent: Int get() = contextPercent(usedTokens, contextWindow)
+    val windowKnown: Boolean get() = !estimatedWindow
+    val percent: Int? get() = if (windowKnown) contextPercent(usedTokens, contextWindow) else null
 
     internal fun matches(config: ProviderConfig): Boolean =
         providerId == config.id && model == config.model && endpoint == config.baseUrl &&

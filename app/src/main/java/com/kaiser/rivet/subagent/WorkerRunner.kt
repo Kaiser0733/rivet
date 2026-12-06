@@ -313,6 +313,8 @@ internal class WorkerRunner(
                     )
                     services.recordSpend(config, responseUsage, response.usage == null)
                     response.usage?.inputTokens?.let { observed ->
+                        context.observeReportedUsage(
+                            com.kaiser.rivet.agent.ContextBudget.estimateRequestTokens(request), observed)
                         ModelLimitLearningPolicy.observeUsage(config, config.model, observed)
                             ?.let { persistLearning(it) }
                     }

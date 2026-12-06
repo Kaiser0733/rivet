@@ -1527,7 +1527,7 @@ class AgentLoopTest {
     @Test
     fun smallMutationFitsNearSessionCapWithoutMaximumReadReserve() = runTest {
         val call = AgentToolCall("create", "create_file", """{"path":"A.kt"}""")
-        val initial = listOf(AgentMessage.user("x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES - 8000)))
+        val initial = listOf(AgentMessage.user("x".repeat(600_000)))
         val executor = AgentToolExecutor(AgentToolExecutorTest.FakeWorkspace())
         val responses = ArrayDeque(listOf(AgentResponse(toolCalls = listOf(call)), AgentResponse(text = "Finished")))
         var durable = initial

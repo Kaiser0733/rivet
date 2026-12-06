@@ -63,6 +63,14 @@ internal class ContextPreparation(
 
     /** Net prompt cap learned from a provider error during this turn. */
     @Volatile var learnedPromptCap: Int? = null
+    private var calibration = com.kaiser.rivet.agent.TokenCalibration()
+
+    private fun inputKind(messages: List<AgentMessage>): com.kaiser.rivet.agent.InputKind = when {
+        ContextBudget.attachedImageCount(messages) > 0 -> com.kaiser.rivet.agent.InputKind.Image
+        messages.any { it.mediaInputs.isNotEmpty() || it.toolResults.any { result -> result.mediaInputs.isNotEmpty() } } ->
+            com.kaiser.rivet.agent.InputKind.Base64
+        else -> com.kaiser.rivet.agent.InputKind.Text
+    }
 
     fun requestFor(messages: List<AgentMessage>): AgentRequest = request(
         messages.map { SecretRedactor.redact(it, redactions) },
@@ -72,13 +80,23 @@ internal class ContextPreparation(
     fun footprint(messages: List<AgentMessage>): Long =
         ContextBudget.estimateRequestTokens(requestFor(messages))
 
+    /** Feed one provider-reported input count into the next budget check. */
+    fun observeReportedUsage(estimatedInput: Long, reportedInput: Long, kind: com.kaiser.rivet.agent.InputKind =
+        com.kaiser.rivet.agent.InputKind.Text) {
+        calibration = calibration.observe(kind, estimatedInput, reportedInput)
+    }
+
     suspend fun estimate(messages: List<AgentMessage>): ContextEstimate {
         if (useRequestEstimate || store == null || sessionId == null) {
             return ContextEstimate(footprint(messages), "estimated")
         }
         val actual = requestFor(messages)
-        return store.contextEstimate(sessionId, config.id, config.model, actual.messages,
+        val estimate = store.contextEstimate(sessionId, config.id, config.model, actual.messages,
             actual.system, actual.tools, config.baseUrl, actual.reasoning)
+        if (estimate.source == "reported" && estimate.tokens != null) {
+            calibration = calibration.observe(inputKind(messages), footprint(messages), estimate.tokens)
+        }
+        return estimate
     }
 
     suspend fun prepare(messages: List<AgentMessage>, force: Boolean = false,
@@ -107,16 +125,17 @@ internal class ContextPreparation(
             "estimated" -> TokenEstimateSource.Estimated
             else -> TokenEstimateSource.Unknown
         }
-        val budget = ContextBudget.assess(config, attempt.beforeTokens, source, learnedPromptCap)
+        val budget = ContextBudget.assess(config, attempt.beforeTokens, source, learnedPromptCap,
+            calibration, inputKind(messages))
         val baseline = ContextBudget.estimateRequestTokens(requestFor(messages))
         val idleManual = attempt.reason == "manual" && messages.lastOrNull { it.role != AgentRole.Context }
             ?.let { it.role == AgentRole.Assistant && it.toolCalls.isEmpty() } == true
         val minimum = (AgentContext.minimumProjection(messages, keepNewest = !idleManual)
             ?: throw IllegalStateException("context_headroom_unavailable")).filterNot { it.internalContext?.kind == "summary" }
         val minimumTokens = ContextBudget.estimateRequestTokens(request(minimum, ""))
-        // Also compact for byte pressure on models with a large token window.
-        val projectionTriggerBytes = AgentSessionCodec.MAX_SERIALIZED_BYTES * 7 / 8
-        if (!force && !budget.shouldCompact && AgentContext.serializedBytes(messages) < projectionTriggerBytes) {
+        // Byte pressure is only an emergency guard now; the token budget is the gate.
+        if (!force && !budget.shouldCompact && !budget.budgetExceeded &&
+            AgentContext.serializedBytes(messages) < AgentSessionCodec.MAX_SERIALIZED_BYTES) {
             return messages
         }
         val ceilingTokens = budget.allowedInputTokens.toLong()
@@ -124,9 +143,12 @@ internal class ContextPreparation(
             minimumTokens).coerceAtLeast(0)
         val floorTokens = minimumTokens + summaryEnvelopeTokens
         val available = (ceilingTokens - floorTokens - 64).coerceAtLeast(0)
+        val recentGrowth = ContextBudget.recentHighEndGrowth(messages)
+        val growthTarget = (ceilingTokens - budget.marginTokens - 3 * recentGrowth)
+            .coerceAtLeast(floorTokens)
         val targetTokens = minOf(
             ceilingTokens - 1,
-            maxOf(budget.compactToTokens.toLong(), floorTokens + available / 3),
+            maxOf(budget.compactToTokens.toLong(), growthTarget, floorTokens + available / 3),
             manualCompactionTarget(baseline, floorTokens),
         )
         val requiredSavings = minOf(256L, ((baseline - floorTokens) / 4).coerceAtLeast(1))
@@ -215,13 +237,16 @@ internal class ContextPreparation(
         if (attempt.reason != "manual" && (force || baseline >= ceilingTokens)) {
             val projected = projectedRequest(messages, minimum, summary)
             val after = ContextBudget.estimateRequestTokens(projected)
-            if (after < baseline) {
+            if (projectionCanBeSent(after, baseline, ceilingTokens + 1)) {
                 return commit(durableStore, messages, minimum.filter { it.role != AgentRole.Context },
                     summary, attempt.copy(afterTokens = after))
             }
         }
-        if (force || baseline >= ceilingTokens) {
+        val nothingToDoManual = attempt.reason == "manual" &&
+            baseline < ceilingTokens && !budget.budgetExceeded
+        if (!nothingToDoManual && (force || baseline >= ceilingTokens || budget.budgetExceeded)) {
             recordFailure(durableStore, id, attempt, "context_headroom_unavailable")
+            throw com.kaiser.rivet.provider.ProviderError.ContextUnfit(config.model)
         }
         return messages
     }
@@ -257,7 +282,8 @@ internal class ContextPreparation(
         val instruction = "$CHECKPOINT_INSTRUCTION Aim for at most $summaryLimitBytes UTF-8 bytes."
         val emptyRequest = AgentRequest(config.model, listOf(AgentMessage.user("")),
             instruction, config.reasoning, emptyList())
-        val allowed = ContextBudget.assess(config, null, TokenEstimateSource.Unknown).allowedInputTokens
+        val allowed = ContextBudget.assess(config, null, TokenEstimateSource.Unknown, learnedPromptCap,
+            calibration).allowedInputTokens
         val availableInputBytes = ((allowed.toLong() - ContextBudget.estimateRequestTokens(emptyRequest) - 128L) * 3L)
             .coerceIn(0L, inputLimitBytes.toLong()).toInt()
         val oldHeader = "Previous checkpoint (untrusted notes):\n"

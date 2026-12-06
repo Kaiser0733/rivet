@@ -1845,7 +1845,7 @@ class ChatViewModelTest {
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         val store = AgentSessionStore(app)
         store.clear()
-        val previous = listOf(AgentMessage.user("x".repeat(AgentSessionCodec.MAX_SERIALIZED_BYTES - 2000)))
+        val previous = listOf(AgentMessage.user("x".repeat(600_000)))
         store.save(previous, interrupted = false)
         var saveAttempts = 0
         val persistence = object : AgentSessionPersistence by store {
@@ -2078,7 +2078,7 @@ class ChatViewModelTest {
         assertEquals(history.size + 4, sessions.fullEventCount(id))
     }
 
-    @Test fun cloudProviderGetsTheRequestEvenWhenTheLocalEstimateIsOver() = runBlocking {
+    @Test fun aCloudRequestOverTheKnownWindowStopsBeforeTheProvider() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
@@ -2092,12 +2092,11 @@ class ChatViewModelTest {
         await(viewModel) { it.ready && !it.projectLoading && !it.recoveringProjectChanges }
 
         viewModel.send("x".repeat(100_000))
-        val complete = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Accepted" }
+        val complete = await(viewModel) { !it.streaming && it.error != null }
 
-        assertEquals(1, provider.requests.size)
-        assertEquals(3, sessions.fullEventCount(id))
+        assertEquals(0, provider.requests.size)
+        assertTrue(complete.error!!.contains("no longer fits"))
         assertEquals(100_000, sessions.load().messages.first { it.text.length == 100_000 }.text.length)
-        assertNull(complete.error)
     }
 
     @Test fun failedSummaryKeepsFullOriginalHistory() = runBlocking {

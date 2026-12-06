@@ -102,13 +102,10 @@ class ContextBudgetTest {
     // Compacting at the ceiling leaves nothing to send. The trigger sits a margin below
     // it and the plan aims a margin below that (dsh's two-margin scheme).
     @Test fun compactionTriggersBeforeTheCeilingAndAimsLowerStill() {
-        val wide = ProviderConfig("c", ProviderType.OpenAiCompatible, "Compat",
-            "https://api.example/v1", "totally-unknown-model-xyz")
-        val assessed = ContextBudget.assess(wide, 0, TokenEstimateSource.Estimated)
-        // No window was entered or detected, so the 32K default is a guess. Its
-        // proportional 8K reserve leaves 24K of prompt; the trigger/aim relationship is
-        // what this test checks.
-        assertEquals(24_576, assessed.allowedInputTokens)
+        val known = ProviderConfig("c", ProviderType.OpenAiCompatible, "Compat",
+            "https://api.example/v1", "totally-unknown-model-xyz").withManualContextWindow(32_000)
+        val assessed = ContextBudget.assess(known, 0, TokenEstimateSource.Estimated)
+        assertEquals(24_000, assessed.allowedInputTokens)
         assertTrue("trigger must leave room", assessed.compactAtTokens < assessed.allowedInputTokens)
         assertTrue("target must sit below the trigger", assessed.compactToTokens < assessed.compactAtTokens)
 
@@ -119,6 +116,16 @@ class ContextBudgetTest {
         val underTrigger = assessed.copy(inputTokens = (assessed.compactAtTokens - 1).toLong())
         assertFalse(underTrigger.shouldCompact)
         assertFalse(underTrigger.needsReduction)
+    }
+
+    @Test fun aGuessedLargeWindowIsNotCompactedAtOneHundredThousandTokens() {
+        val unknown = ProviderConfig("c", ProviderType.OpenAiCompatible, "Compat",
+            "https://api.example/v1", "step-5-preview")
+        val assessed = ContextBudget.assess(unknown, 100_000, TokenEstimateSource.Reported)
+        assertFalse("a guessed window may not drive a proactive compaction", assessed.preCompactAllowed)
+        assertFalse("nothing is squeezed at the size the model just handled", assessed.shouldCompact)
+        assertFalse("the per-call budget gate stays open for an unknown cap", assessed.budgetExceeded)
+        assertFalse(assessed.windowKnown)
     }
 
     @Test fun aSmallWindowKeepsAUsableTrigger() {
@@ -169,6 +176,29 @@ class ContextBudgetTest {
             ContextBudget.assess(detected, 0, TokenEstimateSource.Estimated).allowedInputTokens)
         assertFalse("a detected window is not a guess",
             ContextBudget.assess(detected, 0, TokenEstimateSource.Estimated).windowIsGuessed)
+    }
+
+    @Test fun aPerCallGateUsesCalibrationNotTheRawByteEstimate() {
+        val known = ProviderConfig("c", ProviderType.OpenAiCompatible, "Compat",
+            "https://api.example/v1", "model").withManualContextWindow(100_000)
+        val calibration = TokenCalibration().observe(InputKind.Text, 100_000, 120_000)
+        val raw = ContextBudget.assess(known, 80_000, TokenEstimateSource.Estimated)
+        val calibrated = ContextBudget.assess(known, 80_000, TokenEstimateSource.Estimated,
+            calibration = calibration)
+        assertFalse(raw.budgetExceeded)
+        assertTrue(calibrated.budgetExceeded)
+        assertEquals(84_000L, calibrated.effectiveInputTokens)
+    }
+
+    @Test fun inputOnlyCapsDoNotReserveGenerationRoom() {
+        val endpoint = "https://api.example/v1"
+        val inputOnly = ProviderConfig("c", ProviderType.OpenAiCompatible, "Compat", endpoint, "m",
+            modelContextLimit = ModelContextLimit("m", endpoint, 100_000,
+                inputLimitKind = com.kaiser.rivet.provider.LimitKind.InputOnly))
+        val combined = inputOnly.copy(modelContextLimit = ModelContextLimit("m", endpoint, 100_000,
+            maxOutputTokens = 8_000, inputLimitKind = com.kaiser.rivet.provider.LimitKind.TotalWindow))
+        assertEquals(0, ContextBudget.assess(inputOnly, 1, TokenEstimateSource.Estimated).reservedTokens)
+        assertEquals(8_000, ContextBudget.assess(combined, 1, TokenEstimateSource.Estimated).reservedTokens)
     }
 
     @Test fun learnedPromptCapAppliesWithoutSubtractingTheReserveTwice() {

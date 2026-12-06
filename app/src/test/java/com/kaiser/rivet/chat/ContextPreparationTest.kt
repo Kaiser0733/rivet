@@ -52,7 +52,11 @@ class ContextPreparationTest {
             sessions.save(latest, interrupted = true)
             val provider = SummaryProvider()
             val preparation = preparation(sessions, id, limit, provider)
-            assertEquals(latest, preparation.prepare(latest))
+            try {
+                assertEquals(latest, preparation.prepare(latest))
+            } catch (_: com.kaiser.rivet.provider.ProviderError.ContextUnfit) {
+                // A clean refusal is also acceptable; silent truncation is not.
+            }
             assertEquals(0, provider.requests.size)
             assertEquals(latest, sessions.recent(id))
             assertEquals(1, sessions.fullEventCount(id))
@@ -79,7 +83,7 @@ class ContextPreparationTest {
         assertTrue(preparation.summary.contains("Continue"))
     }
 
-    @Test fun latestUserTooLargeForEstimateRemainsIntact() = runBlocking {
+    @Test fun latestUserTooLargeForTheSmallestProjectionStopsCleanly() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
@@ -89,7 +93,12 @@ class ContextPreparationTest {
         val provider = SummaryProvider()
         val preparation = preparation(sessions, id, 4096, provider)
 
-        assertEquals(latest, preparation.prepare(latest))
+        try {
+            preparation.prepare(latest)
+            error("Expected the request to be refused, not silently truncated")
+        } catch (expected: com.kaiser.rivet.provider.ProviderError.ContextUnfit) {
+            assertEquals("small", expected.model)
+        }
 
         assertEquals(0, provider.requests.size)
         assertEquals(latest, sessions.load().messages)
@@ -240,28 +249,42 @@ class ContextPreparationTest {
         assertEquals("one summary call is enough", 1, provider.requests.size)
     }
 
-    // A stored projection cannot grow past its own cap, so the window's token trigger is
-    // unreachable on a big window. Compaction must fire on the projection pressure first,
-    // or the save fails and the conversation dead-stops with the tool result lost.
-    @Test fun aBigWindowCompactsBeforeTheStoredProjectionHitsItsCap() = runBlocking {
+    @Test fun anUnknownLargeModelIsNotCompactedAtOneHundredThousandTokens() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
         val sessions = CodingSessions(app)
         val id = sessions.load().id!!
-        // ~168k tokens of transcript: far under a 256k window's trigger (215k) but close
-        // to the 512 KB projection cap that would make the next save throw.
-        val big = "x".repeat(500_000)
-        val history = listOf(AgentMessage.user("Old dump " + big),
+        val history = listOf(AgentMessage.user("Old task " + "x".repeat(300_000)),
+            AgentMessage.assistant("Done"), AgentMessage.user("Continue"))
+        sessions.save(history, interrupted = true)
+        val provider = SummaryProvider()
+        val config = ProviderConfig("test", ProviderType.OpenAiCompatible, "Custom",
+            endpoint, "step-5-preview")
+        val preparation = ContextPreparation(sessions, id, provider, config, "turn-unknown", "") { messages, _ ->
+            AgentRequest("step-5-preview", com.kaiser.rivet.agent.modelMessages(messages),
+                "System", ReasoningLevel.Default, emptyList())
+        }
+
+        val retained = preparation.prepare(history)
+
+        assertEquals("an unknown window is sent as-is", history, retained)
+        assertEquals("no proactive summary", 0, provider.requests.size)
+        assertEquals(history, sessions.recent(id))
+    }
+
+    @Test fun aFormerByteThresholdDoesNotCompactAKnownLargeWindow() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        // ~600 KB / ~200K tokens: past the old 448 KB projection trigger, far under
+        // the real 1M token window.
+        val history = listOf(AgentMessage.user("Old dump " + "x".repeat(600_000)),
             AgentMessage.assistant("Noted"), AgentMessage.user("Continue the fix"))
         sessions.save(history, interrupted = true)
         val provider = SummaryProvider()
-        // The window is entered, not guessed: F4 plans a guessed 256K window at half of it
-        // (a ~100k trigger), which would fire the token trigger and hide the projection-cap
-        // path this test exists to pin.
         val config = ProviderConfig("test", ProviderType.OpenAiCompatible, "Test", endpoint, "big")
-            .withManualContextWindow(262_144)
-        // A fresh turn has no stored summary; the parameter stays required because a real
-        // session's summary must never be silently dropped.
+            .withManualContextWindow(1_000_000)
         val preparation = ContextPreparation(sessions, id, provider, config, "turn-big", "") { messages, _ ->
             AgentRequest("big", com.kaiser.rivet.agent.modelMessages(messages),
                 "S".repeat(6000), ReasoningLevel.Default, emptyList())
@@ -269,9 +292,58 @@ class ContextPreparationTest {
 
         val retained = preparation.prepare(history)
 
-        assertTrue("the old dump must be compacted away", retained.count { it.internalContext == null } < history.size)
-        assertTrue(retained.contains(history.last()))
-        assertEquals(1, provider.requests.size)
+        assertEquals("a known large window is not byte-compacted", history, retained)
+        assertEquals("no summary request is paid for", 0, provider.requests.size)
+        assertEquals(history, sessions.recent(id))
+    }
+
+    @Test fun aRequestTooLargeForTheSmallestProjectionStopsBeforeProvider() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val huge = listOf(AgentMessage.user("Pasted dump " + "x".repeat(60_000)))
+        sessions.save(huge, interrupted = true)
+        val provider = SummaryProvider()
+        val preparation = preparation(sessions, id, 16_000, provider)
+
+        var failure: Throwable? = null
+        try {
+            preparation.prepare(huge)
+        } catch (error: Throwable) {
+            failure = error
+        }
+        assertTrue("the user gets a clear choice instead of a dead request",
+            failure is com.kaiser.rivet.provider.ProviderError.ContextUnfit)
+        assertEquals("the transcript is kept untouched", huge, sessions.recent(id))
+        assertEquals("no provider request is made", 0, provider.requests.size)
+    }
+
+    @Test fun switchingDownToAWindowThatCannotHoldTheNewestRequestFailsCleanly() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = buildList {
+            repeat(8) { index ->
+                add(AgentMessage.user("Inspect $index " + "x".repeat(4_000)))
+                add(AgentMessage.assistant("Analysis $index " + "y".repeat(1_500)))
+            }
+            add(AgentMessage.user("Continue with the constraint " + "z".repeat(50_000)))
+        }
+        sessions.save(history, interrupted = true)
+        val provider = SummaryProvider()
+        val preparation = preparation(sessions, id, 16_000, provider)
+
+        var failure: Throwable? = null
+        try {
+            preparation.prepare(history)
+        } catch (error: Throwable) {
+            failure = error
+        }
+        assertTrue(failure is com.kaiser.rivet.provider.ProviderError.ContextUnfit)
+        assertEquals("the original transcript survives the failed switch", history, sessions.recent(id))
+        assertEquals(0, provider.requests.size)
     }
 
     // A request that still fits the window must be sent even when there is nothing left to
@@ -311,38 +383,6 @@ class ContextPreparationTest {
         assertTrue(provider.requests.isNotEmpty())
         assertEquals("nothing was committed", "", preparation.summary)
         assertEquals("the stored transcript is unchanged", history, sessions.recent(id))
-    }
-
-    @Test fun oversizedProjectionStillReachesProvider() = runBlocking {
-        app.deleteDatabase("coding-sessions.db")
-        AgentSessionStore(app).clear()
-        val sessions = CodingSessions(app)
-        val id = sessions.load().id!!
-        val huge = listOf(AgentMessage.user("Pasted dump " + "x".repeat(60_000)))
-        sessions.save(huge, interrupted = true)
-        val provider = SummaryProvider()
-        val preparation = preparation(sessions, id, 16_000, provider)
-
-        val overflow = com.kaiser.rivet.provider.ProviderError.ContextOverflow()
-        var calls = 0
-        val loop = com.kaiser.rivet.agent.AgentLoop(
-            requestModel = { messages, _, _ ->
-                calls++
-                assertEquals(huge, messages)
-                throw overflow
-            },
-            compactContext = { messages, force -> preparation.prepare(messages, force) },
-            prepareTool = { error("No tool calls") },
-            requestApproval = { false },
-        )
-        try {
-            loop.run(huge, emptyList())
-            error("Expected the provider's overflow")
-        } catch (failure: com.kaiser.rivet.provider.ProviderError.ContextOverflow) {
-            assertTrue(failure === overflow)
-        }
-        assertEquals(1, calls)
-        assertEquals("the transcript is kept", huge, sessions.recent(id))
     }
 
     // Kaiser's device case: a long chat whose compacted projection fit what the model would take,

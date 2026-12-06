@@ -11,8 +11,9 @@ internal data class EncodedAgentSession(
 )
 
 internal object AgentSessionCodec {
-    // Byte-pressure target for proactive compaction and rebuilding damaged projections.
-    const val MAX_SERIALIZED_BYTES = 512 * 1024
+    // Hard emergency guard for a pathological projection. The model token budget
+    // is the normal compaction gate; this is not a context-window threshold.
+    const val MAX_SERIALIZED_BYTES = 8 * 1024 * 1024
 
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(AgentMessage.serializer())

@@ -9,6 +9,7 @@ import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,6 +40,8 @@ class ContextMeterTest {
         assertFalse(reading.matches(config.copy(model = "y")))
         assertFalse(reading.matches(config.copy(manualContextWindowTokens = 100_000)))
         assertTrue(contextReading(config.copy(model = "y"), 7_000).estimatedWindow)
+        val unknown = config.copy(model = "totally-unknown-model-xyz")
+        assertNull("unknown windows have no honest percentage", contextReading(unknown, 7_000).percent)
         assertEquals(100, contextPercent(25_000, 20_000))
     }
 }

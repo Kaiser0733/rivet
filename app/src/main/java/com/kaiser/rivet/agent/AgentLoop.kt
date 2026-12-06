@@ -131,6 +131,8 @@ class AgentLoop(
                 compactContext(messages.toList(), false)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ProviderError.ContextUnfit) {
+                throw e
             } catch (e: Exception) {
                 messages
             }
