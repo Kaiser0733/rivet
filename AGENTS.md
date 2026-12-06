@@ -54,3 +54,10 @@ touch.
   evidence, and what you did NOT verify.
 - Keep tool output small: redirect big logs to files and
   tail them. Never flood your own session.
+
+## Browser identity
+
+Google / SSO sign-in in WebViews is ALLOWED by the owner's direct
+order (2026-12-06). Sign-in pages load and the user can log in inside
+Rivet's browser like a normal browser. Do not re-add the WebView
+sign-in block or the handoff banner.

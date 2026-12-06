@@ -119,10 +119,6 @@ class BrowserTools(private val session: BrowserSession) {
                     put("width", result.viewportWidth); put("height", result.viewportHeight)
                 })
                 if (preview) put("visual", true)
-                if (result.handoff) {
-                    put("handoff", true)
-                    handoffAction()?.let { put("required_action", it) }
-                }
             }, "Opened  ${result.title.ifBlank { result.url }}")
         }
     }
@@ -409,7 +405,6 @@ class BrowserTools(private val session: BrowserSession) {
             put("page_ready", result.pageReady)
             put("allow_js", result.allowJs)
             put("user_driving", result.userDriving)
-            put("handoff", result.handoff)
             put("js_errors", result.jsErrors)
             put("last_error", result.lastError)
             put("modal_blocked", result.modal != null)
@@ -557,7 +552,7 @@ class BrowserTools(private val session: BrowserSession) {
         call: AgentToolCall,
         code: String,
         message: String,
-        requiredAction: String? = if (code == "browser_handoff") handoffAction() else AgentToolError.action(code),
+        requiredAction: String? = AgentToolError.action(code),
         details: JsonObjectBuilder.() -> Unit = {},
     ): AgentToolResult {
         val (url, title) = session.errorPageIdentity()
@@ -570,17 +565,6 @@ class BrowserTools(private val session: BrowserSession) {
             details()
         }
         return AgentToolResult(call.id, call.name, content.toString(), true, "Failed  ${call.name}")
-    }
-
-    private fun handoffAction(): String? {
-        val action = AgentToolError.action("browser_handoff") ?: return null
-        val handoff = session.state.value.handoff ?: return action
-        return buildString {
-            append(action)
-            handoff.interruptedTool?.let { append(" Resume $it after the page is shared back.") }
-            handoff.lastReadChunk?.let { append(" Last read chunk $it on ${handoff.lastReadUrl}.") }
-            handoff.runMarker?.let { append(" Browser run $it.") }
-        }
     }
 
     private fun value(
@@ -622,7 +606,7 @@ class BrowserTools(private val session: BrowserSession) {
 
         val definitions = listOf(
             AgentToolDefinition("browser_open",
-                "Open HTTP(S) in Rivet, or pass preview_root/preview_entry for a project preview. Sign-in and checkout require handoff.",
+                "Open HTTP(S) in Rivet, or pass preview_root/preview_entry for a project preview.",
                 schema(emptyList(), "url" to string, "new_window" to boolean,
                     "preview_root" to string, "preview_entry" to string),
                 guidance = com.kaiser.rivet.agent.ToolGuidance.UNTRUSTED_WEB),
@@ -663,7 +647,7 @@ class BrowserTools(private val session: BrowserSession) {
                 "Rebuild the renderer. reopen restores the URL; clear_storage deletes browser cookies and storage.",
                 schema(emptyList(), "reopen" to boolean, "clear_storage" to boolean)),
             AgentToolDefinition("browser_status",
-                "Inspect renderer, viewport, resource tier (normal|strictdiet|readerfirst|norenderer), and handoff. Use browser_reset on a stuck viewport.",
+                "Inspect renderer, viewport, and resource tier (normal|strictdiet|readerfirst|norenderer). Use browser_reset on a stuck viewport.",
                 schema(emptyList())),
             AgentToolDefinition("browser_read",
                 "Read page text by chunk (starts at 0). A character offset from browser_find overrides chunk. Only include hidden text when the user asks.",

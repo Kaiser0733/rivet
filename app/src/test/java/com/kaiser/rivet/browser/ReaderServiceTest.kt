@@ -25,13 +25,6 @@ class ReaderServiceTest {
         assertEquals(1, doc.chunks.size)
     }
 
-    @Test fun redirectToAnAuthSurfaceStopsForHandoff() = runBlocking {
-        server.enqueue(MockResponse().setResponseCode(302)
-            .setHeader("Location", "https://accounts.google.com/signin"))
-        val failure = runCatching { ReaderService().fetch(server.url("/start").toString()) }.exceptionOrNull()
-        assertTrue(failure is BrowserHandoff)
-    }
-
     @Test fun anOversizedPageIsRefused() = runBlocking {
         server.enqueue(MockResponse().setBody("x".repeat((ReaderService.MAX_READ_BYTES + 10).toInt()))
             .setHeader("Content-Type", "text/html"))

@@ -16,8 +16,6 @@ class BrowserDrivingPolicyTest {
         assertFalse(opening.chatPreviewVisible("chat-b"))
         assertTrue(opening.copy(chatBrowserWorking = false).chatPreviewVisible("chat-a"))
         assertFalse(opening.copy(visible = true).chatPreviewVisible("chat-a"))
-        assertFalse(opening.copy(handoff = BrowserHandoffState("https://example.org", "identity"))
-            .chatPreviewVisible("chat-a"))
         assertFalse(opening.copy(chatPage = null).chatPreviewVisible("chat-a"))
     }
 

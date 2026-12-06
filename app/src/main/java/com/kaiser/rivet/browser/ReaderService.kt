@@ -8,8 +8,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 
-class BrowserHandoff(val url: String, val reason: String) : Exception(reason)
-
 data class ReaderPage(
     val document: ReaderDocument,
     val rawHtml: String?,
@@ -28,7 +26,6 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
     suspend fun fetchPage(url: String, visibleOnly: Boolean = true): ReaderPage = withContext(Dispatchers.IO) {
         var target = BrowserUrlPolicy.requireReadable(url)
         repeat(MAX_REDIRECTS) {
-            if (BrowserAuthGuard.isAuthSurface(target)) throw BrowserHandoff(target, "identity")
             val request = Request.Builder()
                 .url(target)
                 .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1")
@@ -41,12 +38,10 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
                     val location = it.header("Location") ?: throw BrowserFailure("browser_http", "The page redirected without a target.")
                     target = it.request.url.resolve(location)?.toString()
                         ?: throw BrowserFailure("browser_http", "The page redirected to an invalid address.")
-                    if (BrowserAuthGuard.isAuthSurface(target)) throw BrowserHandoff(target, "identity")
-                    return@use
+                            return@use
                 }
                 if (!it.isSuccessful) throw BrowserFailure("browser_http", "The page returned HTTP ${it.code}. Use browser_open to inspect the real response or check preview_entry.")
                 val finalUrl = it.request.url.toString()
-                if (BrowserAuthGuard.isAuthSurface(finalUrl)) throw BrowserHandoff(finalUrl, "identity")
                 val body = it.body ?: throw BrowserFailure("browser_empty", "The page returned no content.")
                 val type = body.contentType()?.toString().orEmpty().lowercase(Locale.ROOT)
                 val source = body.source()

@@ -67,15 +67,6 @@ data class BrowserWindowSummary(
     val favicon: android.graphics.Bitmap? = null,
 )
 
-data class BrowserHandoffState(
-    val url: String,
-    val reason: String,
-    val interruptedTool: String? = null,
-    val lastReadUrl: String? = null,
-    val lastReadChunk: Int? = null,
-    val runMarker: Long? = null,
-)
-
 private data class BrowserRunProgress(
     val marker: Long,
     val tool: String? = null,
@@ -136,8 +127,6 @@ data class BrowserUiState(
     val driving: BrowserDriving = BrowserDriving.Agent,
     val agentRunActive: Boolean = false,
     val agentRendererUse: Boolean = false,
-    val handoff: BrowserHandoffState? = null,
-    val authNotice: String? = null,
     val downloadPrompt: BrowserDownloadPrompt? = null,
     val notice: String? = null,
     val budgetCloseAction: Boolean = false,
@@ -152,7 +141,7 @@ data class BrowserUiState(
     val modal: BrowserModalState? = null,
 ) {
     internal fun chatPreviewVisible(chatId: String?): Boolean =
-        chatPage != null && chatId != null && watchSessionId == chatId && !visible && handoff == null
+        chatPage != null && chatId != null && watchSessionId == chatId && !visible
 
     /** Derived, never written: both the button and the banner read this. */
     val agentVisualActive: Boolean
@@ -167,7 +156,6 @@ data class BrowserOpenResult(
     val needsRenderer: Boolean,
     val tier: BrowserTier,
     val capMb: Int,
-    val handoff: Boolean = false,
     val httpStatus: Int? = null,
     val httpWarning: String? = null,
     val nodeCount: Int = 0,
@@ -207,7 +195,6 @@ data class BrowserStatusResult(
     val pageReady: Boolean,
     val allowJs: Boolean,
     val userDriving: Boolean,
-    val handoff: Boolean,
     val jsErrors: Int,
     val lastError: String?,
     val hint: String? = null,
@@ -311,7 +298,6 @@ class BrowserSession(
     private var lastHttpWarning: String? = null
     private var activeUrl: String = ""
     private var activeTitle: String = ""
-    private var authLimitStated = false
     private var renderer: WebView? = null
     /** The view the session last tore down, so a caller can tell "released" from "never mine". */
     private var releasedRenderer: WebView? = null
@@ -431,7 +417,7 @@ class BrowserSession(
     private val runProgress = MutableStateFlow<BrowserRunProgress?>(null)
 
     internal fun noteAgentTool(name: String) {
-        if (_state.value.handoff == null && name != "browser_status") {
+        if (name != "browser_status") {
             runProgress.update { it?.copy(tool = name) }
         }
     }
@@ -566,7 +552,7 @@ class BrowserSession(
                 visualScreenshot = null, watchVisible = false, pageReady = false, driving = BrowserDriving.Agent,
                 chatPage = null, chatBrowserWorking = false,
                 agentRendererUse = false, budgetCloseAction = false,
-                handoff = null, authNotice = null, downloadPrompt = null, loadValveNotice = null)
+                downloadPrompt = null, loadValveNotice = null)
         }
         disarmHangValve()
         consoleBuffer.clear()
@@ -595,8 +581,7 @@ class BrowserSession(
         val line = BrowserGovernor.contextLine(budget)
         val modes = " Browser text reads stay invisible; visual page is for the user."
         val valve = _state.value.loadValveNotice?.let { " $it" }.orEmpty()
-        return if (_state.value.authNotice != null) "$line$modes Identity sign-in stays in your browser.$valve"
-        else "$line$modes$valve"
+        return "$line$modes$valve"
     }
 
     private fun startMemoryBudget() {
@@ -735,7 +720,7 @@ class BrowserSession(
                 if (it.chatPage !== page) it
                 else it.copy(chatPage = BrowserChatPage(result.url, result.title, excerpt))
             }
-            if (!result.handoff && _state.value.agentRunActive &&
+            if (_state.value.agentRunActive &&
                 BrowserGovernor.canTakeScreenshot(result.tier) && claimRenderer()) {
                 try {
                     openVisual(result.url, userInitiated = false, agentAction = true)
@@ -771,29 +756,20 @@ class BrowserSession(
             elementRefs = emptyList()
             navigateReader()
             refreshBudget(publish = false)
-            if (BrowserAuthGuard.isAuthSurface(url)) {
-                stateHandoff(url, "identity")
-                return@withLock BrowserOpenResult(url, "", 0, false, budget.tier, budget.capMb, handoff = true)
-            }
             if (newWindow || activeWindowId == null) createWindow(url, publish = false)
             activeUrl = url
-            try {
-                val page = readerService.fetchPage(url, visibleOnly = true)
-                val document = page.document
-                readerCache.record(readerCache.navigationToken, document, visibleOnly = true)
-                page.rawHtml?.let { readerCache.recordRaw(readerCache.navigationToken, it) }
-                reader = document
-                activeTitle = document.title
-                recordVisit(url, projectPreview || BrowserAuthGuard.isLoopback(url), publish = false)
-                updateActiveWindow(url, document.title, publish = false)
-                BrowserOpenResult(url, document.title, document.chunks.size,
-                    document.needsRenderer, budget.tier, budget.capMb,
-                    httpStatus = page.httpStatus, nodeCount = page.nodeCount,
-                    hasCanvas = page.hasCanvas, jsEnabled = _state.value.allowJs)
-            } catch (handoff: BrowserHandoff) {
-                stateHandoff(handoff.url, handoff.reason)
-                BrowserOpenResult(url, "", 0, false, budget.tier, budget.capMb, handoff = true)
-            }
+            val page = readerService.fetchPage(url, visibleOnly = true)
+            val document = page.document
+            readerCache.record(readerCache.navigationToken, document, visibleOnly = true)
+            page.rawHtml?.let { readerCache.recordRaw(readerCache.navigationToken, it) }
+            reader = document
+            activeTitle = document.title
+            recordVisit(url, projectPreview || BrowserAuthGuard.isLoopback(url), publish = false)
+            updateActiveWindow(url, document.title, publish = false)
+            BrowserOpenResult(url, document.title, document.chunks.size,
+                document.needsRenderer, budget.tier, budget.capMb,
+                httpStatus = page.httpStatus, nodeCount = page.nodeCount,
+                hasCanvas = page.hasCanvas, jsEnabled = _state.value.allowJs)
         }
 
     /** Full visual load for a human or an agent interaction. */
@@ -818,10 +794,6 @@ class BrowserSession(
             elementRefs = emptyList()
             navigateReader()
             refreshBudget(publish = true)
-            if (BrowserAuthGuard.isAuthSurface(url)) {
-                stateHandoff(url, "identity")
-                return@withLock BrowserOpenResult(url, "", 0, false, budget.tier, budget.capMb, handoff = true)
-            }
             if (newWindow || activeWindowId == null) {
                 resetNativeHistoryOnFinish = renderer != null && !_state.value.teardownRequested
                 createWindow(url, publish = userInitiated)
@@ -834,8 +806,8 @@ class BrowserSession(
                 it.copy(visible = it.visible || userInitiated,
                     pageReady = false, visualScreenshot = null,
                     url = url, mode = BrowserMode.Renderer,
-                    readerMode = false, error = null, errorRetry = false, notice = null, handoff = null,
-                    authNotice = null, loadValveNotice = null)
+                    readerMode = false, error = null, errorRetry = false, notice = null,
+                    loadValveNotice = null)
             }
             val view = ensureRenderer(showWatch = !userInitiated,
                 allowUserDriving = userInitiated, agentAction = agentAction)
@@ -892,10 +864,6 @@ class BrowserSession(
             throw BrowserFailure("browser_js_disabled",
                 "JavaScript is disabled. Enable JavaScript in browser settings or use browser_read.")
         }
-        if (_state.value.handoff != null) {
-            throw BrowserFailure("browser_handoff",
-                "Identity work moved to the phone's browser. Continue there, then share the page back.")
-        }
         val expected = expectedOrigin?.takeIf { it.isNotBlank() }
         if (expected != null && BrowserEvalPolicy.originOf(expected) == null) {
             throw BrowserFailure("browser_origin_mismatch",
@@ -905,10 +873,6 @@ class BrowserSession(
         loadInteraction(view)
         awaitLaidOut(view)
         val liveUrl = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-        if (BrowserAuthGuard.isAuthSurface(liveUrl) || _state.value.handoff != null) {
-            throw BrowserFailure("browser_handoff",
-                "Identity work moved to the phone's browser. Continue there, then share the page back.")
-        }
         val actualOrigin = BrowserEvalPolicy.originOf(liveUrl)
             ?: throw BrowserFailure("browser_origin_mismatch",
                 "The live page has no http(s) origin. browser_eval only runs on http(s) pages; use browser_read.")
@@ -925,10 +889,6 @@ class BrowserSession(
         readerDirty = true
         val raw = withTimeoutOrNull(timeout) { evalScript(view, wrapped) }
         val afterUrl = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-        if (BrowserAuthGuard.isAuthSurface(afterUrl) || _state.value.handoff != null) {
-            throw BrowserFailure("browser_handoff",
-                "The page moved to an identity surface during evaluation. Continue in the phone's browser.")
-        }
         if (BrowserEvalPolicy.originOf(afterUrl) != actualOrigin) {
             throw BrowserFailure("browser_origin_mismatch",
                 "The page navigated to ${BrowserEvalPolicy.originOf(afterUrl) ?: "an unknown origin"} during evaluation. Re-open $liveUrl and check the page before retrying.")
@@ -1034,7 +994,6 @@ class BrowserSession(
             pageReady = _state.value.pageReady,
             allowJs = _state.value.allowJs,
             userDriving = _state.value.driving == BrowserDriving.User,
-            handoff = _state.value.handoff != null,
             jsErrors = consoleBuffer.errorCount(),
             lastError = consoleBuffer.lastErrorMessage(),
             hint = hint,
@@ -1066,7 +1025,7 @@ class BrowserSession(
         renderer?.clearCache(true)
         _state.update {
             it.copy(error = null, notice = null, loadValveNotice = null,
-                visualScreenshot = null, pageReady = false, handoff = null, authNotice = null,
+                visualScreenshot = null, pageReady = false,
                 downloadPrompt = null, budgetCloseAction = false)
         }
         requestRendererTeardown()
@@ -1161,10 +1120,6 @@ class BrowserSession(
             val view = ensureRenderer()
             loadForInteraction(view, activeUrl)
             val url = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-            if (BrowserAuthGuard.isAuthSurface(url) || _state.value.handoff != null) {
-                throw BrowserFailure("browser_handoff",
-                    "Identity work moved to the phone's browser. Continue there, then share the page back.")
-            }
             installNetworkHook(view)
             installConsoleErrorHook(view)
         }
@@ -1183,10 +1138,6 @@ class BrowserSession(
             if (_state.value.driving == BrowserDriving.User) {
                 throw BrowserFailure("browser_user_driving",
                     "The user is driving the browser. Ask them to hand it back, then retry browser_wait_for.")
-            }
-            if (BrowserAuthGuard.isAuthSurface(currentUrl()) || _state.value.handoff != null) {
-                throw BrowserFailure("browser_handoff",
-                    "Identity work moved to the phone's browser. Continue there, then share the page back.")
             }
             if (renderer == null || _state.value.teardownRequested) {
                 throw BrowserFailure("browser_renderer_unavailable",
@@ -1318,10 +1269,6 @@ class BrowserSession(
             val view = ensureRenderer()
             loadForInteraction(view, activeUrl)
             val url = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-            if (BrowserAuthGuard.isAuthSurface(url) || _state.value.handoff != null) {
-                throw BrowserFailure("browser_handoff",
-                    "Identity work moved to the phone's browser. Continue there, then share the page back.")
-            }
             keyTarget(view, spec, selector)
         }
 
@@ -1338,10 +1285,6 @@ class BrowserSession(
         val beforeUrl = _state.value.url
         val beforeTitle = _state.value.title
         val url = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-        if (BrowserAuthGuard.isAuthSurface(url) || _state.value.handoff != null) {
-            throw BrowserFailure("browser_handoff",
-                "Identity work moved to the phone's browser. Continue there, then share the page back.")
-        }
         val target = keyTarget(view, spec, selector)
         if (target.sensitive) {
             throw BrowserFailure("browser_sensitive_field",
@@ -1827,6 +1770,18 @@ class BrowserSession(
         readerCache.cached(visibleOnly)?.takeIf { !readerDirty && it.url == activeUrl }
             ?: readRenderedDocument(visibleOnly)
 
+    private suspend fun refreshElementRefs(view: WebView) {
+        elementRefs = runCatching {
+            val raw = evaluate(view, """
+                JSON.stringify([].slice.call(document.querySelectorAll(
+                  'a,button,input,[role=button]')).slice(0,40).map(function(e){
+                  return {label:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim(),tag:(e.tagName||'').toLowerCase()};
+                }))
+            """.trimIndent())
+            BrowserElementRefs.fromJson(raw)
+        }.getOrDefault(emptyList())
+    }
+
     private suspend fun readRenderedDocument(visibleOnly: Boolean = true): ReaderDocument {
         val token = readerCache.navigationToken
         val view = renderer ?: throw BrowserFailure("browser_renderer_unavailable",
@@ -1846,15 +1801,7 @@ class BrowserSession(
         } else ""
         val result = document ?: ReaderDocument(pageUrl, view.title.orEmpty().ifBlank { pageUrl },
             fallbackText, ReaderExtractor.chunk(fallbackText), needsRenderer = false)
-        elementRefs = runCatching {
-            val raw = evalScript(view, """
-                JSON.stringify([].slice.call(document.querySelectorAll(
-                  'a,button,input,[role=button]')).slice(0,40).map(function(e){
-                  return {label:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim(),tag:(e.tagName||'').toLowerCase()};
-                }))
-            """.trimIndent())
-            BrowserElementRefs.fromJson(raw)
-        }.getOrDefault(emptyList())
+        refreshElementRefs(view)
         if (result.text.isBlank()) throw BrowserFailure("browser_empty",
             "This page has no readable text. If the page is still loading, retry browser_read after it finishes.")
         if (!readerCache.record(token, result, visibleOnly)) {
@@ -1871,7 +1818,7 @@ class BrowserSession(
 
     internal fun errorPageIdentity(): Pair<String, String> {
         val state = _state.value
-        val url = state.handoff?.url ?: activeUrl.ifBlank { currentUrl() }
+        val url = activeUrl.ifBlank { currentUrl() }
         val title = when (url) {
             state.url -> state.title
             activeUrl -> activeTitle
@@ -1979,7 +1926,12 @@ class BrowserSession(
         requireNoPageModal()
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
-        val raw = evaluate(view, typeScript(field, text))
+        var raw = evaluate(view, BrowserFieldResolver.script(field, text, includeSelector = false))
+        if (raw.contains("\"error\":\"not_found\"")) {
+            // Re-snapshot once so a stale ref or a page that finished rendering can resolve.
+            refreshElementRefs(view)
+            raw = evaluate(view, BrowserFieldResolver.script(field, text, includeSelector = true))
+        }
         if (raw.contains("\"error\":\"sensitive\"")) {
             throw BrowserFailure("browser_sensitive_field",
                 BrowserFormSafety.refusal(BrowserFormField(name = field, type = "password"))
@@ -2181,10 +2133,6 @@ class BrowserSession(
 
     fun console(level: String, sinceId: Long, limit: Int, clear: Boolean): BrowserConsoleSnapshot {
         val live = _state.value.url.ifBlank { activeUrl }
-        if (BrowserAuthGuard.isAuthSurface(live) || _state.value.handoff != null) {
-            throw BrowserFailure("browser_handoff",
-                "Identity work moved to the phone's browser. Continue there, then share the page back.")
-        }
         return BrowserConsoleSnapshot(
             result = consoleBuffer.query(level, sinceId, limit, clear),
             rendererAlive = renderer != null && !_state.value.teardownRequested,
@@ -2319,7 +2267,7 @@ class BrowserSession(
                 chunkIndex = 0, chunkCount = 0, chunkAnchor = "",
                 rendererVisible = false, pageReady = false, visualScreenshot = null,
                 watchVisible = false, chatPage = null, chatBrowserWorking = false,
-                handoff = null, authNotice = null)
+                )
         }
     }
 
@@ -2395,11 +2343,6 @@ class BrowserSession(
         _state.update { it.copy(driving = BrowserDriving.Agent, notice = "Rivet can act again.") }
     }
 
-    fun continueInBrowser() {
-        val target = _state.value.handoff?.url ?: _state.value.url.takeIf { it.isNotBlank() } ?: return
-        openExternal(target)
-    }
-
     fun openExternal(url: String) {
         if (customTabOpener?.invoke(url) == true) return
         runCatching {
@@ -2463,7 +2406,7 @@ class BrowserSession(
         _state.update { it.copy(activeWindowId = activeWindowId, windows = windowSummaries(),
             url = "", title = "", readerMode = false, rendererVisible = false, pageReady = false,
             visualScreenshot = null, error = null, errorRetry = false, notice = null,
-            handoff = null, authNotice = null, loadValveNotice = null) }
+            loadValveNotice = null) }
     }
 
     fun closeWindow(id: String) {
@@ -2545,22 +2488,6 @@ class BrowserSession(
         view.evaluateJavascript("window.scrollY") { raw ->
             val value = raw.trim().trim('"').toIntOrNull() ?: 0
             if (value > 0) rotationScroll.capture(value)
-        }
-    }
-
-    private fun stateHandoff(url: String, reason: String) {
-        val first = !authLimitStated
-        authLimitStated = true
-        val progress = runProgress.value
-        _state.update {
-            val resume = it.handoff ?: BrowserHandoffState(
-                url, reason, progress?.tool, progress?.readUrl, progress?.readChunk, progress?.marker,
-            )
-            it.copy(visible = true, handoff = resume.copy(url = url, reason = reason),
-                authNotice = if (first) "Signing in your browser does not sign in Rivet's browser." else it.authNotice,
-                error = null, notice = if (first) {
-                    "Signing in your browser does not sign in Rivet's browser. Share the page back to continue."
-                } else it.notice)
         }
     }
 
@@ -2704,10 +2631,6 @@ class BrowserSession(
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val target = request.url.toString()
             if (request.isForMainFrame && request.hasGesture() && !request.isRedirect) historyView = null
-            if (BrowserAuthGuard.isAuthSurface(target)) {
-                stateHandoff(target, "identity")
-                return true
-            }
             if (target.startsWith("http://") || target.startsWith("https://")) return false
             return true
         }
@@ -2729,10 +2652,6 @@ class BrowserSession(
             resolvePageModal()
             pageLoading = true
             installConsoleErrorHook(view)
-            if (url != null && BrowserAuthGuard.isAuthSurface(url)) {
-                stateHandoff(url, "identity")
-                view.stopLoading()
-            }
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
@@ -2789,11 +2708,6 @@ class BrowserSession(
                 }
             }
             if (view !== historyView) armPaintWatchdog(actual)
-            if (!BrowserAuthGuard.isLoopback(actual)) {
-                view.evaluateJavascript("document.querySelector('input[type=password]') !== null") { raw ->
-                    if (raw.trim('"') == "true") stateHandoff(actual, "sign-in-wall")
-                }
-            }
         }
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -2888,10 +2802,6 @@ class BrowserSession(
                 throw BrowserFailure("browser_user_driving",
                     "The user is driving the browser. Ask them to hand it back.")
             }
-        }
-        if (_state.value.handoff != null) {
-            throw BrowserFailure("browser_handoff",
-                "Identity work moved to the phone's browser. Read-only pages still work; interactive agent actions are paused.")
         }
     }
 
@@ -2988,30 +2898,6 @@ class BrowserSession(
         .replace("return JSON.stringify({found:true,risky:!!risky,inForm:!!form,tag:tag,description:label||tag});",
             "el.click(); return JSON.stringify({clicked:true,description:label||tag});")
 
-    private fun typeScript(field: String, value: String): String = """
-        (function(){
-          var name=${jsonString(field)};
-          var el=null;
-          try { el=document.querySelector(name); } catch(e) { el=null; }
-          if(!el) {
-            var inputs=[].slice.call(document.querySelectorAll('input,textarea,select'));
-            el=inputs.filter(function(e){return e.name===name||e.id===name;})[0]||null;
-          }
-          if(!el) return JSON.stringify({error:'not_found'});
-          var type=(el.getAttribute('type')||el.type||'text').toLowerCase();
-          var ac=(el.getAttribute('autocomplete')||'').toLowerCase();
-          var hint=(el.getAttribute('name')||'')+' '+(el.getAttribute('placeholder')||'')+' '+
-            (el.getAttribute('aria-label')||'')+' '+ac;
-          if(type==='password'||type==='hidden'||/one-time-code|cc-|current-password|new-password/.test(ac)||
-            /pass(word|cod)|otp|one.?time|card|cvv|cvc|security.?code/i.test(hint))
-            return JSON.stringify({error:'sensitive'});
-          el.focus(); el.value=${jsonString(value)};
-          el.dispatchEvent(new Event('input',{bubbles:true}));
-          el.dispatchEvent(new Event('change',{bubbles:true}));
-          return JSON.stringify({typed:true});
-        })()
-    """.trimIndent()
-
     private fun jsonString(value: String?): String =
         if (value == null) "null" else org.json.JSONObject.quote(value)
 
@@ -3019,7 +2905,7 @@ class BrowserSession(
     internal fun chatPreviewFrame(): Bitmap? {
         val state = _state.value
         if (state.chatPage?.url != state.url || state.teardownRequested || !state.pageReady ||
-            state.handoff != null || state.error != null || !BrowserGovernor.canTakeScreenshot(state.tier)) return null
+            state.error != null || !BrowserGovernor.canTakeScreenshot(state.tier)) return null
         val view = renderer ?: return null
         if (view.width == 0 || view.height == 0) return null
         val scale = minOf(960f / view.width, 1f)

@@ -108,7 +108,6 @@ internal object AgentToolError {
         "browser_loopback_unreachable" to "Start the preview with preview_root/preview_entry or start_preview, or start a server with spawn_process.",
         "browser_load_failed" to "Check the URL, network, or server process, then retry browser_open.",
         "browser_not_open" to "Open a page with browser_open before using browser tools.",
-        "browser_handoff" to "Continue sign-in in the phone's browser, then share the page back.",
         "browser_empty" to "Wait for the page to finish loading, then retry browser_read.",
         "browser_chunk_out_of_range" to "Read chunk 0 first, then use a returned chunk index.",
         "browser_page_loading" to "Wait for the page to finish loading, then retry browser_read.",

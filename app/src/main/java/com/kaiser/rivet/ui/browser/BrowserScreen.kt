@@ -205,20 +205,6 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                         )
                     },
                 )
-                state.handoff?.let {
-                    BrowserNotice(MaterialTheme.colorScheme.errorContainer) {
-                        Column(Modifier.padding(10.dp)) {
-                            Text("Continue in your browser", style = MaterialTheme.typography.titleSmall)
-                            Text("Signing in there does not sign in Rivet's browser. Share the page back to continue.",
-                                style = MaterialTheme.typography.bodySmall)
-                            Row {
-                                Button(onClick = { session.continueInBrowser() }) { Text("Open in browser") }
-                                Spacer(Modifier.width(8.dp))
-                                TextButton(onClick = onClose) { Text("Not now") }
-                            }
-                        }
-                    }
-                }
                 state.downloadPrompt?.let { prompt ->
                     BrowserNotice(MaterialTheme.colorScheme.tertiaryContainer) {
                         Column(Modifier.padding(10.dp)) {
