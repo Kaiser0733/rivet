@@ -705,8 +705,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     }
     val transcriptItems = segmentedTurns.sumOf { turn ->
         val open = !turn.spec.canFold || turn.turnIndex in openTurns
-        1 + (if (open) turn.parts.size else turn.replyTail.size) +
-            deliverables[turn.userItem?.messageIndex].orEmpty().size
+        val hidden = if (open) 0 else turn.processBodySize
+        1 + turn.parts.size - hidden + deliverables[turn.userItem?.messageIndex].orEmpty().size
     }
     val totalItems = transcriptItems + (if (showBrowserCard) 1 else 0) +
         (if (state.goalLine != null) 1 else 0) +
@@ -842,26 +842,24 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                                 },
                             )
                         }
-                        if (isOpen) {
-                            val body = turn.processBody
-                            body.forEachIndexed { index, part ->
-                                item(key = "process-${turn.turnIndex}-$index") {
-                                    if (part is TurnPart.Process) {
-                                        val isLiveTurn = turn.spec.isLive
-                                        TurnActivityPart(
-                                            part,
-                                            isLive = isLiveTurn && index == lastLiveProcess,
-                                            expanded = if (isLiveTurn) expandedLivePart == index else null,
-                                            onToggle = if (isLiveTurn) {
-                                                { expandedLivePart = if (expandedLivePart == index) -1 else index }
-                                            } else null,
-                                        )
-                                    } else TurnTextPart(part, state)
-                                }
-                            }
-                        }
-                        turn.replyTail.forEachIndexed { index, part ->
-                            item(key = "reply-${turn.turnIndex}-$index") { TurnTextPart(part, state) }
+                        val firstPart = if (isOpen) 0 else turn.processBodySize
+                        items(
+                            count = turn.parts.size - firstPart,
+                            key = { index -> "part-${turn.turnIndex}-${firstPart + index}" },
+                        ) { row ->
+                            val index = firstPart + row
+                            val part = turn.parts[index]
+                            if (part is TurnPart.Process) {
+                                val isLiveTurn = turn.spec.isLive
+                                TurnActivityPart(
+                                    part,
+                                    isLive = isLiveTurn && index == lastLiveProcess,
+                                    expanded = if (isLiveTurn) expandedLivePart == index else null,
+                                    onToggle = if (isLiveTurn) {
+                                        { expandedLivePart = if (expandedLivePart == index) -1 else index }
+                                    } else null,
+                                )
+                            } else TurnTextPart(part, state)
                         }
                         items(deliverables[turn.userItem?.messageIndex].orEmpty()) { file ->
                             if (file.inlineImage) {
@@ -1136,7 +1134,7 @@ private fun TurnHeader(
             }
         }
 
-        if (turn.processBody.isNotEmpty() && !turn.spec.isLive) {
+        if (turn.processBodySize > 0 && !turn.spec.isLive) {
             val stoppedNotice = isLastTurn && (state.notice == "Stopped. Any saved project changes remain." ||
                 state.notice == "Stopped. Any completed changes remain in the project.")
             val label = when {

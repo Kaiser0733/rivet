@@ -75,9 +75,9 @@ data class SegmentedTurn<T>(
             .map { it.item }
     val answerItem: T? get() = answerItems.lastOrNull()
 
-    private val tailStart: Int get() = parts.indexOfLast { it is TurnPart.Process } + 1
-    val processBody: List<TurnPart<T>> get() = parts.take(tailStart)
-    val replyTail: List<TurnPart<T>> get() = parts.drop(tailStart)
+    internal val processBodySize: Int get() = parts.indexOfLast { it is TurnPart.Process } + 1
+    val processBody: List<TurnPart<T>> get() = parts.take(processBodySize)
+    val replyTail: List<TurnPart<T>> get() = parts.drop(processBodySize)
 }
 
 fun <T> segmentTurnItems(
