@@ -741,6 +741,7 @@ class BrowserSession(
             val url = BrowserUrlPolicy.normalize(rawUrl)
             historyView = null
             startMemoryBudget()
+            activeTitle = ""
             activeUrl = url
             elementRefs = emptyList()
             navigateReader()
@@ -1837,6 +1838,17 @@ class BrowserSession(
     }
 
     fun currentUrl(): String = _state.value.url
+
+    internal fun errorPageIdentity(): Pair<String, String> {
+        val state = _state.value
+        val url = state.handoff?.url ?: activeUrl.ifBlank { currentUrl() }
+        val title = when (url) {
+            state.url -> state.title
+            activeUrl -> activeTitle
+            else -> ""
+        }
+        return url to title
+    }
     fun changeLine(beforeUrl: String, beforeTitle: String): String {
         val state = _state.value
         val url = if (state.url != beforeUrl) "URL ${state.url}" else "URL unchanged"

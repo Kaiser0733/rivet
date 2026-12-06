@@ -113,6 +113,29 @@ class BrowserEvalSessionTest {
         assertEquals("http://127.0.0.1:45179", result.origin)
     }
 
+    @Test fun browserErrorsIncludeTheCurrentPageIdentity() = runTest {
+        val url = "http://127.0.0.1:45179/docs"
+        val (session, _) = readySession(url) { app ->
+            object : WebView(app) {
+                override fun getTitle() = "Docs"
+            }
+        }
+        val tools = BrowserTools(session)
+        val mismatch = AgentToolCall("eval", "browser_eval",
+            """{"expression":"1","expected_origin":"https://other.example"}""")
+        val first = JSONObject(tools.prepare(mismatch)!!.execute().content)
+        assertEquals("browser_origin_mismatch", first.getString("error"))
+        assertEquals(url, first.optString("url"))
+        assertEquals("Docs", first.optString("title"))
+
+        session.evalScript = { _, _ -> JSONObject.quote("""{"ok":false,"name":"Error","message":"fixture"}""") }
+        val thrown = AgentToolCall("eval", "browser_eval", """{"expression":"throw Error()"}""")
+        val second = JSONObject(tools.prepare(thrown)!!.execute().content)
+        assertEquals("browser_eval_exception", second.getString("error"))
+        assertEquals(url, second.optString("url"))
+        assertEquals("Docs", second.optString("title"))
+    }
+
     @Test fun evalTimeoutAndExpectedOriginMismatchAreNamed() = runTest {
         val (session, _) = readySession()
         session.evalScript = { _, _ -> delay(300); "{}" }

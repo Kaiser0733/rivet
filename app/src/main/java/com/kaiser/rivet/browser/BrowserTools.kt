@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
@@ -251,14 +252,12 @@ class BrowserTools(private val session: BrowserSession) {
 
     private suspend fun targetFailure(call: AgentToolCall, message: String): AgentToolResult {
         val shot = runCatching { session.screenshot() }.getOrNull()
-        return AgentToolResult(call.id, call.name, buildJsonObject {
-            put("error", "browser_target")
-            put("detail", message)
+        return failure(call, "browser_target", message, requiredAction = null) {
             if (shot != null) {
                 put("screenshot", shot.path)
                 put("markdown", "![browser](${shot.path})")
             }
-        }.toString(), true, "Failed  ${call.name}")
+        }
     }
 
     private fun visualValue(call: AgentToolCall, before: Pair<String, String>,
@@ -289,20 +288,12 @@ class BrowserTools(private val session: BrowserSession) {
                 "The page returned an unreadable JS result. Retry with a simpler expression.")
         }
         if (!payload.optBoolean("ok", false)) {
-            return AgentToolResult(
-                call.id, call.name,
-                buildJsonObject {
-                    put("error", "browser_eval_exception")
-                    put("origin", payload.optString("origin", result.origin))
-                    put("name", payload.optString("name", "Error"))
-                    put("detail", payload.optString("message", "The JS expression failed."))
-                    put("stack", payload.optString("stack", "").take(2_000))
-                    put("required_action",
-                        "Fix the JS expression or inspect page errors with browser_console.")
-                }.toString(),
-                error = true,
-                summary = "Failed  ${call.name}",
-            )
+            return failure(call, "browser_eval_exception", payload.optString("message", "The JS expression failed.")) {
+                put("origin", payload.optString("origin", result.origin))
+                put("name", payload.optString("name", "Error"))
+                put("stack", payload.optString("stack", "").take(2_000))
+                put("required_action", "Fix the JS expression or inspect page errors with browser_console.")
+            }
         }
         return value(call, buildJsonObject {
             put("ok", true)
@@ -555,14 +546,24 @@ class BrowserTools(private val session: BrowserSession) {
         error = false, summary = "Browser paused: user driving",
     )
 
-    private fun failure(call: AgentToolCall, code: String, message: String) = AgentToolResult(
-        call.id, call.name,
-        buildJsonObject {
-            put("error", code); put("detail", message)
-            AgentToolError.action(code)?.let { put("required_action", it) }
-        }.toString(),
-        true, "Failed  ${call.name}",
-    )
+    private fun failure(
+        call: AgentToolCall,
+        code: String,
+        message: String,
+        requiredAction: String? = AgentToolError.action(code),
+        details: JsonObjectBuilder.() -> Unit = {},
+    ): AgentToolResult {
+        val (url, title) = session.errorPageIdentity()
+        val content = buildJsonObject {
+            put("error", code)
+            put("detail", message)
+            put("url", url)
+            put("title", title)
+            requiredAction?.let { put("required_action", it) }
+            details()
+        }
+        return AgentToolResult(call.id, call.name, content.toString(), true, "Failed  ${call.name}")
+    }
 
     private fun value(
         call: AgentToolCall,
