@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -114,7 +115,7 @@ class VisionSerializationTest {
         assertTrue(attachment.note!!.contains("text-only"))
     }
 
-    @Test fun supportedModelsAttachAndUnknownModelsDoNot() {
+    @Test fun supportedAndUnknownModelsAttachWhileOnlyExplicitTextOnlyStrips() {
         val supported = VisionCapability.shotAttachment(VisionSupport.Supported, "/tmp/shot.webp")
         assertTrue(supported.attached)
         assertEquals("/tmp/shot.webp", supported.imagePath)
@@ -122,14 +123,17 @@ class VisionSerializationTest {
         assertNull(supported.note)
 
         val unknown = VisionCapability.shotAttachment(VisionSupport.Unknown, "/tmp/shot.webp")
-        assertFalse(unknown.attached)
-        assertNull(unknown.imagePath)
-        assertNull(unknown.imageMime)
-        assertTrue(unknown.note!!.contains("could not confirm"))
-        assertTrue(unknown.note.contains("cannot see"))
+        assertTrue("unknown must attempt rather than strip evidence", unknown.attached)
+        assertEquals("/tmp/shot.webp", unknown.imagePath)
+        assertNull(unknown.note)
+
+        val textOnly = VisionCapability.shotAttachment(
+            VisionSupport.Unsupported("Text only"), "/tmp/shot.webp")
+        assertFalse(textOnly.attached)
+        assertNull(textOnly.imagePath)
     }
 
-    @Test fun modelWithoutVisionMetadataIsNotReportedAsAttached() {
+    @Test fun modelWithoutVisionMetadataStillAttemptsAttachment() {
         val config = ProviderConfig(
             id = "deepseek",
             type = ProviderType.OpenAiCompatible,
@@ -140,10 +144,9 @@ class VisionSerializationTest {
         val support = VisionCapability.assess(config)
         assertTrue(support is VisionSupport.Unknown)
         val attachment = VisionCapability.shotAttachment(support, "/tmp/shot.webp")
-        assertFalse(attachment.attached)
-        assertNull(attachment.imagePath)
-        assertNull(attachment.imageMime)
-        assertTrue(attachment.note!!.contains("could not confirm"))
+        assertTrue(attachment.attached)
+        assertEquals("/tmp/shot.webp", attachment.imagePath)
+        assertNull(attachment.note)
     }
 
     @Test fun modelMetadataIsParsedForVisionCapability() {
@@ -266,6 +269,16 @@ class VisionSerializationTest {
             ProviderError.ProviderMessage("image_url is not supported", 400),
             imagesSent = false,
         ))
+    }
+
+    @Test fun onlyAnExplicitCapabilityRefusalCountsAsVisionRejection() {
+        assertNull(VisionCapability.visionRejection(
+            ProviderError.ProviderMessage("image is too large", 400), imagesSent = true))
+        assertNull(VisionCapability.visionRejection(
+            ProviderError.ProviderMessage("invalid image data", 400), imagesSent = true))
+        assertNotNull(VisionCapability.visionRejection(
+            ProviderError.ProviderMessage("image input is not supported for this model", 400),
+            imagesSent = true))
     }
 
     private fun parse(text: String): JsonObject =

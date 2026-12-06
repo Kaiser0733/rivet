@@ -40,8 +40,7 @@ internal suspend fun projectImageRead(
         is VisionSupport.Unsupported -> return@withContext ProjectImageRead(
             true, VisionCapability.CANNOT_VIEW_IMAGES, size = entry.size,
         )
-        VisionSupport.Unknown -> return@withContext ProjectImageRead(true,
-            "Rivet could not confirm that this model can view images.")
+        VisionSupport.Unknown -> Unit
         VisionSupport.Supported -> Unit
     }
     val unavailable = ProjectImageRead(true, "Rivet couldn't load this image for the model.")

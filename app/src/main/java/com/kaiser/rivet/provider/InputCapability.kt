@@ -97,10 +97,16 @@ internal object InputCapability {
         }
     }
 
+    private val explicitInputRejections = listOf(
+        "not supported", "unsupported", "cannot process", "can't process",
+        "not a supported", "invalid content type", "content type is not",
+    )
+
     fun rejectedInput(error: ProviderError, sent: Set<InputModality>): InputModality? {
         val message = error as? ProviderError.ProviderMessage ?: return null
         if (message.statusCode != 400) return null
         val text = message.text.lowercase()
+        if (explicitInputRejections.none { it in text }) return null
         return sent.singleOrNull { input ->
             input != InputModality.Image && (input.wireName in text ||
                 input == InputModality.Pdf && "document" in text)

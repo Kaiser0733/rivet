@@ -150,14 +150,9 @@ internal object VisionCapability {
 
     fun shotAttachment(support: VisionSupport, path: String): VisionShotAttachment = when (support) {
         VisionSupport.Supported -> VisionShotAttachment(path, "image/jpeg", attached = true, note = null)
-        VisionSupport.Unknown -> VisionShotAttachment(
-            imagePath = null,
-            imageMime = null,
-            attached = false,
-            note = "Rivet could not confirm that the current model accepts image input, so the " +
-                "screenshot was not attached. The model cannot see it; use browser_eval, " +
-                "browser_read, and browser_console, or switch to a vision-capable model.",
-        )
+        // Unknown is not a reason to drop evidence. Send it and let an explicit
+        // capability rejection teach the negative.
+        VisionSupport.Unknown -> VisionShotAttachment(path, "image/jpeg", attached = true, note = null)
         is VisionSupport.Unsupported -> VisionShotAttachment(
             imagePath = null,
             imageMime = null,
@@ -167,12 +162,34 @@ internal object VisionCapability {
         )
     }
 
+    private val explicitVisionRejections = listOf(
+        "image_url is not supported",
+        "image input is not supported",
+        "image input not supported",
+        "image inputs are not supported",
+        "does not support image",
+        "doesn't support image",
+        "do not support image",
+        "does not support vision",
+        "doesn't support vision",
+        "vision is not supported",
+        "vision input is not supported",
+        "multimodal is not supported",
+        "not a multimodal model",
+        "cannot process image",
+        "can't process image",
+        "cannot process images",
+        "unsupported image input",
+        "unsupported image content",
+    )
+
+    /** Only an explicit capability refusal teaches "text-only"; a bad/oversize image does not. */
     fun visionRejection(error: ProviderError, imagesSent: Boolean): ProviderError? {
         if (!imagesSent) return null
         val message = error as? ProviderError.ProviderMessage ?: return null
         if (message.statusCode != 400) return null
         val lowered = message.text.lowercase()
-        if (!listOf("image", "multimodal", "vision").any { it in lowered }) return null
+        if (explicitVisionRejections.none { it in lowered }) return null
         return ProviderError.ProviderMessage(IMAGE_REJECTION_MESSAGE, 400)
     }
 }

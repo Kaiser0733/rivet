@@ -289,7 +289,9 @@ fun ProviderEditor(
                 com.kaiser.rivet.provider.LimitSource.Manual -> "Manual limit"
                 com.kaiser.rivet.provider.LimitSource.Learned -> "Learned from a provider error"
                 com.kaiser.rivet.provider.LimitSource.Provider -> "From provider"
-                com.kaiser.rivet.provider.LimitSource.KnownTable -> "Known model"
+                com.kaiser.rivet.provider.LimitSource.KnownTable ->
+                    if (resolvedLimits.windowKnown) "Known model"
+                    else "Catalog estimate — not verified for this endpoint"
                 com.kaiser.rivet.provider.LimitSource.Local -> "Local model"
                 com.kaiser.rivet.provider.LimitSource.UsageFloor -> "Lower bound from a successful request"
                 com.kaiser.rivet.provider.LimitSource.Default -> "Assumed — this model was not detected"
@@ -300,10 +302,12 @@ fun ProviderEditor(
                 label = stringResource(R.string.provider_context_window_label),
                 placeholder = {
                     Text(
-                        if (resolvedLimits.input.source == com.kaiser.rivet.provider.LimitSource.Default) {
-                            stringResource(R.string.provider_context_window_hint)
-                        } else {
-                            "$activeFormatted (auto-detected)"
+                        when {
+                            resolvedLimits.input.source == com.kaiser.rivet.provider.LimitSource.Default ->
+                                "Unknown — Rivet will learn from the first limit error"
+                            !resolvedLimits.windowKnown ->
+                                "Catalog estimate — not verified for this endpoint"
+                            else -> "$activeFormatted (auto-detected)"
                         }
                     )
                 },

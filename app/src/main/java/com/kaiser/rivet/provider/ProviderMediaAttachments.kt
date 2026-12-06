@@ -33,7 +33,7 @@ internal object ProviderMediaAttachments {
             val notes = mutableListOf<String>()
             for (part in media) {
                 val type = AttachmentType(part.modality, part.mime)
-                val bytes = if (part.modality != omit && inputs[part.modality] == true && config.hasMediaWire(type)) {
+                val bytes = if (part.modality != omit && inputs[part.modality] != false && config.hasMediaWire(type)) {
                     read(File(part.path), budget)
                 } else null
                 if (bytes != null) {

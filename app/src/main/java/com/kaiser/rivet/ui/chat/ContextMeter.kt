@@ -22,11 +22,21 @@ import com.kaiser.rivet.chat.ContextMeterReading
 internal fun ConversationContextMeter(reading: ContextMeterReading, modifier: Modifier = Modifier) {
     val track = MaterialTheme.colorScheme.outline
     val ink = MaterialTheme.colorScheme.primary
-    val label = "${reading.percent}%"
-    val window = if (reading.estimatedWindow) "assumed context window" else "context window"
+    val percent = reading.percent
+    if (percent == null) {
+        Text(
+            "~${reading.usedTokens} tokens · window unknown",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = modifier.clearAndSetSemantics {
+                contentDescription = "About ${reading.usedTokens} tokens used. The context window is not known yet."
+            },
+        )
+        return
+    }
     Row(
-        modifier.clearAndSetSemantics {
-            contentDescription = "$label of $window used. About ${reading.usedTokens} of ${reading.contextWindow} tokens."
+        modifier = modifier.clearAndSetSemantics {
+            contentDescription = "$percent% of context window used. About ${reading.usedTokens} of ${reading.contextWindow} tokens."
         },
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -42,6 +52,7 @@ internal fun ConversationContextMeter(reading: ContextMeterReading, modifier: Mo
                     useCenter = false, topLeft = inset, size = bounds, style = Stroke(line, cap = StrokeCap.Round))
             }
         }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("$percent%", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
