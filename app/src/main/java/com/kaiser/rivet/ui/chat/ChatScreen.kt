@@ -165,6 +165,7 @@ import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.offeredReasoning
 import com.kaiser.rivet.ui.provider.labelRes
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.userDisplay
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.AgentConversationItem
@@ -1409,6 +1410,7 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
             ReasoningRow(reasoning, streaming = false, id = "thinking-$messageKey")
         }
         if (message.role == AgentRole.User) {
+            val display = remember(message) { message.userDisplay() }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
                     modifier = Modifier.widthIn(max = 525.dp).fillMaxWidth(0.82f),
@@ -1417,8 +1419,9 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(message.text, style = MaterialTheme.typography.bodyMedium)
-                        message.imagePaths.forEach { path ->
+                        if (display.text.isNotBlank()) Text(display.text, style = MaterialTheme.typography.bodyMedium)
+                        display.videos.forEach { VideoAttachmentContent(it, Modifier.fillMaxWidth()) }
+                        display.images.forEach { path ->
                             BrowserImage(ChatMarkdownBlock.Image("Shared image", path),
                                 unavailable = "Shared image no longer available.")
                         }

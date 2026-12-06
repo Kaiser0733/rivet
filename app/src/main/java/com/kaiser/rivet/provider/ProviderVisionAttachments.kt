@@ -4,6 +4,7 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.ProjectImageInput
+import com.kaiser.rivet.agent.videoFramePaths
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -57,14 +58,20 @@ internal object ProviderVisionAttachments {
                 withProjectImageStatus(message, unavailable, "Rivet couldn't load these images for the model.")
             } else message
         }
+        val historicPaths = historyVideoFrames(messages)
         val last = messages.lastOrNull()?.takeIf { it.role == AgentRole.User && it.imagePaths.isNotEmpty() }
-            ?: return withProjectStatus to (trailingImages(messages, encode) + projectEncoded)
-        val encoded = last.imagePaths.distinct().mapNotNull { path -> encode(path)?.let { path to it } }.toMap()
+        val encoded = (historicPaths + last?.imagePaths.orEmpty()).distinct()
+            .mapNotNull { path -> encode(path)?.let { path to it } }.toMap()
+        val userImages = encoded.mapKeys { userKey(it.key) }
+        if (last == null) return withProjectStatus to (trailingImages(messages, encode) + projectEncoded + userImages)
         val missing = last.imagePaths.filterNot { it in encoded }
         val prepared = if (missing.isEmpty()) messages else messages.dropLast(1) +
             withImageNotes(last, missing, "Shared image no longer available.", last.imagePaths.filter { it in encoded })
-        return prepared to encoded.mapKeys { userKey(it.key) }
+        return prepared to userImages
     }
+
+    internal fun historyVideoFrames(messages: List<AgentMessage>): List<String> =
+        messages.dropLast(1).flatMap { it.videoFramePaths() }
 
     private fun withImageNotes(message: AgentMessage, paths: List<String>, note: String, available: List<String>) = message.copy(
         text = (listOf(message.text) + paths.map { "Shared image: inbox/${it.substringAfterLast('/')}. $note" })

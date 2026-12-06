@@ -54,6 +54,7 @@ data class AgentMessage(
     val userImagePath: String? = null,
     val userImagePaths: List<String> = emptyList(),
     val mediaInputs: List<MediaInput> = emptyList(),
+    val videoAttachments: List<VideoAttachment> = emptyList(),
 ) {
     val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
 

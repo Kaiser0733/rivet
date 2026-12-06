@@ -28,6 +28,9 @@ internal object SecretRedactor {
         if (values.isEmpty()) return message
         return message.copy(
             text = redact(message.text, values),
+            videoAttachments = message.videoAttachments.map { video ->
+                video.copy(name = redact(video.name, values), modelNote = redact(video.modelNote, values))
+            },
             toolResults = message.toolResults.map { result ->
                 result.copy(
                     content = redact(result.content, values),

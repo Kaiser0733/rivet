@@ -2,6 +2,7 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.agent.AttachmentType
 import com.kaiser.rivet.agent.MediaInput
+import com.kaiser.rivet.agent.VideoAttachment
 import com.kaiser.rivet.agent.VideoRoute
 import com.kaiser.rivet.agent.attachmentType
 import com.kaiser.rivet.agent.prepareVideo
@@ -72,15 +73,19 @@ internal suspend fun prepareAttachment(file: File, cache: File, config: Provider
             } else null
             val label = video?.note ?: "Attached ${media.input.label}: $placement."
             ComposerAttachment(file.name, false, label, size,
-                media = listOf(MediaInput(media.input, file.absolutePath, media.mime)))
+                media = listOf(MediaInput(media.input, file.absolutePath, media.mime)),
+                video = video?.let { VideoAttachment(file.name, requireNotNull(it.durationMs), label, file.absolutePath) })
         }
         AttachmentRoute.Frames -> {
             val audioBytes = if (inputs[InputModality.Audio] == true &&
                 config?.hasMediaWire(AttachmentType(InputModality.Audio, "audio/m4a")) == true) MAX_INLINE_MEDIA_BYTES else null
             val video = prepareVideo(file, cache, VideoRoute.Frames, audioBytes)
             if (video.frames.isEmpty()) return@withContext null to video.note
-            ComposerAttachment(file.name, false, "${video.note}\nVideo: $placement", size,
-                video.frames.map { it.path }, listOfNotNull(video.audio))
+            val note = "${video.note}\nVideo: $placement"
+            ComposerAttachment(file.name, false, note, size,
+                video.frames.map { it.path }, listOfNotNull(video.audio),
+                video = VideoAttachment(file.name, requireNotNull(video.durationMs), note,
+                    file.absolutePath, video.frames.size))
         }
     }
     attachment to null
