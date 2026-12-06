@@ -67,7 +67,21 @@ data class BrowserWindowSummary(
     val favicon: android.graphics.Bitmap? = null,
 )
 
-data class BrowserHandoffState(val url: String, val reason: String)
+data class BrowserHandoffState(
+    val url: String,
+    val reason: String,
+    val interruptedTool: String? = null,
+    val lastReadUrl: String? = null,
+    val lastReadChunk: Int? = null,
+    val runMarker: Long? = null,
+)
+
+private data class BrowserRunProgress(
+    val marker: Long,
+    val tool: String? = null,
+    val readUrl: String? = null,
+    val readChunk: Int? = null,
+)
 
 data class BrowserDownloadPrompt(
     val url: String,
@@ -386,6 +400,7 @@ class BrowserSession(
     }
 
     fun beginAgentRun(sessionId: String? = null) {
+        runProgress.value = BrowserRunProgress(nextRunMarker.incrementAndGet())
         _state.update { it.copy(agentRunActive = true, agentRendererUse = false,
             watchVisible = it.watchVisible && it.watchSessionId == sessionId, watchSessionId = sessionId,
             chatPage = if (it.watchSessionId == sessionId) it.chatPage else null,
@@ -405,10 +420,20 @@ class BrowserSession(
     }
 
     fun endAgentRun() {
+        runProgress.value = null
         releaseJob?.cancel()
         releaseJob = null
         _state.update { it.copy(agentRunActive = false, agentRendererUse = false,
             chatBrowserWorking = false, driving = BrowserDriving.Agent) }
+    }
+
+    private val nextRunMarker = java.util.concurrent.atomic.AtomicLong()
+    private val runProgress = MutableStateFlow<BrowserRunProgress?>(null)
+
+    internal fun noteAgentTool(name: String) {
+        if (_state.value.handoff == null && name != "browser_status") {
+            runProgress.update { it?.copy(tool = name) }
+        }
     }
 
     /** Human open: always the full-screen visual browser, never the reader face. */
@@ -1451,6 +1476,7 @@ class BrowserSession(
 
     suspend fun read(chunk: Int = 0, visibleOnly: Boolean = true, offset: Int? = null): BrowserReadResult =
         actionLock.withLock {
+            val runMarker = runProgress.value?.marker
             markChatBrowserWork()
             val document = if (renderer != null && activeUrl.isNotBlank()) {
                 renderedReaderDocument(visibleOnly)
@@ -1473,6 +1499,10 @@ class BrowserSession(
                     "Chunk ${chunk} is outside 0..${document.chunks.lastIndex}.")
             }
             val selected = document.chunks[index]
+            runProgress.update { progress ->
+                progress?.takeIf { it.marker == runMarker }?.copy(readUrl = document.url, readChunk = index)
+                    ?: progress
+            }
             BrowserReadResult(document.url, document.title, index, document.chunks.size,
                 selected.anchor, selected.text, index == document.chunks.lastIndex, elementRefs)
         }
@@ -2521,8 +2551,12 @@ class BrowserSession(
     private fun stateHandoff(url: String, reason: String) {
         val first = !authLimitStated
         authLimitStated = true
+        val progress = runProgress.value
         _state.update {
-            it.copy(visible = true, handoff = BrowserHandoffState(url, reason),
+            val resume = it.handoff ?: BrowserHandoffState(
+                url, reason, progress?.tool, progress?.readUrl, progress?.readChunk, progress?.marker,
+            )
+            it.copy(visible = true, handoff = resume.copy(url = url, reason = reason),
                 authNotice = if (first) "Signing in your browser does not sign in Rivet's browser." else it.authNotice,
                 error = null, notice = if (first) {
                     "Signing in your browser does not sign in Rivet's browser. Share the page back to continue."

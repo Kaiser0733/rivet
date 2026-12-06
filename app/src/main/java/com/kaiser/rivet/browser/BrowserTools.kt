@@ -47,7 +47,7 @@ class BrowserTools(private val session: BrowserSession) {
         claimRenderer: () -> Boolean,
     ): PreparedAgentTool? {
         if (call.name !in NAMES) return null
-        return try {
+        val prepared = try {
             val args = runCatching { json.parseToJsonElement(call.arguments).jsonObject }
                 .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
             when (call.name) {
@@ -75,6 +75,10 @@ class BrowserTools(private val session: BrowserSession) {
             else failed(call, e.code, e.message)
         } catch (_: Exception) {
             failed(call, "browser_error", "The browser action could not be prepared.")
+        }
+        return prepared?.withExecute {
+            session.noteAgentTool(call.name)
+            prepared.execute()
         }
     }
 
@@ -115,7 +119,10 @@ class BrowserTools(private val session: BrowserSession) {
                     put("width", result.viewportWidth); put("height", result.viewportHeight)
                 })
                 if (preview) put("visual", true)
-                if (result.handoff) put("handoff", true)
+                if (result.handoff) {
+                    put("handoff", true)
+                    handoffAction()?.let { put("required_action", it) }
+                }
             }, "Opened  ${result.title.ifBlank { result.url }}")
         }
     }
@@ -550,7 +557,7 @@ class BrowserTools(private val session: BrowserSession) {
         call: AgentToolCall,
         code: String,
         message: String,
-        requiredAction: String? = AgentToolError.action(code),
+        requiredAction: String? = if (code == "browser_handoff") handoffAction() else AgentToolError.action(code),
         details: JsonObjectBuilder.() -> Unit = {},
     ): AgentToolResult {
         val (url, title) = session.errorPageIdentity()
@@ -563,6 +570,17 @@ class BrowserTools(private val session: BrowserSession) {
             details()
         }
         return AgentToolResult(call.id, call.name, content.toString(), true, "Failed  ${call.name}")
+    }
+
+    private fun handoffAction(): String? {
+        val action = AgentToolError.action("browser_handoff") ?: return null
+        val handoff = session.state.value.handoff ?: return action
+        return buildString {
+            append(action)
+            handoff.interruptedTool?.let { append(" Resume $it after the page is shared back.") }
+            handoff.lastReadChunk?.let { append(" Last read chunk $it on ${handoff.lastReadUrl}.") }
+            handoff.runMarker?.let { append(" Browser run $it.") }
+        }
     }
 
     private fun value(

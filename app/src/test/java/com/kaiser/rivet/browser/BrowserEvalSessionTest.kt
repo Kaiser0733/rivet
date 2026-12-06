@@ -160,4 +160,23 @@ class BrowserEvalSessionTest {
         assertTrue(failure is BrowserFailure)
         assertEquals("browser_handoff", (failure as BrowserFailure).code)
     }
+
+    @Test fun handoffRecoveryNamesTheInterruptedToolAndLastRead() = runTest {
+        val url = "http://127.0.0.1:45179/docs"
+        val (session, view) = readerSession(url)
+        val tools = BrowserTools(session)
+        session.beginAgentRun("conversation")
+        session.read(1)
+        session.evalScript = { _, _ ->
+            view.webViewClient.onPageStarted(view, "https://accounts.google.com/signin", null)
+            JSONObject.quote("""{"ok":true,"value":1}""")
+        }
+        val call = AgentToolCall("eval", "browser_eval", """{"expression":"1"}""")
+        val reply = JSONObject(tools.prepare(call)!!.execute().content)
+        assertEquals("browser_handoff", reply.getString("error"))
+        val action = reply.getString("required_action")
+        assertTrue(action, action.contains("Resume browser_eval"))
+        assertTrue(action, action.contains("Last read chunk 1 on $url"))
+        assertTrue(action, action.contains("Browser run 1"))
+    }
 }
