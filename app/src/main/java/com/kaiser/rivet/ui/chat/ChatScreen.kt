@@ -692,8 +692,15 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             hasError = state.error != null,
         )
     }
+    var openTurns by rememberSaveable { mutableStateOf(emptyList<Int>()) }
+    val liveTurnIndex = segmentedTurns.lastOrNull()?.takeIf { it.spec.isLive }?.turnIndex
+    LaunchedEffect(liveTurnIndex) {
+        liveTurnIndex?.let { openTurns = openTurns - it }
+    }
     val transcriptItems = segmentedTurns.sumOf { turn ->
-        1 + turn.replyTail.size + deliverables[turn.userItem?.messageIndex].orEmpty().size
+        val open = !turn.spec.canFold || turn.turnIndex in openTurns
+        1 + (if (open) turn.parts.size else turn.replyTail.size) +
+            deliverables[turn.userItem?.messageIndex].orEmpty().size
     }
     val totalItems = transcriptItems + (if (showBrowserCard) 1 else 0) +
         (if (state.goalLine != null) 1 else 0) +
@@ -807,13 +814,29 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         )
                     }
                     segmentedTurns.forEach { turn ->
+                        val isLastTurn = turn.turnIndex == segmentedTurns.lastIndex
+                        val isOpen = !turn.spec.canFold || turn.turnIndex in openTurns
                         item(key = turn.turnIndex) {
-                            TurnBlockView(
+                            TurnHeader(
                                 turn = turn,
                                 state = state,
-                                isLastTurn = turn.turnIndex == segmentedTurns.lastIndex,
-                                messageProgress = if (turn.turnIndex == segmentedTurns.lastIndex) messageProgress else 1f,
+                                isLastTurn = isLastTurn,
+                                messageProgress = if (isLastTurn) messageProgress else 1f,
+                                isOpen = isOpen,
+                                onToggle = {
+                                    openTurns = if (isOpen) openTurns - turn.turnIndex else openTurns + turn.turnIndex
+                                },
                             )
+                        }
+                        if (isOpen) {
+                            val body = turn.processBody
+                            body.forEachIndexed { index, part ->
+                                item(key = "process-${turn.turnIndex}-$index") {
+                                    if (part is TurnPart.Process) {
+                                        TurnActivityPart(part, isLive = turn.spec.isLive && index == body.lastIndex)
+                                    } else TurnTextPart(part, state)
+                                }
+                            }
                         }
                         turn.replyTail.forEachIndexed { index, part ->
                             item(key = "reply-${turn.turnIndex}-$index") { TurnTextPart(part, state) }
@@ -1039,22 +1062,14 @@ private fun TurnProcessRow(
 }
 
 @Composable
-private fun TurnBlockView(
+private fun TurnHeader(
     turn: SegmentedTurn<TimelineDisplayEntry>,
     state: ChatUiState,
     isLastTurn: Boolean,
     messageProgress: Float,
+    isOpen: Boolean,
+    onToggle: () -> Unit,
 ) {
-    var turnOpen by rememberSaveable(turn.turnIndex) {
-        mutableStateOf(initialFoldOpen(turn.spec.canFold))
-    }
-    var wasLive by remember(turn.turnIndex) { mutableStateOf(turn.spec.isLive) }
-    LaunchedEffect(turn.spec.canFold, turn.spec.isLive) {
-        turnOpen = nextFoldOpenAfterState(turnOpen, turn.spec.canFold, wasLive, turn.spec.isLive)
-        wasLive = turn.spec.isLive
-    }
-    val isOpen = !turn.spec.canFold || turnOpen
-
     val lastAnswer = turn.answerItem?.item as? AgentConversationItem.Message
     val hasAnswer = lastAnswer?.message?.text?.isNotBlank() == true
     val outcome = FoldOutcomeObservation(
@@ -1098,52 +1113,37 @@ private fun TurnBlockView(
             }
         }
 
-        if (turn.processItems.isNotEmpty()) {
-            if (!turn.spec.isLive) {
-                val stoppedNotice = isLastTurn && (state.notice == "Stopped. Any saved project changes remain." ||
-                    state.notice == "Stopped. Any completed changes remain in the project.")
-                val label = when {
-                    isLastTurn && turn.spec.isStopped && state.runRecovery != null &&
-                        state.run?.phase == RunPhase.Paused -> state.run.plainState().replaceFirstChar { it.titlecase() }
-                    turn.spec.isError -> "Failed"
-                    turn.spec.isStopped || stoppedNotice -> "Stopped"
-                    hasAnswer && turn.spec.durationMs != null -> turn.spec.foldLabel()
-                    else -> stringResource(R.string.open_tools)
-                }
-                val progress = key(outcome.turnStartedAt, outcome.acceptedMessageCount) {
-                    foldOutcomeProgress(revealOutcome && label.startsWith("Completed in "))
-                }
-                TurnProcessRow(
-                    spec = turn.spec,
-                    label = label,
-                    labelColor = lerp(MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurface, progress),
-                    open = isOpen,
-                    onToggle = { if (turn.spec.canFold) turnOpen = !turnOpen },
-                )
+        if (turn.processBody.isNotEmpty() && !turn.spec.isLive) {
+            val stoppedNotice = isLastTurn && (state.notice == "Stopped. Any saved project changes remain." ||
+                state.notice == "Stopped. Any completed changes remain in the project.")
+            val label = when {
+                isLastTurn && turn.spec.isStopped && state.runRecovery != null &&
+                    state.run?.phase == RunPhase.Paused -> state.run.plainState().replaceFirstChar { it.titlecase() }
+                turn.spec.isError -> "Failed"
+                turn.spec.isStopped || stoppedNotice -> "Stopped"
+                hasAnswer && turn.spec.durationMs != null -> turn.spec.foldLabel()
+                else -> stringResource(R.string.open_tools)
             }
-            val lastProcess = turn.parts.lastOrNull { it is TurnPart.Process }
-            turn.processBody.forEach { part ->
-                when (part) {
-                    is TurnPart.Process -> {
-                        FoldReveal(expanded = isOpen) {
-                            val groups = part.items.mapNotNull { entry ->
-                                (entry.item as? AgentConversationItem.Activity)?.group
-                            }
-                            val thinking = part.items.mapNotNull { it.standaloneThinking }
-                                .filter { it.isNotBlank() }
-                            if (groups.isNotEmpty() || thinking.isNotEmpty()) {
-                                ActivityRow(
-                                    groups = groups,
-                                    thinking = thinking,
-                                    isLive = state.streaming && isLastTurn && part == lastProcess,
-                                )
-                            }
-                        }
-                    }
-                    is TurnPart.Answer, is TurnPart.Notice -> TurnTextPart(part, state)
-                }
+            val progress = key(outcome.turnStartedAt, outcome.acceptedMessageCount) {
+                foldOutcomeProgress(revealOutcome && label.startsWith("Completed in "))
             }
+            TurnProcessRow(
+                spec = turn.spec,
+                label = label,
+                labelColor = lerp(MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurface, progress),
+                open = isOpen,
+                onToggle = { if (turn.spec.canFold) onToggle() },
+            )
         }
+    }
+}
+
+@Composable
+private fun TurnActivityPart(part: TurnPart.Process<TimelineDisplayEntry>, isLive: Boolean) {
+    val groups = part.items.mapNotNull { (it.item as? AgentConversationItem.Activity)?.group }
+    val thinking = part.items.mapNotNull { it.standaloneThinking }.filter { it.isNotBlank() }
+    if (groups.isNotEmpty() || thinking.isNotEmpty()) {
+        ActivityRow(groups, thinking, isLive)
     }
 }
 

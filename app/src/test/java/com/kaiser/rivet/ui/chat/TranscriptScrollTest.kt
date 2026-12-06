@@ -17,6 +17,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.chat.ChatUiState
@@ -169,5 +171,27 @@ class TranscriptScrollTest {
         }
         compose.runOnIdle { assertFalse(list.canScrollForward) }
         compose.onNodeWithText("/goal\n$goal").assertExists()
+    }
+
+    @Test fun liveProcessPartsHaveTheirOwnListPositions() {
+        val browser = BrowserSession(RuntimeEnvironment.getApplication(), models = null)
+        val messages = listOf(
+            AgentMessage.user("Check the project"),
+            AgentMessage.assistant("", listOf(AgentToolCall("one", "read_file", """{"path":"first.txt"}"""))),
+            AgentMessage.tools(listOf(AgentToolResult("one", "read_file", "First file"))),
+            AgentMessage.assistant("First check done"),
+            AgentMessage.assistant("", listOf(AgentToolCall("two", "read_file", """{"path":"second.txt"}"""))),
+            AgentMessage.tools(listOf(AgentToolResult("two", "read_file", "Second file"))),
+        )
+        val state = ChatUiState(messages = messages, streaming = true, turnStartedAt = 1)
+        val list = LazyListState()
+        compose.setContent {
+            MessageList(state, onDismissError = {}, onOpenSettings = {},
+                onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
+                onDismissInterruptedTurn = {}, onAttachGoal = {}, onRetryTurn = {},
+                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
+                modifier = Modifier.size(340.dp, 360.dp), listState = list)
+        }
+        compose.runOnIdle { assertEquals(5, list.layoutInfo.totalItemsCount) }
     }
 }
