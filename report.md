@@ -1,0 +1,92 @@
+# Unified limits system — fix/limits-system
+
+Base: `dabda3a4` (main). Branch: `fix/limits-system`.
+
+## Commits
+
+- `06052e4d` — Add the auto-detector audit and limits design
+- `480ffa54` — Report model limit confidence honestly
+- `7e2928ea` — Budget every model call and stop when the context cannot fit
+- `3fff40cb` — Attempt input the provider has not ruled out
+
+## What changed
+
+### Limit resolution and confidence (`480ffa54`)
+
+- Added `LimitConfidence` (`Verified`, `Published`, `Curated`, `Measured`, `Provisional`, `LowerBound`, `Guess`) and exposed it on every resolved input/output limit (`ModelLimits.kt`).
+- `ResolvedModelLimits` now separates three questions: where the number came from (`LimitSource`), whether it is strong enough to drive a proactive compaction (`preCompactAllowed`), and whether the window is actually known (`windowKnown`).
+- Removed the usage-floor tier jump. A successful 100K request no longer silently becomes a 131,072 window with a ~100,800 trigger. Usage remains a lower bound; it does not invent a window and is no longer a promoted `LimitSource`.
+- A learned cap is `Provisional` for the first rejection and `Measured` after a matching confirmation. A provisional cap may be used for the forced retry in the same turn, but it cannot drive a proactive compaction or a percentage meter in a later turn. This is the deliberate reading of “one failed request ever”: a single unconfirmed error is not enough to pretend the endpoint is proven.
+- A canonical model-table row is `Curated`, but for an OpenAI-compatible endpoint with no recognized provider key it is a hint: it never allows a proactive compaction and is not displayed as a measured percentage. First-party/provider-scoped table rows remain actionable.
+- Provider metadata now carries input semantics (`InputOnly` / `TotalWindow`) and learning persists `contextKind`, so a Gemini-style input-only cap does not reserve generation room while a combined OpenAI-style cap does.
+- A verified rejection still acts as a hard ceiling below a published or cached higher value. Without that, a stale cached cap would make every retry repeat the same over-limit request. This is the one place the resolver intentionally prefers a measured number over publication order; it is called out because the brief's ordering and the design's retry rule meet here.
+- `ProviderError.ContextUnfit` added with a plain user-facing explanation and no provider wire text.
+
+Files: `ModelLimits.kt`, `ProviderConfig.kt`, `ProviderError.kt`, `Http.kt`, `ModelLimitLearningPolicy.kt`.
+
+### Budget and compaction (`7e2928ea`)
+
+- Every model call now passes through `ContextBudget.assess`: calibrated input + 2% margin (clamped 512–2,048 tokens) + generation reserve must fit the cap before the call.
+- Generation reserve follows cap semantics: 0 for `InputOnly`, the requested/manual output for a combined cap, and a bounded default only when no output request is available. Table output capability is not treated as the amount we are about to generate.
+- Added `TokenCalibration` fed by provider-reported input usage. Text, code, base64, and image classes are separate; each update is smoothed and clamped to 0.5–2.0, so one noisy report cannot double or halve the estimate. Chat and worker turns feed reported usage back.
+- Compaction target is growth-based: cap − reserve − margin − 3× the recent high-end net growth, floored at the smallest valid projection. The target is never above the ceiling, and the result is re-estimated after the attempt.
+- The old 7/8-of-512-KiB byte trigger is gone. The normal gate is token budget; serialized storage now has an 8 MiB emergency guard only (`AgentSessionCodec.kt`). A 600 KB / ~200K-token session inside a known 1M window is sent unchanged.
+- When the smallest projection cannot fit, `ContextPreparation` records the failure and throws `ProviderError.ContextUnfit` instead of sending an over-limit request, truncating a message, or looping. `AgentLoop` propagates that refusal; the original transcript and full event log stay untouched.
+- Manual compaction with nothing worth compacting remains a no-op. Manual compaction that cannot fit reports the same clear error.
+- Unknown windows are not proactively compacted at 100K, and the context meter now shows `~N tokens · window unknown` instead of a fabricated percentage.
+
+Files: `ContextBudget.kt`, `ContextPreparation.kt`, `TokenCalibration.kt`, `AgentSessionCodec.kt`, `AgentLoop.kt`, `ChatViewModel.kt`, `WorkerRunner.kt`, `ContextMeter.kt`.
+
+### Capability attempts (`3fff40cb`)
+
+- Unknown vision capability now attempts the image instead of dropping it. Only an explicit “image input is not supported” / “does not support vision” style refusal marks a model text-only; “image is too large”, “invalid image data”, and similar errors do not.
+- The same rule is applied to other input modalities (`InputCapability`, `ProviderMediaAttachments`): an unknown modality is attempted, a known-false one is omitted, and only an explicit capability rejection teaches the negative.
+- Provider editor labels no longer present a canonical catalog estimate as a detected endpoint value; unknown windows say they will be learned from the first limit error, and provisional learned caps are not sold as measured.
+- Context meter hides the percentage when the window is unknown.
+
+Files: `VisionCapability.kt`, `InputCapability.kt`, `ProjectImageRead.kt`, `ProviderMediaAttachments.kt`, `ui/chat/ContextMeter.kt`, `ui/provider/ProviderEditor.kt`.
+
+## Mandatory cases
+
+| Required case | Test | Result |
+|---|---|---|
+| Unknown 1M model is not compacted at ~100K | `ContextPreparationTest.anUnknownLargeModelIsNotCompactedAtOneHundredThousandTokens`; `ContextBudgetTest.aGuessedLargeWindowIsNotCompactedAtOneHundredThousandTokens` | Pass |
+| Switch-down rescue never bricks and never silently truncates | `ContextPreparationTest.switchingDownToAWindowThatCannotHoldTheNewestRequestFailsCleanly`; `ContextPreparationTest.latestUserTooLargeForTheSmallestProjectionStopsCleanly`; `ContextPreparationTest.aRequestTooLargeForTheSmallestProjectionStopsBeforeProvider` | Pass; each asserts `ContextUnfit`, unchanged transcript, zero provider calls |
+| A vague 400 teaches nothing | `ModelLimitLearningPolicyTest.aVagueOverflowTeachesNothing` | Pass |
+| One generic image error does not mark a model text-only | `VisionSerializationTest.onlyAnExplicitCapabilityRefusalCountsAsVisionRejection` | Pass; generic “too large”/“invalid data” return null, explicit refusal returns a rejection |
+| A >512 KiB session inside a known window is not byte-compacted | `ContextPreparationTest.aFormerByteThresholdDoesNotCompactAKnownLargeWindow` (600 KB, manual 1M window) | Pass; no summary request, transcript unchanged |
+
+Additional coverage: `ContextBudgetTest.aPerCallGateUsesCalibrationNotTheRawByteEstimate`, `ContextBudgetTest.inputOnlyCapsDoNotReserveGenerationRoom`, `ContextBudgetTest.compactionTriggersBeforeTheCeilingAndAimsLowerStill`, `TokenCalibrationTest`, `ContextMeterTest`, `ChatViewModelTest.aCloudRequestOverTheKnownWindowStopsBeforeTheProvider`.
+
+## Tests actually run
+
+Full unit suite, final run after all fixes:
+
+```
+LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+JAVA_TOOL_OPTIONS='-Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true' \
+TMPDIR=.gradle/vision-verification/tmp \
+RIVET_TEST_TMP=.gradle/vision-verification/tmp \
+GRADLE_USER_HOME=.gradle-home2 JAVA_HOME=.jdk17 \
+ANDROID_HOME=/home/hatch/android-sdk ANDROID_USER_HOME=.android-home \
+/home/hatch/gradle-8.13/bin/gradle --offline --no-daemon --max-workers=1 \
+  -I .gradle/vision-verification/runtime.init.gradle -I .init-local-m2.gradle \
+  :app:testDebugUnitTest
+```
+
+Result from `app/build/test-results/testDebugUnitTest`: **346 test classes, 2,105 tests, 0 failures, 0 errors, 0 skipped**. Gradle: `BUILD SUCCESSFUL in 7m 35s`.
+
+Earlier focused runs (during development, before the final full run) were green for the changed suites; the final full run above is the authoritative result.
+
+## Honest gaps
+
+- **General tool-output spill is not implemented.** Command output already has the existing `output_id` cache, and compaction preserves that id. Tool results that are oversized at insertion still use the existing head/tail cap (`AgentLoop.MAX_TOOL_RESULT_BYTES`), not a new app-private full-output store with a fetch tool. I did not raise the cap (repo law) and did not add the store.
+- **Switch-down uses one bounded summary pass, not chunked summarisation.** It preserves the original transcript, constraints, latest user request, and active tool state, and it cleanly refuses when the smallest projection cannot fit. It does not split a very large removed history into multiple summarisation calls.
+- **No same-turn generation-limit retry.** Output caps are resolved independently, learned from explicit output errors, and sent as the requested output limit, but a `max_tokens` rejection surfaces to the user and saves the learned cap rather than retrying the same turn with a smaller generation request.
+- **At-most-one committed compaction is not enforced by a counter.** The code has one final commit path, but it can attempt a bounded second plan after a failed first attempt; no test asserts a hard attempt counter.
+- **JiTTest parent proof was not rerun in this environment.** The new tests are written to exercise the old behavior (unknown compaction, byte-trigger compaction, silent oversized send, generic-image text-only learning) and would fail on `dabda3a4`, but I did not create a separate parent worktree and run them there after the restart. The full green suite above is on this branch only.
+- The app still has no explicit “start over lossy” button. `ContextUnfit` offers settings/model switching or a new conversation, which is the non-destructive minimum; a one-tap lossy restart was not added.
+
+## Scope
+
+No `versionName` / `versionCode` change, no self-updater change, no merge, no tag, no release, no APK, no main/batch commit.
