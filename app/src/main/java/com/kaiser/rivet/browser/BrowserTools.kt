@@ -427,13 +427,14 @@ class BrowserTools(private val session: BrowserSession) {
 
     private suspend fun read(call: AgentToolCall, args: JsonObject): AgentToolResult {
         val chunk = args.int("chunk") ?: 0
+        val offset = args.int("offset")
         val visibleOnly = args["visible_only"]?.jsonPrimitive?.booleanOrNull ?: true
         val result = try {
-            session.read(chunk, visibleOnly)
+            session.read(chunk, visibleOnly, offset)
         } catch (e: BrowserFailure) {
             if (e.code != "browser_needs_renderer") throw e
             session.escalateForRead()
-            session.read(chunk, visibleOnly)
+            session.read(chunk, visibleOnly, offset)
         }
         return value(call, buildJsonObject {
             put("url", result.url)
@@ -646,8 +647,8 @@ class BrowserTools(private val session: BrowserSession) {
                 "Inspect renderer, viewport, resource tier (normal|strictdiet|readerfirst|norenderer), and handoff. Use browser_reset on a stuck viewport.",
                 schema(emptyList())),
             AgentToolDefinition("browser_read",
-                "Read page text with chunk (starts at 0). Only include hidden text when the user asks.",
-                schema(emptyList(), "chunk" to integer, "visible_only" to boolean)),
+                "Read page text by chunk (starts at 0). A character offset from browser_find overrides chunk. Only include hidden text when the user asks.",
+                schema(emptyList(), "chunk" to integer, "offset" to integer, "visible_only" to boolean)),
             AgentToolDefinition("browser_find",
                 "Find page text and return snippets with offsets.",
                 schema(listOf("text"), "text" to string)),

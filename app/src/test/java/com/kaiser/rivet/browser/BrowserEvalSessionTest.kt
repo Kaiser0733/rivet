@@ -3,6 +3,7 @@ package com.kaiser.rivet.browser
 import android.app.Application
 import android.webkit.ValueCallback
 import android.webkit.WebView
+import com.kaiser.rivet.agent.AgentToolCall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -56,16 +57,17 @@ class BrowserEvalSessionTest {
         return session to view
     }
 
-    @Test fun repeatReadsAndFindReuseExtractionUntilNavigation() = runTest {
-        var extractions = 0
-        val url = "http://127.0.0.1:45179/"
+    private fun readerSession(
+        url: String = "http://127.0.0.1:45179/",
+        onExtract: () -> Unit = {},
+    ): Pair<BrowserSession, WebView> {
         val text = "first page of the article ".repeat(600) + "needle"
-        val (session, view) = readySession(url) { app ->
+        return readySession(url) { app ->
             object : WebView(app) {
                 override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {
                     val value = when {
                         "outerHTML" in script -> {
-                            extractions++
+                            onExtract()
                             JSONObject.quote("<html><body><article><p>$text</p></article></body></html>")
                         }
                         "a,button,input" in script -> "[]"
@@ -75,6 +77,12 @@ class BrowserEvalSessionTest {
                 }
             }
         }
+    }
+
+    @Test fun repeatReadsAndFindReuseExtractionUntilNavigation() = runTest {
+        var extractions = 0
+        val url = "http://127.0.0.1:45179/"
+        val (session, view) = readerSession(url) { extractions++ }
         assertEquals(0, session.read(0).chunk)
         assertEquals(1, session.read(1).chunk)
         assertTrue(session.find("needle").isNotEmpty())
@@ -84,6 +92,16 @@ class BrowserEvalSessionTest {
         view.webViewClient.onPageFinished(view, url)
         session.read(0)
         assertEquals(2, extractions)
+    }
+
+    @Test fun readToolUsesFindOffsetAheadOfChunk() = runTest {
+        val (session, _) = readerSession()
+        val offset = session.find("needle").single().offset
+        val call = AgentToolCall("read", "browser_read", """{"chunk":0,"offset":$offset}""")
+        val result = BrowserTools(session).prepare(call)!!.execute()
+        val payload = JSONObject(result.content)
+        assertEquals(1, payload.getInt("chunk"))
+        assertTrue(payload.getString("text").contains("needle"))
     }
 
     @Test fun evalReturnsBoundedSuccessAndOrigin() = runTest {

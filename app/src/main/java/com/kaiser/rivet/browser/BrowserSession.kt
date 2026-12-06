@@ -1448,31 +1448,33 @@ class BrowserSession(
         })()
     """.trimIndent()
 
-    suspend fun read(chunk: Int = 0, visibleOnly: Boolean = true): BrowserReadResult = actionLock.withLock {
-        markChatBrowserWork()
-        val document = if (renderer != null && activeUrl.isNotBlank()) {
-            renderedReaderDocument(visibleOnly)
-        } else {
-            val cached = readerCache.cached(visibleOnly)
-            cached ?: readerCache.rawHtml()?.let { raw ->
-                ReaderExtractor.extract(raw, activeUrl, visibleOnly).also {
-                    readerCache.record(readerCache.navigationToken, it, visibleOnly)
-                }
-            } ?: throw BrowserFailure("browser_not_open",
-                "Open a page first, or retry with visible_only=${!visibleOnly} after a text open.")
+    suspend fun read(chunk: Int = 0, visibleOnly: Boolean = true, offset: Int? = null): BrowserReadResult =
+        actionLock.withLock {
+            markChatBrowserWork()
+            val document = if (renderer != null && activeUrl.isNotBlank()) {
+                renderedReaderDocument(visibleOnly)
+            } else {
+                val cached = readerCache.cached(visibleOnly)
+                cached ?: readerCache.rawHtml()?.let { raw ->
+                    ReaderExtractor.extract(raw, activeUrl, visibleOnly).also {
+                        readerCache.record(readerCache.navigationToken, it, visibleOnly)
+                    }
+                } ?: throw BrowserFailure("browser_not_open",
+                    "Open a page first, or retry with visible_only=${!visibleOnly} after a text open.")
+            }
+            if (document.needsRenderer) throw BrowserFailure("browser_needs_renderer",
+                "This page needs the renderer for readable text. Rivet will start a quiet visual session.")
+            if (document.chunks.isEmpty()) throw BrowserFailure("browser_empty",
+                "This page has no readable text.")
+            val index = offset?.let { ReaderExtractor.chunkIndexForOffset(document.text.length, it) } ?: chunk
+            if (index !in document.chunks.indices) {
+                throw BrowserFailure("browser_chunk_out_of_range",
+                    "Chunk ${chunk} is outside 0..${document.chunks.lastIndex}.")
+            }
+            val selected = document.chunks[index]
+            BrowserReadResult(document.url, document.title, index, document.chunks.size,
+                selected.anchor, selected.text, index == document.chunks.lastIndex, elementRefs)
         }
-        if (document.needsRenderer) throw BrowserFailure("browser_needs_renderer",
-            "This page needs the renderer for readable text. Rivet will start a quiet visual session.")
-        if (document.chunks.isEmpty()) throw BrowserFailure("browser_empty",
-            "This page has no readable text.")
-        if (chunk !in document.chunks.indices) {
-            throw BrowserFailure("browser_chunk_out_of_range",
-                "Chunk ${chunk} is outside 0..${document.chunks.lastIndex}.")
-        }
-        val selected = document.chunks[chunk]
-        BrowserReadResult(document.url, document.title, chunk, document.chunks.size,
-            selected.anchor, selected.text, chunk == document.chunks.lastIndex, elementRefs)
-    }
 
     suspend fun find(text: String): List<ReaderHit> = actionLock.withLock {
         markChatBrowserWork()

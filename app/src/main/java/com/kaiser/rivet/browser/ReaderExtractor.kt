@@ -70,6 +70,9 @@ object ReaderExtractor {
         return hits
     }
 
+    fun chunkIndexForOffset(textLength: Int, offset: Int): Int =
+        offset.coerceIn(0, (textLength - 1).coerceAtLeast(0)) / CHUNK_CHARS
+
     fun chunk(text: String, title: String = "", size: Int = CHUNK_CHARS): List<ReaderChunk> {
         if (text.isBlank()) return emptyList()
         val total = ((text.length + size - 1) / size).coerceAtLeast(1)
