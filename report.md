@@ -138,3 +138,74 @@ The coordinator prompt baseline grew by the new `read_tool_output` definition; t
 ## Scope
 
 No `versionName` / `versionCode` change, no self-updater change, no merge, no tag, no release, no APK, no main/batch commit.
+
+---
+
+# Browser hands batch — fix/browser-hands
+
+Base: `fix/limits-system` tip `9507bf46`. Branch: `fix/browser-hands`.
+
+## Commits
+
+- `89eb6694` — Resolve browser type fields and let sign-ins load
+- `b5207436` — Spill oversized worker tool results too
+
+## Item 1 — browser_type field resolution
+
+`BrowserFieldResolver` now defines the order used by the page script:
+
+1. a live `#ref` from the last read;
+2. the visible label, `aria-label`, `placeholder`, or `name`;
+3. one fresh snapshot and a retry when the first pass misses;
+4. selector-equivalent `document.querySelector(field)`.
+
+The first pass deliberately does not run the selector fallback. `BrowserSession.type` re-snapshots once, then runs the selector pass. A miss after the whole chain returns the same `browser_target` / "couldn't find that field" error. The password/OTP/card refusal is unchanged in the script.
+
+Files: `BrowserFieldResolver.kt`, `BrowserSession.kt`, `BrowserFieldResolverTest.kt`.
+
+### Honest test limit
+
+The actual DOM resolver runs inside an Android `WebView`; this JVM suite cannot execute the page's JavaScript. The shipped test covers the extracted ordering policy (`BrowserFieldResolverTest`), including that a label starts at Label while a `#ref` starts at Ref and selector is last. Two attempted WebView-level tests were removed because Robolectric's fake page never finishes `loadForInteraction`, which would have tested the fixture rather than the browser. The on-device ref/label behaviour is not proven by this suite; it needs an instrumented/device check.
+
+## Item 2 — sign-in block and handoff removed
+
+- Removed the Google/SSO/checkout identity-surface block from the browser path. `BrowserAuthGuard` now only owns loopback detection; its compatibility `isAuthSurface` seam returns false.
+- Removed the reader-fetch handoff (`BrowserHandoff`), all `handoff`/`authNotice` session state, the `browser_handoff` error mapping, the open/status handoff fields, the eval/handoff guards, the sign-in-wall page callback, and the `BrowserScreen` "Continue in your browser" banner with its `onClose` button.
+- `AGENTS.md` now records the owner's 2026-12-06 order: Google/SSO sign-in in WebViews is allowed; do not re-add the block or handoff banner.
+- RAM caps, loopback preview exemption, download prompts, driving/takeover behaviour, and the `browser_type` sensitive-field refusal were not changed.
+
+Tests: `BrowserAuthGuardTest.signInPagesLoadAsNormalBrowserPages`, `BrowserAuthGuardTest.checkoutAndNormalPagesAlsoLoadNormally`, `BrowserSourceSafetyTest` (asserts the block call is gone), and `ReaderServiceTest` no longer expects a handoff.
+
+## Item 3 — worker tool-output spill
+
+`RunServices` now carries a `storeToolResult` callback. `WorkerRunner` passes it to its `AgentLoop`, and `ChatSupervisorServices`/`ChatViewModel` provide the same app-private `ToolOutputStore` used by the coordinator. Worker results therefore get an `output_id` and are fetchable through `read_tool_output`.
+
+Test: `SubagentSupervisorTest.workerSpillsAnOversizedToolResultAndLeavesAFetchId` runs a real worker loop with a custom oversized tool result, reads the persisted worker transcript, extracts the `output_id`, and verifies the full body through the store. A real `read_file` fixture was not used because `AgentToolExecutor` already halves `read_file` output to the 24 KiB cap; the custom tool exercises the loop spill path that the rider is about.
+
+## Tests run
+
+Full suite after the changes:
+
+```
+LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+JAVA_TOOL_OPTIONS='-Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true' \
+TMPDIR=.gradle/vision-verification/tmp \
+RIVET_TEST_TMP=.gradle/vision-verification/tmp \
+GRADLE_USER_HOME=.gradle-home2 JAVA_HOME=.jdk17 \
+ANDROID_HOME=/home/hatch/android-sdk ANDROID_USER_HOME=.android-home \
+/home/hatch/gradle-8.13/bin/gradle --offline --no-daemon --max-workers=1 \
+  -I .gradle/vision-verification/runtime.init.gradle -I .init-local-m2.gradle \
+  :app:testDebugUnitTest
+```
+
+Result from `app/build/test-results/testDebugUnitTest`: **348 test classes, 2,109 tests, 0 failures, 0 errors, 0 skipped**. Gradle: `BUILD SUCCESSFUL in 10m 51s`.
+
+The coordinator prompt baseline shifted because browser tool copy changed; `CoordinatorBudgetTest` pins were updated to 7,893 / 7,879 tokens.
+
+## Honest gaps
+
+- No on-device/instrumented WebView test of the actual `browser_type` DOM chain. The pure ordering seam is covered; the JavaScript execution and real Wikipedia ref are not exercised by the JVM suite.
+- No end-to-end OAuth/SSO login was performed. The block and handoff code are removed, and the policy test proves identity URLs are no longer classified as blocked, but the network/WebView flow was not run on a device here.
+- The worker spill test uses a custom oversized tool because the normal `read_file` tool already respects the 24 KiB cap. It verifies the loop spill, not a second production tool with a larger payload.
+- Spill files remain append-only; this batch did not add cleanup for tool-output storage.
+- Parent-commit JiTTest proof was not rerun as separate parent checkouts; the new tests describe the parent behaviour (blocked sign-in, no resolver stages, no worker fetch id) but the evidence above is the full branch suite.
