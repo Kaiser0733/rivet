@@ -42,7 +42,7 @@ class SoulSurfaceTest(unittest.TestCase):
 
     def test_outcome_uses_live_observation_and_manual_folds_honor_motion_scale(self):
         chat = (UI / "chat/ChatScreen.kt").read_text()
-        turn = chat.split("private fun TurnBlockView(", 1)[1].split("@Composable\nprivate fun", 1)[0]
+        turn = chat.split("private fun TurnHeader(", 1)[1].split("@Composable\nprivate fun", 1)[0]
         self.assertIn("outcome.revealsAfter(observedOutcome)", turn)
         self.assertIn("observedOutcome = outcome", turn)
         self.assertIn("when {", turn)
