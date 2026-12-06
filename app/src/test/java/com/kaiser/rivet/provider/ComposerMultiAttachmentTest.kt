@@ -1,6 +1,7 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.MediaInput
 import com.kaiser.rivet.agent.VideoAttachment
 import com.kaiser.rivet.agent.userDisplay
 import com.kaiser.rivet.chat.ComposerAttachment
@@ -39,6 +40,17 @@ class ComposerMultiAttachmentTest {
         }
         assertEquals(note, messages.first().text)
         assertEquals(frames, ProviderVisionAttachments.userImages(messages.first(), images).map { it.base64 })
+    }
+
+    @Test fun nativeVideoHasOneTileAndKeepsItsMediaInput() {
+        val input = MediaInput(InputModality.Video, "/inbox/native.mp4", "video/mp4")
+        val message = AgentMessage.user("Attached video (0:21).").copy(mediaInputs = listOf(input))
+        val display = message.userDisplay()
+        assertEquals("", display.text)
+        assertTrue(display.images.isEmpty())
+        assertEquals("native.mp4", display.videos.single().video.name)
+        assertEquals(21_000L, display.videos.single().video.durationMs)
+        assertEquals(input, message.mediaInputs.single())
     }
 
     @Test fun bothSystemPickersReturnBatchesToTheComposer() {
