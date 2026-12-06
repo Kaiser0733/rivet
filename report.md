@@ -8,6 +8,9 @@ Base: `dabda3a4` (main). Branch: `fix/limits-system`.
 - `480ffa54` — Report model limit confidence honestly
 - `7e2928ea` — Budget every model call and stop when the context cannot fit
 - `3fff40cb` — Attempt input the provider has not ruled out
+- `753cc066` — Summarise switch-downs in chunks and bound compaction
+- `512fe6f5` — Spill oversized results and retry an output cap once
+- `6e837d0d` — Land shared files as chips instead of inline text
 
 ## What changed
 
@@ -74,11 +77,56 @@ ANDROID_HOME=/home/hatch/android-sdk ANDROID_USER_HOME=.android-home \
   :app:testDebugUnitTest
 ```
 
-Result from `app/build/test-results/testDebugUnitTest`: **346 test classes, 2,105 tests, 0 failures, 0 errors, 0 skipped**. Gradle: `BUILD SUCCESSFUL in 7m 35s`.
+Result from `app/build/test-results/testDebugUnitTest`: **347 test classes, 2,113 tests, 0 failures, 0 errors, 0 skipped**. Gradle: `BUILD SUCCESSFUL in 7m 50s`.
 
 Earlier focused runs (during development, before the final full run) were green for the changed suites; the final full run above is the authoritative result.
 
-## Honest gaps
+## Gap closure — second pass
+
+The five gaps from the first report are now implemented and tested. Commits: `753cc066`, `512fe6f5`, `6e837d0d`.
+
+### 1. Generalized tool-output spill (`512fe6f5`)
+
+- `ToolOutputStore` writes any oversized, already-redacted tool result to app-private storage and returns an id.
+- `AgentLoop.boundResult` now stores the full body at insertion time and puts `output_id`, `fetch`, `original_bytes`, and a bounded `excerpt` in the transcript. The existing head/tail fallback remains only if storage fails.
+- `read_tool_output` is a real tool with `output_id`, `offset`, and `limit`; it pages the stored body and returns `next_offset` until complete. Compaction's `prunedContent` already preserves `output_id`, so a pruned marker still has a live fetch id.
+- Chat coordinator passes the store and read callback through `ChatViewModel`. Tests: `AgentLoopTest.aHugeNonCommandResultIsStoredAndCanBeFetchedInFull`, `AgentToolExecutorTest.readToolOutputPagesTheStoredFullBody`.
+
+### 2. Multi-chunk switch-down summary (`753cc066`)
+
+- `AgentContext.summaryChunks` splits removed complete groups into budget-sized chunks without dropping a group or cutting a tool pair.
+- `ContextPreparation.mergeCheckpoint` summarises each chunk, merges each checkpoint in order, then pins exact user anchors. `TaskCheckpoint` now keeps up to 16 quotes and treats `constraint`, `must`, `exact`, and `keep` wording as pinned so an exact requirement is not pushed out by newer chatter.
+- The smallest-request failure path still stops with `ContextUnfit` and leaves the original transcript untouched. Test: `ContextPreparationTest.aMultiChunkSwitchDownKeepsTheStatedConstraintVerbatim` (asserts more than one summary request, each removed chunk offered, exact constraint in the checkpoint, latest request retained).
+
+### 3. Same-turn output-limit retry (`512fe6f5`)
+
+- `AgentRequest.outputLimitOverride` is applied by the OpenAI-compatible, Gemini, and Anthropic request builders.
+- On `OutputLimitExceeded` with a positive reported cap, no streamed text, and no prior retry in that model step, `AgentLoop` learns the cap, applies the override, resets previews, and resends once. A partial answer is never retried and never doubled.
+- Tests: `AgentLoopTest.outputLimitRetriesOnceWithTheClampedCapAndNoDoubledText`, `AgentLoopTest.aPartialAnswerIsNeverRetriedAfterAnOutputLimit`.
+
+### 4. One-committed-compaction guard (`753cc066`)
+
+- `OneCompactionGuard` is reset at the start of every `ContextPreparation.prepare` call and is claimed inside `commit`; a second commit throws `compaction_already_committed`.
+- Test: `OneCompactionGuardTest.aSecondCommitInTheSameModelCallIsRefused`.
+
+### 5. Shared-file chip (`6e837d0d`)
+
+- A shared text file now becomes `Shared file `inbox/name` (size).`; its body is not placed in the user message. The model reaches the content only through `read_file`/file tools against the session inbox.
+- No migration is performed. Old sessions carrying an inline dump still load and render unchanged; test `AttachmentIntakeTest.anOldInlineSharedFileMessageStillLoadsUnchanged` plus the existing codec/storage tests.
+- New tests: `AttachmentIntakeTest.aSharedTextFileEntersTheRequestAsAChipNotInlineContent`, updated `ChatViewModelTest` pick/send tests that assert the outgoing message does not contain the file body.
+
+The coordinator prompt baseline grew by the new `read_tool_output` definition; the pinned numbers in `CoordinatorBudgetTest` were updated to 7,908 / 7,894 and 49%.
+
+## Honest gaps after closure
+
+- **Worker tool-output wiring is not complete.** The generic spill lives in `AgentLoop`, but `WorkerRunner`'s executor path does not receive a `ToolOutputStore` callback; worker tool results still use the insertion cap without a fetch id. The coordinator/chat path is wired.
+- `read_tool_output` is paged, so a very large stored body is fetched in full across several tool calls rather than one unbounded response. This is deliberate: it keeps `MAX_TOOL_RESULT_BYTES` as the transcript economy limit.
+- The spill directory is append-only; there is no age/size cleanup for stored tool outputs.
+- Multi-chunk summarisation lives in `ContextPreparation`; it is not a generic summariser API. The chunk count is bounded by the removed history, not by an explicit per-turn call cap.
+- Parent-commit JiTTest proof was not rerun in this environment. The new tests target the pre-fix behaviour (inline dump, single summary, duplicated retry, second commit, unfetchable trim) and the full branch suite is green; I did not create a parent worktree after the restart.
+- The output-limit retry is intentionally one attempt per model step and only with an empty visible answer. A provider that keeps rejecting the cap still surfaces the error after learning it.
+
+## Honest gaps from the first pass (superseded)
 
 - **General tool-output spill is not implemented.** Command output already has the existing `output_id` cache, and compaction preserves that id. Tool results that are oversized at insertion still use the existing head/tail cap (`AgentLoop.MAX_TOOL_RESULT_BYTES`), not a new app-private full-output store with a fetch tool. I did not raise the cap (repo law) and did not add the store.
 - **Switch-down uses one bounded summary pass, not chunked summarisation.** It preserves the original transcript, constraints, latest user request, and active tool state, and it cleanly refuses when the smallest projection cannot fit. It does not split a very large removed history into multiple summarisation calls.
