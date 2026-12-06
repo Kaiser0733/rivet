@@ -3,6 +3,7 @@ package com.kaiser.rivet.ui.chat
 import android.app.Application
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -217,20 +218,38 @@ class TranscriptScrollTest {
         compose.onNodeWithText("second.txt").assertDoesNotExist()
     }
 
-    private fun showLiveProcessParts(): LazyListState {
-        val browser = BrowserSession(RuntimeEnvironment.getApplication(), models = null)
-        val messages = listOf(
+    @Test fun addingAnotherProcessKeepsTheEarlierReplyKey() {
+        val state = mutableStateOf(liveProcessState())
+        state.value = state.value.copy(messages = state.value.messages.dropLast(2))
+        val list = showLiveProcessParts(state)
+        val replyKey = compose.runOnIdle { list.layoutInfo.visibleItemsInfo.single { it.index == 2 }.key }
+
+        compose.runOnIdle { state.value = liveProcessState() }
+        compose.runOnIdle {
+            assertEquals(replyKey, list.layoutInfo.visibleItemsInfo.single { it.index == 2 }.key)
+        }
+    }
+
+    private fun liveProcessState() = ChatUiState(
+        messages = listOf(
             AgentMessage.user("Check the project"),
             AgentMessage.assistant("", listOf(AgentToolCall("one", "read_file", """{"path":"first.txt"}"""))),
             AgentMessage.tools(listOf(AgentToolResult("one", "read_file", "First file"))),
             AgentMessage.assistant("First check done"),
             AgentMessage.assistant("", listOf(AgentToolCall("two", "read_file", """{"path":"second.txt"}"""))),
             AgentMessage.tools(listOf(AgentToolResult("two", "read_file", "Second file"))),
-        )
-        val state = ChatUiState(messages = messages, streaming = true, turnStartedAt = 1)
+        ),
+        streaming = true,
+        turnStartedAt = 1,
+    )
+
+    private fun showLiveProcessParts(
+        state: State<ChatUiState> = mutableStateOf(liveProcessState()),
+    ): LazyListState {
+        val browser = BrowserSession(RuntimeEnvironment.getApplication(), models = null)
         val list = LazyListState()
         compose.setContent {
-            MessageList(state, onDismissError = {}, onOpenSettings = {},
+            MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
                 onDismissInterruptedTurn = {}, onAttachGoal = {}, onRetryTurn = {},
                 onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
