@@ -145,10 +145,10 @@ class ContextPreparationTest {
         val retained = preparation.prepare(active)
 
         val newestRemoved = history.last { it !in retained }.text.substringBefore(' ')
-        val input = provider.requests.single().messages.single().text
-        assertTrue(input.contains(newestRemoved))
-        assertTrue(input.contains("Earlier removed events omitted"))
-        assertTrue(input.contains("Check the latest boundary"))
+        val inputs = provider.requests.map { it.messages.single().text }
+        assertTrue(inputs.any { it.contains(newestRemoved) })
+        assertTrue(inputs.any { it.contains("Check the latest boundary") })
+        assertFalse(inputs.any { it.contains("Earlier removed events omitted") })
         assertEquals(history, sessions.recent(id).filter { it.internalContext == null })
     }
 
@@ -317,6 +317,33 @@ class ContextPreparationTest {
             failure is com.kaiser.rivet.provider.ProviderError.ContextUnfit)
         assertEquals("the transcript is kept untouched", huge, sessions.recent(id))
         assertEquals("no provider request is made", 0, provider.requests.size)
+    }
+
+    @Test fun aMultiChunkSwitchDownKeepsTheStatedConstraintVerbatim() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val constraint = "EXACT-LIMIT-42 must stay unchanged"
+        val history = buildList {
+            add(AgentMessage.user(constraint))
+            repeat(80) { index ->
+                add(AgentMessage.user("Investigate area $index " + "x".repeat(2_000)))
+                add(AgentMessage.assistant("Finding $index " + "y".repeat(2_000)))
+            }
+            add(AgentMessage.user("Continue the current fix"))
+        }
+        sessions.save(history, interrupted = true)
+        val provider = SummaryProvider()
+        val preparation = preparation(sessions, id, 32_768, provider)
+
+        val retained = preparation.prepare(history)
+
+        assertTrue("a large removed history must be summarised in chunks; sizes=${provider.requests.map { it.messages.single().text.length }}", provider.requests.size > 1)
+        assertTrue("every removed chunk is offered to the summariser",
+            provider.requests.any { request -> request.messages.single().text.contains(constraint) })
+        assertTrue("the exact constraint survives in the checkpoint", preparation.summary.contains(constraint))
+        assertEquals("Continue the current fix", retained.last().text)
     }
 
     @Test fun switchingDownToAWindowThatCannotHoldTheNewestRequestFailsCleanly() = runBlocking {

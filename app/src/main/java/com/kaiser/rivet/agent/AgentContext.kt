@@ -248,6 +248,41 @@ internal object AgentContext {
 
     fun validGroups(messages: List<AgentMessage>): Boolean = completeGroups(messages) != null
 
+    /** Complete-group chunks for multi-pass switch-down summarisation. */
+    fun summaryChunks(messages: List<AgentMessage>, maxBytes: Int): List<String> {
+        require(maxBytes > 0)
+        val groups = completeGroups(messages)
+            ?: throw IllegalArgumentException("summary_input_limit")
+        if (groups.isEmpty()) return emptyList()
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+        fun flush() {
+            if (current.isNotEmpty()) {
+                chunks += current.toString()
+                current.setLength(0)
+            }
+        }
+        for (group in groups) {
+            var row: String? = null
+            for ((detailLimit, includeToolBody) in listOf(1200 to true, 1200 to false, 600 to false,
+                    240 to false, 80 to false, 24 to false, 0 to false)) {
+                val candidate = summarizeGroup(group, detailLimit, includeToolBody)
+                if (candidate.isNotEmpty() && candidate.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+                    row = candidate
+                    break
+                }
+            }
+            if (row == null) throw IllegalArgumentException("summary_input_limit")
+            if (current.isNotEmpty() &&
+                current.toString().toByteArray(Charsets.UTF_8).size + row.toByteArray(Charsets.UTF_8).size > maxBytes) {
+                flush()
+            }
+            current.append(row)
+        }
+        flush()
+        return chunks
+    }
+
     fun summarizeInput(messages: List<AgentMessage>, maxBytes: Int = SUMMARY_INPUT_BYTES): String {
         require(maxBytes > 0)
         val groups = completeGroups(messages)

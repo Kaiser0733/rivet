@@ -51,7 +51,7 @@ internal data class TaskCheckpoint(
             !line.trimEnd().endsWith('?') && pinnedQuote.containsMatchIn(line)
         }
         val quotes = pinned + recent
-        return copy(userQuotes = quotes.take(8), omitted = omitted || quotes.size > 8)
+        return copy(userQuotes = quotes.take(16), omitted = omitted || quotes.size > 16)
     }
 
     fun fit(maxBytes: Int): TaskCheckpoint? {
@@ -105,7 +105,7 @@ internal data class TaskCheckpoint(
     companion object {
         private const val SUPERSEDED = "SUPERSEDED: "
         private const val RESOLVED = "RESOLVED: "
-        private val pinnedQuote = Regex("""\b(?:remember|pin|pinned)\b""", RegexOption.IGNORE_CASE)
+        private val pinnedQuote = Regex("""\b(?:remember|pin|pinned|constraint|must|exact|keep)\b""", RegexOption.IGNORE_CASE)
         private val json = Json { encodeDefaults = true }
 
         private fun safeItems(items: List<String>) = items.map(AgentContext::redact).filter(String::isNotBlank)

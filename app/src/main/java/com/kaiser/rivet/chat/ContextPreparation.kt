@@ -39,6 +39,19 @@ internal fun projectionCanBeSent(after: Long, baseline: Long, ceiling: Long): Bo
 internal fun manualCompactionTarget(current: Long, floor: Long): Long =
     floor + (current - floor).coerceAtLeast(0) / 2
 
+/** One model call may commit at most one active-projection rewrite. */
+internal class OneCompactionGuard {
+    private var committed = false
+
+    fun reset() { committed = false }
+
+    fun tryCommit(): Boolean {
+        if (committed) return false
+        committed = true
+        return true
+    }
+}
+
 /** Builds the request that is actually sent, then changes only its durable active projection. */
 internal class ContextPreparation(
     private val store: ContextStore?,
@@ -63,7 +76,11 @@ internal class ContextPreparation(
 
     /** Net prompt cap learned from a provider error during this turn. */
     @Volatile var learnedPromptCap: Int? = null
+
+    /** A same-turn output-limit retry may clamp the next request. */
+    @Volatile var outputLimitOverride: Int? = null
     private var calibration = com.kaiser.rivet.agent.TokenCalibration()
+    private val compactionGuard = OneCompactionGuard()
 
     private fun inputKind(messages: List<AgentMessage>): com.kaiser.rivet.agent.InputKind = when {
         ContextBudget.attachedImageCount(messages) > 0 -> com.kaiser.rivet.agent.InputKind.Image
@@ -72,10 +89,12 @@ internal class ContextPreparation(
         else -> com.kaiser.rivet.agent.InputKind.Text
     }
 
-    fun requestFor(messages: List<AgentMessage>): AgentRequest = request(
-        messages.map { SecretRedactor.redact(it, redactions) },
-        SecretRedactor.redact(summary, redactions),
-    )
+    fun requestFor(messages: List<AgentMessage>): AgentRequest =
+        request(
+            messages.map { SecretRedactor.redact(it, redactions) },
+            SecretRedactor.redact(summary, redactions),
+        ).copy(outputLimitOverride = outputLimitOverride)
+
 
     fun footprint(messages: List<AgentMessage>): Long =
         ContextBudget.estimateRequestTokens(requestFor(messages))
@@ -101,6 +120,7 @@ internal class ContextPreparation(
 
     suspend fun prepare(messages: List<AgentMessage>, force: Boolean = false,
                         reason: String = if (force) "overflow" else "automatic"): List<AgentMessage> {
+        compactionGuard.reset()
         val durableStore = store ?: return messages
         val id = sessionId ?: return messages
         val before = estimate(messages)
@@ -268,6 +288,9 @@ internal class ContextPreparation(
     private suspend fun commit(store: ContextStore, expected: List<AgentMessage>,
                                retained: List<AgentMessage>, nextSummary: String,
                                attempt: ContextAttempt): List<AgentMessage> = withContext(NonCancellable) {
+        if (!compactionGuard.tryCommit()) {
+            throw IllegalStateException("compaction_already_committed")
+        }
         val projected = store.compact(expected, retained, nextSummary, attempt, sessionId)
         summary = nextSummary
         projected
@@ -295,16 +318,29 @@ internal class ContextPreparation(
                 ?: return null
             "$oldHeader${old.encode()}\n\n"
         }
-        val eventBudget = availableInputBytes - oldSection.toByteArray(Charsets.UTF_8).size - newHeader.length
-        if (eventBudget <= 0) throw IllegalStateException("context_headroom_unavailable")
-        val olderEvents = try { AgentContext.summarizeInput(removed, eventBudget) }
+        val chunkBudget = availableInputBytes - oldSection.toByteArray(Charsets.UTF_8).size - newHeader.length
+        if (chunkBudget <= 0) throw IllegalStateException("context_headroom_unavailable")
+        val chunks = try { AgentContext.summaryChunks(removed, chunkBudget) }
             catch (_: IllegalArgumentException) { throw IllegalStateException("context_headroom_unavailable") }
-        val input = buildString {
-            append(oldSection).append(newHeader).append(olderEvents)
+        if (chunks.isEmpty()) throw IllegalStateException("context_headroom_unavailable")
+        var merged = previous
+        chunks.forEachIndexed { index, chunk ->
+            val input = buildString {
+                if (index == 0) append(oldSection)
+                append(newHeader).append(chunk)
+            }
+            if (input.toByteArray(Charsets.UTF_8).size > availableInputBytes) {
+                throw IllegalStateException("context_headroom_unavailable")
+            }
+            merged = merged.merge(summarizeOnce(input, instruction, allowed, id), goal)
         }
-        if (input.toByteArray(Charsets.UTF_8).size > availableInputBytes) {
-            throw IllegalStateException("context_headroom_unavailable")
-        }
+        val archive = (ArchiveRecall.breadcrumbs(removed) + merged.archiveIndex).distinct()
+        return merged.copy(archiveIndex = archive)
+            .withUserAnchors(removed).fit(summaryLimitBytes)?.encode()
+    }
+
+    private suspend fun summarizeOnce(input: String, instruction: String, allowed: Int,
+                                      id: String): TaskCheckpoint {
         var streamedBytes = 0
         val summarization = AgentRequest(config.model, listOf(AgentMessage.user(input)),
             instruction, config.reasoning, emptyList())
@@ -322,9 +358,7 @@ internal class ContextPreparation(
         } catch (e: CancellationException) { throw e
         } catch (_: Exception) { /* Usage storage cannot invalidate a complete model response. */ }
         if (response.toolCalls.isNotEmpty()) throw IllegalStateException("context_summary_invalid")
-        val update = TaskCheckpoint.parse(response.text) ?: throw IllegalStateException("context_summary_invalid")
-        return previous.merge(update.copy(archiveIndex = ArchiveRecall.breadcrumbs(removed) +
-            update.archiveIndex), goal).withUserAnchors(removed).fit(summaryLimitBytes)?.encode()
+        return TaskCheckpoint.parse(response.text) ?: throw IllegalStateException("context_summary_invalid")
     }
 
     companion object {
