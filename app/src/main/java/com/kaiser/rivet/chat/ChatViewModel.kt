@@ -385,17 +385,23 @@ class ChatViewModel internal constructor(
 
     private val _composerAttachments = MutableStateFlow<Map<String?, List<ComposerAttachment>>>(emptyMap())
     internal val composerAttachments = _composerAttachments.asStateFlow()
-    private val _composerImports = MutableStateFlow<Set<String?>>(emptySet())
-    internal val composerImports = _composerImports.asStateFlow()
 
     private val inboxWrites = mutableMapOf<SessionRun, Job>()
     private val inboxDrains = mutableMapOf<SessionRun, Job>()
     private val inboxWakeRequests = mutableSetOf<SessionRun>()
     private val volatileInbox = mutableMapOf<SessionRun, ArrayDeque<ComposerInboxItem>>()
 
-    internal fun removeComposerAttachment(sessionId: String?, name: String) {
+    internal fun removeComposerAttachment(sessionId: String?, key: String) {
+        updateComposerAttachment(sessionId, key) { null }
+    }
+
+    private fun updateComposerAttachment(
+        sessionId: String?, key: String, update: (ComposerAttachment) -> ComposerAttachment?,
+    ) {
         _composerAttachments.update { drafts ->
-            val remaining = drafts[sessionId].orEmpty().filterNot { it.name == name }
+            val remaining = drafts[sessionId].orEmpty().mapNotNull {
+                if (it.key == key) update(it) else it
+            }
             if (remaining.isEmpty()) drafts - sessionId else drafts + (sessionId to remaining)
         }
     }
@@ -405,15 +411,24 @@ class ChatViewModel internal constructor(
     }
 
     internal fun stageComposerAttachments(sessionId: String?, sources: List<Uri>, photo: Boolean, temporary: File?) {
-        _composerImports.update { it + sessionId }
+        val fallback = if (photo) "Photo.jpg" else "Attachment"
+        val batch = sources.distinct().associateWith { source ->
+            ComposerAttachment(SharedFileCopy.pickedName(source, fallback), image = false,
+                key = UUID.randomUUID().toString(), preparing = true)
+        }
+        _composerAttachments.update { it + (sessionId to (it[sessionId].orEmpty() + batch.values)) }
         viewModelScope.launch {
             val app = getApplication<Application>()
             try {
                 val model = attachmentModel(sessionId)
-                val batch = sources.distinct().mapNotNull { source ->
+                for ((source, pending) in batch) {
                     var copy: File? = null
-                    try {
-                        val imported = SharedFileCopy.copy(app, source, if (photo) "Photo.jpg" else "Attachment")
+                    var displayName = pending.name
+                    val ready = try {
+                        val imported = SharedFileCopy.copy(app, source, fallback) { name ->
+                            displayName = name
+                            updateComposerAttachment(sessionId, pending.key) { it.copy(name = name) }
+                        }
                         copy = imported
                         val saved = withContext(Dispatchers.IO) { SharedFileCopy.moveToSession(app, imported, sessionId) }
                         val (attachment, refusal) = prepareAttachment(saved, File(app.cacheDir, "video-input"), model)
@@ -430,11 +445,15 @@ class ChatViewModel internal constructor(
                     } finally {
                         copy?.delete()
                     }
+                    updateComposerAttachment(sessionId, pending.key) {
+                        ready?.copy(key = pending.key, video = ready.video?.copy(name = displayName))
+                    }
                 }
-                if (batch.isNotEmpty()) _composerAttachments.update { it + (sessionId to (it[sessionId].orEmpty() + batch)) }
             } finally {
                 temporary?.delete()
-                _composerImports.update { it - sessionId }
+                for (pending in batch.values) {
+                    updateComposerAttachment(sessionId, pending.key) { it.takeUnless { it.preparing } }
+                }
             }
         }
     }
@@ -1196,7 +1215,7 @@ class ChatViewModel internal constructor(
         val owner = selectedState
         val sessionId = owner.value.currentSessionId
         val attachments = _composerAttachments.value[sessionId].orEmpty()
-        if (trimmed.isEmpty() && attachments.isEmpty() && sessionId !in _composerImports.value) return false
+        if (trimmed.isEmpty() && attachments.isEmpty()) return false
         val command = SlashCommands.builtIn(trimmed)
         if (command != null) {
             when (command) {
@@ -1228,7 +1247,7 @@ class ChatViewModel internal constructor(
 
     private fun inboxReady(state: ChatUiState): Boolean =
         state.ready && !state.streaming && !state.recoveringProjectChanges && !state.undoing &&
-            state.currentSessionId !in _composerImports.value
+            _composerAttachments.value[state.currentSessionId].orEmpty().none { it.preparing }
 
     private fun snapshotComposerMessage(text: String, draftSessionId: String?): AgentMessage {
         val folder = SharedFileCopy.sessionInbox(getApplication<Application>(), draftSessionId)
@@ -1249,14 +1268,14 @@ class ChatViewModel internal constructor(
         val writer = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 previous?.join()
-                combine(owner.projection, _composerImports) { state, imports ->
-                    state.ready && draftId !in imports
+                combine(owner.projection, _composerAttachments) { state, drafts ->
+                    state.ready && drafts[draftId].orEmpty().none { it.preparing }
                 }.first { it }
                 val id = owner.value.currentSessionId
                 val message = snapshotComposerMessage(text, draftId)
                 if (message.text.isBlank() && message.imagePaths.isEmpty()) {
                     owner.update { it.copy(queuedMessageCount = (it.queuedMessageCount - 1).coerceAtLeast(0),
-                        notice = "No attachment finished importing.") }
+                        notice = it.notice ?: "No attachment finished importing.") }
                     return@launch
                 }
                 withContext(NonCancellable) {
@@ -1302,7 +1321,7 @@ class ChatViewModel internal constructor(
                     if (inboxWrites[owner]?.isActive == true) continue
                     owner.update { it.copy(queuedMessageCount = items.size) }
                     val next = items.firstOrNull() ?: return@launch
-                    combine(owner.projection, _composerImports) { state, _ ->
+                    combine(owner.projection, _composerAttachments) { state, _ ->
                         inboxReady(state) && !state.interruptedTurn
                     }.first { it }
                     owner.finishingJob()?.join()

@@ -37,15 +37,20 @@ internal object SharedFileCopy {
         }
     }
 
-    suspend fun copy(context: Context, source: Uri, fallback: String): File = withContext(Dispatchers.IO) {
+    fun pickedName(source: Uri, fallback: String): String =
+        cleanName(source.lastPathSegment?.substringAfterLast(':')) ?: fallback
+
+    suspend fun copy(
+        context: Context, source: Uri, fallback: String, onName: (String) -> Unit = {},
+    ): File = withContext(Dispatchers.IO) {
         if (source.scheme != "content") throw IOException("Rivet couldn't open this attachment. Share it from its app.")
         val resolver = context.contentResolver
         val displayName = runCatching {
             resolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull()
-        val name = displayName?.substringAfterLast('/')?.replace(Regex("[\\\\\\p{Cntrl}]"), "_")?.take(120)?.trimEnd('.')
-            ?.takeIf { it.isNotBlank() && it !in setOf(".", "..") } ?: fallback
+        val name = cleanName(displayName) ?: fallback
+        onName(name)
         val dir = inbox(context)
         dir.mkdirs()
         val preferred = File(dir, name)
@@ -72,6 +77,10 @@ internal object SharedFileCopy {
         }
         target
     }
+
+    private fun cleanName(name: String?): String? =
+        name?.substringAfterLast('/')?.replace(Regex("[\\\\\\p{Cntrl}]"), "_")?.take(120)?.trimEnd('.')
+            ?.takeIf { it.isNotBlank() && it !in setOf(".", "..") }
 
     fun draft(file: File, mime: String, trustFileName: Boolean = true): String {
         val path = "inbox/${file.name}"

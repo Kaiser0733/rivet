@@ -2277,6 +2277,77 @@ class ChatViewModelTest {
         assertTrue(viewModel.sharedContent.value.isEmpty())
     }
 
+    @Test fun pickedAttachmentIsVisibleDuringCopyAndBecomesReady() = runBlocking {
+        checkPickedAttachment("notes.txt", "Fixture notes", QueueProvider(ArrayDeque())) { viewModel, sessionId, release ->
+            release.countDown()
+            val ready = withTimeout(5_000) {
+                viewModel.composerAttachments.first { drafts ->
+                    drafts[sessionId]?.singleOrNull()?.fileContext != null
+                }.getValue(sessionId).single()
+            }
+            assertEquals("notes.txt", ready.name)
+            assertEquals("Fixture notes".length.toLong(), ready.bytes)
+            assertTrue(ready.fileContext.orEmpty().contains("Fixture notes"))
+        }
+    }
+
+    @Test fun sendingDuringCopyWaitsForTheAttachment() = runBlocking {
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Reviewed"))))
+        checkPickedAttachment("notes.txt", "Fixture notes", provider) { viewModel, sessionId, release ->
+            assertTrue(viewModel.send("Review the attachment"))
+            assertEquals(1, viewModel.uiState.value.queuedMessageCount)
+            assertTrue(provider.requests.isEmpty())
+            assertEquals(0L, viewModel.composerAttachments.value[sessionId].orEmpty().single().bytes)
+            release.countDown()
+            awaitProject(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Reviewed" }
+            val message = provider.requests.first().messages.last { it.role == AgentRole.User }
+            assertTrue(message.text.contains("Fixture notes"))
+            assertTrue(viewModel.composerAttachments.value[sessionId].isNullOrEmpty())
+        }
+    }
+
+    @Test fun refusedPickRemovesThePreparingAttachmentAndShowsTheRefusal() = runBlocking {
+        checkPickedAttachment("sample.pdf", "%PDF-1.7\n", QueueProvider(ArrayDeque())) { viewModel, sessionId, release ->
+            release.countDown()
+            await(viewModel) { it.notice == "This model can't take PDFs." }
+            withTimeout(5_000) {
+                viewModel.composerAttachments.first { it[sessionId].isNullOrEmpty() }
+            }
+        }
+    }
+
+    private suspend fun checkPickedAttachment(
+        name: String,
+        contents: String,
+        provider: QueueProvider,
+        afterPick: suspend (ChatViewModel, String?, CountDownLatch) -> Unit,
+    ) {
+        val authority = "com.kaiser.rivet.picked-attachment"
+        val documents = projectDocuments(authority)
+        val file = java.io.File.createTempFile("picked-", ".test", app.cacheDir).apply { writeText(contents) }
+        val opened = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        documents.nodes[name] = TestDocumentsProvider.Node(name, "root", false, file)
+        documents.readStarted = opened
+        documents.blockNextRead = release
+        val uri = DocumentsContract.buildDocumentUri(authority, name)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "unlisted-fixture")
+        val viewModel = newChatViewModel(app, RejectingPersistence(),
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        val sessionId = awaitProject(viewModel) { it.ready && !it.projectLoading }.currentSessionId
+        try {
+            viewModel.stageComposerAttachments(sessionId, listOf(uri), photo = false, temporary = null)
+            assertEquals(listOf(name), viewModel.composerAttachments.value[sessionId].orEmpty().map { it.name })
+            withContext(Dispatchers.IO) {
+                assertTrue(opened.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            assertEquals(listOf(name), viewModel.composerAttachments.value[sessionId].orEmpty().map { it.name })
+            afterPick(viewModel, sessionId, release)
+        } finally {
+            release.countDown()
+        }
+    }
+
     @Test fun pastedRecallWordingInAnEmptyConversationGoesToTheModel() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()

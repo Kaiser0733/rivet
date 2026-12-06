@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,13 +62,25 @@ internal fun ComposerAttachmentStrip(
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(attachments, key = { it.name }) { item ->
+        items(attachments, key = { it.key }) { item ->
             Box(
                 Modifier.width(if (item.image) 76.dp else 178.dp).height(76.dp)
                     .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh),
             ) {
                 val video = item.video
-                if (video != null) {
+                if (item.preparing) {
+                    Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 30.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Column {
+                            Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelLarge)
+                            Text("Preparing…", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else if (video != null) {
                     VideoAttachmentContent(VideoTile(video, item.frames.firstOrNull()),
                         Modifier.fillMaxSize().padding(start = 8.dp, end = 30.dp))
                 } else if (item.image) {
@@ -100,7 +113,7 @@ internal fun ComposerAttachmentStrip(
                     }
                 }
                 IconButton(
-                    onClick = { onRemove(item.name) }, enabled = canRemove,
+                    onClick = { onRemove(item.key) }, enabled = canRemove,
                     modifier = Modifier.align(Alignment.TopEnd).size(36.dp),
                 ) {
                     Box(Modifier.size(20.dp).background(MaterialTheme.colorScheme.surface, CircleShape),

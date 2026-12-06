@@ -69,6 +69,8 @@ internal data class ComposerAttachment(
     val frames: List<String> = emptyList(),
     val media: List<MediaInput> = emptyList(),
     val video: VideoAttachment? = null,
+    val key: String = name,
+    val preparing: Boolean = false,
 ) {
     fun messageText(draft: String): String = if (image) draft.ifBlank { "Attached image: $name" }
     else listOf(draft, fileContext ?: "Attached file: inbox/$name").filter(String::isNotBlank).joinToString("\n\n")

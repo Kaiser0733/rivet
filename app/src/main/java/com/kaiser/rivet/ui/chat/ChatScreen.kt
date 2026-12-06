@@ -428,7 +428,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     } else null
                 val sharedContent by chatViewModel.sharedContent.collectAsState()
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
-                val composerImports by chatViewModel.composerImports.collectAsState()
                 if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
                     modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
                 val cost = state.spendLabel?.takeIf { it.startsWith("$") }
@@ -472,9 +471,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
                     sharedDraft = sharedContent[state.currentSessionId],
                     attachments = composerAttachments[state.currentSessionId].orEmpty(),
-                    importingAttachments = state.currentSessionId in composerImports,
                     onStageAttachments = chatViewModel::stageComposerAttachments,
-                    onDropAttachment = { name -> chatViewModel.removeComposerAttachment(state.currentSessionId, name) },
+                    onDropAttachment = { key -> chatViewModel.removeComposerAttachment(state.currentSessionId, key) },
                     onPickerUnavailable = chatViewModel::attachmentPickerUnavailable,
                     ready = state.ready && !state.undoing && !state.recoveringProjectChanges,
                     composerAckCount = state.composerAckCount,
@@ -1962,7 +1960,6 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      error: String?, notice: String?, sessionId: String?,
                      sharedDraft: SharedDraft? = null,
                      attachments: List<ComposerAttachment>,
-                     importingAttachments: Boolean,
                      onStageAttachments: (String?, List<android.net.Uri>, Boolean, File?) -> Unit,
                      onDropAttachment: (String) -> Unit,
                      onPickerUnavailable: () -> Unit,
@@ -1985,6 +1982,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
     val draft = draftFor(drafts, sessionId)
     var attachmentsOpen by rememberSaveable(sessionId) { mutableStateOf(false) }
     val pickAttachment = rememberComposerPickers(sessionId, onStageAttachments, onPickerUnavailable)
+    val importingAttachments = attachments.any { it.preparing }
     var appliedShares by rememberSaveable(stateSaver = DRAFT_SAVER) {
         mutableStateOf(emptyMap<String, String>())
     }
@@ -2009,12 +2007,12 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
         }
     }
     fun canSubmit(text: String): Boolean =
-        (text.isNotBlank() || attachments.isNotEmpty() || importingAttachments) && pendingText == null
+        (text.isNotBlank() || attachments.isNotEmpty()) && pendingText == null
     val canSend = canSubmit(draft)
     val submit = {
         val latest = draftFor(drafts, sessionId)
         val allowed = canSubmit(latest)
-        val text = if (allowed && (attachments.isNotEmpty() || importingAttachments) && latest.isBlank()) "" else draftToSend(latest, allowed)
+        val text = if (allowed && attachments.isNotEmpty() && latest.isBlank()) "" else draftToSend(latest, allowed)
         if (text != null) {
             pendingText = latest
             submittedAt = ackCount
@@ -2156,7 +2154,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                         }
                         WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)
                         val showStop = streaming && draft.isBlank() && pendingText == null &&
-                            attachments.isEmpty() && !importingAttachments
+                            attachments.isEmpty()
                         if (streaming && !showStop) {
                             IconButton(onClick = onCancel) {
                                 Icon(painterResource(R.drawable.ic_stop), stringResource(R.string.chat_stop))
