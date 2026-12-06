@@ -924,8 +924,17 @@ class BrowserSession(
         val timeout = timeoutMs.coerceIn(100L, 5_000L)
         readerDirty = true
         val raw = withTimeoutOrNull(timeout) { evalScript(view, wrapped) }
-            ?: throw BrowserFailure("browser_eval_timeout",
-                "Script evaluation timed out after ${timeout}ms. Simplify the expression or call browser_reset(reopen=true) if page JS hung.")
+        val afterUrl = withContext(Dispatchers.Main) { view.url } ?: activeUrl
+        if (BrowserAuthGuard.isAuthSurface(afterUrl) || _state.value.handoff != null) {
+            throw BrowserFailure("browser_handoff",
+                "The page moved to an identity surface during evaluation. Continue in the phone's browser.")
+        }
+        if (BrowserEvalPolicy.originOf(afterUrl) != actualOrigin) {
+            throw BrowserFailure("browser_origin_mismatch",
+                "The page navigated to ${BrowserEvalPolicy.originOf(afterUrl) ?: "an unknown origin"} during evaluation. Re-open $liveUrl and check the page before retrying.")
+        }
+        if (raw == null) throw BrowserFailure("browser_eval_timeout",
+            "Script evaluation timed out after ${timeout}ms. Simplify the expression or call browser_reset(reopen=true) if page JS hung.")
         val clean = BrowserElementRefs.unwrapJsResult(raw)
         val bounded = BrowserEvalPolicy.boundJson(clean)
         val payload = runCatching { org.json.JSONObject(bounded.json) }.getOrElse {
@@ -934,15 +943,6 @@ class BrowserSession(
         }
         payload.put("origin", actualOrigin)
         payload.put("truncated", payload.optBoolean("truncated", bounded.truncated))
-        val afterUrl = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-        if (BrowserAuthGuard.isAuthSurface(afterUrl) || _state.value.handoff != null) {
-            throw BrowserFailure("browser_handoff",
-                "The page moved to an identity surface during evaluation. Continue in the phone's browser.")
-        }
-        if (BrowserEvalPolicy.originOf(afterUrl) != actualOrigin) {
-            throw BrowserFailure("browser_origin_mismatch",
-                "The page navigated to ${BrowserEvalPolicy.originOf(afterUrl) ?: "an unknown origin"} during evaluation. Re-open the expected page and retry.")
-        }
         BrowserEvalResult(payload.toString(), actualOrigin)
     }
 

@@ -136,6 +136,21 @@ class BrowserEvalSessionTest {
         assertEquals("Docs", second.optString("title"))
     }
 
+    @Test fun navigationWinsOverAnUnreadableEvalCallback() = runTest {
+        val start = "http://127.0.0.1:45179/docs"
+        val destination = "https://other.example/"
+        val (session, view) = readySession(start)
+        session.evalScript = { _, _ ->
+            view.webViewClient.onPageFinished(view, destination)
+            "null"
+        }
+        val call = AgentToolCall("eval", "browser_eval", """{"expression":"1"}""")
+        val reply = JSONObject(BrowserTools(session).prepare(call)!!.execute().content)
+        assertEquals("browser_origin_mismatch", reply.getString("error"))
+        assertEquals(destination, reply.getString("url"))
+        assertTrue(reply.getString("detail").contains(start))
+    }
+
     @Test fun evalTimeoutAndExpectedOriginMismatchAreNamed() = runTest {
         val (session, _) = readySession()
         session.evalScript = { _, _ -> delay(300); "{}" }
