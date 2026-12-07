@@ -63,6 +63,7 @@ class ChatAutonomyIndicatorTest {
         val mode = mutableStateOf(AutonomyMode.Ask)
         val width = mutableStateOf(320.dp)
         try {
+            runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready } } }
             compose.setContent {
                 Box(Modifier.size(width.value, 540.dp)) {
                     ChatScreen(chat, providers, {}, {}, {}, autonomyMode = mode.value)
@@ -70,6 +71,11 @@ class ChatAutonomyIndicatorTest {
             }
             for (laneWidth in listOf(320.dp, 720.dp)) {
                 compose.runOnIdle { width.value = laneWidth; mode.value = AutonomyMode.Ask }
+                // Warm the first layout in both indicator states so a delayed inset pass
+                // cannot land between the two measurements and look like an indicator move.
+                compose.runOnIdle { mode.value = AutonomyMode.BasicYolo }
+                compose.onNodeWithText("Basic YOLO").assertIsDisplayed()
+                compose.runOnIdle { mode.value = AutonomyMode.Ask }
                 compose.onNodeWithText("YOLO").assertDoesNotExist()
                 compose.onNodeWithText("Basic YOLO").assertDoesNotExist()
                 val composer = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
