@@ -1006,6 +1006,9 @@ class ChatViewModel internal constructor(
 
     private var pendingStarter: StarterOption? = null
 
+    // A starter opens once, for the install that just created its session.
+    private var starterAwaitingOpenFor: String? = null
+
     internal fun setPendingStarter(option: StarterOption?) { pendingStarter = option }
 
     internal fun takePendingStarter(): StarterOption? = pendingStarter.also { pendingStarter = null }
@@ -1087,8 +1090,14 @@ class ChatViewModel internal constructor(
                 if (starter != null) {
                     val brief = if (installRoot.isRoot) starter.starter.brief
                         else "The starter files are in ${installRoot.value}/.\n\n${starter.starter.brief}"
-                    changeSession { store -> store.create(identity, starter.starter.name,
-                        StarterBrief.event(identity, brief)) }?.join()
+                    var createdId: String? = null
+                    changeSession { store ->
+                        val created = store.create(identity, starter.starter.name,
+                            StarterBrief.event(identity, brief))
+                        createdId = created.id
+                        created
+                    }?.join()
+                    starterAwaitingOpenFor = createdId
                     openPendingStarter()
                     return@launch
                 }
@@ -2170,7 +2179,7 @@ class ChatViewModel internal constructor(
             !state.interruptedTurn) return false
         val lastUser = activeMessages.lastOrNull { it.role == AgentRole.User }?.text?.trim().orEmpty()
         if (lastUser.isEmpty()) {
-            if (selectedState === this) openPendingStarter()
+            if (selectedState === this) openPendingStarter(allowRestored = true)
             return false
         }
         startTurn(lastUser, retryingInterrupted = true, notice = notice)
@@ -2185,7 +2194,7 @@ class ChatViewModel internal constructor(
         if (!state.ready || state.recoveringProjectChanges || state.undoing) return
         val lastUser = activeMessages.lastOrNull { it.role == AgentRole.User }?.text?.trim().orEmpty()
         if (lastUser.isEmpty()) {
-            openPendingStarter()
+            openPendingStarter(allowRestored = true)
             return
         }
         selectedState.startTurn(lastUser, retryingInterrupted = true)
@@ -2217,12 +2226,16 @@ class ChatViewModel internal constructor(
         }
     }
 
-    internal fun openPendingStarter() {
+    internal fun openPendingStarter() = openPendingStarter(allowRestored = false)
+
+    private fun openPendingStarter(allowRestored: Boolean) {
         val state = selectedState.value
+        if (!allowRestored && (state.currentSessionId == null || starterAwaitingOpenFor != state.currentSessionId)) return
         val workspace = state.currentSessionWorkspaceId ?: return
         if (!state.ready || state.streaming || state.projectLoading || !sameWorkspaceTree(state.projectIdentity, workspace) ||
             state.messages.any { it.role != AgentRole.Context }) return
         val brief = StarterBrief.pending(activeMessages, workspace) ?: return
+        starterAwaitingOpenFor = null
         selectedState.startTurn(brief.content, retryingInterrupted = false, starterOpening = true)
     }
 
@@ -4016,6 +4029,7 @@ class ChatViewModel internal constructor(
     private fun changeSession(onSelected: () -> Unit = {},
                               action: suspend (CodingSessions) -> AgentSession): Job? {
         val store = sessions ?: return null
+        starterAwaitingOpenFor = null
         if (selectedState.value.undoing || selectedState.value.recoveringProjectChanges) return null
         closeWorker()
         val ticket = ++generation
