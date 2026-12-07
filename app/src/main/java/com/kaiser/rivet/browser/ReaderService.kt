@@ -38,7 +38,7 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
                     val location = it.header("Location") ?: throw BrowserFailure("browser_http", "The page redirected without a target.")
                     target = it.request.url.resolve(location)?.toString()
                         ?: throw BrowserFailure("browser_http", "The page redirected to an invalid address.")
-                            return@use
+                    return@use
                 }
                 if (!it.isSuccessful) throw BrowserFailure("browser_http", "The page returned HTTP ${it.code}. Use browser_open to inspect the real response or check preview_entry.")
                 val finalUrl = it.request.url.toString()
