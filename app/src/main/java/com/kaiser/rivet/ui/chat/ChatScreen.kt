@@ -479,6 +479,10 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         onAttach = { chatViewModel.attachGoalToProject(goalKey, state.currentSessionWorkspaceId) },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
                 }
+                state.attachmentRefusal?.let { refusal ->
+                    AttachmentRefusalRow(refusal, chatViewModel::dismissAttachmentRefusal,
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp))
+                }
                 InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
                     sharedDraft = sharedContent[state.currentSessionId],
                     attachments = composerAttachments[state.currentSessionId].orEmpty(),
@@ -1191,6 +1195,15 @@ private fun TurnTextPart(part: TurnPart<TimelineDisplayEntry>, state: ChatUiStat
             it.goalCreated?.let { goal -> GoalCreatedCard(goal) } ?: SystemNoticeRow(it.text)
         }
         is TurnPart.Process -> Unit
+    }
+}
+
+@Composable
+private fun AttachmentRefusalRow(text: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(text, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = onDismiss) { Text("Dismiss") }
     }
 }
 

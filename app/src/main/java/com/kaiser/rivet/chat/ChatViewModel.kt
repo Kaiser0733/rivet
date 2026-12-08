@@ -259,6 +259,7 @@ data class ChatUiState(
     val externalUndo: ExternalDeleteUndo? = null,
     val undoing: Boolean = false,
     val notice: String? = null,
+    val attachmentRefusal: String? = null,
     val acceptedMessageCount: Long = 0,
     val composerAckCount: Long = 0,
     val queuedMessageCount: Int = 0,
@@ -417,7 +418,12 @@ class ChatViewModel internal constructor(
     }
 
     internal fun attachmentPickerUnavailable() {
-        selectedState.update { it.copy(notice = "Couldn't open the attachment picker.") }
+        selectedState.update { it.copy(notice = "Couldn't open the attachment picker.",
+            attachmentRefusal = "Couldn't open the attachment picker.") }
+    }
+
+    internal fun dismissAttachmentRefusal() {
+        selectedState.update { it.copy(attachmentRefusal = null) }
     }
 
     internal fun stageComposerAttachments(sessionId: String?, sources: List<Uri>, photo: Boolean, temporary: File?) {
@@ -475,7 +481,9 @@ class ChatViewModel internal constructor(
     }
 
     private fun attachmentNotice(id: String?, notice: String) {
-        if (selectedState.value.currentSessionId == id) selectedState.update { it.copy(notice = notice) }
+        if (selectedState.value.currentSessionId == id) {
+            selectedState.update { it.copy(notice = notice, attachmentRefusal = notice) }
+        }
     }
 
     internal fun clearSharedZip() { _sharedZip.value = null }
@@ -537,9 +545,10 @@ class ChatViewModel internal constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SharedFileCopy.TooLarge) {
-                selectedState.update { it.copy(notice = e.message) }
+                selectedState.update { it.copy(notice = e.message, attachmentRefusal = e.message) }
             } catch (e: Exception) {
-                selectedState.update { it.copy(notice = shareFailureNotice(e)) }
+                val notice = shareFailureNotice(e)
+                selectedState.update { it.copy(notice = notice, attachmentRefusal = notice) }
             }
         }
     }
@@ -2671,6 +2680,26 @@ class ChatViewModel internal constructor(
                     activeSummary = restored.summary
                 }
             }
+            val supportNotice = when (val support = visionSupport()) {
+                is VisionSupport.Unsupported -> support.reason
+                VisionSupport.Unknown -> "Rivet could not confirm that this model accepts images."
+                VisionSupport.Supported -> null
+            }
+            val imagePaths = activeMessages.flatMap { it.imagePaths }
+            val imageNotice = when {
+                imagePaths.isEmpty() -> null
+                imagePaths.any { !File(it).isFile } -> "Shared image no longer available."
+                else -> supportNotice
+            }
+            if (imageNotice != null && activeMessages.none { message ->
+                    message.validatedContext()?.let {
+                        it.kind == CompactionNotice.IMAGE_KIND && it.content == imageNotice
+                    } == true
+                }) {
+                val event = CompactionNotice.imageNotice(imageNotice)
+                activeMessages = activeMessages + event
+                owner.update { it.copy(messages = it.messages + event) }
+            }
             val projectId = current.currentSessionWorkspaceId
             val selectedWorkspace = accessibleProject(projectId)
             val localToolBlock = if (selectedWorkspace != null && snapshot.config.type == ProviderType.Local &&
@@ -4222,7 +4251,9 @@ class ChatViewModel internal constructor(
     }
 
     internal fun setSessionModel(id: String?, selection: SessionModelSelection) {
-        if (selectedState.value.currentSessionId == id) selectedState.update { it.copy(modelSelection = selection) }
+        if (selectedState.value.currentSessionId == id) {
+            selectedState.update { it.copy(modelSelection = selection, attachmentRefusal = null) }
+        }
         if (id == null) return
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
