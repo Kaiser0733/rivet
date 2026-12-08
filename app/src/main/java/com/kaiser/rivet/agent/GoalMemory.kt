@@ -61,6 +61,7 @@ data class GoalDocument(
     companion object {
         const val PATH = ".rivet/goal.md"
         const val DEFAULT_MAX_ROUNDS = 50
+        const val MAX_ROUNDS = 200
         private val STATE = Regex("(?i)\\b(active|paused|done|dropped)\\b" +
             "(?:\\s*[·|]\\s*set\\s+(\\S+))?(?:\\s*[·|]\\s*session\\s+(\\S+))?")
         private val DATE = Regex("\\d{4}-\\d{2}-\\d{2}(?:[ T][0-9:]{5})?")
@@ -184,7 +185,8 @@ fun parseGoalCommand(input: String): GoalCommand? {
     val rest = trimmed.substring(5).trim()
     val parts = rest.split(Regex("\\s+"), limit = 3)
     if (parts.first().equals("--rounds", true)) {
-        val cap = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 } ?: return GoalCommand.InvalidRoundLimit
+        val cap = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+            ?.coerceAtMost(GoalDocument.MAX_ROUNDS) ?: return GoalCommand.InvalidRoundLimit
         val text = parts.getOrNull(2)
         return if (text.isNullOrBlank()) GoalCommand.SetRoundLimit(cap) else GoalCommand.Set(text, cap)
     }

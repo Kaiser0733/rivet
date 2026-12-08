@@ -20,6 +20,13 @@ class GoalCommandParseTest {
         assertEquals(GoalCommand.Set("ship docs"), parseGoalCommand("/Goal ship docs"))
     }
 
+    @Test fun roundCapsAreClampedToTheMaximum() {
+        assertEquals(GoalCommand.Set("ship docs", 200),
+            parseGoalCommand("/goal --rounds 9999 ship docs"))
+        assertEquals(GoalCommand.SetRoundLimit(200),
+            parseGoalCommand("/goal --rounds 9999"))
+    }
+
     @Test fun wordsThatOnlyStartWithGoalAreNotCommands() {
         assertNull(parseGoalCommand("/goalkeeper"))
         assertNull(parseGoalCommand("/goals ship"))
