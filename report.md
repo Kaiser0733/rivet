@@ -112,3 +112,55 @@ Branch `fix/goal-ignition`, cut from `main` at `f72ef1ca`. One commit: `37266b21
 - The running-turn path uses a one-shot process-local pending flag; there is no explicit UI state showing that a set/resume is waiting for the current turn.
 - The ignition tests use the existing `QueueProvider`; they do not exercise a real local llama.cpp slot or a real device restart.
 - No screenshot/device verification.
+
+## Goal pause/resume
+
+Branch `fix/goal-pause-resume`, cut from `main` at `aa6afe3c`. One fix commit: `f0351767 Let an explicit goal re-arm clear its stop`.
+
+### Cause and choice
+
+Pausing a goal round goes through the goal-command stop path, which sets `userCancelled`; session Stop does the same. Only `launchRun` cleared that flag, and no turn could start because `goalRoundAllowed` rejected the poisoned session. Resume therefore deadlocked: the flag blocked the only path that would clear it.
+
+The fix keeps the automatic-chain gate untouched and makes the human re-arm carry a process-local stop generation:
+
+- Every `stopRun`/`pauseRun` increments `stopGeneration`.
+- A human new Set or Resume records `goalIgnitionPending` with the current generation, then calls `consumeGoalIgnition`.
+- `consumeGoalIgnition` runs only when the session is idle, the generation still matches, and the F2/F9/autonomy/project guards hold. It clears `userCancelled`/`pauseRequested` only at that point, after the stopped run is actually gone, then starts the round through the existing reserve/accept path.
+- A later Stop (or a second re-arm) bumps the generation and discards the pending arm, so a stop that was requested after the Resume wins. Automatic continuation still uses the unchanged `goalRoundAllowed`, so a session Stop with no Resume never fires a round.
+
+The pending path now also works: Resume during a stop records the arm, and the running turn's `afterFinish` consumes it once the slot is free. Resume is no longer blocked by `inGoalRound`; Set-replace during a goal round still stops and does not arm.
+
+### Cache-hit law
+
+Resume does not rewrite the transcript. It appends a normal `renderGoalRoundPrompt` user message through the same `GoalChain(prefix = null)` + `startTurnNow` construction as a continuation round. The test compares:
+
+- the system prefix of a continuation round 2 and a Resume-ignited round 2,
+- their final round-prompt text, and
+- the round prompt against `renderGoalRoundPrompt(resumedGoal, 2)`.
+
+It also asserts the pre-Resume visible transcript is an unchanged prefix after the resumed round is appended. F3's single goal-memory row is untouched, and no system or history message is re-rendered.
+
+### Tests
+
+All five run through the existing `ChatViewModelTest` goal seams:
+
+- `resumingAfterBarPauseStartsTheNextRound` — bar Pause while the round is streaming, Resume before the stop fully unwinds.
+- `resumingAfterPauseWithANewModelStartsTheNextRound` — same, with the session model switched to `second-model` before Resume.
+- `resumingAfterPauseContinuesTheRoundChain` — round 1 is paused, Resume produces round 2 and the chain stops at its cap.
+- `sessionStopNeverRefiresUntilAnExplicitResume` — session Stop produces no automatic round, then an explicit Resume does start one.
+- `aResumedRoundHasTheSamePromptAndPrefixAsAContinuationRound` — the cache-shape comparison above.
+
+Red on parent `aa6afe3c`: **5 tests completed, 5 failed**, all timeouts waiting for the resumed round (`.scratch/goal-ui/pause-red3.log`). Green on the branch: all five pass (`.scratch/goal-ui/pause-green4.log`).
+
+### Verification
+
+- Final app suite: **2,148 tests across 351 classes, 0 failures, 0 errors, 0 skips**.
+- Terminal module rerun: **2 tests, 0 failures**. Total **2,150**.
+- Gradle 8.13, JDK 17, one test fork, cached Robolectric dependencies.
+- No version change (`2.1.2` / `41`), no APK, no PR, no merge.
+
+### Honest gaps
+
+- The tests use the provider-runtime seam and a switched session model; they do not run a real second provider or a device model switch.
+- The cache test proves the system prefix, round prompt and visible transcript are unchanged. The two scenarios cannot have byte-identical full message lists because pause/resume legitimately adds goal progress, which is data, not rewritten history.
+- The generation is process-local and is not persisted; that matches the armed-edge rule, but a process death during a pending re-arm simply loses the re-arm.

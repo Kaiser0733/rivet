@@ -3912,6 +3912,178 @@ class ChatViewModelTest {
         assertEquals(1, started.goal?.roundsStarted)
     }
 
+    @Test fun resumingAfterBarPauseStartsTheNextRound() = runBlocking {
+        val roundStarted = CompletableDeferred<Unit>()
+        var calls = 0
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "Initial turn"), AgentResponse(text = "Round two"),
+        ))) {
+            if (++calls == 2) {
+                roundStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val viewModel = activeGoalViewModel(provider, maxRounds = 2)
+        withTimeout(5_000) { roundStarted.await() }
+
+        viewModel.pauseGoal(requireNotNull(viewModel.uiState.value.goal).editKey())
+        val paused = await(viewModel) { it.goal?.state == GoalState.Paused }
+
+        viewModel.resumeGoal(requireNotNull(paused.goal).editKey())
+        val resumed = await(viewModel) {
+            !it.streaming && it.goal?.roundsStarted == 2 && it.messages.any { message -> message.goalRound?.number == 2 }
+        }
+        assertEquals(GoalState.Active, resumed.goal?.state)
+        assertEquals(2, resumed.goal?.roundsStarted)
+        assertEquals(3, provider.requests.size)
+    }
+
+    @Test fun resumingAfterPauseWithANewModelStartsTheNextRound() = runBlocking {
+        val roundStarted = CompletableDeferred<Unit>()
+        var calls = 0
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "Initial turn"), AgentResponse(text = "Round two"),
+        ))) {
+            if (++calls == 2) {
+                roundStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val first = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "first-model")
+        val second = first.copy(model = "second-model")
+        val source = object : ProviderRuntimeSource {
+            override suspend fun load() = ProviderRuntimeResult.Ready(first, "key")
+            override suspend fun load(selection: com.kaiser.rivet.storage.SessionModelSelection?) =
+                ProviderRuntimeResult.Ready(if (selection?.modelId == "second-model") second else first, "key")
+        }
+        val viewModel = activeGoalViewModel(provider, source = source, maxRounds = 2)
+        withTimeout(5_000) { roundStarted.await() }
+        viewModel.pauseGoal(requireNotNull(viewModel.uiState.value.goal).editKey())
+        val paused = await(viewModel) { !it.streaming && it.goal?.state == GoalState.Paused }
+        awaitRunCleanup(viewModel, paused.currentSessionId)
+
+        viewModel.setSessionModel(paused.currentSessionId,
+            com.kaiser.rivet.storage.SessionModelSelection("test", "second-model"))
+        await(viewModel) { it.modelSelection?.modelId == "second-model" }
+        viewModel.resumeGoal(requireNotNull(paused.goal).editKey())
+        val resumed = await(viewModel) {
+            !it.streaming && it.goal?.roundsStarted == 2 && it.messages.any { message -> message.goalRound?.number == 2 }
+        }
+        assertEquals("second-model", provider.requests.last().model)
+        assertEquals(GoalState.Active, resumed.goal?.state)
+    }
+
+    @Test fun resumingAfterPauseContinuesTheRoundChain() = runBlocking {
+        val roundStarted = CompletableDeferred<Unit>()
+        var calls = 0
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "Initial turn"), AgentResponse(text = "Round two"),
+        ))) {
+            if (++calls == 2) {
+                roundStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val viewModel = activeGoalViewModel(provider, maxRounds = 2)
+        withTimeout(5_000) { roundStarted.await() }
+        viewModel.pauseGoal(requireNotNull(viewModel.uiState.value.goal).editKey())
+        val paused = await(viewModel) { !it.streaming && it.goal?.state == GoalState.Paused }
+        awaitRunCleanup(viewModel, paused.currentSessionId)
+
+        viewModel.resumeGoal(requireNotNull(paused.goal).editKey())
+        val resumed = await(viewModel) {
+            !it.streaming && it.goal?.roundsStarted == 2 && it.messages.any { message -> message.goalRound?.number == 2 }
+        }
+        assertEquals(listOf(1, 2), resumed.messages.mapNotNull { it.goalRound?.number })
+    }
+
+    @Test fun sessionStopNeverRefiresUntilAnExplicitResume() = runBlocking {
+        val roundStarted = CompletableDeferred<Unit>()
+        var calls = 0
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "Initial turn"), AgentResponse(text = "Round two"),
+        ))) {
+            if (++calls == 2) {
+                roundStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val viewModel = activeGoalViewModel(provider, maxRounds = 2)
+        withTimeout(5_000) { roundStarted.await() }
+
+        viewModel.stop()
+        val stopped = await(viewModel) { !it.streaming }
+        awaitRunCleanup(viewModel, stopped.currentSessionId)
+        delay(300)
+
+        assertEquals(2, provider.requests.size)
+        assertEquals(1, stopped.goal?.roundsStarted)
+        assertEquals(GoalState.Active, stopped.goal?.state)
+
+        viewModel.resumeGoal(requireNotNull(stopped.goal).editKey())
+        val resumed = await(viewModel) {
+            !it.streaming && it.goal?.roundsStarted == 2 && it.messages.any { message -> message.goalRound?.number == 2 }
+        }
+        assertEquals(3, provider.requests.size)
+        assertEquals(GoalState.Active, resumed.goal?.state)
+    }
+
+    @Test fun aResumedRoundHasTheSamePromptAndPrefixAsAContinuationRound() = runBlocking {
+        val baseline = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "Initial turn"), AgentResponse(text = "Round one"), AgentResponse(text = "Round two"),
+        )))
+        val baselineViewModel = activeGoalViewModel(baseline, maxRounds = 2)
+        await(baselineViewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Round two" }
+        val baselineRequest = baseline.requests.last()
+
+        val roundStarted = CompletableDeferred<Unit>()
+        var calls = 0
+        val resumedProvider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "Initial turn"), AgentResponse(text = "Round two"),
+        ))) {
+            if (++calls == 2) {
+                roundStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val viewModel = activeGoalViewModel(resumedProvider, maxRounds = 2)
+        withTimeout(5_000) { roundStarted.await() }
+        viewModel.pauseGoal(requireNotNull(viewModel.uiState.value.goal).editKey())
+        val paused = await(viewModel) { !it.streaming && it.goal?.state == GoalState.Paused }
+        awaitRunCleanup(viewModel, paused.currentSessionId)
+        val beforeResume = paused.messages
+
+        viewModel.resumeGoal(requireNotNull(paused.goal).editKey())
+        val resumed = await(viewModel) {
+            !it.streaming && it.goal?.roundsStarted == 2 && it.messages.any { message -> message.goalRound?.number == 2 }
+        }
+        val resumedRequest = resumedProvider.requests.last()
+
+        assertEquals(baselineRequest.system, resumedRequest.system)
+        assertEquals(baselineRequest.messages.last().text, resumedRequest.messages.last().text)
+        assertEquals(com.kaiser.rivet.agent.renderGoalRoundPrompt(requireNotNull(resumed.goal), 2),
+            resumedRequest.messages.last().text)
+        assertTrue(resumed.messages.take(beforeResume.size) == beforeResume)
+    }
+
+    private suspend fun activeGoalViewModel(
+        provider: QueueProvider, source: ProviderRuntimeSource? = null, maxRounds: Int = 3,
+    ): ChatViewModel {
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Goal pause")
+        com.kaiser.rivet.storage.SessionGoalStore(app)
+            .save(id, GoalDocument.newGoal("Ship the docs", id, maxRounds = maxRounds))
+        val defaultConfig = ProviderConfig("test", ProviderType.OpenAi, "Test",
+            "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, sessions,
+            source ?: ProviderRuntimeSource { ProviderRuntimeResult.Ready(defaultConfig, "key") },
+            { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id && it.goal != null }
+        viewModel.send("Start work")
+        return viewModel
+    }
+
     private suspend fun idleGoalViewModel(provider: QueueProvider, paused: Boolean = false): ChatViewModel {
         val sessions = CodingSessions(app)
         val id = requireNotNull(sessions.create(null).id)
