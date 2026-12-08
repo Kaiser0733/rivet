@@ -1,120 +1,81 @@
-# Starter re-fire fix
+# Goal rounds
 
-Branch `fix/starter-refire`, based on `bde5ff1f` (current `main`, Rivet 2.1.0).
-Fix commit `64338441`. No version, updater, APK, or release changes.
+Branch `feat/goal-rounds` from `6d01e8ce`.
 
-## What changed
+## Changes
 
-`app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`
+- `6599fd9e` added goal-round provenance in `AgentProtocol.kt` and pinned the original request boundary in `InternalContext.kt` and `TimeContext.kt`. The continuation is appended after the existing conversation. The original clock line, archive tail, and earlier context stay at the original boundary.
+- `efaa6e65` added the round decision and prompt in `GoalRounds.kt`, evidence and blocker handling in `GoalTool.kt`, and coordinator integration in `ChatViewModel.kt` and `SessionRun.kt`. A successful turn can reserve one next round. The reservation is saved before the previous run releases its slot. User input takes priority over continuing, and Stop, goal edits that end the chain, errors, and the cap stop refiring. The chain pins its provider and workspace. If the autonomy setting changes, an in-flight round falls back to Ask and the chain stops at that boundary.
+- `efaa6e65` added the count and cap to `GoalMemory.kt` and made `SessionGoalStore.kt` confirm writes before starting reserved rounds. Legacy `.rivet/goal.md` supports both fields and defaults to zero started rounds and a cap of 50. Runtime persistence follows the branch’s existing app-owned goal storage from `db04ecfe`.
+- `519f7ab7` labels an automatic message `Goal round N/M` in `ChatScreen.kt`. The slash menu in `SlashMenu.kt` points to `/goal --rounds <number>`. Use that command on its own to edit the cap, or add an objective to set a goal with that cap.
 
-- `openProject` now records the id of the session it just created for a starter install:
-  `starterAwaitingOpenFor = createdId`, set only after `store.create(...)` returns.
-- `openPendingStarter()` is gated on that id matching the current session. It clears the id
-  immediately before `startTurn`, so the starter opens once.
-- `changeSession` clears `starterAwaitingOpenFor`, so switching away and back cannot re-fire the
-  brief.
-- The retry paths call `openPendingStarter(allowRestored = true)` for a user-pressed Retry on an
-  empty transcript. That bypasses only the automatic gate; the user action is not an auto-open.
-- `ChatScreen.kt:212-214` is unchanged. It remains the fallback that observes the post-install
-  state transition and config changes. Deleting it would leave the install dependent only on the
-  direct call at `ChatViewModel.kt:1092`; keeping the effect and gating it is the smaller safe
-  change. A bare boolean was not enough: if a switch happened before the first turn started, a
-  boolean could survive and fire when the user switched back. The session id plus the
-  `changeSession` clear makes "current interaction" exact.
+## Verification
 
-`app/src/test/java/com/kaiser/rivet/chat/StarterRefireTest.kt` (new, the JiTTest)
+`GoalRoundsTest.kt` checks the decision table, prompt, cap command, tool validation, and Markdown round-trip and legacy defaults. These APIs are new.
 
-- `restoredStarterBriefDoesNotStartOnOpen`: seeds a bound session whose only event is a
-  `StarterBrief`, loads it through a fresh `ChatViewModel`, calls `openPendingStarter()` (the call
-  the screen effect makes), and asserts no model request and no streaming state.
-- `switchingToARestoredStarterBriefDoesNotStart`: starts on a normal session, switches to the
-  starter session, and makes the same assertion.
-- `aStoppedStarterInstallDoesNotFireAgainAfterRestore`: installs a starter through
-  `startStarter`, asserts the install fired exactly once, cancels the run before an assistant
-  message is saved, creates a second `ChatViewModel` over the same store (the reopen), and
-  asserts the stopped brief-only session starts no second run.
+`ChatViewModelTest.kt` checks continuation at the cap, unchanged system and message prefix, durable round provenance, model completion and pause, user pause and Stop, and provider errors. All seven continuation checks timed out on `6d01e8ce` waiting for the missing continuation and passed in focused branch runs. The empty-response test advances through all five provider retries and checks that every attempt stays in the same round.
 
-## Fix choice and why
+The full Gradle `testDebugUnitTest` suite passed with **2,127 tests, zero failures, and zero skips**. The app ran 2,125 tests across 350 classes. Gradle reused the two passing tests for the unchanged terminal-emulator module. The toolchain module has no unit tests. The run used cached Robolectric resources and supplied Hamcrest to the local Espresso runtime through a scratch init script. Logs and the runner are in `.scratch/goal-rounds/`.
 
-The brief is a durable hidden `StarterBrief` event. The bug was not a "default starter"; it was
-that any session containing that event looked pending until a visible message existed, and
-`ChatScreen` called `openPendingStarter()` on every restore and switch. The fix makes the pending
-state an install event owned by this process, not a property of the saved transcript.
+## Honest gaps
 
-`starterAwaitingOpenFor` is an in-memory session id, not a persisted flag. Process death loses it,
-which is intended: reopening an unopened starter must not start a run. The session and its brief
-remain in the database; the user can pick the starter again.
+Provider cache billing, live model decisions, and low-RAM device behavior were not measured. The cache check compares the system prompt and message prefix with fixed provider configuration and tools. Compaction can rebuild that prefix when the context limit requires it. Automatic continuation is process-scoped. A later manual turn can continue from the saved count. The project Markdown file is a legacy input. Current counts live in app-owned storage.
 
-The Retry exception is deliberate. A failed starter turn can leave only the brief; without the
-exception, the Retry button on that error would call the gated method and do nothing. Pressing
-Retry is a user action, not an open/switch auto-fire.
+## Goal UI
 
-## Test evidence
+### Changes
 
-Gradle could not run in this sandbox: the Gradle daemon starts but the client cannot receive a
-message (`Could not receive a message from the daemon`), with both the wrapper and a clean
-extracted Gradle 8.13 distribution and a clean daemon registry. The repo's custom JUnit/Robolectric
-runner was used instead, with the cached Kotlin 2.1.10 compiler and the existing debug/test
-classpath.
+- `59f35e5d` added `GoalUi.kt` and wired it into `ChatScreen.kt`. The goal bar sits above the composer, collapses to one row (target icon, phase label, objective), and exposes edit, clear, and pause or resume as icon actions in the dsh order. Edit turns the strip into an inline field; Save and Cancel are inside the same strip. A local edit is keyed by the saved goal identity, so a replaced or cleared goal closes the editor and a stale save does nothing.
+- `59f35e5d` renders a created goal as a compact card with status, objective, and `Rounds: 0/<cap>`. Automatic rounds render as slim collapsible rows with `Continuing goal`, the round start time, and `Round N/M` on expand. The old transcript `GoalLine` was removed.
+- `59f35e5d` uses the dsh radius tokens: 12dp bar, 16dp round row, 4dp insets, 1dp border, so nested corners are 7dp and 11dp. The bar background and border come from the dsh menu tokens for light and dark themes.
+- `543b4cb6` adds `GoalCreated` to the command reply projection and adds `editGoal`, `pauseGoal`, `resumeGoal`, and `clearGoal` to `ChatViewModel.kt`. Each bar action carries the goal's edit key and is rejected if the goal changed underneath it, including when the session or project switched.
+- `1781ab3a` adds a stable goal `id`, a `GoalEditKey`, and `Goal ID:` round-trip support in `GoalMemory.kt`.
+- `ChatViewModelTest.kt` covers the created event, pause, resume, inline edit, stale-draft rejection, and clear. `GoalUiTest.kt` covers bar action derivation, edit invalidation, and the two compact rows.
 
-### Parent-red
+### Verification
 
-The new test was compiled against the **parent** production classes (`bde5ff1f`, before any fix)
-and run before the fix was written. Log: `.starter-fix-parent-red.log`.
+- `GoalUiTest`: 3 tests, 0 failures, 0 skips.
+- `ChatViewModelTest.goalBarVerbsUseTheSavedGoalAndRejectAReplacedDraft`: passed.
+- The app unit suite (`:app:testDebugUnitTest`) passed with **2,129 tests across 351 classes, 0 failures, 0 skips**. A following root `testDebugUnitTest` passed with the two terminal-emulator tests, for **2,131 tests, 0 failures, 0 skips**.
+- The run used Gradle 8.13, cached Robolectric 4.14.1 jars, and the scratch Hamcrest init script from the backend phase. The container needs `LANG=C.UTF-8` for the existing Unicode-path test in `WorkspaceMirrorTest`; without it, Java rejects the Greek path before any goal code runs.
+- No APK was built and no version field was changed.
 
-```
-Tests run: 3,  Failures: 3
-java.lang.AssertionError: restoring the starter session started a run
-    expected null, but was:<ChatUiState(... streaming=true ...)>
-java.lang.AssertionError: switching to the starter session started a run
-    expected null, but was:<ChatUiState(... streaming=true ...)>
-java.lang.AssertionError: restoring the stopped starter session started another run
-    expected null, but was:<ChatUiState(... streaming=true ...)>
-```
+### Honest gaps
 
-The third test passed its "fresh install fires exactly once" assertion before failing on the
-reopen, so the parent showed both halves of the bug: install fires, reopen fires again.
+- No device or emulator screenshot was taken. This model cannot read the reference JPEG and had no OCR tool available, so visual acceptance is still open. Layout follows the brief and the dsh `GoalBar.tsx` / `GoalBar.module.css` geometry, not a pixel comparison with the screenshot.
+- The bar is single-row on a 393dp-wide layout, but long objectives ellipsize and landscape, tablet, and large-font layouts were not exercised.
+- Bar verbs reuse the command reply path, so each action leaves a short `/goal <verb>` system notice in the transcript. dsh performs these silently. Keeping one write path avoids a second goal mutation route; a silent variant would need an explicit no-notice flag.
+- Rounds saved before this change have no `startedAtMillis`, so their rows show no time. New rounds do.
+- Rivet has no blocked goal phase, so the bar only has active and paused faces. The existing Attach to project offer remains under the bar when it applies.
 
-### Branch-green
+## Fix pack
 
-Final code `64338441`, compiled with the cached Kotlin compiler. Logs:
+### Findings
 
-- `.starter-fix-branch-green.log` — `OK (3 tests)` (`StarterRefireTest`).
-- `.starter-fix-chatvm.log` — `OK (115 tests)` (`ChatViewModelTest`, including the existing
-  `starterUsesTheEmptyBoundProjectAndRunsTheBriefWithoutAPicker`, which proves the fresh install
-  path still runs).
-- `.starter-fix-related.log` — `OK (18 tests)` (`StarterInstallTest`, `StarterCatalogTest`,
-  `StarterChannelTest`, `StarterGalleryContentTest`).
+- **F1 — model goal changes are gated and visible.** `9f8c74cd` adds `AgentToolEffect.GoalStateChange` for `update_goal`, supplies an approval request with the model's reason, and keeps Full YOLO ungated. A complete or pause now appends a `goal_update` transcript notice ("Goal marked complete by the model: …" / "Goal paused by the model: …") in every mode. The non-blank reason check is unchanged, and a blank or unknown action returns a plain tool error without asking for approval.
+- **F2 — a round is counted only when it starts.** `9dddfb9f` makes `reserveGoalRound` return a reservation without writing `roundsStarted`. `startTurnNow` persists the round transcript first, then commits the count under `goalChanges`. A pre-start project switch or failed transcript leaves the count untouched. The cap check uses the post-transcript count.
+- **F3 — only the newest goal snapshot reaches the model.** `c38e23bb` finds the newest goal-memory context across the full message list and keeps only that row, even after the request anchor. A cap-3 chain's third request now carries one goal snapshot, not three.
+- **F4 — Attach is guarded.** `023eeb55` gives `GoalDocument` a project `workspaceId`, adds it to `GoalEditKey`, and makes Attach take the key and the tap-time project. The action checks the selected owner, session, project and goal key after opening the project, and does all goal reads and writes inside `goalChanges`. The other bar verbs reject a project-goal key from a different project before `stopRun`.
+- **F9 — goal rounds use the local slot.** `487d156d` routes goal continuations through `startTurn` instead of `startTurnNow`, carrying the goal chain through the local queue. A round waits for the local model when another local run is active and starts on drain.
+- **F5 — bar actions are silent.** `2d24c209` adds a silent command path for pause, resume, edit and clear. They still save and acknowledge, but no synthetic `/goal …` command or reply row is written. Typed `/goal` commands keep their rows.
+- **F6 — the round cap is bounded.** `551853c3` clamps `/goal --rounds` to 200 in both the objective and limit forms. The default remains 50.
+- **F7 — legacy goals are recoverable.** `325562b8` passes the reading session to the legacy Markdown parser, so a hand-edited `.rivet/goal.md` without a session field is owned by that session. Malformed project-goal JSON now falls back to the Markdown file instead of returning null.
+- **F8 — stale project controls are gone.** `c7fc3d87` hides the bar while a project switch is loading and while a project goal belongs to a different project. `GoalEditKey.matches` rejects a stale project key before any send, revision bump or `stopRun`.
+- **F10 — tests, prompt, and colours.** `e3db5287` makes the round-decision test cover only the states production passes, removes the unreachable error/cancelled branches, renames the reason test to what it checks, adds run-cleanup waits to the pause/stop/error tests, covers a rejected save and the whole bar disappearing on Done, and says `update_goal` in the system spine. The bar now uses `MaterialTheme.surfaceContainerHigh` and `outlineVariant` instead of hardcoded ARGB. This corrects the earlier report claim that the bar used dsh menu tokens.
 
-Narrower compile check: the fixed `ChatViewModel.kt` compiles with no errors against the existing
-module classpath. Its four warnings are pre-existing: three always-true null checks and one
-kotlinx-coroutines opt-in warning. No warning comes from the added code.
+### Verification
 
-### Not verified
+- Red-first checks: F1 failed on the approval and notice assertions; F2 failed `expected:<0> but was:<1>`; F3 failed `expected:<1> but was:<3>`; F5 failed `expected:<2> but was:<6>`; F6 failed `expected:<Set(maxRounds=200)> but was:<Set(maxRounds=9999)>`; F7's corrupt-JSON test returned null; F9 failed that the continuation was queued. F4 and F8 introduce guarded APIs and seams, so their first red side was the missing API/helper before the focused green run.
+- Final app suite: **2,141 tests across 351 classes, 0 failures, 0 errors, 0 skips**. A rerun of `:terminal-emulator:testDebugUnitTest` passed its two tests, for **2,143 tests** total.
+- The final run used Gradle 8.13, JDK 17, `LANG=C.UTF-8`, cached Robolectric jars, and one test fork. Two-fork runs exposed a pre-existing `Dispatchers.Main is used concurrently with setting it` flake in `ChatAutonomyIndicatorTest`; that class passes alone and in the one-fork receipt.
+- A stale incremental unit-test class produced a `NoSuchMethodError` for the old `GoalDocument` constructor. Deleting `app/build/tmp/kotlin-classes/debugUnitTest` and recompiling removed it; the final receipt is from that recompiled tree.
+- No APK was built and no version field was changed.
 
-- **Full `:app:testDebugUnitTest`** did not run. The Gradle daemon handshake failure above blocks
-  the Gradle test task in this session. The 136 focused tests are real and were run; CI should run
-  the full suite before merge.
-- **`HomeStarterBindingTest`** (Compose card test) could not run with the manual runner. It needs
-  the Gradle-merged manifest and the `ui-test-manifest` activity; the manual runner has only the
-  app's plain manifest, so Robolectric fails with "Unable to resolve activity for Intent ...
-  androidx.activity.ComponentActivity" before any test code runs. This is an environment gap, not
-  a production failure. The ViewModel install path it exercises is covered by the existing
-  `ChatViewModelTest.starterUses...` (in the 115 green tests) and by the new test's first install
-  assertion.
-- **Real process death** is simulated by creating a second `ChatViewModel` over the same
-  `CodingSessions`; the process itself is not killed. The database state (brief-only session,
-  active) is the same.
-- **Retry on a brief-only session** has no dedicated test; the 115 `ChatViewModelTest` tests pass,
-  but none covers a Retry press on a restored starter session. The code path is explicit and
-  small (`allowRestored = true` at the two retry call sites).
+### Honest gaps
 
-## Files changed
-
-```
-app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt      +19 -5
-app/src/test/java/com/kaiser/rivet/chat/StarterRefireTest.kt  +218 new
-```
-
-No other tracked file was modified. `versionName`, `versionCode`, the self-updater, and the APK
-were not touched.
+- F2 is tested as a project switch before the round transcript starts. The count write happens after transcript persistence but not atomically with it; a process kill between those two writes undercounts the round, which is safer than burning the cap but is still a gap.
+- F4's test invokes the captured Attach action after the switch, not while a SAF read is actually suspended. The guard uses the captured project plus the selected-state and goal-key checks, but the real suspension window is not paused in the test.
+- F8 is covered by pure visibility/key tests and the VM guard path, not by a full Compose project-switch interaction test.
+- F9 uses an injected active local run; it does not run two real local model requests or measure memory.
+- F1 checks the approval policy and the visible notice, not a rendered approval prompt or Full YOLO device run.
+- The screenshot comparison remains open. No image-capable reviewer or device build was available.

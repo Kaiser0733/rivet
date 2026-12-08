@@ -12,13 +12,16 @@ internal object CompactionNotice {
 
     const val COMMAND_KIND = "command_reply"
     const val APPROVAL_KIND = "approval_reply"
+    const val GOAL_UPDATE_KIND = "goal_update"
 
     const val RESTORE_KIND = "restore_notice"
     const val RESTORE_TEXT = "Terminal restarted by restore — earlier scrollback was cleared."
 
-    fun isTranscriptOnly(kind: String?): Boolean = kind == COMMAND_KIND || kind == APPROVAL_KIND
+    fun isTranscriptOnly(kind: String?): Boolean =
+        kind == COMMAND_KIND || kind == APPROVAL_KIND || kind == GOAL_UPDATE_KIND
 
-    fun isNotice(kind: String?): Boolean = kind == KIND || kind == RESTORE_KIND || kind == COMMAND_KIND
+    fun isNotice(kind: String?): Boolean =
+        kind == KIND || kind == RESTORE_KIND || kind == COMMAND_KIND || kind == GOAL_UPDATE_KIND
 }
 
 internal fun AgentMessage.isTranscriptEvent(): Boolean =

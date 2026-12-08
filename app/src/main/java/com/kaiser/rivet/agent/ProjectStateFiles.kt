@@ -9,8 +9,8 @@ import com.kaiser.rivet.workspace.WorkspacePath
  * Reads project memory, legacy goals, and run journals through SAF.
  */
 class ProjectStateFiles(private val workspace: SafWorkspace) {
-    suspend fun loadLegacyGoal(): GoalDocument? = read(GoalDocument.PATH)?.let {
-        try { GoalDocument.parse(it) } catch (_: Exception) { null }
+    suspend fun loadLegacyGoal(fallbackSession: String? = null): GoalDocument? = read(GoalDocument.PATH)?.let {
+        try { GoalDocument.parse(it, fallbackSession) } catch (_: Exception) { null }
     }
 
     suspend fun loadMemory(): String = read(MemoryFormat.PATH).orEmpty()

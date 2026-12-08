@@ -19,6 +19,12 @@ class PromptSpineTest {
             "HOME and TMPDIR", "Today is").forEach { assertFalse(it, text.contains(it)) }
     }
 
+    @Test fun theSpineSaysHowTheModelFinishesAGoal() {
+        val text = PromptSpine.render(workspace = true, model = "test-model", phoneAccess = false)
+        assertTrue(text.contains("update_goal"))
+        assertTrue(text.contains("complete or pause it"))
+    }
+
     @Test fun toolParagraphsRiseAndFallWithTheirTools() {
         val withTools = PromptSpine.render(workspace = true, model = "test-model", tools = tools)
         val readRule = "Read a file before overwriting or patching it"

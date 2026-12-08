@@ -31,10 +31,19 @@ import com.kaiser.rivet.agent.ToolOutputStore
 import com.kaiser.rivet.agent.AgentToolEffect
 import com.kaiser.rivet.agent.AgentToolLifecycle
 import com.kaiser.rivet.agent.AgentRunControl
+import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.GoalCommand
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.GoalCreated
+import com.kaiser.rivet.agent.GoalEditKey
+import com.kaiser.rivet.agent.GoalRoundDecision
+import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.GoalState
+import com.kaiser.rivet.agent.matches
+import com.kaiser.rivet.agent.GoalTool
+import com.kaiser.rivet.agent.goalRoundDecision
+import com.kaiser.rivet.agent.renderGoalRoundPrompt
 import com.kaiser.rivet.agent.MemoryFormat
 import com.kaiser.rivet.agent.PreparedAgentTool
 import com.kaiser.rivet.agent.ProjectRunStorage
@@ -318,7 +327,6 @@ class ChatViewModel internal constructor(
     private val secrets = SecretStore(app)
     private val visibility = Any()
     private val autonomyStore = AutonomyStore(app)
-    @Volatile private var autonomyMode = AutonomyMode.Ask
     val managedProcesses: ManagedProcesses = ManagedProcesses.forApplication(app)
     private var viewedBrowser: BrowserSession =
         BrowserRuntime.forApp(app, com.kaiser.rivet.local.LocalRuntime.models())
@@ -655,6 +663,7 @@ class ChatViewModel internal constructor(
         val acceptedUser: AgentMessage?,
         val starterOpening: Boolean,
         val notice: String?,
+        val goalChain: GoalChain?,
     )
 
     private val queuedLocalTurns = ArrayDeque<QueuedLocalTurn>()
@@ -785,9 +794,6 @@ class ChatViewModel internal constructor(
             }
         }
         selectedState.update { it.copy(userPricePerMillionUsd = spendStore.userPricePerMillionUsd()) }
-        viewModelScope.launch {
-            autonomyStore.mode.collect { autonomyMode = it }
-        }
         viewModelScope.launch {
             try {
                 workerStore.prune()
@@ -947,7 +953,7 @@ class ChatViewModel internal constructor(
         runJournal = journal
         fun ownsProject() = selectedState === owner && owner.value.currentSessionId == sessionId &&
             owner.value.projectIdentity == identity && owner.runJournal === journal
-        val storedProjectGoal = try { readProjectGoal(identity, files) }
+        val storedProjectGoal = try { readProjectGoal(identity, files, sessionId) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         val storedSessionGoal = try { sessionGoals.load(sessionId)?.takeIf { it.state != GoalState.Dropped } }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
@@ -1364,7 +1370,9 @@ class ChatViewModel internal constructor(
         drain.start()
     }
 
-    private fun acceptComposerMessage(owner: SessionRun, accepted: AgentMessage, acknowledge: Boolean) {
+    private fun acceptComposerMessage(
+        owner: SessionRun, accepted: AgentMessage, acknowledge: Boolean, goalChain: GoalChain? = null,
+    ) {
         owner.update { state ->
             val appended = state.messages + accepted
             val dropCount = (appended.size - 100).coerceAtLeast(0)
@@ -1383,7 +1391,7 @@ class ChatViewModel internal constructor(
             }.toMap()
             state.copy(
                 messages = nextMessages,
-                acceptedMessageCount = state.acceptedMessageCount + 1,
+                acceptedMessageCount = state.acceptedMessageCount + if (goalChain == null) 1 else 0,
                 composerAckCount = state.composerAckCount + if (acknowledge) 1 else 0,
                 streaming = true,
                 turnStartedAt = SystemClock.elapsedRealtime(),
@@ -1399,14 +1407,29 @@ class ChatViewModel internal constructor(
                 externalUndo = null,
             )
         }
-        owner.startTurn(accepted.text.trim(), retryingInterrupted = false, acceptedUser = accepted)
+        if (goalChain == null) {
+            owner.startTurn(accepted.text.trim(), retryingInterrupted = false, acceptedUser = accepted)
+        } else {
+            owner.startTurn(accepted.text, retryingInterrupted = false, acceptedUser = accepted, goalChain = goalChain)
+        }
     }
 
-    private suspend fun appendCommandReply(sessionId: String?, command: String, reply: String) {
-        val state = selectedState.value
+    private suspend fun SessionRun.appendCommandReply(
+        sessionId: String, command: String, reply: String, goalCreated: GoalCreated? = null,
+        announce: Boolean = true,
+    ) {
+        val state = value
+        if (!announce) {
+            update {
+                if (it.currentSessionId != sessionId) it
+                else it.copy(notice = null, error = null, commandAckCount = it.commandAckCount + 1)
+            }
+            return
+        }
         val row = InternalContext.commandReply(command, reply, state.currentSessionWorkspaceId)
-        if (sessionId != null) sessions?.appendCommandReply(sessionId, row)
-        selectedState.update {
+            .copy(goalCreated = goalCreated)
+        sessions?.appendCommandReply(sessionId, row)
+        update {
             if (it.currentSessionId != sessionId) it
             else {
                 val visible = (it.messages + row).takeLast(100)
@@ -1422,78 +1445,99 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private fun handleGoalCommand(input: String, command: GoalCommand) {
-        val sessionId = selectedState.value.currentSessionId ?: return
+    internal fun editGoal(expected: GoalEditKey, text: String) {
+        val objective = text.trim()
+        if (objective.isNotEmpty() && objective != expected.objective) {
+            handleGoalCommand("/goal edit", GoalCommand.Set(objective), expected, announce = false)
+        }
+    }
+
+    internal fun pauseGoal(expected: GoalEditKey) =
+        handleGoalCommand("/goal pause", GoalCommand.Pause, expected, announce = false)
+
+    internal fun resumeGoal(expected: GoalEditKey) =
+        handleGoalCommand("/goal resume", GoalCommand.Resume, expected, announce = false)
+
+    internal fun clearGoal(expected: GoalEditKey) =
+        handleGoalCommand("/goal clear", GoalCommand.Clear, expected, announce = false)
+
+    private fun handleGoalCommand(
+        input: String, command: GoalCommand, expected: GoalEditKey? = null, announce: Boolean = true,
+    ) {
+        val owner = selectedState
+        val sessionId = owner.value.currentSessionId ?: return
+        val projectId = owner.value.currentSessionWorkspaceId
+        if (expected != null && (!owner.value.ready ||
+                !expected.matches(owner.value.goal, projectId))) return
+        val changesGoal = command != GoalCommand.Status && command != GoalCommand.InvalidRoundLimit
+        if (changesGoal) {
+            if (command !is GoalCommand.SetRoundLimit) owner.goalCommandRevision++
+            owner.pendingGoalChanges++
+            if (owner.inGoalRound && (command is GoalCommand.Set ||
+                    command in setOf(GoalCommand.Pause, GoalCommand.Done, GoalCommand.Clear))) {
+                stopRun(owner)
+            }
+        }
         viewModelScope.launch {
             try {
-                val workspace = workspaceSelection.restore()?.first
-                val files = workspace?.let(::ProjectStateFiles)
-                projectState = files
-                runJournal = workspace?.let { workspaceRunJournal(it.tree.toString(), requireNotNull(files)) }
-                if (selectedState.value.currentSessionId != sessionId) return@launch
-                val projectId = workspace?.tree?.toString()
-                val projectStored = readProjectGoal(projectId, files)
-                val sessionStored = sessionGoals.load(sessionId)?.takeIf { it.state != GoalState.Dropped }
-                val projectOwned = projectStored.ownedBy(sessionId)
-                val goal = projectOwned ?: sessionStored.ownedBy(sessionId)
-                val goalProject = projectId.takeIf { projectStored == null || projectOwned != null }
-                when (command) {
-                    is GoalCommand.Set -> {
-                        if (command.text.isBlank()) {
-                            selectedState.update { it.copy(commandAckCount = it.commandAckCount + 1) }
-                            return@launch
-                        }
-                        val next = GoalDocument.replaceGoal(goal, command.text, sessionId)
-                        if (goalProject != null) sessionGoals.saveProject(goalProject, next)
-                        else sessionGoals.save(sessionId, next)
-                        projectGoal = if (goalProject != null) next else projectGoal
-                        sessionGoal = if (goalProject == null) next else sessionGoal
-                        selectedState.update {
-                            if (it.currentSessionId != sessionId) it
-                            else it.copy(goal = next, goalLine = next.lineForSession(sessionId))
-                        }
-                        appendCommandReply(sessionId, input, "Goal set: ${next.text.take(160)}")
+                val (reply, created) = try {
+                    val workspace = accessibleProject(projectId)
+                    val files = workspace?.let(::ProjectStateFiles)
+                    goalChanges.withLock {
+                        val stored = loadGoals(sessionId, workspace?.tree?.toString(), files)
+                        if (expected != null && (selectedState !== owner ||
+                                owner.value.currentSessionWorkspaceId != projectId ||
+                                stored.current?.editKey() != expected)) return@launch
+                        val reply = owner.applyGoalCommand(command, sessionId, stored, edit = expected != null)
+                        val created = if (command is GoalCommand.Set && expected == null) {
+                            owner.value.goal?.let { GoalCreated(it.text.take(1024), it.maxRounds) }
+                        } else null
+                        reply to created
                     }
-                    GoalCommand.Status -> appendCommandReply(sessionId, input, goal?.statusLine()
-                        ?: "No goal is set. Use /goal <what you want to achieve>.")
-                    GoalCommand.Pause, GoalCommand.Resume, GoalCommand.Done, GoalCommand.Clear -> {
-                        if (goal == null) {
-                            appendCommandReply(sessionId, input, "No goal is set.")
-                            return@launch
-                        }
-                        val state = when (command) {
-                            GoalCommand.Pause -> GoalState.Paused
-                            GoalCommand.Resume -> GoalState.Active
-                            GoalCommand.Done -> GoalState.Done
-                            else -> GoalState.Dropped
-                        }
-                        val next = goal.withState(state, sessionId)
-                        if (state == GoalState.Dropped) {
-                            if (goalProject != null) sessionGoals.saveProject(goalProject, next) else sessionGoals.save(sessionId, null)
-                        } else {
-                            if (goalProject != null) sessionGoals.saveProject(goalProject, next) else sessionGoals.save(sessionId, next)
-                        }
-                        projectGoal = if (goalProject != null) next.takeIf { state != GoalState.Dropped } else projectGoal
-                        sessionGoal = if (goalProject == null) next.takeIf { state != GoalState.Dropped } else sessionGoal
-                        val shown = if (state == GoalState.Dropped) null else next
-                        selectedState.update {
-                            if (it.currentSessionId != sessionId) it
-                            else it.copy(goal = shown, goalLine = shown.lineForSession(sessionId))
-                        }
-                        appendCommandReply(sessionId, input, when (state) {
-                            GoalState.Paused -> "Goal paused."
-                            GoalState.Active -> "Goal resumed."
-                            GoalState.Done -> "Goal marked done."
-                            GoalState.Dropped -> "Goal cleared."
-                        })
-                    }
+                } finally {
+                    if (changesGoal) owner.pendingGoalChanges--
                 }
-            } catch (e: CancellationException) { throw e
+                owner.appendCommandReply(sessionId, input, reply, created, announce)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                selectedState.update { it.copy(error = "Rivet couldn't update the goal. Try again.",
+                owner.update { it.copy(error = "Rivet couldn't update the goal. Try again.",
                     errorAction = null, commandAckCount = it.commandAckCount + 1) }
             }
         }
+    }
+
+    private suspend fun SessionRun.applyGoalCommand(
+        command: GoalCommand, sessionId: String, stored: StoredGoals, edit: Boolean,
+    ): String {
+        val goal = stored.current
+        when (command) {
+            is GoalCommand.Set -> {
+                val next = if (edit) requireNotNull(goal).copy(text = command.text)
+                    else GoalDocument.replaceGoal(goal, command.text, sessionId, command.maxRounds)
+                saveGoal(stored, sessionId, next, creating = goal == null)
+                return if (edit) "Goal updated." else "Goal set: ${next.text.take(160)}"
+            }
+            GoalCommand.Status -> return goal?.let {
+                "${it.statusLine()} · rounds ${it.roundsStarted}/${it.maxRounds}"
+            } ?: "Set a goal with /goal <objective>. To set a cap, use /goal --rounds <number> <objective>."
+            GoalCommand.InvalidRoundLimit -> return "Use a positive whole number for the round cap."
+            else -> Unit
+        }
+        if (goal == null) return "No goal is set."
+        if (command is GoalCommand.SetRoundLimit) {
+            saveGoal(stored, sessionId, goal.copy(maxRounds = command.maxRounds))
+            return "Round cap set to ${command.maxRounds}."
+        }
+        val (state, reply) = when (command) {
+            GoalCommand.Pause -> GoalState.Paused to "Goal paused."
+            GoalCommand.Resume -> GoalState.Active to "Goal resumed."
+            GoalCommand.Done -> GoalState.Done to "Goal marked done."
+            GoalCommand.Clear -> GoalState.Dropped to "Goal cleared."
+            else -> error("Unexpected goal command")
+        }
+        saveGoal(stored, sessionId, goal.withState(state, sessionId))
+        return reply
     }
 
     private suspend fun SessionRun.expandArchiveQueries(client: ProviderClient, config: ProviderConfig, prompt: String,
@@ -1524,10 +1568,33 @@ class ChatViewModel internal constructor(
             .filter(String::isNotBlank).take(4).toList()).distinct().take(6)
     }
 
+    private data class GoalRoundPrefix(val anchor: AgentMessage, val clockLine: String, val archive: String)
+
+    private data class GoalChain(
+        val provider: ProviderRuntimeResult.Ready,
+        val workspaceId: String?,
+        val revision: Long,
+        val autonomy: AutonomyMode,
+        val prefix: GoalRoundPrefix?,
+        val round: GoalRoundReservation? = null,
+    )
+
+    private data class GoalRoundReservation(
+        val message: AgentMessage,
+        val sessionId: String,
+        val number: Int,
+        val revision: Long,
+    )
+
+    private fun coordinatorRequest(
+        config: ProviderConfig, workspaceId: String?, messages: List<AgentMessage>,
+        tools: List<com.kaiser.rivet.agent.AgentToolDefinition>, phoneAccess: Boolean, pinnedArchive: String,
+    ): AgentRequest = coordinatorRequest(config, workspaceId, messages, tools, phoneAccess, pinnedArchive, null)
+
     private fun coordinatorRequest(
         config: ProviderConfig, workspaceId: String?, messages: List<AgentMessage>,
         tools: List<com.kaiser.rivet.agent.AgentToolDefinition>, phoneAccess: Boolean,
-        pinnedArchive: String,
+        pinnedArchive: String, goalPrefix: GoalRoundPrefix?,
     ): AgentRequest {
         val baseSystem = systemInstruction(workspaceId != null, config.model, phoneAccess = phoneAccess,
             tools = tools)
@@ -1538,11 +1605,13 @@ class ChatViewModel internal constructor(
             note.kind == "summary" && note.workspaceId == workspaceId
         } == true }
         val ordered = if (summary == null) messages else listOf(summary) + messages.filterNot { it === summary }
-        val projected = ArchiveRecall.splice(modelMessages(ordered, workspaceId, enforceWorkspace = true,
-            deferLiveSnapshots = true),
-            pinnedArchive, messages.lastOrNull { it.role == AgentRole.User })
         val currentUser = messages.lastOrNull { it.role == AgentRole.User && it.internalContext == null }
-        val timed = TimeContext.insert(projected, beforeText = currentUser?.text)
+        val prefix = goalPrefix?.takeIf { pin -> ordered.any { it === pin.anchor } }
+        val projected = ArchiveRecall.splice(modelMessages(ordered, workspaceId, enforceWorkspace = true,
+            deferLiveSnapshots = true, snapshotAnchor = prefix?.anchor),
+            prefix?.archive ?: pinnedArchive, prefix?.anchor ?: currentUser)
+        val timed = if (prefix == null) TimeContext.insert(projected, beforeText = currentUser?.text)
+            else TimeContext.insertBefore(projected, prefix.clockLine, prefix.anchor)
         val requestMessages = if (config.type == ProviderType.Local) {
             val textMessages = ProviderMediaAttachments.prepare(timed, config, config.model).messages
             if (ProviderVisionAttachments.needsPreparation(textMessages)) {
@@ -1575,7 +1644,8 @@ class ChatViewModel internal constructor(
                 it.name in AgentToolExecutor.phoneOnlyNames
             } else emptyList()) +
             (if (hasWorkspace) SubagentTools.definitions else emptyList()) +
-            (if (archiveAvailable) listOf(ArchiveRecall.definition) else emptyList())
+            (if (archiveAvailable) listOf(ArchiveRecall.definition) else emptyList()) +
+            (if (value.currentSessionId != null) listOf(GoalTool.definition) else emptyList())
         val state = value
         val refreshed = messages + GoalMemoryContext.updates(messages, workspaceId,
             state.goal.ownedBy(state.currentSessionId), state.memoryMarkdown)
@@ -1693,30 +1763,42 @@ class ChatViewModel internal constructor(
     }
 
     /** Move a no-project goal into the folder the user just opened. */
-    fun attachGoalToProject() {
-        val sessionId = selectedState.value.currentSessionId ?: return
+    internal fun attachGoalToProject(expected: GoalEditKey, projectId: String?) {
+        val owner = selectedState
+        val sessionId = owner.value.currentSessionId ?: return
+        if (projectId == null || !sameWorkspaceTree(owner.value.currentSessionWorkspaceId, projectId)) return
+        if (owner.value.goal?.editKey() != expected) return
         viewModelScope.launch {
             try {
-                val workspace = workspaceSelection.restore()?.first ?: return@launch
+                val workspace = workspaceSelection.openTree(Uri.parse(projectId))
                 val files = ProjectStateFiles(workspace)
-                val existing = readProjectGoal(workspace.tree.toString(), files)
-                if (existing != null) {
-                    selectedState.update { it.copy(goalAttachOffer = false,
-                        notice = "This project already has a goal.") }
-                    return@launch
+                goalChanges.withLock {
+                    if (selectedState !== owner || owner.value.currentSessionId != sessionId ||
+                        !sameWorkspaceTree(owner.value.currentSessionWorkspaceId, projectId) ||
+                        owner.value.goal?.editKey() != expected) return@launch
+                    val existing = readProjectGoal(projectId, files, sessionId)
+                    if (existing != null) {
+                        owner.update { it.copy(goalAttachOffer = false,
+                            notice = "This project already has a goal.") }
+                        return@launch
+                    }
+                    val pending = sessionGoals.load(sessionId) ?: return@launch
+                    if (pending.editKey() != expected) return@launch
+                    val attached = pending.copy(workspaceId = projectId)
+                        .withProgress("Attached to this project", sessionId)
+                    sessionGoals.saveProject(projectId, attached)
+                    sessionGoals.save(sessionId, null)
+                    owner.projectState = files
+                    owner.projectGoal = attached
+                    owner.sessionGoal = null
+                    owner.update { it.copy(goal = attached, goalLine = attached.lineForSession(it.currentSessionId),
+                        goalAttachOffer = false, notice = "Goal attached to this project.") }
                 }
-                val pending = sessionGoals.load(sessionId) ?: return@launch
-                val attached = pending.withProgress("Attached to this project", sessionId)
-                sessionGoals.saveProject(workspace.tree.toString(), attached)
-                sessionGoals.save(sessionId, null)
-                projectState = files
-                projectGoal = attached
-                sessionGoal = null
-                selectedState.update { it.copy(goal = attached, goalLine = attached.lineForSession(it.currentSessionId),
-                    goalAttachOffer = false, notice = "Goal attached to this project.") }
             } catch (e: CancellationException) { throw e
             } catch (_: Exception) {
-                selectedState.update { it.copy(error = "Rivet couldn't attach the goal to this project.") }
+                if (selectedState === owner) owner.update {
+                    it.copy(error = "Rivet couldn't attach the goal to this project.")
+                }
             }
         }
     }
@@ -1834,8 +1916,8 @@ class ChatViewModel internal constructor(
         val updates = mutableListOf<AgentMessage>()
         try {
             val files = ProjectStateFiles(workspace)
-            val project = readProjectGoal(workspaceId, files)
             val sessionId = value.currentSessionId
+            val project = readProjectGoal(workspaceId, files, sessionId)
             val session = sessionGoals.load(sessionId).ownedBy(sessionId)
             val goal = project.ownedBy(sessionId) ?: session
             val memory = files.loadMemory()
@@ -2124,28 +2206,122 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private suspend fun readProjectGoal(workspaceId: String?, files: ProjectStateFiles?): GoalDocument? =
-        sessionGoals.loadProject(workspaceId) { files?.loadLegacyGoal() }
+    private suspend fun readProjectGoal(
+        workspaceId: String?, files: ProjectStateFiles?, fallbackSession: String? = null,
+    ): GoalDocument? =
+        sessionGoals.loadProject(workspaceId) { files?.loadLegacyGoal(fallbackSession) }
             ?.takeIf { it.state != GoalState.Dropped }
+            ?.let { if (workspaceId != null) it.copy(workspaceId = workspaceId) else it }
 
-    private suspend fun SessionRun.appendGoalProgress(note: String) {
-        val sessionId = value.currentSessionId
-        val projectId = value.projectIdentity
-        val files = projectState
-        val stored = try { readProjectGoal(projectId, files) }
-            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        val ownedProject = stored.ownedBy(sessionId)
-        val goal = ownedProject ?: sessionGoal.ownedBy(sessionId) ?: return
-        if (goal.state != GoalState.Active || note.isBlank()) return
-        val next = goal.withProgress(note, sessionId)
-        if (ownedProject != null && projectId != null) {
-            sessionGoals.saveProject(projectId, next)
-            projectGoal = next
+    private data class StoredGoals(
+        val projectId: String?, val project: GoalDocument?, val session: GoalDocument?, val ownedProject: GoalDocument?,
+    ) {
+        val current: GoalDocument? get() = ownedProject ?: session
+    }
+
+    private suspend fun loadGoals(sessionId: String, projectId: String?, files: ProjectStateFiles?): StoredGoals {
+        val project = readProjectGoal(projectId, files, sessionId)
+        val owned = project.ownedBy(sessionId)
+        val session = sessionGoals.load(sessionId).ownedBy(sessionId)
+        return StoredGoals(projectId, project, session, owned)
+    }
+
+    private suspend fun SessionRun.saveGoal(
+        stored: StoredGoals, sessionId: String, next: GoalDocument, creating: Boolean = false,
+    ) {
+        val project = stored.projectId.takeIf { stored.ownedProject != null || creating && stored.project == null }
+        val saved = if (project != null) next.copy(workspaceId = project) else next.copy(workspaceId = null)
+        val shown = saved.ownedBy(sessionId)
+        if (project != null) {
+            sessionGoals.saveProject(project, saved)
+            projectGoal = shown
+            sessionGoal = stored.session
         } else {
-            sessionGoals.save(sessionId, next)
-            sessionGoal = next
+            sessionGoals.save(sessionId, shown)
+            projectGoal = stored.project
+            sessionGoal = shown
         }
-        update { it.copy(goal = next, goalLine = next.lineForSession(it.currentSessionId)) }
+        update { it.copy(goal = shown, goalLine = shown.lineForSession(sessionId),
+            goalAttachOffer = it.currentSessionWorkspaceId != null && projectGoal == null && sessionGoal != null) }
+    }
+
+    private suspend fun SessionRun.appendGoalNotice(
+        sessionId: String, state: GoalState, reason: String, workspaceId: String?,
+    ) {
+        val text = if (state == GoalState.Done) {
+            "Goal marked complete by the model: ${reason.take(400)}"
+        } else {
+            "Goal paused by the model: ${reason.take(400)}"
+        }
+        val notice = InternalContext(kind = CompactionNotice.GOAL_UPDATE_KIND, workspaceId = workspaceId,
+            content = text, digest = InternalContext.digest(text)).event()
+        try {
+            sessions?.appendGoalNotice(sessionId, notice)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the visible notice even when the transcript row cannot be written.
+        }
+        update {
+            if (it.currentSessionId != sessionId) it
+            else it.copy(messages = (it.messages + notice).takeLast(100))
+        }
+    }
+
+    private suspend fun SessionRun.appendGoalProgress(note: String, revision: Long) {
+        val sessionId = value.currentSessionId ?: return
+        val projectId = runtimeContext?.workspaceId
+        goalChanges.withLock {
+            if (goalCommandRevision != revision || pendingGoalChanges > 0) return
+            val stored = loadGoals(sessionId, projectId, projectState)
+            val goal = stored.current?.takeIf { it.state == GoalState.Active } ?: return
+            val next = goal.withProgress(note, sessionId)
+            if (next != goal) saveGoal(stored, sessionId, next)
+        }
+    }
+
+    private fun SessionRun.goalRoundAllowed(revision: Long): Boolean =
+        !userCancelled && !pauseRequested && goalCommandRevision == revision && pendingGoalChanges == 0 &&
+            value.queuedMessageCount == 0 && inboxWrites[this]?.isActive != true
+
+    private suspend fun SessionRun.reserveGoalRound(
+        sessionId: String, workspaceId: String?, files: ProjectStateFiles?, revision: Long,
+    ): GoalRoundReservation? = goalChanges.withLock {
+        if (!goalRoundAllowed(revision) || value.currentSessionId != sessionId) return@withLock null
+        val stored = loadGoals(sessionId, workspaceId, files)
+        val goal = stored.current ?: return@withLock null
+        if (!goalRoundAllowed(revision) ||
+            goalRoundDecision(goal.state, goal.roundsStarted, goal.maxRounds) != GoalRoundDecision.Refire) {
+            return@withLock null
+        }
+        val number = goal.roundsStarted + 1
+        val message = AgentMessage.user(renderGoalRoundPrompt(goal, number))
+            .copy(goalRound = GoalRoundSource(number, goal.maxRounds, System.currentTimeMillis()))
+        GoalRoundReservation(message, sessionId, number, revision)
+    }
+
+    private suspend fun SessionRun.commitGoalRound(
+        round: GoalRoundReservation, workspaceId: String?, files: ProjectStateFiles?,
+    ): Boolean = goalChanges.withLock {
+        if (!goalRoundAllowed(round.revision) || value.currentSessionId != round.sessionId) return@withLock false
+        val stored = loadGoals(round.sessionId, workspaceId, files)
+        val goal = stored.current?.takeIf { it.state == GoalState.Active } ?: return@withLock false
+        if (goal.roundsStarted != round.number - 1) return@withLock false
+        saveGoal(stored, round.sessionId, goal.copy(roundsStarted = round.number))
+        true
+    }
+
+    private suspend fun SessionRun.updateGoalFromTool(
+        sessionId: String, workspaceId: String?, files: ProjectStateFiles?, revision: Long,
+        state: GoalState, reason: String,
+    ): Boolean = goalChanges.withLock {
+        val stored = loadGoals(sessionId, workspaceId, files)
+        val goal = stored.current?.takeIf { it.state == GoalState.Active } ?: return@withLock false
+        if (userCancelled || pauseRequested || pendingGoalChanges > 0 || goalCommandRevision != revision ||
+            value.currentSessionId != sessionId) return@withLock false
+        saveGoal(stored, sessionId, goal.copy(state = state).withProgress(reason, sessionId))
+        appendGoalNotice(sessionId, state, reason, workspaceId)
+        true
     }
 
     // The model refused an effort. Saving the chosen level and running the same prompt
@@ -2240,12 +2416,14 @@ class ChatViewModel internal constructor(
     }
 
     private fun enqueueLocalTurn(owner: SessionRun, prompt: String, retryingInterrupted: Boolean,
-                                 acceptedUser: AgentMessage?, starterOpening: Boolean, notice: String?) {
+                                 acceptedUser: AgentMessage?, starterOpening: Boolean, notice: String?,
+                                 goalChain: GoalChain? = null) {
         val sessionId = owner.value.currentSessionId
         owner.currentCloud = false
         owner.providerKnown = true
         queuedLocalTurns.removeAll { it.owner === owner }
-        queuedLocalTurns.addLast(QueuedLocalTurn(owner, prompt, retryingInterrupted, acceptedUser, starterOpening, notice))
+        queuedLocalTurns.addLast(QueuedLocalTurn(owner, prompt, retryingInterrupted, acceptedUser, starterOpening, notice,
+            goalChain))
         runRegistry.markQueued(sessionId)
         owner.update { it.copy(streaming = true, activity = "Waiting for the local model…",
             streamingText = "", streamingReasoning = "", toolLifecycle = emptyList(),
@@ -2275,14 +2453,14 @@ class ChatViewModel internal constructor(
         val next = queuedLocalTurns.removeFirstOrNull() ?: return
         runRegistry.clearQueued(next.owner.value.currentSessionId)
         next.owner.startTurn(next.prompt, next.retryingInterrupted, next.acceptedUser,
-            next.starterOpening, next.notice)
+            next.starterOpening, next.notice, next.goalChain)
     }
 
     // A result or Stop can publish before the owner releases its run slot.
     private fun SessionRun.finishingJob(): Job? =
         job?.takeIf { (userCancelled || !value.streaming) && runRegistry.isActive(this) }
 
-    private fun SessionRun.launchRun(body: suspend CoroutineScope.() -> Unit) {
+    private fun SessionRun.launchRun(afterFinish: () -> Unit = {}, body: suspend CoroutineScope.() -> Unit) {
         userCancelled = false
         pauseRequested = false
         pauseAction = { reason -> pauseRun(this, reason) }
@@ -2311,6 +2489,7 @@ class ChatViewModel internal constructor(
                 runtimeContext = null
                 runRegistry.finish(this@launchRun)
                 reserveTurn(false)
+                afterFinish()
                 drainLocalQueue()
             }
         }
@@ -2335,19 +2514,20 @@ class ChatViewModel internal constructor(
 
     private fun SessionRun.startTurn(trimmed: String, retryingInterrupted: Boolean,
                          acceptedUser: AgentMessage? = null, starterOpening: Boolean = false,
-                         notice: String? = null) {
+                         notice: String? = null, goalChain: GoalChain? = null) {
         if (runRegistry.isActive(this)) {
             val finishing = finishingJob() ?: return
             runRegistry.scope.launch {
                 finishing.join()
-                if (!value.streaming) startTurn(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice)
+                if (!value.streaming) startTurn(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice,
+                    goalChain)
             }
             return
         }
         if (runRegistry.isQueued(value.currentSessionId)) return
         val localActive = runRegistry.activeRuns.value.values.any { !it.currentCloud || !it.providerKnown }
         if (!localActive) {
-            startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice)
+            startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
             return
         }
         // The model can be changed while a local turn runs. Resolve this turn's provider
@@ -2362,9 +2542,9 @@ class ChatViewModel internal constructor(
             } ?: true
             if (owner.userCancelled || !owner.value.streaming) return@launch
             if (local && runRegistry.activeRuns.value.values.any { !it.currentCloud }) {
-                enqueueLocalTurn(owner, trimmed, retryingInterrupted, acceptedUser, starterOpening, notice)
+                enqueueLocalTurn(owner, trimmed, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
             } else {
-                owner.startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice)
+                owner.startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
             }
         }
     }
@@ -2387,18 +2567,24 @@ class ChatViewModel internal constructor(
 
     private fun SessionRun.startTurnNow(trimmed: String, retryingInterrupted: Boolean,
                          acceptedUser: AgentMessage? = null, starterOpening: Boolean = false,
-                         notice: String? = null) {
+                         notice: String? = null, goalChain: GoalChain? = null) {
         val owner = this
         val current = value
         val sessionId = current.currentSessionId
         val wasInterrupted = current.interruptedTurn
+        val revision = goalChain?.revision ?: goalCommandRevision
+        var nextRound: (() -> Unit)? = null
+        inGoalRound = goalChain != null
         owner.update { it.copy(streaming = true, turnStartedAt = SystemClock.elapsedRealtime(),
             turnStartedWallClock = System.currentTimeMillis(),
             streamingText = "", streamingReasoning = "",
             activity = "Getting ready…",
             toolLifecycle = emptyList(), commandRunning = false, error = null, errorAction = null, notice = notice,
             interruptedTurn = false) }
-        launchRun {
+        launchRun(afterFinish = {
+            inGoalRound = false
+            if (goalRoundAllowed(revision)) nextRound?.invoke()
+        }) {
             var turnToken: String? = null
             var acceptedPersisted = false
             var requestStarted = false
@@ -2409,7 +2595,12 @@ class ChatViewModel internal constructor(
                 turnSupport("notification cleanup") { runtimeController.finishTurn(token) }
             }
             try {
-            val snapshot = providerSnapshot(wasInterrupted) ?: return@launchRun
+            val snapshot = goalChain?.provider ?: providerSnapshot(wasInterrupted) ?: return@launchRun
+            val turnAutonomy = goalChain?.autonomy ?: readAutonomyMode()
+            suspend fun turnApprovalMode(): AutonomyMode {
+                val live = readAutonomyMode()
+                return if (goalChain != null && live != turnAutonomy) AutonomyMode.Ask else live
+            }
             currentCloud = !SpendStore.isLocal(snapshot.config.baseUrl)
             providerKnown = true
             apiKey = snapshot.apiKey
@@ -2445,6 +2636,9 @@ class ChatViewModel internal constructor(
             } else null
             val workspace = selectedWorkspace.takeIf { localToolBlock == null }
             val workspaceId = workspace?.tree?.toString()
+            if (goalChain != null && (goalChain.workspaceId != workspaceId || !goalRoundAllowed(revision))) {
+                return@launchRun
+            }
             owner.runtimeContext?.workspaceId = workspaceId
             val projectNotice = localToolBlock ?: if (projectId != null && selectedWorkspace == null) {
                 PROJECT_ACCESS_LOST_MESSAGE
@@ -2480,7 +2674,7 @@ class ChatViewModel internal constructor(
             }
             // A `/name` gesture loads its skill for this turn; everything after the token
             // stays the task. Retries already carry the stripped task text.
-            val gesture = if (retryingInterrupted || starterOpening) null else skillGesture(trimmed, skills)
+            val gesture = if (retryingInterrupted || starterOpening || goalChain != null) null else skillGesture(trimmed, skills)
             val prompt = gesture?.task ?: trimmed
             val checkpointNotice = turnSupport("run start") {
                 if (workspaceId != null && workspace != null) {
@@ -2646,7 +2840,7 @@ class ChatViewModel internal constructor(
                         secretValues = { secrets.sensitiveValues().toList() },
                         turnSessionId = { sessionId }, sessions = { sessions },
                         recordSpend = { config, usage, estimated -> owner.recordSpend(config, usage, estimated) },
-                        readAutonomyMode = ::readAutonomyMode,
+                        readAutonomyMode = ::turnApprovalMode,
                         systemInstruction = { hasWorkspace, model ->
                             systemInstruction(hasWorkspace, model, phoneAccess = false)
                         },
@@ -2685,12 +2879,13 @@ class ChatViewModel internal constructor(
                     it.name in AgentToolExecutor.phoneOnlyNames
                 }) +
                 (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
-                (if (sessions != null) listOf(ArchiveRecall.definition) else emptyList())
+                (if (sessions != null) listOf(ArchiveRecall.definition) else emptyList()) +
+                (if (sessionId != null) listOf(GoalTool.definition) else emptyList())
             suspend fun runtimeContext(messages: List<AgentMessage>): List<AgentMessage> =
                 RuntimeSnapshot.updates(messages, workspaceId, RuntimeSnapshot.Facts(
                     project = if (workspaceId == null) null else owner.value.projectName ?: "the bound project",
                     grants = grantPaths,
-                    autonomy = autonomyMode,
+                    autonomy = turnAutonomy,
                     subagents = subagentTools != null,
                 ))
             suspend fun projectContext(messages: List<AgentMessage>): List<AgentMessage> = buildList {
@@ -2726,7 +2921,7 @@ class ChatViewModel internal constructor(
             } == true
             val archive = sessions?.takeIf { sessionId != null }
             var pinnedArchive = turnSupport("archive pins") { archive?.archiveTail(requireNotNull(sessionId)) }.orEmpty()
-            val recalling = !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
+            val recalling = goalChain == null && !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
                 turnSupport("archive history") {
                     if (sessionId == null) false else archive?.hasArchiveHistory(sessionId, retryingInterrupted)
                 } == true
@@ -2745,6 +2940,7 @@ class ChatViewModel internal constructor(
             } else emptyList()
             val recalledAnswer = ArchiveRecall.exactAnswer(prompt, recallWindows)
             val redactions = turnSupport("redactions") { secrets.sensitiveValues().toList() }.orEmpty()
+            var prefix = goalChain?.prefix
             val context = ContextPreparation(sessions, sessionId, client, snapshot.config,
                 turnId, owner.activeSummary, workspaceId, currentRequest = acceptedUser?.text,
                 savedGoal = { owner.value.goal.ownedBy(sessionId)?.text }, useRequestEstimate = true,
@@ -2753,7 +2949,7 @@ class ChatViewModel internal constructor(
                     if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = true) }
                 }) { messages, _ ->
                 coordinatorRequest(snapshot.config, workspaceId, messages, tools, phone != null,
-                    pinnedArchive)
+                    pinnedArchive, prefix)
             }
             // A retry always re-runs the transcript that is already there. The failed
             // request left its user message in it, and a failure after partial output also
@@ -2770,6 +2966,11 @@ class ChatViewModel internal constructor(
                 initialContext(history).filter { it.validatedContext() != null }
             }.orEmpty()
             val durable = (history + setupEvents + pendingUser).toMutableList()
+            if (prefix == null && value.goal?.state == GoalState.Active) {
+                durable.lastOrNull { it.role == AgentRole.User && it.internalContext == null }?.let {
+                    prefix = GoalRoundPrefix(it, TimeContext.line(), pinnedArchive)
+                }
+            }
             suspend fun saveTranscript(messages: List<AgentMessage>, interrupted: Boolean): Boolean =
                 turnSupport("transcript save") {
                     persistTurn(messages, interrupted)
@@ -2779,6 +2980,13 @@ class ChatViewModel internal constructor(
             acceptedPersisted = transcriptSaved
             if (!transcriptSaved && owner.inboxAccepted != null) {
                 throw java.io.IOException("Could not persist queued prompt")
+            }
+            if (goalChain?.round != null) {
+                if (!transcriptSaved) return@launchRun
+                val committed = turnSupport("goal round count") {
+                    commitGoalRound(goalChain.round, workspaceId, workspace?.let(::ProjectStateFiles))
+                } == true
+                if (!committed) return@launchRun
             }
             val updatedHistory = if (transcriptSaved && pendingUser.isNotEmpty() &&
                 owner.value.sessions.none { it.id == sessionId && it.hasMessages }) {
@@ -2913,7 +3121,12 @@ class ChatViewModel internal constructor(
                     }
                 },
                 prepareTool = { call ->
-                    val prepared = if (call.name == ArchiveRecall.TOOL && archive != null) {
+                    val prepared = if (call.name == GoalTool.NAME && sessionId != null && localToolBlock == null) {
+                        GoalTool.prepare(call) { state, reason ->
+                            updateGoalFromTool(sessionId, workspaceId, workspace?.let(::ProjectStateFiles),
+                                revision, state, reason)
+                        }
+                    } else if (call.name == ArchiveRecall.TOOL && archive != null) {
                         PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
                             val queries = runCatching { Json.parseToJsonElement(call.arguments).jsonObject["queries"]
                                 ?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrDefault(emptyList())
@@ -3054,7 +3267,7 @@ class ChatViewModel internal constructor(
                     loop.run(
                         initial = durable,
                         tools = tools,
-                        currentAutonomyMode = { readAutonomyMode() },
+                        currentAutonomyMode = ::turnApprovalMode,
                         onText = { delta ->
                             streamPreview.append(delta)
                             if (runRegistry.isActive(owner) && !userCancelled && delta.isNotEmpty() &&
@@ -3151,7 +3364,7 @@ class ChatViewModel internal constructor(
                 completedCoordinator = result.stopReason == AgentStopReason.Completed
                 if (runRegistry.isActive(owner)) {
                     owner.runtimeContext?.finishStart()
-                    finish(result, durable, snapshot.config)
+                    finish(result, durable, snapshot.config, revision)
                     acceptedPersisted = true
                     if (!userCancelled && !starterOpening && titleEligible && result.stopReason == AgentStopReason.Completed &&
                         owner.value.error == null) {
@@ -3243,6 +3456,21 @@ class ChatViewModel internal constructor(
                 turnSupport("browser cleanup") { runBrowser?.endAgentRun() }
                 sealTurnUndo(owner, checkpoints, workspaceId)
                 rehydrateExternalUndo(owner, externalTurnId)
+            }
+            if (!starterOpening && completedCoordinator && value.error == null && sessionId != null &&
+                value.goal?.state == GoalState.Active && currentCoroutineContext().isActive &&
+                goalRoundAllowed(revision) && readAutonomyMode() == turnAutonomy) {
+                val chain = GoalChain(snapshot, workspaceId, revision, turnAutonomy, prefix)
+                val next = turnSupport("goal round reservation") {
+                    reserveGoalRound(sessionId, workspaceId, workspace?.let(::ProjectStateFiles), revision)
+                }
+                if (next != null) nextRound = {
+                    if (goalRoundAllowed(revision) && value.currentSessionId == sessionId &&
+                        value.currentSessionWorkspaceId == projectId) {
+                        acceptComposerMessage(owner, next.message, acknowledge = false,
+                            goalChain = chain.copy(round = next))
+                    }
+                }
             }
             } catch (e: CancellationException) {
                 if (wasInterrupted && runRegistry.isActive(owner)) {
@@ -3367,7 +3595,7 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun SessionRun.finish(
-        result: AgentRunResult, durable: List<AgentMessage>, config: ProviderConfig,
+        result: AgentRunResult, durable: List<AgentMessage>, config: ProviderConfig, revision: Long,
     ) {
         val error = when (result.stopReason) {
             AgentStopReason.Completed -> null
@@ -3398,7 +3626,7 @@ class ChatViewModel internal constructor(
         if (progressNote != null) {
             turnSupport("goal progress") {
                 projectDeadline(5_000) {
-                    appendGoalProgress(if (result.stopReason == AgentStopReason.Completed) progressNote else "Stopped: $progressNote")
+                    appendGoalProgress(if (result.stopReason == AgentStopReason.Completed) progressNote else "Stopped: $progressNote", revision)
                 }
             }
         }
@@ -4112,6 +4340,7 @@ class ChatViewModel internal constructor(
     }
 
     companion object {
+        private val goalChanges = Mutex()
         internal const val UNSUPPORTED_REASONING_ERROR =
             "This model does not support that reasoning effort. Choose another level to send the same message again."
 

@@ -76,7 +76,7 @@ class TranscriptWorkerFoldTest {
             CompositionLocalProvider(LocalOpenTranscriptWorker provides { selected = it }) {
                 MessageList(state, onDismissError = {}, onOpenSettings = {}, onRetryProjectChanges = {},
                     onDiscardProjectChanges = {}, onRetryInterruptedTurn = {}, onDismissInterruptedTurn = {},
-                    onAttachGoal = {}, onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {},
+                    onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {},
                     missingFiles = emptySet(), browser = browser, modifier = Modifier.size(380.dp, 620.dp),
                     workers = listOf(worker))
             }

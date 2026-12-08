@@ -44,6 +44,14 @@ data class ProjectImageInput(val path: String, val cachePath: String)
 data class MediaInput(val modality: InputModality, val path: String, val mime: String, val extractedTrack: Boolean = false)
 
 @Serializable
+data class GoalRoundSource(val number: Int, val maxRounds: Int, val startedAtMillis: Long? = null) {
+    val label: String get() = "Goal round $number/$maxRounds"
+}
+
+@Serializable
+data class GoalCreated(val objective: String, val maxRounds: Int)
+
+@Serializable
 data class AgentMessage(
     val role: AgentRole,
     val text: String = "",
@@ -55,6 +63,8 @@ data class AgentMessage(
     val userImagePaths: List<String> = emptyList(),
     val mediaInputs: List<MediaInput> = emptyList(),
     val videoAttachments: List<VideoAttachment> = emptyList(),
+    val goalRound: GoalRoundSource? = null,
+    val goalCreated: GoalCreated? = null,
 ) {
     val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
 
@@ -138,6 +148,7 @@ enum class AgentToolEffect(
     PersistentProcess,
     Preview(false, false, true),
     BrowserAction,
+    GoalStateChange,
     Delegation,
 }
 
@@ -204,5 +215,6 @@ internal fun defaultEffect(name: String): AgentToolEffect = when (name) {
     "spawn_process", "stop_process" -> AgentToolEffect.PersistentProcess
     "open_app", "open_url", "open_file", "compose_intent" -> AgentToolEffect.BrowserAction
     "spawn_subagent" -> AgentToolEffect.Delegation
+    "update_goal" -> AgentToolEffect.GoalStateChange
     else -> AgentToolEffect.ReadOnly
 }

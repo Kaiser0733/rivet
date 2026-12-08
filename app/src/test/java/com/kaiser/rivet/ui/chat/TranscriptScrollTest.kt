@@ -48,7 +48,7 @@ class TranscriptScrollTest {
         compose.setContent {
             MessageList(state, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
-                onDismissInterruptedTurn = {}, onAttachGoal = {}, onRetryTurn = {},
+                onDismissInterruptedTurn = {}, onRetryTurn = {},
                 onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
@@ -80,7 +80,7 @@ class TranscriptScrollTest {
         compose.setContent {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
-                onDismissInterruptedTurn = {}, onAttachGoal = {}, onRetryTurn = {},
+                onDismissInterruptedTurn = {}, onRetryTurn = {},
                 onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
@@ -136,7 +136,7 @@ class TranscriptScrollTest {
         compose.setContent {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
-                onDismissInterruptedTurn = {}, onAttachGoal = {}, onRetryTurn = {},
+                onDismissInterruptedTurn = {}, onRetryTurn = {},
                 onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
@@ -180,7 +180,7 @@ class TranscriptScrollTest {
         compose.setContent {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
-                onDismissInterruptedTurn = {}, onAttachGoal = {}, onRetryTurn = {},
+                onDismissInterruptedTurn = {}, onRetryTurn = {},
                 onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
@@ -251,7 +251,7 @@ class TranscriptScrollTest {
         compose.setContent {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
-                onDismissInterruptedTurn = {}, onAttachGoal = {}, onRetryTurn = {},
+                onDismissInterruptedTurn = {}, onRetryTurn = {},
                 onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
