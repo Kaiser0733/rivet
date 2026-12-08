@@ -26,7 +26,7 @@ internal class SessionGoalStore(context: Context) {
         return withContext(Dispatchers.IO) {
             projectLock.withLock {
                 val stored = projectPreferences.getString(key, null)
-                if (stored != null) return@withLock decode(stored)
+                if (stored != null) decode(stored)?.let { return@withLock it }
                 legacy().also { saveProjectLocked(key, it) }
             }
         }

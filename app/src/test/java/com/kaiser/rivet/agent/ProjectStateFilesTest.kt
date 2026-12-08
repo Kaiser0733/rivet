@@ -64,6 +64,27 @@ class ProjectStateFilesTest {
         assertEquals(3, MemoryFormat.lineCount(ProjectStateFiles(workspace).loadMemory()))
     }
 
+    @Test fun aLegacyGoalWithoutSessionBelongsToTheReadingSession() = runBlocking {
+        RuntimeEnvironment.getApplication().getSharedPreferences("project_goals", 0).edit().clear().commit()
+        val files = ProjectStateFiles(workspace)
+        files.write(GoalDocument.PATH, "# Goal\nShip the docs\n\n## State\nactive")
+        val loaded = SessionGoalStore(RuntimeEnvironment.getApplication())
+            .loadProject(tree.toString()) { files.loadLegacyGoal("session-a") }
+        assertEquals("session-a", loaded?.sessionId)
+        assertNotNull(loaded?.ownedBy("session-a"))
+    }
+
+    @Test fun corruptStoredProjectGoalFallsBackToTheMarkdownFile() = runBlocking {
+        RuntimeEnvironment.getApplication().getSharedPreferences("project_goals", 0).edit()
+            .putString(tree.toString(), "{not json").commit()
+        val files = ProjectStateFiles(workspace)
+        files.write(GoalDocument.PATH, "# Goal\nShip the docs\n\n## State\nactive")
+        val loaded = SessionGoalStore(RuntimeEnvironment.getApplication())
+            .loadProject(tree.toString(), files::loadLegacyGoal)
+        assertNotNull(loaded)
+        assertEquals("Ship the docs", loaded?.text)
+    }
+
     @Test fun aLegacyWorkspaceRunJournalIsImportedAndTheMirrorRemoved() = runBlocking {
         val files = ProjectStateFiles(workspace)
         var run = RunMachine.begin("run-1", workspace.tree.toString(), "Build the feature",

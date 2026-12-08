@@ -953,7 +953,7 @@ class ChatViewModel internal constructor(
         runJournal = journal
         fun ownsProject() = selectedState === owner && owner.value.currentSessionId == sessionId &&
             owner.value.projectIdentity == identity && owner.runJournal === journal
-        val storedProjectGoal = try { readProjectGoal(identity, files) }
+        val storedProjectGoal = try { readProjectGoal(identity, files, sessionId) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         val storedSessionGoal = try { sessionGoals.load(sessionId)?.takeIf { it.state != GoalState.Dropped } }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
@@ -1776,7 +1776,7 @@ class ChatViewModel internal constructor(
                     if (selectedState !== owner || owner.value.currentSessionId != sessionId ||
                         !sameWorkspaceTree(owner.value.currentSessionWorkspaceId, projectId) ||
                         owner.value.goal?.editKey() != expected) return@launch
-                    val existing = readProjectGoal(projectId, files)
+                    val existing = readProjectGoal(projectId, files, sessionId)
                     if (existing != null) {
                         owner.update { it.copy(goalAttachOffer = false,
                             notice = "This project already has a goal.") }
@@ -1916,8 +1916,8 @@ class ChatViewModel internal constructor(
         val updates = mutableListOf<AgentMessage>()
         try {
             val files = ProjectStateFiles(workspace)
-            val project = readProjectGoal(workspaceId, files)
             val sessionId = value.currentSessionId
+            val project = readProjectGoal(workspaceId, files, sessionId)
             val session = sessionGoals.load(sessionId).ownedBy(sessionId)
             val goal = project.ownedBy(sessionId) ?: session
             val memory = files.loadMemory()
@@ -2206,8 +2206,10 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private suspend fun readProjectGoal(workspaceId: String?, files: ProjectStateFiles?): GoalDocument? =
-        sessionGoals.loadProject(workspaceId) { files?.loadLegacyGoal() }
+    private suspend fun readProjectGoal(
+        workspaceId: String?, files: ProjectStateFiles?, fallbackSession: String? = null,
+    ): GoalDocument? =
+        sessionGoals.loadProject(workspaceId) { files?.loadLegacyGoal(fallbackSession) }
             ?.takeIf { it.state != GoalState.Dropped }
             ?.let { if (workspaceId != null) it.copy(workspaceId = workspaceId) else it }
 
@@ -2218,7 +2220,7 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun loadGoals(sessionId: String, projectId: String?, files: ProjectStateFiles?): StoredGoals {
-        val project = readProjectGoal(projectId, files)
+        val project = readProjectGoal(projectId, files, sessionId)
         val owned = project.ownedBy(sessionId)
         val session = sessionGoals.load(sessionId).ownedBy(sessionId)
         return StoredGoals(projectId, project, session, owned)
