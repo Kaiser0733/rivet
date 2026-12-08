@@ -104,6 +104,7 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     var goalCommandRevision = 0L
     var pendingGoalChanges = 0
     var inGoalRound = false
+    var goalIgnitionPending = false
     var memoryMarkdown: String = ""
     var currentRun: RunRecord? = null
     var runResumeContext: Boolean = false
