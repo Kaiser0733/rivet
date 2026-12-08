@@ -3987,6 +3987,34 @@ class ChatViewModelTest {
         assertEquals("Ship the docs", com.kaiser.rivet.storage.SessionGoalStore(app).load(id)?.text)
     }
 
+    @Test fun aGoalRoundWaitsForTheLocalSlotBeforeStarting() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        val config = ProviderConfig("local", ProviderType.Local, "Local",
+            "http://127.0.0.1:8080/v1", "local-model")
+        lateinit var viewModel: ChatViewModel
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "Initial turn"), AgentResponse(text = "Round one"),
+        )), titles = true) {
+            val fake = SessionRun().apply { currentCloud = false; providerKnown = true }
+            viewModel.runRegistry.activeRuns.value =
+                viewModel.runRegistry.activeRuns.value + ("other-session" to fake)
+        }
+        viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        viewModel.send("/goal --rounds 2 Ship the docs")
+        await(viewModel) { it.commandAckCount == 1L }
+        viewModel.send("Start work")
+        withTimeout(15_000) {
+            while (provider.requests.count { it.tools.isNotEmpty() } < 2 &&
+                !viewModel.runRegistry.isQueued(id) && viewModel.uiState.value.streaming) delay(10)
+        }
+
+        assertTrue(viewModel.runRegistry.isQueued(id))
+        assertEquals(1, provider.requests.count { it.tools.isNotEmpty() })
+    }
+
     private suspend fun startGoalTest(provider: QueueProvider): ChatViewModel {
         val sessions = CodingSessions(app)
         val id = requireNotNull(sessions.create(null).id)

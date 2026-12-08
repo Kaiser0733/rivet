@@ -663,6 +663,7 @@ class ChatViewModel internal constructor(
         val acceptedUser: AgentMessage?,
         val starterOpening: Boolean,
         val notice: String?,
+        val goalChain: GoalChain?,
     )
 
     private val queuedLocalTurns = ArrayDeque<QueuedLocalTurn>()
@@ -1409,7 +1410,7 @@ class ChatViewModel internal constructor(
         if (goalChain == null) {
             owner.startTurn(accepted.text.trim(), retryingInterrupted = false, acceptedUser = accepted)
         } else {
-            owner.startTurnNow(accepted.text, retryingInterrupted = false, acceptedUser = accepted, goalChain = goalChain)
+            owner.startTurn(accepted.text, retryingInterrupted = false, acceptedUser = accepted, goalChain = goalChain)
         }
     }
 
@@ -2401,12 +2402,14 @@ class ChatViewModel internal constructor(
     }
 
     private fun enqueueLocalTurn(owner: SessionRun, prompt: String, retryingInterrupted: Boolean,
-                                 acceptedUser: AgentMessage?, starterOpening: Boolean, notice: String?) {
+                                 acceptedUser: AgentMessage?, starterOpening: Boolean, notice: String?,
+                                 goalChain: GoalChain? = null) {
         val sessionId = owner.value.currentSessionId
         owner.currentCloud = false
         owner.providerKnown = true
         queuedLocalTurns.removeAll { it.owner === owner }
-        queuedLocalTurns.addLast(QueuedLocalTurn(owner, prompt, retryingInterrupted, acceptedUser, starterOpening, notice))
+        queuedLocalTurns.addLast(QueuedLocalTurn(owner, prompt, retryingInterrupted, acceptedUser, starterOpening, notice,
+            goalChain))
         runRegistry.markQueued(sessionId)
         owner.update { it.copy(streaming = true, activity = "Waiting for the local model…",
             streamingText = "", streamingReasoning = "", toolLifecycle = emptyList(),
@@ -2436,7 +2439,7 @@ class ChatViewModel internal constructor(
         val next = queuedLocalTurns.removeFirstOrNull() ?: return
         runRegistry.clearQueued(next.owner.value.currentSessionId)
         next.owner.startTurn(next.prompt, next.retryingInterrupted, next.acceptedUser,
-            next.starterOpening, next.notice)
+            next.starterOpening, next.notice, next.goalChain)
     }
 
     // A result or Stop can publish before the owner releases its run slot.
@@ -2497,19 +2500,20 @@ class ChatViewModel internal constructor(
 
     private fun SessionRun.startTurn(trimmed: String, retryingInterrupted: Boolean,
                          acceptedUser: AgentMessage? = null, starterOpening: Boolean = false,
-                         notice: String? = null) {
+                         notice: String? = null, goalChain: GoalChain? = null) {
         if (runRegistry.isActive(this)) {
             val finishing = finishingJob() ?: return
             runRegistry.scope.launch {
                 finishing.join()
-                if (!value.streaming) startTurn(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice)
+                if (!value.streaming) startTurn(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice,
+                    goalChain)
             }
             return
         }
         if (runRegistry.isQueued(value.currentSessionId)) return
         val localActive = runRegistry.activeRuns.value.values.any { !it.currentCloud || !it.providerKnown }
         if (!localActive) {
-            startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice)
+            startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
             return
         }
         // The model can be changed while a local turn runs. Resolve this turn's provider
@@ -2524,9 +2528,9 @@ class ChatViewModel internal constructor(
             } ?: true
             if (owner.userCancelled || !owner.value.streaming) return@launch
             if (local && runRegistry.activeRuns.value.values.any { !it.currentCloud }) {
-                enqueueLocalTurn(owner, trimmed, retryingInterrupted, acceptedUser, starterOpening, notice)
+                enqueueLocalTurn(owner, trimmed, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
             } else {
-                owner.startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice)
+                owner.startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
             }
         }
     }
