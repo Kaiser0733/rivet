@@ -1416,8 +1416,16 @@ class ChatViewModel internal constructor(
 
     private suspend fun SessionRun.appendCommandReply(
         sessionId: String, command: String, reply: String, goalCreated: GoalCreated? = null,
+        announce: Boolean = true,
     ) {
         val state = value
+        if (!announce) {
+            update {
+                if (it.currentSessionId != sessionId) it
+                else it.copy(notice = null, error = null, commandAckCount = it.commandAckCount + 1)
+            }
+            return
+        }
         val row = InternalContext.commandReply(command, reply, state.currentSessionWorkspaceId)
             .copy(goalCreated = goalCreated)
         sessions?.appendCommandReply(sessionId, row)
@@ -1440,20 +1448,22 @@ class ChatViewModel internal constructor(
     internal fun editGoal(expected: GoalEditKey, text: String) {
         val objective = text.trim()
         if (objective.isNotEmpty() && objective != expected.objective) {
-            handleGoalCommand("/goal edit", GoalCommand.Set(objective), expected)
+            handleGoalCommand("/goal edit", GoalCommand.Set(objective), expected, announce = false)
         }
     }
 
     internal fun pauseGoal(expected: GoalEditKey) =
-        handleGoalCommand("/goal pause", GoalCommand.Pause, expected)
+        handleGoalCommand("/goal pause", GoalCommand.Pause, expected, announce = false)
 
     internal fun resumeGoal(expected: GoalEditKey) =
-        handleGoalCommand("/goal resume", GoalCommand.Resume, expected)
+        handleGoalCommand("/goal resume", GoalCommand.Resume, expected, announce = false)
 
     internal fun clearGoal(expected: GoalEditKey) =
-        handleGoalCommand("/goal clear", GoalCommand.Clear, expected)
+        handleGoalCommand("/goal clear", GoalCommand.Clear, expected, announce = false)
 
-    private fun handleGoalCommand(input: String, command: GoalCommand, expected: GoalEditKey? = null) {
+    private fun handleGoalCommand(
+        input: String, command: GoalCommand, expected: GoalEditKey? = null, announce: Boolean = true,
+    ) {
         val owner = selectedState
         val sessionId = owner.value.currentSessionId ?: return
         val projectId = owner.value.currentSessionWorkspaceId
@@ -1487,7 +1497,7 @@ class ChatViewModel internal constructor(
                 } finally {
                     if (changesGoal) owner.pendingGoalChanges--
                 }
-                owner.appendCommandReply(sessionId, input, reply, created)
+                owner.appendCommandReply(sessionId, input, reply, created, announce)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

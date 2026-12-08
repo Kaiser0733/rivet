@@ -4162,7 +4162,8 @@ class ChatViewModelTest {
         viewModel.editGoal(stale, "Overwrite replacement")
         assertEquals("Verify the docs", viewModel.uiState.value.goal?.text)
         viewModel.clearGoal(requireNotNull(replaced.goal).editKey())
-        await(viewModel) { it.goal == null && it.commandAckCount == 6L }
+        val cleared = await(viewModel) { it.goal == null && it.commandAckCount == 6L }
+        assertEquals(2, cleared.messages.count { it.internalContext?.kind == "command_reply" })
         Unit
     }
 
