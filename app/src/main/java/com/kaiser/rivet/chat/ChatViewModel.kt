@@ -1502,10 +1502,11 @@ class ChatViewModel internal constructor(
                     if (changesGoal) owner.pendingGoalChanges--
                 }
                 owner.appendCommandReply(sessionId, input, reply, created, announce)
-                if (((command is GoalCommand.Set && expected == null) || command == GoalCommand.Resume) &&
-                    !replacingGoalRound) {
-                    if (owner.value.streaming) owner.goalIgnitionPending = true
-                    else owner.igniteGoalRound(sessionId, projectId, owner.goalCommandRevision)
+                if ((command is GoalCommand.Set && expected == null && !replacingGoalRound) ||
+                    command == GoalCommand.Resume) {
+                    owner.goalIgnitionPending = true
+                    owner.goalIgnitionStopGeneration = owner.stopGeneration
+                    owner.consumeGoalIgnition(sessionId, projectId, owner.goalCommandRevision)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1516,8 +1517,15 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private fun SessionRun.igniteGoalRound(sessionId: String, projectId: String?, revision: Long) {
-        if (!ignitionIdle(sessionId, projectId)) return
+    private fun SessionRun.consumeGoalIgnition(sessionId: String, projectId: String?, revision: Long) {
+        if (!goalIgnitionPending || !ignitionIdle(sessionId, projectId)) return
+        if (goalIgnitionStopGeneration != stopGeneration) {
+            goalIgnitionPending = false
+            return
+        }
+        goalIgnitionPending = false
+        userCancelled = false
+        pauseRequested = false
         viewModelScope.launch {
             if (!ignitionIdle(sessionId, projectId) || !goalRoundAllowed(revision)) return@launch
             val snapshot = providerSnapshot() ?: return@launch
@@ -1526,7 +1534,7 @@ class ChatViewModel internal constructor(
             val round = reserveGoalRound(sessionId, projectId, workspace?.let(::ProjectStateFiles), revision)
                 ?: return@launch
             if (!ignitionIdle(sessionId, projectId) || !goalRoundAllowed(revision)) return@launch
-            acceptComposerMessage(this@igniteGoalRound, round.message, acknowledge = false,
+            acceptComposerMessage(this@consumeGoalIgnition, round.message, acknowledge = false,
                 goalChain = GoalChain(snapshot, projectId, revision, readAutonomyMode(), prefix = null, round = round))
         }
     }
@@ -2615,11 +2623,11 @@ class ChatViewModel internal constructor(
             val continued = if (goalRoundAllowed(revision)) nextRound else null
             continued?.invoke()
             if (goalIgnitionPending) {
-                goalIgnitionPending = false
                 val currentSession = value.currentSessionId
-                if (continued == null && currentSession != null && !userCancelled && !pauseRequested &&
-                    value.error == null) {
-                    igniteGoalRound(currentSession, value.currentSessionWorkspaceId, goalCommandRevision)
+                if (continued == null && currentSession != null && value.error == null) {
+                    consumeGoalIgnition(currentSession, value.currentSessionWorkspaceId, goalCommandRevision)
+                } else {
+                    goalIgnitionPending = false
                 }
             }
         }) {
@@ -3911,6 +3919,7 @@ class ChatViewModel internal constructor(
     fun cancel() = stop()
 
     private fun stopRun(owner: SessionRun) {
+        owner.stopGeneration++
         if (stopQueuedTurn(owner)) return
         if (!runRegistry.isActive(owner)) {
             if (owner.value.streaming) {
@@ -3939,6 +3948,7 @@ class ChatViewModel internal constructor(
 
     private fun pauseRun(owner: SessionRun, reason: RunPauseReason) {
         if (!runRegistry.isActive(owner) || !owner.value.streaming) return
+        owner.stopGeneration++
         browserFor(owner.value.currentSessionWorkspaceId).dismissChatPreview()
         owner.pauseRequested = true
         owner.pauseReason = reason
