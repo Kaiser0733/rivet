@@ -1407,7 +1407,11 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
         if (message.role == AgentRole.Assistant && !reasoning.isNullOrBlank()) {
             ReasoningRow(reasoning, streaming = false, id = "thinking-$messageKey")
         }
-        if (message.role == AgentRole.User) {
+        val goalRound = message.goalRound
+        if (goalRound != null) {
+            Text(goalRound.label, style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (message.role == AgentRole.User) {
             val display = remember(message) { message.userDisplay() }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(

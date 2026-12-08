@@ -28,7 +28,7 @@ internal fun slashRows(installed: List<Skill>, query: String, compactEnabled: Bo
                 enabled = action != SlashAction.Compact || compactEnabled))
         }
     }
-    row(null, "Goal", "Set or view the goal for a long-running task", SlashAction.Goal)
+    row(null, "Goal", "Set a goal or change its round cap with /goal --rounds <number>", SlashAction.Goal)
     row(null, "Feedback", "Record feedback about this session", SlashAction.Feedback)
     row("Commands", "Compact", "Compact older conversation history", SlashAction.Compact)
     row("Commands", "YOLO",
