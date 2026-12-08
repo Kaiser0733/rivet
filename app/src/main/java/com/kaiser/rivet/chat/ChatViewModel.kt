@@ -34,6 +34,8 @@ import com.kaiser.rivet.agent.AgentRunControl
 import com.kaiser.rivet.agent.GoalCommand
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.GoalCreated
+import com.kaiser.rivet.agent.GoalEditKey
 import com.kaiser.rivet.agent.GoalRoundDecision
 import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.GoalState
@@ -1410,9 +1412,12 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private suspend fun SessionRun.appendCommandReply(sessionId: String, command: String, reply: String) {
+    private suspend fun SessionRun.appendCommandReply(
+        sessionId: String, command: String, reply: String, goalCreated: GoalCreated? = null,
+    ) {
         val state = value
         val row = InternalContext.commandReply(command, reply, state.currentSessionWorkspaceId)
+            .copy(goalCreated = goalCreated)
         sessions?.appendCommandReply(sessionId, row)
         update {
             if (it.currentSessionId != sessionId) it
@@ -1430,10 +1435,27 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private fun handleGoalCommand(input: String, command: GoalCommand) {
+    internal fun editGoal(expected: GoalEditKey, text: String) {
+        val objective = text.trim()
+        if (objective.isNotEmpty() && objective != expected.objective) {
+            handleGoalCommand("/goal edit", GoalCommand.Set(objective), expected)
+        }
+    }
+
+    internal fun pauseGoal(expected: GoalEditKey) =
+        handleGoalCommand("/goal pause", GoalCommand.Pause, expected)
+
+    internal fun resumeGoal(expected: GoalEditKey) =
+        handleGoalCommand("/goal resume", GoalCommand.Resume, expected)
+
+    internal fun clearGoal(expected: GoalEditKey) =
+        handleGoalCommand("/goal clear", GoalCommand.Clear, expected)
+
+    private fun handleGoalCommand(input: String, command: GoalCommand, expected: GoalEditKey? = null) {
         val owner = selectedState
         val sessionId = owner.value.currentSessionId ?: return
         val projectId = owner.value.currentSessionWorkspaceId
+        if (expected != null && (!owner.value.ready || owner.value.goal?.editKey() != expected)) return
         val changesGoal = command != GoalCommand.Status && command != GoalCommand.InvalidRoundLimit
         if (changesGoal) {
             if (command !is GoalCommand.SetRoundLimit) owner.goalCommandRevision++
@@ -1445,17 +1467,24 @@ class ChatViewModel internal constructor(
         }
         viewModelScope.launch {
             try {
-                val reply = try {
+                val (reply, created) = try {
                     val workspace = accessibleProject(projectId)
                     val files = workspace?.let(::ProjectStateFiles)
                     goalChanges.withLock {
                         val stored = loadGoals(sessionId, workspace?.tree?.toString(), files)
-                        owner.applyGoalCommand(command, sessionId, stored)
+                        if (expected != null && (selectedState !== owner ||
+                                owner.value.currentSessionWorkspaceId != projectId ||
+                                stored.current?.editKey() != expected)) return@launch
+                        val reply = owner.applyGoalCommand(command, sessionId, stored, edit = expected != null)
+                        val created = if (command is GoalCommand.Set && expected == null) {
+                            owner.value.goal?.let { GoalCreated(it.text.take(1024), it.maxRounds) }
+                        } else null
+                        reply to created
                     }
                 } finally {
                     if (changesGoal) owner.pendingGoalChanges--
                 }
-                owner.appendCommandReply(sessionId, input, reply)
+                owner.appendCommandReply(sessionId, input, reply, created)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1466,14 +1495,15 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun SessionRun.applyGoalCommand(
-        command: GoalCommand, sessionId: String, stored: StoredGoals,
+        command: GoalCommand, sessionId: String, stored: StoredGoals, edit: Boolean,
     ): String {
         val goal = stored.current
         when (command) {
             is GoalCommand.Set -> {
-                val next = GoalDocument.replaceGoal(goal, command.text, sessionId, command.maxRounds)
+                val next = if (edit) requireNotNull(goal).copy(text = command.text)
+                    else GoalDocument.replaceGoal(goal, command.text, sessionId, command.maxRounds)
                 saveGoal(stored, sessionId, next, creating = goal == null)
-                return "Goal set: ${next.text.take(160)}"
+                return if (edit) "Goal updated." else "Goal set: ${next.text.take(160)}"
             }
             GoalCommand.Status -> return goal?.let {
                 "${it.statusLine()} · rounds ${it.roundsStarted}/${it.maxRounds}"
@@ -2205,7 +2235,7 @@ class ChatViewModel internal constructor(
         val next = goal.copy(roundsStarted = goal.roundsStarted + 1)
         saveGoal(stored, sessionId, next)
         AgentMessage.user(renderGoalRoundPrompt(next, next.roundsStarted))
-            .copy(goalRound = GoalRoundSource(next.roundsStarted, next.maxRounds))
+            .copy(goalRound = GoalRoundSource(next.roundsStarted, next.maxRounds, System.currentTimeMillis()))
     }
 
     private suspend fun SessionRun.updateGoalFromTool(

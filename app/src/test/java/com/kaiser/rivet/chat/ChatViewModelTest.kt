@@ -3982,6 +3982,40 @@ class ChatViewModelTest {
         assertTrue(provider.requests.drop(1).all { it.messages.last().text.contains("Round: 1/50") })
     }
 
+    @Test fun goalBarVerbsUseTheSavedGoalAndRejectAReplacedDraft() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        viewModel.send("/goal --rounds 12 Ship the docs")
+        val created = await(viewModel) { it.goal != null && it.commandAckCount == 1L }
+        val event = sessions.recent(id).single { it.goalCreated != null }
+        assertEquals(AgentRole.Context, event.role)
+        assertEquals("Ship the docs", event.goalCreated?.objective)
+        assertEquals(12, event.goalCreated?.maxRounds)
+
+        viewModel.pauseGoal(requireNotNull(created.goal).editKey())
+        val paused = await(viewModel) { it.commandAckCount == 2L && it.goal?.state == GoalState.Paused }
+        viewModel.resumeGoal(requireNotNull(paused.goal).editKey())
+        val resumed = await(viewModel) { it.commandAckCount == 3L && it.goal?.state == GoalState.Active }
+        viewModel.editGoal(requireNotNull(resumed.goal).editKey(), "Verify the docs")
+        val edited = await(viewModel) { it.commandAckCount == 4L && it.goal?.text == "Verify the docs" }
+        assertEquals(12, edited.goal?.maxRounds)
+        assertEquals(created.goal?.id, edited.goal?.id)
+        assertEquals(1, sessions.recent(id).count { it.goalCreated != null })
+
+        val stale = requireNotNull(edited.goal).editKey()
+        viewModel.send("/goal Verify the docs")
+        val replaced = await(viewModel) { it.commandAckCount == 5L }
+        viewModel.editGoal(stale, "Overwrite replacement")
+        assertEquals("Verify the docs", viewModel.uiState.value.goal?.text)
+        viewModel.clearGoal(requireNotNull(replaced.goal).editKey())
+        await(viewModel) { it.goal == null && it.commandAckCount == 6L }
+        Unit
+    }
+
     @Test fun goalCommandWorksWithoutAProjectOrProvider() = runBlocking {
         val viewModel = newChatViewModel(app, RejectingPersistence("goal-test"),
             ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },

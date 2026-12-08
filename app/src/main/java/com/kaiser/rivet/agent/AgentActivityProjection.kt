@@ -32,7 +32,7 @@ data class AgentActivityGroup(
 sealed interface AgentConversationItem {
     data class Message(val message: AgentMessage) : AgentConversationItem
     data class Activity(val group: AgentActivityGroup) : AgentConversationItem
-    data class SystemNotice(val text: String) : AgentConversationItem
+    data class SystemNotice(val text: String, val goalCreated: GoalCreated? = null) : AgentConversationItem
 }
 
 /** Projects correlated transcript events and temporary lifecycle telemetry into display-only activity. */
@@ -83,7 +83,8 @@ object AgentActivityProjection {
                         context?.kind == MemoryProposalDeclined.KIND ->
                             items += AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE)
                         context != null && CompactionNotice.isNotice(context.kind) ->
-                            items += AgentConversationItem.SystemNotice(CompactionNotice.display(context.content))
+                            items += AgentConversationItem.SystemNotice(CompactionNotice.display(context.content),
+                                message.goalCreated.takeIf { context.kind == CompactionNotice.COMMAND_KIND })
                     }
                 }
             }
