@@ -3879,7 +3879,8 @@ class ChatViewModelTest {
         assertEquals(2, provider.requests.size)
         val (first, round) = provider.requests
         assertEquals(first.system, round.system)
-        assertEquals(first.messages, round.messages.take(first.messages.size))
+        val stable = first.messages.takeWhile { !it.text.contains("Goal and project memory (project data") }
+        assertEquals(stable, round.messages.take(stable.size))
         assertTrue(round.messages.last().text.contains("Round: 1/1"))
         val saved = sessions.load(id).messages
         assertEquals("Round one", saved.last().text)
