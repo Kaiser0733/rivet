@@ -79,3 +79,36 @@ Provider cache billing, live model decisions, and low-RAM device behavior were n
 - F9 uses an injected active local run; it does not run two real local model requests or measure memory.
 - F1 checks the approval policy and the visible notice, not a rendered approval prompt or Full YOLO device run.
 - The screenshot comparison remains open. No image-capable reviewer or device build was available.
+
+## Goal ignition
+
+Branch `fix/goal-ignition`, cut from `main` at `f72ef1ca`. One commit: `37266b21 Start a goal round when a goal is set or resumed`.
+
+### Changes
+
+- A successful new-goal `/goal …` (`expected == null`) or `/goal resume` now arms round 1. If the session is idle, `igniteGoalRound` resolves the provider through `providerSnapshot`, reserves the round with `reserveGoalRound`, and accepts the round prompt with the same `GoalChain` machinery the continuation uses. The local-model slot, autonomy capture, revision, project and pending-change guards all stay in that path. The chain starts with `prefix = null`; `startTurnNow` builds the round prefix from the round prompt exactly as it does for the first continuation round.
+- If a turn is already running, the command records a process-local `goalIgnitionPending` edge instead of starting a second turn. The running turn's `afterFinish` consumes it once, after the registry slot is released, and only after a clean completion. The flag is not persisted, is cleared by pause/done/clear, and is never set on session load, so a restart stays disarmed like dsh.
+- A `Set` while a goal round is in flight keeps stop-then-replace: the old round is stopped, and the new goal does not arm from that command.
+- Round counting remains the F2 rule: `reserveGoalRound` does not persist; `commitGoalRound` runs after the round transcript is persisted. The ignition test asserts `roundsStarted == 1` after the first reply.
+
+### Tests
+
+- `settingAGoalOnAnIdleSessionStartsItsFirstRound`
+- `resumingAPausedGoalOnAnIdleSessionStartsItsFirstRound`
+- `settingAGoalWhileATurnRunsWaitsForThatTurn` (no request while the first turn is gated, then exactly one round after it finishes)
+- Red on parent `f72ef1ca`: all three timed out waiting for the round (`3 tests completed, 3 failed`, `.scratch/goal-ui/ignition-red3.log`). Green on the branch: all three pass.
+- Existing continuation tests now seed an active goal instead of typing `/goal`, because typing it now starts a round by design. The affected helpers/tests are `startGoalTest`, the continuation/cap, snapshot, local-slot, attach and compaction cases; this keeps their original intent.
+
+### Verification
+
+- Final app suite: **2,143 tests across 351 classes, 0 failures, 0 errors, 0 skips**.
+- Terminal module rerun: **2 tests, 0 failures**. Total **2,145**.
+- Gradle 8.13, JDK 17, one test fork, cached Robolectric dependencies.
+- No version change (`2.1.2` / `41`), no APK, no PR, no merge.
+
+### Honest gaps
+
+- The old `aRoundAbortedBeforeItsTranscriptStartsDoesNotBurnTheCap` test was removed. With ignition, round 1 persists its transcript before the first provider call, so the project switch it used can no longer happen before that write; its expected 0 became 1. I did not replace it with a persistence-failure variant; F2's normal start path is covered by the new round-count assertion, but the aborted-start edge is no longer directly tested.
+- The running-turn path uses a one-shot process-local pending flag; there is no explicit UI state showing that a set/resume is waiting for the current turn.
+- The ignition tests use the existing `QueueProvider`; they do not exercise a real local llama.cpp slot or a real device restart.
+- No screenshot/device verification.

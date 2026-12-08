@@ -1470,8 +1470,12 @@ class ChatViewModel internal constructor(
         if (expected != null && (!owner.value.ready ||
                 !expected.matches(owner.value.goal, projectId))) return
         val changesGoal = command != GoalCommand.Status && command != GoalCommand.InvalidRoundLimit
+        val replacingGoalRound = owner.inGoalRound
         if (changesGoal) {
             if (command !is GoalCommand.SetRoundLimit) owner.goalCommandRevision++
+            if (command in setOf(GoalCommand.Pause, GoalCommand.Done, GoalCommand.Clear)) {
+                owner.goalIgnitionPending = false
+            }
             owner.pendingGoalChanges++
             if (owner.inGoalRound && (command is GoalCommand.Set ||
                     command in setOf(GoalCommand.Pause, GoalCommand.Done, GoalCommand.Clear))) {
@@ -1498,6 +1502,11 @@ class ChatViewModel internal constructor(
                     if (changesGoal) owner.pendingGoalChanges--
                 }
                 owner.appendCommandReply(sessionId, input, reply, created, announce)
+                if (((command is GoalCommand.Set && expected == null) || command == GoalCommand.Resume) &&
+                    !replacingGoalRound) {
+                    if (owner.value.streaming) owner.goalIgnitionPending = true
+                    else owner.igniteGoalRound(sessionId, projectId, owner.goalCommandRevision)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1506,6 +1515,26 @@ class ChatViewModel internal constructor(
             }
         }
     }
+
+    private fun SessionRun.igniteGoalRound(sessionId: String, projectId: String?, revision: Long) {
+        if (!ignitionIdle(sessionId, projectId)) return
+        viewModelScope.launch {
+            if (!ignitionIdle(sessionId, projectId) || !goalRoundAllowed(revision)) return@launch
+            val snapshot = providerSnapshot() ?: return@launch
+            if (!ignitionIdle(sessionId, projectId) || !goalRoundAllowed(revision)) return@launch
+            val workspace = accessibleProject(projectId)
+            val round = reserveGoalRound(sessionId, projectId, workspace?.let(::ProjectStateFiles), revision)
+                ?: return@launch
+            if (!ignitionIdle(sessionId, projectId) || !goalRoundAllowed(revision)) return@launch
+            acceptComposerMessage(this@igniteGoalRound, round.message, acknowledge = false,
+                goalChain = GoalChain(snapshot, projectId, revision, readAutonomyMode(), prefix = null, round = round))
+        }
+    }
+
+    private fun SessionRun.ignitionIdle(sessionId: String, projectId: String?): Boolean =
+        value.ready && !value.projectLoading && !value.streaming && value.currentSessionId == sessionId &&
+            value.currentSessionWorkspaceId == projectId && !runRegistry.isActive(this) &&
+            !runRegistry.isQueued(sessionId)
 
     private suspend fun SessionRun.applyGoalCommand(
         command: GoalCommand, sessionId: String, stored: StoredGoals, edit: Boolean,
@@ -2583,7 +2612,16 @@ class ChatViewModel internal constructor(
             interruptedTurn = false) }
         launchRun(afterFinish = {
             inGoalRound = false
-            if (goalRoundAllowed(revision)) nextRound?.invoke()
+            val continued = if (goalRoundAllowed(revision)) nextRound else null
+            continued?.invoke()
+            if (goalIgnitionPending) {
+                goalIgnitionPending = false
+                val currentSession = value.currentSessionId
+                if (continued == null && currentSession != null && !userCancelled && !pauseRequested &&
+                    value.error == null) {
+                    igniteGoalRound(currentSession, value.currentSessionWorkspaceId, goalCommandRevision)
+                }
+            }
         }) {
             var turnToken: String? = null
             var acceptedPersisted = false
