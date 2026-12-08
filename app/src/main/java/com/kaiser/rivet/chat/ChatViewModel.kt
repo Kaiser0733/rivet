@@ -1564,6 +1564,14 @@ class ChatViewModel internal constructor(
         val revision: Long,
         val autonomy: AutonomyMode,
         val prefix: GoalRoundPrefix?,
+        val round: GoalRoundReservation? = null,
+    )
+
+    private data class GoalRoundReservation(
+        val message: AgentMessage,
+        val sessionId: String,
+        val number: Int,
+        val revision: Long,
     )
 
     private fun coordinatorRequest(
@@ -2250,16 +2258,27 @@ class ChatViewModel internal constructor(
 
     private suspend fun SessionRun.reserveGoalRound(
         sessionId: String, workspaceId: String?, files: ProjectStateFiles?, revision: Long,
-    ): AgentMessage? = goalChanges.withLock {
+    ): GoalRoundReservation? = goalChanges.withLock {
         if (!goalRoundAllowed(revision) || value.currentSessionId != sessionId) return@withLock null
         val stored = loadGoals(sessionId, workspaceId, files)
         val goal = stored.current ?: return@withLock null
         if (!goalRoundAllowed(revision) || goalRoundDecision(goal.state, goal.roundsStarted, goal.maxRounds,
                 GoalTurnEnd.Completed, userCancelled) != GoalRoundDecision.Refire) return@withLock null
-        val next = goal.copy(roundsStarted = goal.roundsStarted + 1)
-        saveGoal(stored, sessionId, next)
-        AgentMessage.user(renderGoalRoundPrompt(next, next.roundsStarted))
-            .copy(goalRound = GoalRoundSource(next.roundsStarted, next.maxRounds, System.currentTimeMillis()))
+        val number = goal.roundsStarted + 1
+        val message = AgentMessage.user(renderGoalRoundPrompt(goal, number))
+            .copy(goalRound = GoalRoundSource(number, goal.maxRounds, System.currentTimeMillis()))
+        GoalRoundReservation(message, sessionId, number, revision)
+    }
+
+    private suspend fun SessionRun.commitGoalRound(
+        round: GoalRoundReservation, workspaceId: String?, files: ProjectStateFiles?,
+    ): Boolean = goalChanges.withLock {
+        if (!goalRoundAllowed(round.revision) || value.currentSessionId != round.sessionId) return@withLock false
+        val stored = loadGoals(round.sessionId, workspaceId, files)
+        val goal = stored.current?.takeIf { it.state == GoalState.Active } ?: return@withLock false
+        if (goal.roundsStarted != round.number - 1) return@withLock false
+        saveGoal(stored, round.sessionId, goal.copy(roundsStarted = round.number))
+        true
     }
 
     private suspend fun SessionRun.updateGoalFromTool(
@@ -2929,6 +2948,13 @@ class ChatViewModel internal constructor(
             if (!transcriptSaved && owner.inboxAccepted != null) {
                 throw java.io.IOException("Could not persist queued prompt")
             }
+            if (goalChain?.round != null) {
+                if (!transcriptSaved) return@launchRun
+                val committed = turnSupport("goal round count") {
+                    commitGoalRound(goalChain.round, workspaceId, workspace?.let(::ProjectStateFiles))
+                } == true
+                if (!committed) return@launchRun
+            }
             val updatedHistory = if (transcriptSaved && pendingUser.isNotEmpty() &&
                 owner.value.sessions.none { it.id == sessionId && it.hasMessages }) {
                 turnSupport("conversation list") { sessions?.list() }
@@ -3406,8 +3432,10 @@ class ChatViewModel internal constructor(
                     reserveGoalRound(sessionId, workspaceId, workspace?.let(::ProjectStateFiles), revision)
                 }
                 if (next != null) nextRound = {
-                    if (value.currentSessionId == sessionId && value.currentSessionWorkspaceId == projectId) {
-                        acceptComposerMessage(owner, next, acknowledge = false, goalChain = chain)
+                    if (goalRoundAllowed(revision) && value.currentSessionId == sessionId &&
+                        value.currentSessionWorkspaceId == projectId) {
+                        acceptComposerMessage(owner, next.message, acknowledge = false,
+                            goalChain = chain.copy(round = next))
                     }
                 }
             }

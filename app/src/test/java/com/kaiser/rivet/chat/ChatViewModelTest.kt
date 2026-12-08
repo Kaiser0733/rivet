@@ -3877,6 +3877,50 @@ class ChatViewModelTest {
         assertEquals(1, com.kaiser.rivet.storage.SessionGoalStore(app).load(id)?.roundsStarted)
     }
 
+    @Test fun aRoundAbortedBeforeItsTranscriptStartsDoesNotBurnTheCap() = runBlocking {
+        val authority = "com.kaiser.rivet.goal-abort"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val other = DocumentsContract.buildTreeDocumentUri(authority, "other")
+        val documents = projectDocuments(authority)
+        documents.nodes["other"] = TestDocumentsProvider.Node("Other project", null, true,
+            java.io.File.createTempFile("other-project", ".test", app.cacheDir))
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "First turn")))) {
+            started.complete(Unit)
+            gate.await()
+        }
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && it.currentSessionId == id }
+        viewModel.selectProject(tree, projectGrantFlags)
+        awaitProject(viewModel) {
+            it.currentSessionId == id && it.currentSessionWorkspaceId == tree.toString() && !it.projectLoading
+        }
+        viewModel.send("/goal --rounds 1 Ship the docs")
+        await(viewModel) { it.commandAckCount == 1L }
+        viewModel.send("Start work")
+        withTimeout(5_000) { started.await() }
+
+        viewModel.moveConversationProject(other, projectGrantFlags, id)
+        awaitProject(viewModel) {
+            it.currentSessionId == id && it.currentSessionWorkspaceId == other.toString() && !it.projectLoading
+        }
+        gate.complete(Unit)
+        withTimeout(10_000) {
+            while (viewModel.runRegistry.activeRuns.value.containsKey(id) ||
+                viewModel.runRegistry.isQueued(id)) delay(10)
+        }
+
+        assertEquals(0, com.kaiser.rivet.storage.SessionGoalStore(app)
+            .loadProject(tree.toString()) { null }?.roundsStarted ?: 0)
+        assertNull(sessions.load(id).messages.singleOrNull { it.goalRound != null })
+        assertEquals(1, provider.requests.count { it.tools.isNotEmpty() })
+    }
+
     private suspend fun startGoalTest(provider: QueueProvider): ChatViewModel {
         val sessions = CodingSessions(app)
         val id = requireNotNull(sessions.create(null).id)
