@@ -24,6 +24,55 @@ class SharedImageVisionTest {
         }
     }
 
+    @Test fun anEarlierSharedImageStaysInTheRequestAfterALaterTextTurn() {
+        val history = listOf(
+            shared.single(),
+            AgentMessage.assistant("I checked the screenshot."),
+            AgentMessage.user("as you can see in the screenshot"),
+        )
+        val (messages, images) = ProviderVisionAttachments.prepare(history, VisionSupport.Supported) { path ->
+            EncodedImage("image/jpeg", path)
+        }
+
+        assertEquals(1, images.size)
+        assertEquals(path, ProviderVisionAttachments.userImages(messages.first(), images).single().base64)
+        assertTrue(openAiMessages(messages.first(), images).single().toString().contains(path))
+        assertEquals("as you can see in the screenshot", messages.last().text)
+    }
+
+    @Test fun aNewerSharedImageReplacesTheEarlierOne() {
+        val newer = AgentMessage.user("this one now").copy(userImagePath = "/cache/shared-in/inbox/newer.jpg")
+        val history = listOf(
+            shared.single(),
+            AgentMessage.assistant("I checked the first screenshot."),
+            newer,
+            AgentMessage.assistant("I checked the second screenshot."),
+            AgentMessage.user("what changed?"),
+        )
+        val (messages, images) = ProviderVisionAttachments.prepare(history, VisionSupport.Supported) { path ->
+            EncodedImage("image/jpeg", path)
+        }
+
+        assertEquals(1, images.size)
+        assertTrue(ProviderVisionAttachments.userImages(messages.first(), images).isEmpty())
+        assertEquals("/cache/shared-in/inbox/newer.jpg",
+            ProviderVisionAttachments.userImages(messages[2], images).single().base64)
+    }
+
+    @Test fun carryingTheImageForwardDoesNotMutateTheEarlierTranscript() {
+        val firstTurn = listOf(shared.single(), AgentMessage.assistant("I checked the screenshot."))
+        val laterTurn = firstTurn + AgentMessage.user("as you can see")
+        val encode = { path: String -> EncodedImage("image/jpeg", path) }
+        val (preparedFirst, firstImages) = ProviderVisionAttachments.prepare(firstTurn, VisionSupport.Supported, encode = encode)
+        val (preparedLater, laterImages) = ProviderVisionAttachments.prepare(laterTurn, VisionSupport.Supported, encode = encode)
+
+        assertEquals(1, firstImages.size)
+        assertEquals(1, laterImages.size)
+        assertEquals(preparedFirst, preparedLater.take(preparedFirst.size))
+        assertEquals(firstTurn.map { it.text }, preparedLater.take(firstTurn.size).map { it.text })
+        assertTrue(preparedLater.last().text.contains("as you can see"))
+    }
+
     @Test fun textOnlyModelGetsAnInboxPathAndNeverEncodesTheImage() {
         val (messages, images) = ProviderVisionAttachments.prepare(shared, VisionSupport.Unsupported("Text only")) {
             throw AssertionError("A text-only model must never encode the shared image")

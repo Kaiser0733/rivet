@@ -65,10 +65,15 @@ internal object ProviderVisionAttachments {
                 withProjectImageStatus(message, unavailable, "Rivet couldn't load these images for the model.")
             } else message
         }
+        val framePaths = videoFramePaths(messages)
         val historicPaths = historyVideoFrames(messages)
         val last = messages.lastOrNull()?.takeIf { it.role == AgentRole.User && it.imagePaths.isNotEmpty() }
-        val framePaths = videoFramePaths(messages)
-        val userPaths = (historicPaths + last?.imagePaths.orEmpty()).distinct()
+        val latestImage = messages.asReversed().firstOrNull { message ->
+            message.role == AgentRole.User && message.imagePaths.any { it !in framePaths }
+        }
+        val latestPaths = latestImage?.imagePaths.orEmpty().filter { it !in framePaths }
+        val lastFrames = last?.imagePaths.orEmpty().filter { it in framePaths }
+        val userPaths = (historicPaths + lastFrames + latestPaths).distinct()
         val userFrames = userPaths.filter { it in framePaths }
         val keptUserFrames = videoFrameLimit?.let { evenlySpaced(userFrames, it).toSet() }
         val selectedUserPaths = if (keptUserFrames == null) userPaths else
@@ -76,11 +81,14 @@ internal object ProviderVisionAttachments {
         val encoded = selectedUserPaths
             .mapNotNull { path -> encode(path)?.let { path to it } }.toMap()
         val userImages = encoded.mapKeys { userKey(it.key) }
-        if (last == null) return withProjectStatus to (trailingImages(messages, encode) + projectEncoded + userImages)
-        val missing = last.imagePaths.filter { it in selectedUserPaths && it !in encoded }
-        val prepared = if (missing.isEmpty()) messages else messages.dropLast(1) +
-            withImageNotes(last, missing, "Shared image no longer available.", last.imagePaths.filter { it in encoded })
-        return prepared to userImages
+        val missing = latestPaths.filter { it in selectedUserPaths && it !in encoded }
+        val prepared = if (missing.isEmpty() || latestImage == null) withProjectStatus else withProjectStatus.map { message ->
+            if (message === latestImage) {
+                withImageNotes(message, missing, "Shared image no longer available.",
+                    latestImage.imagePaths.filter { it in encoded })
+            } else message
+        }
+        return prepared to (trailingImages(withProjectStatus, encode) + projectEncoded + userImages)
     }
 
     private fun videoFramePaths(messages: List<AgentMessage>): Set<String> = buildSet {

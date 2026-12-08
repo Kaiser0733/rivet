@@ -164,3 +164,47 @@ Red on parent `aa6afe3c`: **5 tests completed, 5 failed**, all timeouts waiting 
 - The tests use the provider-runtime seam and a switched session model; they do not run a real second provider or a device model switch.
 - The cache test proves the system prefix, round prompt and visible transcript are unchanged. The two scenarios cannot have byte-identical full message lists because pause/resume legitimately adds goal progress, which is data, not rewritten history.
 - The generation is process-local and is not persisted; that matches the armed-edge rule, but a process death during a pending re-arm simply loses the re-arm.
+
+## Shared images and attachment refusals
+
+Branch `fix/image-persistence`, cut from `main` at `4ea27cad`. One fix commit: `cc61975a Keep shared images and surface attachment refusals`.
+
+### Image hydration
+
+`ProviderVisionAttachments.prepare` now finds the newest user message with a real shared image (video frames excluded) and keeps those images encoded even after later text-only turns. A newer user image replaces the older one. The existing trailing-video-frame rule for tool screenshots is unchanged. The visible assistant/video path is unaffected.
+
+The selected image still goes through `ImageAttachmentEncoder`, so the existing 256 KiB/1024-edge encoder limits apply, and `ContextBudget.attachedImageCount` now counts the carried image so context estimates do not under-report it. If the carried image cannot be encoded, the prepared message gets a plain "Shared image no longer available." note with no stale path.
+
+### Visible drops
+
+When the selected model is `Unsupported` or `Unknown`, or an image file is missing at send time, the turn appends a transcript-only `image_notice` context row naming the real reason. It is persisted with the turn, survives later turns, is not sent to the model, and is shown by the existing system-notice row. One notice per distinct reason is appended; a later model change with a different reason adds its own notice. The model-side note still names `inbox/<file>`, which `RoutedAgentWorkspace` maps to the same session inbox the tools can read; no absolute cache path is exposed.
+
+### Attach refusal
+
+A refused or failed image attach now sets `ChatUiState.attachmentRefusal` with the exact refusal from `attachmentDecision` / `prepareAttachment` / share failure. The composer renders a dismissible row above the input, the chip is still removed, and the reason remains until Dismiss or a model switch. Picker failures and share-copy exceptions use the same state instead of only the transient `notice`.
+
+### Tests
+
+- `anEarlierSharedImageStaysInTheRequestAfterALaterTextTurn`
+- `aNewerSharedImageReplacesTheEarlierOne`
+- `aTextOnlyModelLeavesAVisibleNoticeOnTheImageMessage`
+- `carryingTheImageForwardDoesNotMutateTheEarlierTranscript`
+- `aTextOnlyAttachmentRefusalStaysInTheChat`
+
+Parent `4ea27cad`, red proof: the four runtime tests failed (the three hydration/cache tests and the visible-notice test; `.scratch/goal-ui/image-red.log`). The attach-refusal test failed to compile on the parent because `attachmentRefusal`/`dismissAttachmentRefusal` did not exist (`.scratch/goal-ui/image-red-compile2.log`). All five pass on the branch (`.scratch/goal-ui/image-green-final.log`).
+
+The cache law test asserts the prepared prefix from the image turn is unchanged after a later text turn, that no earlier message text changes, and that the image is still encoded. `ComposerMultiAttachmentTest` was updated because its old expectation was exactly the bug: a historic photo was deliberately not re-encoded.
+
+### Verification
+
+- Final app suite: **2,153 tests across 351 classes, 0 failures, 0 errors, 0 skips**.
+- Terminal module rerun: **2 tests, 0 failures**. Total **2,155**.
+- Gradle 8.13, JDK 17, one test fork, cached Robolectric dependencies.
+- No version change (`2.1.2` / `41`), no APK, no PR, no merge.
+
+### Honest gaps
+
+- The visible notice is derived at turn start from model support and a missing-file check. A present-but-corrupt image that fails at encode time, or an image dropped by some future budget rule, still gets only the model-side note, not the transcript row.
+- The attach reason is held in the session run state, not persisted across process death; it survives turns, Dismiss and model switches, but a restart clears it.
+- The `inbox/<name>` reachability relies on the existing `RoutedAgentWorkspace`/`InboxRoutingTest` behaviour; no new end-to-end tool-read test was added for the image note path.
+- No device verification of the Nemotron/River paths or the screenshot transcript.

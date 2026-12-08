@@ -39,7 +39,8 @@ class ComposerMultiAttachmentTest {
             EncodedImage("image/jpeg", path)
         }
         assertEquals(note, messages.first().text)
-        assertEquals(frames, ProviderVisionAttachments.userImages(messages.first(), images).map { it.base64 })
+        assertEquals(listOf("/inbox/photo.jpg") + frames,
+            ProviderVisionAttachments.userImages(messages.first(), images).map { it.base64 })
     }
 
     @Test fun nativeVideoHasOneTileAndKeepsItsMediaInput() {

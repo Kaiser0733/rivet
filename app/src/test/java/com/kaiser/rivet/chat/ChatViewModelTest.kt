@@ -2317,10 +2317,54 @@ class ChatViewModelTest {
         }
     }
 
+    @Test fun aTextOnlyModelLeavesAVisibleNoticeOnTheImageMessage() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Image notice")
+        val image = java.io.File(app.cacheDir, "screenshot-${System.nanoTime()}.png").apply { writeText("x") }
+        sessions.save(listOf(
+            AgentMessage.user("what is wrong here?").copy(userImagePath = image.absolutePath),
+            AgentMessage.assistant("I checked it."),
+        ), interrupted = false)
+        val base = "https://example.invalid/v1"
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", base, "text-only-model",
+            modelContextLimit = ModelContextLimit("text-only-model", base, 32_000, supportsVision = false))
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "I can't see it."))))
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("as you can see in the screenshot")
+        val done = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "I can't see it." }
+        val stored = requireNotNull(sessions.load(id)).messages.first { message ->
+            message.validatedContext()?.kind == "image_notice"
+        }
+        assertTrue(requireNotNull(stored.validatedContext()).content.contains("text-only"))
+        val shown = done.messages.first { message -> message.validatedContext()?.kind == "image_notice" }
+        assertTrue(requireNotNull(shown.validatedContext()).content.contains("text-only"))
+        assertEquals("what is wrong here?", done.messages.first { it.imagePaths.isNotEmpty() }.text)
+    }
+
+    @Test fun aTextOnlyAttachmentRefusalStaysInTheChat() = runBlocking {
+        val base = "https://example.invalid/v1"
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", base, "text-only-model",
+            modelContextLimit = ModelContextLimit("text-only-model", base, 32_000, supportsVision = false))
+        checkPickedAttachment("photo.gif", "GIF89a", QueueProvider(ArrayDeque()), config = config) { viewModel, sessionId, release ->
+            release.countDown()
+            val refused = await(viewModel) { it.attachmentRefusal != null }
+            assertEquals("This model can't take images.", refused.attachmentRefusal)
+            assertTrue(viewModel.composerAttachments.value[sessionId].isNullOrEmpty())
+            viewModel.dismissAttachmentRefusal()
+            await(viewModel) { it.attachmentRefusal == null }
+        }
+    }
+
     private suspend fun checkPickedAttachment(
         name: String,
         contents: String,
         provider: QueueProvider,
+        config: ProviderConfig = ProviderConfig("test", ProviderType.OpenAi, "Test",
+            "https://example.invalid/v1", "unlisted-fixture"),
         afterPick: suspend (ChatViewModel, String?, CountDownLatch) -> Unit,
     ) {
         val authority = "com.kaiser.rivet.picked-attachment"
@@ -2332,7 +2376,6 @@ class ChatViewModelTest {
         documents.readStarted = opened
         documents.blockNextRead = release
         val uri = DocumentsContract.buildDocumentUri(authority, name)
-        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "unlisted-fixture")
         val viewModel = newChatViewModel(app, RejectingPersistence(),
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
         val sessionId = awaitProject(viewModel) { it.ready && !it.projectLoading }.currentSessionId
