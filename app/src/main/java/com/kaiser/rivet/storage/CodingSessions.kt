@@ -237,6 +237,12 @@ internal class CodingSessions(
         trimCompactedHistory(db, id)
     }
 
+    internal suspend fun appendGoalNotice(id: String, message: AgentMessage) = onDatabase { db ->
+        require(message.validatedContext()?.kind == CompactionNotice.GOAL_UPDATE_KIND)
+        insertTranscriptNotice(db, id, message)
+        trimCompactedHistory(db, id)
+    }
+
     private fun insertTranscriptNotice(db: SQLiteDatabase, id: String, message: AgentMessage) {
         db.insertOrThrow("events", null, ContentValues().apply {
             put("session_id", id)

@@ -37,7 +37,7 @@ internal object GoalTool {
     fun prepare(
         call: AgentToolCall,
         update: suspend (GoalState, String) -> Boolean,
-    ) = PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
+    ): PreparedAgentTool {
         val args = runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull()
         val state = when ((args?.get("action") as? JsonPrimitive)?.content) {
             "complete" -> GoalState.Done
@@ -46,12 +46,19 @@ internal object GoalTool {
         }
         val reason = (args?.get("reason") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
         if (state == null || reason.isNullOrEmpty()) {
-            AgentToolResult(call.id, call.name, "Use complete with evidence or pause with a blocker.", error = true)
-        } else if (!update(state, reason)) {
-            AgentToolResult(call.id, call.name, "The active goal changed or is unavailable.", error = true)
-        } else {
-            val summary = if (state == GoalState.Done) "Goal completed" else "Goal paused"
-            AgentToolResult(call.id, call.name, "$summary. Report the outcome to the user.", summary = summary)
+            return PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
+                AgentToolResult(call.id, call.name, "Use complete with evidence or pause with a blocker.", error = true)
+            }
+        }
+        val title = if (state == GoalState.Done) "Complete goal" else "Pause goal"
+        return PreparedAgentTool(call, AgentApprovalRequest(call, title, reason),
+            effect = AgentToolEffect.GoalStateChange) {
+            if (!update(state, reason)) {
+                AgentToolResult(call.id, call.name, "The active goal changed or is unavailable.", error = true)
+            } else {
+                val summary = if (state == GoalState.Done) "Goal completed" else "Goal paused"
+                AgentToolResult(call.id, call.name, "$summary. Report the outcome to the user.", summary = summary)
+            }
         }
     }
 }

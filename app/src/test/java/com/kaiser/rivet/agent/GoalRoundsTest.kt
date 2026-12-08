@@ -49,6 +49,17 @@ class GoalRoundsTest {
         }
     }
 
+    @Test fun goalToolAsksForApprovalAndKeepsTheReason() = runBlocking {
+        val call = AgentToolCall("goal", GoalTool.NAME,
+            """{"action":"complete","reason":"Tests passed and the docs build."}""")
+        val prepared = GoalTool.prepare(call) { _, _ -> true }
+        assertTrue("update_goal changes saved goal state", prepared.effect != AgentToolEffect.ReadOnly)
+        assertTrue("Ask mode must prompt instead of auto-running the state change", prepared.approval != null)
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Ask, prepared))
+        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Yolo, prepared))
+        assertEquals("Tests passed and the docs build.", prepared.approval?.detail)
+    }
+
     @Test fun goalCapCanBeSetWithOrWithoutAnObjective() {
         assertEquals(GoalCommand.Set("Verify the docs", 7), parseGoalCommand("/goal --rounds 7 Verify the docs"))
         assertEquals(GoalCommand.SetRoundLimit(4), parseGoalCommand("/goal --rounds 4"))

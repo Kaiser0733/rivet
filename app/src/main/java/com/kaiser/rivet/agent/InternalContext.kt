@@ -35,7 +35,7 @@ data class InternalContext(
                 GoalMemoryContext.KIND, RunContext.KIND, RuntimeSnapshot.KIND, "rollback",
                 SubagentContext.POOL_KIND, SubagentContext.RESULT_KIND, CompactionNotice.KIND,
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
-                MemoryProposalDeclined.KIND,
+                CompactionNotice.GOAL_UPDATE_KIND, MemoryProposalDeclined.KIND,
                 StarterBrief.KIND, REPEAT_REMINDER_KIND) ||
             content.toByteArray(Charsets.UTF_8).size > MAX_CONTENT_BYTES ||
             digest != (if (kind == "project_snapshot") digest(encodeFiles(projectFiles)) else digest(content)) || order !in 0..255 ||
@@ -45,7 +45,7 @@ data class InternalContext(
         if (workspaceId != null && workspaceId.isBlank()) return false
         if (kind !in setOf("summary", GoalMemoryContext.KIND, CompactionNotice.KIND,
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
-                MemoryProposalDeclined.KIND,
+                CompactionNotice.GOAL_UPDATE_KIND, MemoryProposalDeclined.KIND,
                 REPEAT_REMINDER_KIND, RuntimeSnapshot.KIND, SKILL_INVOCATION_KIND) && workspaceId == null) return false
         if (removed && content.isNotEmpty()) return false
         if (kind == "project_snapshot") {

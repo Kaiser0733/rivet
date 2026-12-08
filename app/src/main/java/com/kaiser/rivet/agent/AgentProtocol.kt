@@ -148,6 +148,7 @@ enum class AgentToolEffect(
     PersistentProcess,
     Preview(false, false, true),
     BrowserAction,
+    GoalStateChange,
     Delegation,
 }
 
@@ -214,5 +215,6 @@ internal fun defaultEffect(name: String): AgentToolEffect = when (name) {
     "spawn_process", "stop_process" -> AgentToolEffect.PersistentProcess
     "open_app", "open_url", "open_file", "compose_intent" -> AgentToolEffect.BrowserAction
     "spawn_subagent" -> AgentToolEffect.Delegation
+    "update_goal" -> AgentToolEffect.GoalStateChange
     else -> AgentToolEffect.ReadOnly
 }

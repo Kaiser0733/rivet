@@ -31,6 +31,7 @@ import com.kaiser.rivet.agent.ToolOutputStore
 import com.kaiser.rivet.agent.AgentToolEffect
 import com.kaiser.rivet.agent.AgentToolLifecycle
 import com.kaiser.rivet.agent.AgentRunControl
+import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.GoalCommand
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalMemoryContext
@@ -2208,6 +2209,29 @@ class ChatViewModel internal constructor(
             goalAttachOffer = it.currentSessionWorkspaceId != null && projectGoal == null && sessionGoal != null) }
     }
 
+    private suspend fun SessionRun.appendGoalNotice(
+        sessionId: String, state: GoalState, reason: String, workspaceId: String?,
+    ) {
+        val text = if (state == GoalState.Done) {
+            "Goal marked complete by the model: ${reason.take(400)}"
+        } else {
+            "Goal paused by the model: ${reason.take(400)}"
+        }
+        val notice = InternalContext(kind = CompactionNotice.GOAL_UPDATE_KIND, workspaceId = workspaceId,
+            content = text, digest = InternalContext.digest(text)).event()
+        try {
+            sessions?.appendGoalNotice(sessionId, notice)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the visible notice even when the transcript row cannot be written.
+        }
+        update {
+            if (it.currentSessionId != sessionId) it
+            else it.copy(messages = (it.messages + notice).takeLast(100))
+        }
+    }
+
     private suspend fun SessionRun.appendGoalProgress(note: String, revision: Long) {
         val sessionId = value.currentSessionId ?: return
         val projectId = runtimeContext?.workspaceId
@@ -2247,6 +2271,7 @@ class ChatViewModel internal constructor(
         if (userCancelled || pauseRequested || pendingGoalChanges > 0 || goalCommandRevision != revision ||
             value.currentSessionId != sessionId) return@withLock false
         saveGoal(stored, sessionId, goal.copy(state = state).withProgress(reason, sessionId))
+        appendGoalNotice(sessionId, state, reason, workspaceId)
         true
     }
 

@@ -3906,12 +3906,24 @@ class ChatViewModelTest {
             AgentResponse(toolCalls = listOf(call)),
             AgentResponse(text = "Reported the outcome"),
         )))
-        val viewModel = startGoalTest(provider)
-        val ended = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Reported the outcome" }
-        assertEquals(expected, ended.goal?.state)
-        assertEquals("Checked the docs build.", ended.goal?.progress?.lastOrNull()?.text)
-        assertEquals(1, ended.goal?.roundsStarted)
-        assertEquals(3, provider.requests.size)
+        val autonomy = com.kaiser.rivet.storage.AutonomyStore(app)
+        val previous = autonomy.mode.first()
+        autonomy.setMode(AutonomyMode.Yolo)
+        try {
+            val viewModel = startGoalTest(provider)
+            val ended = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Reported the outcome" }
+            assertEquals(expected, ended.goal?.state)
+            assertEquals("Checked the docs build.", ended.goal?.progress?.lastOrNull()?.text)
+            assertEquals(1, ended.goal?.roundsStarted)
+            assertEquals(3, provider.requests.size)
+            val notice = ended.messages.lastOrNull { it.internalContext?.kind == "goal_update" }
+            val expectedNotice = if (expected == GoalState.Done)
+                "Goal marked complete by the model: Checked the docs build."
+            else "Goal paused by the model: Checked the docs build."
+            assertEquals(expectedNotice, notice?.validatedContext()?.content)
+        } finally {
+            autonomy.setMode(previous)
+        }
     }
 
     @Test fun userPauseStopsAnInFlightGoalRound() = runBlocking {
