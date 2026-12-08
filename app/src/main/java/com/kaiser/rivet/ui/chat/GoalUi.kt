@@ -52,7 +52,11 @@ import com.kaiser.rivet.agent.GoalCreated
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.GoalState
+import com.kaiser.rivet.workspace.sameWorkspaceTree
 import java.util.Date
+
+internal fun goalForBar(goal: GoalDocument?, projectLoading: Boolean, workspaceId: String?): GoalDocument? =
+    goal?.takeIf { !projectLoading && (it.workspaceId == null || sameWorkspaceTree(it.workspaceId, workspaceId)) }
 
 internal enum class GoalBarAction { Pause, Resume, Edit, Clear }
 

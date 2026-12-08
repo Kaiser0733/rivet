@@ -14,6 +14,8 @@ import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.ui.RivetTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,6 +63,17 @@ class GoalUiTest {
         compose.onNodeWithContentDescription("Pause goal").assertDoesNotExist()
         compose.runOnIdle { goal.value = goal.value.copy(state = GoalState.Done) }
         compose.onNodeWithContentDescription("Resume goal").assertDoesNotExist()
+    }
+
+    @Test fun aProjectSwitchHidesTheOldProjectBar() {
+        val goal = GoalDocument.newGoal("Ship the docs", "session")
+            .copy(workspaceId = "content://test/tree/project-a")
+        assertSame(goal, goalForBar(goal, false, "content://test/tree/project-a"))
+        assertNull(goalForBar(goal, false, "content://test/tree/project-b"))
+        assertNull(goalForBar(goal, true, "content://test/tree/project-a"))
+
+        val sessionGoal = GoalDocument.newGoal("Ship the docs", "session")
+        assertSame(sessionGoal, goalForBar(sessionGoal, false, "content://test/tree/project-b"))
     }
 
     @Test fun createdGoalAndRoundHaveSeparateCompactRows() {

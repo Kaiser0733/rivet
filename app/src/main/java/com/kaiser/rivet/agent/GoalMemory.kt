@@ -1,6 +1,7 @@
 package com.kaiser.rivet.agent
 
 import java.time.LocalDateTime
+import com.kaiser.rivet.workspace.sameWorkspaceTree
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.serialization.Serializable
@@ -166,6 +167,10 @@ internal data class GoalEditKey(
     val id: String?, val sessionId: String?, val setOn: String, val objective: String, val state: GoalState,
     val workspaceId: String? = null,
 )
+
+internal fun GoalEditKey.matches(current: GoalDocument?, workspaceId: String?): Boolean =
+    current?.editKey() == this && (this.workspaceId == null ||
+        com.kaiser.rivet.workspace.sameWorkspaceTree(this.workspaceId, workspaceId))
 
 sealed interface GoalCommand {
     data class Set(val text: String, val maxRounds: Int? = null) : GoalCommand

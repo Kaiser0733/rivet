@@ -40,6 +40,7 @@ import com.kaiser.rivet.agent.GoalEditKey
 import com.kaiser.rivet.agent.GoalRoundDecision
 import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.GoalState
+import com.kaiser.rivet.agent.matches
 import com.kaiser.rivet.agent.GoalTool
 import com.kaiser.rivet.agent.GoalTurnEnd
 import com.kaiser.rivet.agent.goalRoundDecision
@@ -1467,8 +1468,8 @@ class ChatViewModel internal constructor(
         val owner = selectedState
         val sessionId = owner.value.currentSessionId ?: return
         val projectId = owner.value.currentSessionWorkspaceId
-        if (expected != null && (!owner.value.ready || owner.value.goal?.editKey() != expected ||
-                expected.workspaceId != null && expected.workspaceId != projectId)) return
+        if (expected != null && (!owner.value.ready ||
+                !expected.matches(owner.value.goal, projectId))) return
         val changesGoal = command != GoalCommand.Status && command != GoalCommand.InvalidRoundLimit
         if (changesGoal) {
             if (command !is GoalCommand.SetRoundLimit) owner.goalCommandRevision++

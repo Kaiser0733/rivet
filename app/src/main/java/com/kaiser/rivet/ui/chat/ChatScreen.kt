@@ -142,7 +142,6 @@ import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
 import com.kaiser.rivet.workspace.ExternalDeleteUndo
 import com.kaiser.rivet.workspace.FilePreviewResult
-import com.kaiser.rivet.workspace.sameWorkspaceTree
 import com.kaiser.rivet.subagent.SubagentScheduler
 import com.kaiser.rivet.subagent.WorkerRecord
 import com.kaiser.rivet.chat.UnsupportedReasoningNotice
@@ -468,10 +467,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                             style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                val goal = state.goal?.takeIf { shown ->
-                    !state.projectLoading && (shown.workspaceId == null ||
-                        sameWorkspaceTree(shown.workspaceId, state.currentSessionWorkspaceId))
-                }
+                val goal = goalForBar(state.goal, state.projectLoading, state.currentSessionWorkspaceId)
                 if (goal != null) {
                     val goalKey = goal.editKey()
                     GoalBar(goal, ready = state.ready && !state.projectLoading,
