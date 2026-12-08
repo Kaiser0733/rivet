@@ -30,7 +30,10 @@ data class GoalDocument(
     val progress: List<GoalProgress> = emptyList(),
     val roundsStarted: Int = 0,
     val maxRounds: Int = DEFAULT_MAX_ROUNDS,
+    val id: String? = null,
 ) {
+    internal fun editKey() = GoalEditKey(id, sessionId, setOn, text, state)
+
     fun statusLine(): String =
         "Goal: ${text.take(200)} · ${state.wire} · set $setOn"
 
@@ -79,7 +82,13 @@ data class GoalDocument(
                 .joinToString("\n").trim().ifEmpty { return null }
             val stateEnd = progressAt.takeIf { it > stateAt } ?: lines.size
             val stateLines = if (stateAt < 0) emptyList() else lines.subList(stateAt + 1, stateEnd)
-            val stateLine = stateLines.firstOrNull { it.isNotBlank() && !ROUND_FIELD.matches(it) }.orEmpty()
+            val goalId = stateLines.firstNotNullOfOrNull { line ->
+                line.trim().takeIf { it.startsWith("Goal ID:", ignoreCase = true) }
+                    ?.substringAfter(':')?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            val stateLine = stateLines.firstOrNull {
+                it.isNotBlank() && !ROUND_FIELD.matches(it) && !it.trim().startsWith("Goal ID:", ignoreCase = true)
+            }.orEmpty()
             val roundFields = stateLines.mapNotNull { line ->
                 val (_, key, value) = ROUND_FIELD.matchEntire(line)?.groupValues ?: return@mapNotNull null
                 key.filterNot(Char::isWhitespace).lowercase(Locale.ROOT) to value.toIntOrNull()
@@ -107,7 +116,7 @@ data class GoalDocument(
                         else GoalProgress("", withoutSession, session)
                     }
                 }.takeLast(200) else emptyList()
-            return GoalDocument(text, state, setOn, session, progress, roundsStarted, maxRounds)
+            return GoalDocument(text, state, setOn, session, progress, roundsStarted, maxRounds, goalId)
         }
 
         fun render(goal: GoalDocument): String = buildString {
@@ -118,6 +127,7 @@ data class GoalDocument(
             goal.sessionId?.takeIf { it.isNotBlank() }?.let { append(" · session ").append(it) }
             append("\nRounds started: ").append(goal.roundsStarted)
             append("\nMax rounds: ").append(goal.maxRounds)
+            goal.id?.let { append("\nGoal ID: ").append(it) }
             append("\n\n## Progress log\n")
             goal.progress.forEach { entry ->
                 append("- ")
@@ -135,6 +145,7 @@ data class GoalDocument(
             sessionId = sessionId,
             progress = listOf(GoalProgress(goalTimestamp(), "Goal set", sessionId)),
             maxRounds = maxRounds,
+            id = java.util.UUID.randomUUID().toString(),
         )
 
         fun replaceGoal(previous: GoalDocument?, text: String, sessionId: String?, maxRounds: Int? = null): GoalDocument {
@@ -148,6 +159,10 @@ data class GoalDocument(
             .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US))
     }
 }
+
+internal data class GoalEditKey(
+    val id: String?, val sessionId: String?, val setOn: String, val objective: String, val state: GoalState,
+)
 
 sealed interface GoalCommand {
     data class Set(val text: String, val maxRounds: Int? = null) : GoalCommand
