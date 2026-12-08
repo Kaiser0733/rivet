@@ -19,6 +19,7 @@ import android.provider.DocumentsContract
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.SkillContext
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentResponse
@@ -2430,6 +2431,8 @@ class ChatViewModelTest {
         assertEquals(status.messages, CodingSessions(app).recent(id))
         assertEquals(saved, CodingSessions(app).load())
 
+        viewModel.send("/goal pause")
+        await(viewModel) { it.goal?.state == GoalState.Paused && it.commandAckCount == 3L }
         viewModel.send("What was the pinned number and what is my current goal?")
         val recalled = await(viewModel) { !it.streaming && it.acceptedMessageCount == 1L }
         val answer = recalled.messages.last().text
@@ -3842,6 +3845,141 @@ class ChatViewModelTest {
             beforeReply()
             return responses.removeFirst()
         }
+    }
+
+    @Test fun anActiveGoalAppendsAContinuationAndStopsAtItsCap() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Goal rounds")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "First turn"), AgentResponse(text = "Round one"),
+        )))
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        viewModel.send("/goal --rounds 1 Ship the docs")
+        await(viewModel) { it.commandAckCount == 1L }
+
+        viewModel.send("Start work")
+        val complete = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Round one" }
+
+        assertEquals(1, complete.goal?.roundsStarted)
+        assertEquals(1, complete.messages.single { it.goalRound != null }.goalRound?.number)
+        assertEquals(2, provider.requests.size)
+        val (first, round) = provider.requests
+        assertEquals(first.system, round.system)
+        assertEquals(first.messages, round.messages.take(first.messages.size))
+        assertTrue(round.messages.last().text.contains("Round: 1/1"))
+        val saved = sessions.load(id).messages
+        assertEquals("Round one", saved.last().text)
+        assertEquals(1, saved.single { it.goalRound != null }.goalRound?.number)
+        assertEquals(1, com.kaiser.rivet.storage.SessionGoalStore(app).load(id)?.roundsStarted)
+    }
+
+    private suspend fun startGoalTest(provider: QueueProvider): ChatViewModel {
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Goal rounds")
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        viewModel.send("/goal Ship the docs")
+        await(viewModel) { it.goal != null && it.commandAckCount == 1L }
+        viewModel.send("Start work")
+        return viewModel
+    }
+
+    @Test fun modelCompletionStopsGoalRounds() = runBlocking {
+        modelGoalUpdateStopsRounds("complete", GoalState.Done)
+    }
+
+    @Test fun modelPauseStopsGoalRounds() = runBlocking {
+        modelGoalUpdateStopsRounds("pause", GoalState.Paused)
+    }
+
+    private suspend fun modelGoalUpdateStopsRounds(action: String, expected: GoalState) {
+        val call = AgentToolCall("goal", "update_goal", """{"action":"$action","reason":"Checked the docs build."}""")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "Initial turn"),
+            AgentResponse(toolCalls = listOf(call)),
+            AgentResponse(text = "Reported the outcome"),
+        )))
+        val viewModel = startGoalTest(provider)
+        val ended = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Reported the outcome" }
+        assertEquals(expected, ended.goal?.state)
+        assertEquals("Checked the docs build.", ended.goal?.progress?.lastOrNull()?.text)
+        assertEquals(1, ended.goal?.roundsStarted)
+        assertEquals(3, provider.requests.size)
+    }
+
+    @Test fun userPauseStopsAnInFlightGoalRound() = runBlocking {
+        val roundStarted = CompletableDeferred<Unit>()
+        var calls = 0
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Initial turn")))) {
+            if (++calls == 2) {
+                roundStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val viewModel = startGoalTest(provider)
+        withTimeout(5_000) { roundStarted.await() }
+        viewModel.send("/goal pause")
+        val stopped = await(viewModel) { !it.streaming && it.goal?.state == GoalState.Paused }
+        assertEquals(1, stopped.goal?.roundsStarted)
+        assertEquals(2, provider.requests.size)
+    }
+
+    @Test fun stopCancelsAnInFlightGoalRound() = runBlocking {
+        val roundStarted = CompletableDeferred<Unit>()
+        var calls = 0
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Initial turn")))) {
+            if (++calls == 2) {
+                roundStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val viewModel = startGoalTest(provider)
+        withTimeout(5_000) { roundStarted.await() }
+        viewModel.stop()
+        val stopped = await(viewModel) { !it.streaming }
+        assertEquals(GoalState.Active, stopped.goal?.state)
+        assertEquals(1, stopped.goal?.roundsStarted)
+        assertEquals(2, provider.requests.size)
+    }
+
+    @Test fun aProviderErrorDoesNotRefireTheGoalRound() = runBlocking {
+        var calls = 0
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Initial turn")))) {
+            if (++calls == 2) throw ProviderError.Unauthorized()
+        }
+        val viewModel = startGoalTest(provider)
+        val failed = await(viewModel) { !it.streaming && it.error != null }
+        assertEquals(GoalState.Active, failed.goal?.state)
+        assertEquals(1, failed.goal?.roundsStarted)
+        assertEquals(2, provider.requests.size)
+    }
+
+    @Test fun anEmptyGoalRoundDoesNotRefireAfterProviderRetries() = runBlocking {
+        val dispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val responses = listOf(AgentResponse(text = "Initial turn")) + List(6) { AgentResponse() }
+        val provider = QueueProvider(ArrayDeque(responses))
+        val viewModel = startGoalTest(provider)
+
+        val failed = withTimeout(10_000) {
+            while (viewModel.uiState.value.let { it.streaming || it.error == null }) {
+                dispatcher.scheduler.advanceTimeBy(20_000)
+                delay(10)
+            }
+            viewModel.uiState.value
+        }
+
+        assertEquals(GoalState.Active, failed.goal?.state)
+        assertEquals(1, failed.goal?.roundsStarted)
+        assertEquals(7, provider.requests.size)
+        assertTrue(provider.requests.drop(1).all { it.messages.last().text.contains("Round: 1/50") })
     }
 
     @Test fun goalCommandWorksWithoutAProjectOrProvider() = runBlocking {

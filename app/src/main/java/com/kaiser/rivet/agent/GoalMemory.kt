@@ -5,7 +5,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.serialization.Serializable
 
-/** The four states the user can put a goal in. */
 @Serializable
 enum class GoalState(val wire: String) {
     Active("active"), Paused("paused"), Done("done"), Dropped("dropped");
@@ -29,8 +28,11 @@ data class GoalDocument(
     val setOn: String,
     val sessionId: String? = null,
     val progress: List<GoalProgress> = emptyList(),
+    val roundsStarted: Int = 0,
+    val maxRounds: Int = DEFAULT_MAX_ROUNDS,
 ) {
-    fun statusLine(): String = "Goal: ${text.take(200)} · ${state.wire} · set $setOn"
+    fun statusLine(): String =
+        "Goal: ${text.take(200)} · ${state.wire} · set $setOn"
 
     fun calmLine(): String {
         val last = progress.lastOrNull()?.text?.take(140) ?: "no progress yet"
@@ -54,9 +56,11 @@ data class GoalDocument(
 
     companion object {
         const val PATH = ".rivet/goal.md"
+        const val DEFAULT_MAX_ROUNDS = 50
         private val STATE = Regex("(?i)\\b(active|paused|done|dropped)\\b" +
             "(?:\\s*[·|]\\s*set\\s+(\\S+))?(?:\\s*[·|]\\s*session\\s+(\\S+))?")
         private val DATE = Regex("\\d{4}-\\d{2}-\\d{2}(?:[ T][0-9:]{5})?")
+        private val ROUND_FIELD = Regex("""(?i)^\s*(rounds\s*started|max\s*rounds)\s*[:=]\s*([+-]?\d+)\s*$""")
 
         /** Lenient on purpose: people edit this file by hand, headings may move. */
         fun parse(markdown: String, fallbackSession: String? = null): GoalDocument? {
@@ -73,9 +77,15 @@ data class GoalDocument(
             val goalEnd = listOf(stateAt, progressAt).filter { it >= 0 }.minOrNull() ?: lines.size
             val text = lines.subList(goalStart + 1, goalEnd)
                 .joinToString("\n").trim().ifEmpty { return null }
-            val stateEnd = listOf(progressAt).filter { it >= 0 }.minOrNull() ?: lines.size
-            val stateLine = if (stateAt >= 0) lines.subList(stateAt + 1, stateEnd)
-                .firstOrNull { it.isNotBlank() }.orEmpty() else ""
+            val stateEnd = progressAt.takeIf { it > stateAt } ?: lines.size
+            val stateLines = if (stateAt < 0) emptyList() else lines.subList(stateAt + 1, stateEnd)
+            val stateLine = stateLines.firstOrNull { it.isNotBlank() && !ROUND_FIELD.matches(it) }.orEmpty()
+            val roundFields = stateLines.mapNotNull { line ->
+                val (_, key, value) = ROUND_FIELD.matchEntire(line)?.groupValues ?: return@mapNotNull null
+                key.filterNot(Char::isWhitespace).lowercase(Locale.ROOT) to value.toIntOrNull()
+            }.toMap()
+            val roundsStarted = roundFields["roundsstarted"]?.takeIf { it >= 0 } ?: 0
+            val maxRounds = roundFields["maxrounds"]?.takeIf { it > 0 } ?: DEFAULT_MAX_ROUNDS
             val match = STATE.find(stateLine)
             val state = match?.groupValues?.getOrNull(1)?.let(GoalState::parse) ?: GoalState.Active
             val setOn = match?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() }
@@ -83,7 +93,8 @@ data class GoalDocument(
                 ?: stateLine.takeIf { it.isNotBlank() }?.substringBefore('·')?.trim()?.takeIf { it.isNotBlank() }
                 ?: "unknown"
             val session = match?.groupValues?.getOrNull(3)?.takeIf { it.isNotBlank() } ?: fallbackSession
-            val progress = if (progressAt >= 0) lines.subList(progressAt + 1, lines.size)
+            val progressEnd = stateAt.takeIf { it > progressAt } ?: lines.size
+            val progress = if (progressAt >= 0) lines.subList(progressAt + 1, progressEnd)
                 .mapNotNull { raw ->
                     val line = raw.trim()
                     if (!line.startsWith("- ")) null else {
@@ -96,7 +107,7 @@ data class GoalDocument(
                         else GoalProgress("", withoutSession, session)
                     }
                 }.takeLast(200) else emptyList()
-            return GoalDocument(text, state, setOn, session, progress)
+            return GoalDocument(text, state, setOn, session, progress, roundsStarted, maxRounds)
         }
 
         fun render(goal: GoalDocument): String = buildString {
@@ -105,6 +116,8 @@ data class GoalDocument(
             append("## State\n")
             append(goal.state.wire).append(" · set ").append(goal.setOn)
             goal.sessionId?.takeIf { it.isNotBlank() }?.let { append(" · session ").append(it) }
+            append("\nRounds started: ").append(goal.roundsStarted)
+            append("\nMax rounds: ").append(goal.maxRounds)
             append("\n\n## Progress log\n")
             goal.progress.forEach { entry ->
                 append("- ")
@@ -115,16 +128,17 @@ data class GoalDocument(
             }
         }
 
-        fun newGoal(text: String, sessionId: String?): GoalDocument = GoalDocument(
+        fun newGoal(text: String, sessionId: String?, maxRounds: Int = DEFAULT_MAX_ROUNDS): GoalDocument = GoalDocument(
             text = text.trim(),
             state = GoalState.Active,
             setOn = goalTimestamp().take(10),
             sessionId = sessionId,
             progress = listOf(GoalProgress(goalTimestamp(), "Goal set", sessionId)),
+            maxRounds = maxRounds,
         )
 
-        fun replaceGoal(previous: GoalDocument?, text: String, sessionId: String?): GoalDocument {
-            val next = newGoal(text, sessionId)
+        fun replaceGoal(previous: GoalDocument?, text: String, sessionId: String?, maxRounds: Int? = null): GoalDocument {
+            val next = newGoal(text, sessionId, maxRounds ?: previous?.maxRounds ?: DEFAULT_MAX_ROUNDS)
             return if (previous == null || previous.state == GoalState.Dropped) next
             else next.copy(progress = next.progress + GoalProgress(goalTimestamp(),
                 "Replaced previous goal: ${previous.text.take(240)}", sessionId))
@@ -136,7 +150,9 @@ data class GoalDocument(
 }
 
 sealed interface GoalCommand {
-    data class Set(val text: String) : GoalCommand
+    data class Set(val text: String, val maxRounds: Int? = null) : GoalCommand
+    data class SetRoundLimit(val maxRounds: Int) : GoalCommand
+    data object InvalidRoundLimit : GoalCommand
     data object Status : GoalCommand
     data object Pause : GoalCommand
     data object Resume : GoalCommand
@@ -144,14 +160,17 @@ sealed interface GoalCommand {
     data object Clear : GoalCommand
 }
 
-/** `/goal` only; a normal message that starts with a slash is untouched. */
 fun parseGoalCommand(input: String): GoalCommand? {
     val trimmed = input.trim()
-    // Keyboards capitalise the first letter of a message, so "/Goal" must be the same
-    // command. It was not, and the reply told people to use the command they just used.
     if (trimmed.length < 5 || !trimmed.regionMatches(0, "/goal", 0, 5, ignoreCase = true)) return null
     if (trimmed.length > 5 && !trimmed[5].isWhitespace()) return null
     val rest = trimmed.substring(5).trim()
+    val parts = rest.split(Regex("\\s+"), limit = 3)
+    if (parts.first().equals("--rounds", true)) {
+        val cap = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 } ?: return GoalCommand.InvalidRoundLimit
+        val text = parts.getOrNull(2)
+        return if (text.isNullOrBlank()) GoalCommand.SetRoundLimit(cap) else GoalCommand.Set(text, cap)
+    }
     return when {
         rest.isEmpty() || rest.equals("status", true) -> GoalCommand.Status
         rest.equals("pause", true) -> GoalCommand.Pause
@@ -273,8 +292,8 @@ internal object GoalMemoryContext {
                     append(it.text.take(300)).append('\n')
                 }
                 if (goal.state == GoalState.Active) {
-                    append("Work toward this goal across turns. If you believe it is complete, propose that ")
-                    append("with the evidence and let the user decide; never mark it done yourself.\n")
+                    append("When working on this goal, use update_goal to mark it complete with evidence ")
+                    append("or pause it with a concrete blocker. Leave it active while useful work remains.\n")
                 }
             }
             if (facts.isNotEmpty()) {

@@ -2,6 +2,7 @@ package com.kaiser.rivet.storage
 
 import android.content.Context
 import com.kaiser.rivet.agent.GoalDocument
+import java.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -38,7 +39,7 @@ internal class SessionGoalStore(context: Context) {
     private fun saveProjectLocked(workspaceId: String, goal: GoalDocument?) {
         val encoded = goal?.let { json.encodeToString(GoalDocument.serializer(), it) }.orEmpty()
         if (!projectPreferences.edit().putString(workspaceId, encoded).commit()) {
-            throw java.io.IOException("Could not save the project goal")
+            throw IOException("Could not save the project goal")
         }
     }
 
@@ -55,9 +56,12 @@ internal class SessionGoalStore(context: Context) {
 
     suspend fun save(sessionId: String?, goal: GoalDocument?) {
         val key = sessionId ?: return
-        preferences.edit().apply {
-            if (goal == null) remove(key)
-            else putString(key, json.encodeToString(GoalDocument.serializer(), goal))
-        }.apply()
+        withContext(Dispatchers.IO) {
+            val saved = preferences.edit().apply {
+                if (goal == null) remove(key)
+                else putString(key, json.encodeToString(GoalDocument.serializer(), goal))
+            }.commit()
+            if (!saved) throw IOException("Could not save the session goal")
+        }
     }
 }
