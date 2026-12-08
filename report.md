@@ -47,3 +47,35 @@ Provider cache billing, live model decisions, and low-RAM device behavior were n
 - Bar verbs reuse the command reply path, so each action leaves a short `/goal <verb>` system notice in the transcript. dsh performs these silently. Keeping one write path avoids a second goal mutation route; a silent variant would need an explicit no-notice flag.
 - Rounds saved before this change have no `startedAtMillis`, so their rows show no time. New rounds do.
 - Rivet has no blocked goal phase, so the bar only has active and paused faces. The existing Attach to project offer remains under the bar when it applies.
+
+## Fix pack
+
+### Findings
+
+- **F1 — model goal changes are gated and visible.** `9f8c74cd` adds `AgentToolEffect.GoalStateChange` for `update_goal`, supplies an approval request with the model's reason, and keeps Full YOLO ungated. A complete or pause now appends a `goal_update` transcript notice ("Goal marked complete by the model: …" / "Goal paused by the model: …") in every mode. The non-blank reason check is unchanged, and a blank or unknown action returns a plain tool error without asking for approval.
+- **F2 — a round is counted only when it starts.** `9dddfb9f` makes `reserveGoalRound` return a reservation without writing `roundsStarted`. `startTurnNow` persists the round transcript first, then commits the count under `goalChanges`. A pre-start project switch or failed transcript leaves the count untouched. The cap check uses the post-transcript count.
+- **F3 — only the newest goal snapshot reaches the model.** `c38e23bb` finds the newest goal-memory context across the full message list and keeps only that row, even after the request anchor. A cap-3 chain's third request now carries one goal snapshot, not three.
+- **F4 — Attach is guarded.** `023eeb55` gives `GoalDocument` a project `workspaceId`, adds it to `GoalEditKey`, and makes Attach take the key and the tap-time project. The action checks the selected owner, session, project and goal key after opening the project, and does all goal reads and writes inside `goalChanges`. The other bar verbs reject a project-goal key from a different project before `stopRun`.
+- **F9 — goal rounds use the local slot.** `487d156d` routes goal continuations through `startTurn` instead of `startTurnNow`, carrying the goal chain through the local queue. A round waits for the local model when another local run is active and starts on drain.
+- **F5 — bar actions are silent.** `2d24c209` adds a silent command path for pause, resume, edit and clear. They still save and acknowledge, but no synthetic `/goal …` command or reply row is written. Typed `/goal` commands keep their rows.
+- **F6 — the round cap is bounded.** `551853c3` clamps `/goal --rounds` to 200 in both the objective and limit forms. The default remains 50.
+- **F7 — legacy goals are recoverable.** `325562b8` passes the reading session to the legacy Markdown parser, so a hand-edited `.rivet/goal.md` without a session field is owned by that session. Malformed project-goal JSON now falls back to the Markdown file instead of returning null.
+- **F8 — stale project controls are gone.** `c7fc3d87` hides the bar while a project switch is loading and while a project goal belongs to a different project. `GoalEditKey.matches` rejects a stale project key before any send, revision bump or `stopRun`.
+- **F10 — tests, prompt, and colours.** `e3db5287` makes the round-decision test cover only the states production passes, removes the unreachable error/cancelled branches, renames the reason test to what it checks, adds run-cleanup waits to the pause/stop/error tests, covers a rejected save and the whole bar disappearing on Done, and says `update_goal` in the system spine. The bar now uses `MaterialTheme.surfaceContainerHigh` and `outlineVariant` instead of hardcoded ARGB. This corrects the earlier report claim that the bar used dsh menu tokens.
+
+### Verification
+
+- Red-first checks: F1 failed on the approval and notice assertions; F2 failed `expected:<0> but was:<1>`; F3 failed `expected:<1> but was:<3>`; F5 failed `expected:<2> but was:<6>`; F6 failed `expected:<Set(maxRounds=200)> but was:<Set(maxRounds=9999)>`; F7's corrupt-JSON test returned null; F9 failed that the continuation was queued. F4 and F8 introduce guarded APIs and seams, so their first red side was the missing API/helper before the focused green run.
+- Final app suite: **2,141 tests across 351 classes, 0 failures, 0 errors, 0 skips**. A rerun of `:terminal-emulator:testDebugUnitTest` passed its two tests, for **2,143 tests** total.
+- The final run used Gradle 8.13, JDK 17, `LANG=C.UTF-8`, cached Robolectric jars, and one test fork. Two-fork runs exposed a pre-existing `Dispatchers.Main is used concurrently with setting it` flake in `ChatAutonomyIndicatorTest`; that class passes alone and in the one-fork receipt.
+- A stale incremental unit-test class produced a `NoSuchMethodError` for the old `GoalDocument` constructor. Deleting `app/build/tmp/kotlin-classes/debugUnitTest` and recompiling removed it; the final receipt is from that recompiled tree.
+- No APK was built and no version field was changed.
+
+### Honest gaps
+
+- F2 is tested as a project switch before the round transcript starts. The count write happens after transcript persistence but not atomically with it; a process kill between those two writes undercounts the round, which is safer than burning the cap but is still a gap.
+- F4's test invokes the captured Attach action after the switch, not while a SAF read is actually suspended. The guard uses the captured project plus the selected-state and goal-key checks, but the real suspension window is not paused in the test.
+- F8 is covered by pure visibility/key tests and the VM guard path, not by a full Compose project-switch interaction test.
+- F9 uses an injected active local run; it does not run two real local model requests or measure memory.
+- F1 checks the approval policy and the visible notice, not a rendered approval prompt or Full YOLO device run.
+- The screenshot comparison remains open. No image-capable reviewer or device build was available.
