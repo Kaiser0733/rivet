@@ -204,61 +204,67 @@ internal fun AgentMessage.validatedContext(): InternalContext? = internalContext
 
 /** Adapters see only native messages. Persistent metadata is never sent as wire fields. */
 fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
-                  enforceWorkspace: Boolean = false, deferLiveSnapshots: Boolean = false): List<AgentMessage> {
+                  enforceWorkspace: Boolean = false, deferLiveSnapshots: Boolean = false,
+                  snapshotAnchor: AgentMessage? = null): List<AgentMessage> {
+    val anchorIndex = messages.indexOfFirst { it === snapshotAnchor }.takeIf { it >= 0 } ?: messages.size
+    val prefix = messages.subList(0, anchorIndex)
     // Snapshots, not deltas: only the newest catalog and availability line may reach
     // the model, so a carried-over chat cannot stack or trust an old claim.
-    val lastCatalog = messages.lastOrNull { message ->
+    val lastCatalog = prefix.lastOrNull { message ->
         message.validatedContext()?.let {
             it.kind == SKILL_CATALOG_KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
-    val lastToolchain = messages.lastOrNull { message ->
+    val lastToolchain = prefix.lastOrNull { message ->
         message.validatedContext()?.let {
             it.kind == ToolchainContext.KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
-    val lastGoalMemory = messages.lastOrNull { message ->
+    val lastGoalMemory = prefix.lastOrNull { message ->
         message.validatedContext()?.let {
             it.kind == GoalMemoryContext.KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
-    val lastRun = messages.lastOrNull { message ->
+    val lastRun = prefix.lastOrNull { message ->
         message.validatedContext()?.let {
             it.kind == RunContext.KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
-    val lastRollback = messages.lastOrNull { message ->
+    val lastRollback = prefix.lastOrNull { message ->
         message.validatedContext()?.let {
             it.kind == "rollback" && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
-    val lastSubagentPool = messages.lastOrNull { message ->
+    val lastSubagentPool = prefix.lastOrNull { message ->
         message.validatedContext()?.let {
             it.kind == SubagentContext.POOL_KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
-    val lastRuntime = messages.lastOrNull { message ->
+    val lastRuntime = prefix.lastOrNull { message ->
         message.validatedContext()?.let {
             it.kind == RuntimeSnapshot.KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
     val live = mutableListOf<AgentMessage>()
-    val history = messages.mapNotNull { message ->
+    val history = messages.mapIndexedNotNull { index, message ->
         if (message.role != AgentRole.Context) message.takeIf { it.internalContext == null }
         else message.validatedContext()?.takeIf {
             !enforceWorkspace || it.workspaceId == workspace ||
                 it.kind == StarterBrief.KIND && com.kaiser.rivet.workspace.sameWorkspaceTree(it.workspaceId, workspace)
         }
             ?.takeIf { !CompactionNotice.isNotice(it.kind) && it.kind != MemoryProposalDeclined.KIND &&
-                (it.kind != SKILL_CATALOG_KIND || message === lastCatalog) &&
+                (index >= anchorIndex || (it.kind != SKILL_CATALOG_KIND || message === lastCatalog) &&
                 (it.kind != ToolchainContext.KIND || message === lastToolchain) &&
                 (it.kind != GoalMemoryContext.KIND || message === lastGoalMemory && it.content.isNotBlank()) &&
                 (it.kind != RunContext.KIND || message === lastRun) &&
                 (it.kind != "rollback" || message === lastRollback) &&
                 (it.kind != SubagentContext.POOL_KIND || message === lastSubagentPool) &&
-                (it.kind != RuntimeSnapshot.KIND || message === lastRuntime) }
+                (it.kind != RuntimeSnapshot.KIND || message === lastRuntime)) }
             ?.let { context ->
-                val projected = AgentMessage.user(context.modelText())
+                val projected = AgentMessage.user(
+                    if (context.kind == GoalMemoryContext.KIND && context.content.isBlank()) {
+                        "There is no current goal or project memory for this session."
+                    } else context.modelText())
                 if (deferLiveSnapshots && (message === lastCatalog || message === lastToolchain ||
                         message === lastGoalMemory || message === lastRun || message === lastRollback ||
                         message === lastSubagentPool || message === lastRuntime)) {
@@ -269,7 +275,8 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
     }
     if (live.isEmpty()) return history
     // Mutable snapshots stay near the current request so refreshing one cannot rewrite old turns.
-    val user = messages.lastOrNull { it.role == AgentRole.User && it.internalContext == null }
+    val user = messages.getOrNull(anchorIndex)
+        ?: messages.lastOrNull { it.role == AgentRole.User && it.internalContext == null }
     val boundary = history.indexOfLast { it === user }.takeIf { it >= 0 } ?: history.size
     return history.take(boundary) + live + history.drop(boundary)
 }

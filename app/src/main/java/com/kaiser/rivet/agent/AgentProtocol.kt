@@ -44,6 +44,11 @@ data class ProjectImageInput(val path: String, val cachePath: String)
 data class MediaInput(val modality: InputModality, val path: String, val mime: String, val extractedTrack: Boolean = false)
 
 @Serializable
+data class GoalRoundSource(val number: Int, val maxRounds: Int) {
+    val label: String get() = "Goal round $number/$maxRounds"
+}
+
+@Serializable
 data class AgentMessage(
     val role: AgentRole,
     val text: String = "",
@@ -55,6 +60,7 @@ data class AgentMessage(
     val userImagePaths: List<String> = emptyList(),
     val mediaInputs: List<MediaInput> = emptyList(),
     val videoAttachments: List<VideoAttachment> = emptyList(),
+    val goalRound: GoalRoundSource? = null,
 ) {
     val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
 

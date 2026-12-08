@@ -15,11 +15,14 @@ internal object TimeContext {
 
     fun insert(messages: List<AgentMessage>, clock: Clock = Clock.systemDefaultZone(),
                beforeText: String? = null): List<AgentMessage> {
-        val line = AgentMessage.user(line(clock))
-        val index = if (beforeText != null) messages.indexOfLast {
+        val user = if (beforeText != null) messages.lastOrNull {
             it.role == AgentRole.User && it.text == beforeText
-        } else messages.indexOfLast { it.role == AgentRole.User && it.internalContext == null }
-        if (index < 0) return messages + line
-        return messages.take(index) + line + messages.drop(index)
+        } else messages.lastOrNull { it.role == AgentRole.User && it.internalContext == null }
+        return insertBefore(messages, line(clock), user)
+    }
+
+    fun insertBefore(messages: List<AgentMessage>, line: String, user: AgentMessage?): List<AgentMessage> {
+        val index = messages.indexOfLast { it === user }.takeIf { it >= 0 } ?: messages.size
+        return messages.take(index) + AgentMessage.user(line) + messages.drop(index)
     }
 }
