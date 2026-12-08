@@ -42,7 +42,6 @@ import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.matches
 import com.kaiser.rivet.agent.GoalTool
-import com.kaiser.rivet.agent.GoalTurnEnd
 import com.kaiser.rivet.agent.goalRoundDecision
 import com.kaiser.rivet.agent.renderGoalRoundPrompt
 import com.kaiser.rivet.agent.MemoryFormat
@@ -2291,8 +2290,10 @@ class ChatViewModel internal constructor(
         if (!goalRoundAllowed(revision) || value.currentSessionId != sessionId) return@withLock null
         val stored = loadGoals(sessionId, workspaceId, files)
         val goal = stored.current ?: return@withLock null
-        if (!goalRoundAllowed(revision) || goalRoundDecision(goal.state, goal.roundsStarted, goal.maxRounds,
-                GoalTurnEnd.Completed, userCancelled) != GoalRoundDecision.Refire) return@withLock null
+        if (!goalRoundAllowed(revision) ||
+            goalRoundDecision(goal.state, goal.roundsStarted, goal.maxRounds) != GoalRoundDecision.Refire) {
+            return@withLock null
+        }
         val number = goal.roundsStarted + 1
         val message = AgentMessage.user(renderGoalRoundPrompt(goal, number))
             .copy(goalRound = GoalRoundSource(number, goal.maxRounds, System.currentTimeMillis()))

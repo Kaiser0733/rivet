@@ -2,16 +2,11 @@ package com.kaiser.rivet.agent
 
 import kotlinx.serialization.json.JsonPrimitive
 
-internal enum class GoalTurnEnd { Completed, Error, Cancelled }
-
-internal enum class GoalRoundDecision { Refire, UserStopped, TurnInterrupted, TurnFailed, NoGoal, Inactive, RoundLimit }
+internal enum class GoalRoundDecision { Refire, NoGoal, Inactive, RoundLimit }
 
 internal fun goalRoundDecision(
-    goalState: GoalState?, roundsStarted: Int, maxRounds: Int, howTurnEnded: GoalTurnEnd, userStopped: Boolean,
+    goalState: GoalState?, roundsStarted: Int, maxRounds: Int,
 ): GoalRoundDecision = when {
-    userStopped -> GoalRoundDecision.UserStopped
-    howTurnEnded == GoalTurnEnd.Cancelled -> GoalRoundDecision.TurnInterrupted
-    howTurnEnded == GoalTurnEnd.Error -> GoalRoundDecision.TurnFailed
     goalState == null -> GoalRoundDecision.NoGoal
     goalState != GoalState.Active -> GoalRoundDecision.Inactive
     roundsStarted >= maxRounds -> GoalRoundDecision.RoundLimit

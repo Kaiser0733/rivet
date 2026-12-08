@@ -3776,6 +3776,14 @@ class ChatViewModelTest {
     private suspend fun awaitProject(viewModel: ChatViewModel, predicate: (ChatUiState) -> Boolean): ChatUiState =
         withTimeout(15_000) { viewModel.uiState.first(predicate) }
 
+    private suspend fun awaitRunCleanup(viewModel: ChatViewModel, id: String?) {
+        withTimeout(10_000) {
+            while ((id != null && viewModel.runRegistry.activeRuns.value.containsKey(id)) ||
+                viewModel.runRegistry.isQueued(id)) delay(10)
+        }
+        delay(120)
+    }
+
     private class RejectingPersistence(
         private val sessionId: String? = null,
         private val workspaceId: String? = null,
@@ -4077,6 +4085,7 @@ class ChatViewModelTest {
         withTimeout(5_000) { roundStarted.await() }
         viewModel.send("/goal pause")
         val stopped = await(viewModel) { !it.streaming && it.goal?.state == GoalState.Paused }
+        awaitRunCleanup(viewModel, stopped.currentSessionId)
         assertEquals(1, stopped.goal?.roundsStarted)
         assertEquals(2, provider.requests.size)
     }
@@ -4094,6 +4103,7 @@ class ChatViewModelTest {
         withTimeout(5_000) { roundStarted.await() }
         viewModel.stop()
         val stopped = await(viewModel) { !it.streaming }
+        awaitRunCleanup(viewModel, stopped.currentSessionId)
         assertEquals(GoalState.Active, stopped.goal?.state)
         assertEquals(1, stopped.goal?.roundsStarted)
         assertEquals(2, provider.requests.size)
@@ -4106,6 +4116,7 @@ class ChatViewModelTest {
         }
         val viewModel = startGoalTest(provider)
         val failed = await(viewModel) { !it.streaming && it.error != null }
+        awaitRunCleanup(viewModel, failed.currentSessionId)
         assertEquals(GoalState.Active, failed.goal?.state)
         assertEquals(1, failed.goal?.roundsStarted)
         assertEquals(2, provider.requests.size)

@@ -63,6 +63,25 @@ class GoalUiTest {
         compose.onNodeWithContentDescription("Pause goal").assertDoesNotExist()
         compose.runOnIdle { goal.value = goal.value.copy(state = GoalState.Done) }
         compose.onNodeWithContentDescription("Resume goal").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Pause goal").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Edit goal").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Clear goal").assertDoesNotExist()
+        compose.onNodeWithText("Ongoing goal").assertDoesNotExist()
+    }
+
+    @Test fun aSaveThatDoesNotChangeTheGoalKeepsTheEditorOpen() {
+        val goal = GoalDocument.newGoal("Ship the docs", "session")
+        var attempts = 0
+        compose.setContent {
+            RivetTheme {
+                GoalBar(goal, true, false, {}, {}, { attempts++ }, {}, {})
+            }
+        }
+        compose.onNodeWithContentDescription("Edit goal").performClick()
+        compose.onNodeWithContentDescription("Goal objective").performTextReplacement("Stale text")
+        compose.onNodeWithContentDescription("Save goal").performClick()
+        compose.runOnIdle { assertEquals(1, attempts) }
+        compose.onNodeWithContentDescription("Goal objective").assertExists()
     }
 
     @Test fun aProjectSwitchHidesTheOldProjectBar() {

@@ -7,24 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GoalRoundsTest {
-    @Test fun onlyANaturalEndUnderAnActiveGoalCapRefires() {
+    @Test fun onlyAnActiveGoalUnderItsCapRefires() {
         for (state in listOf(null) + GoalState.entries) {
-            for (end in GoalTurnEnd.entries) {
-                for (stopped in listOf(false, true)) {
-                    for (started in listOf(0, 2, 3)) {
-                        val expected = when {
-                            stopped -> GoalRoundDecision.UserStopped
-                            end == GoalTurnEnd.Cancelled -> GoalRoundDecision.TurnInterrupted
-                            end == GoalTurnEnd.Error -> GoalRoundDecision.TurnFailed
-                            state == null -> GoalRoundDecision.NoGoal
-                            state != GoalState.Active -> GoalRoundDecision.Inactive
-                            started >= 2 -> GoalRoundDecision.RoundLimit
-                            else -> GoalRoundDecision.Refire
-                        }
-                        assertEquals("$state, $end, stopped=$stopped, started=$started",
-                            expected, goalRoundDecision(state, started, 2, end, stopped))
-                    }
+            for (started in listOf(0, 2, 3)) {
+                val expected = when {
+                    state == null -> GoalRoundDecision.NoGoal
+                    state != GoalState.Active -> GoalRoundDecision.Inactive
+                    started >= 2 -> GoalRoundDecision.RoundLimit
+                    else -> GoalRoundDecision.Refire
                 }
+                assertEquals("$state, started=$started",
+                    expected, goalRoundDecision(state, started, 2))
             }
         }
     }
@@ -36,10 +29,15 @@ class GoalRoundsTest {
         assertTrue(prompt.contains("Round: 3/7"))
     }
 
-    @Test fun goalToolRequiresEvidenceOrABlocker() = runBlocking {
-        for (action in listOf("complete", "pause")) {
+    @Test fun goalToolRejectsBlankReasons() = runBlocking {
+        for (arguments in listOf(
+            """{"action":"complete","reason":" "}""",
+            """{"action":"complete","reason":""}""",
+            """{"action":"pause"}""",
+            """{"action":"unknown","reason":"Tests passed."}""",
+        )) {
             var updated = false
-            val call = AgentToolCall("goal", GoalTool.NAME, """{"action":"$action","reason":" "}""")
+            val call = AgentToolCall("goal", GoalTool.NAME, arguments)
             val result = GoalTool.prepare(call) { _, _ ->
                 updated = true
                 true

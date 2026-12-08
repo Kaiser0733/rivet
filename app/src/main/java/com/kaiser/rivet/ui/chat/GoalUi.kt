@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
@@ -86,15 +85,6 @@ private val resumeIcon = goalIcon("Resume", "M9,5 L19,12 L9,19 Z")
 private val clearIcon = goalIcon("Clear", "M4,7 H20 M9,7 V4 H15 V7 M6,7 L7,20 H17 L18,7 M10,10 V16 M14,10 V16")
 
 @Composable
-private fun goalStripColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
-    Color(0xA3303136)
-} else Color(0xB3FCFDFE)
-
-@Composable
-private fun goalStripBorder(): BorderStroke = BorderStroke(outline,
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0x0FFFFFFF) else Color(0x0A000000))
-
-@Composable
 internal fun GoalBar(
     goal: GoalDocument?,
     ready: Boolean,
@@ -117,8 +107,8 @@ internal fun GoalBar(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(barRadius),
-            color = goalStripColor(),
-            border = goalStripBorder(),
+            color = colors.surfaceContainerHigh,
+            border = BorderStroke(outline, colors.outlineVariant),
         ) {
             Row(
                 Modifier.padding(inset),
