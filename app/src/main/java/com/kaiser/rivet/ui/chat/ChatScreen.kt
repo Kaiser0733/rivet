@@ -396,7 +396,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                 onDiscardProjectChanges = { confirmDiscard = state.projectIdentity },
                                 onRetryInterruptedTurn = chatViewModel::retryInterruptedTurn,
                                 onDismissInterruptedTurn = chatViewModel::dismissInterruptedTurn,
-                                onAttachGoal = chatViewModel::attachGoalToProject,
                                 onRetryTurn = chatViewModel::retryFailedTurn,
                                 onChooseReasoning = chatViewModel::chooseReasoningLevel,
                                 onOpenPreview = preview::open,
@@ -467,6 +466,18 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                             Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelMedium)
                     }
+                }
+                val goal = state.goal
+                if (goal != null) {
+                    val goalKey = goal.editKey()
+                    GoalBar(goal, ready = state.ready && !state.projectLoading,
+                        attachOffer = state.goalAttachOffer,
+                        onPause = { chatViewModel.pauseGoal(goalKey) },
+                        onResume = { chatViewModel.resumeGoal(goalKey) },
+                        onEdit = { chatViewModel.editGoal(goalKey, it) },
+                        onClear = { chatViewModel.clearGoal(goalKey) },
+                        onAttach = chatViewModel::attachGoalToProject,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
                 }
                 InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
                     sharedDraft = sharedContent[state.currentSessionId],
@@ -575,7 +586,6 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         onDiscardProjectChanges: () -> Unit,
                         onRetryInterruptedTurn: () -> Unit,
                         onDismissInterruptedTurn: () -> Unit,
-                        onAttachGoal: () -> Unit,
                         onRetryTurn: () -> Unit,
                         onChooseReasoning: (ReasoningLevel) -> Unit,
                         onOpenPreview: (String) -> Unit,
@@ -708,7 +718,6 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         1 + turn.parts.size - hidden + deliverables[turn.userItem?.messageIndex].orEmpty().size
     }
     val totalItems = transcriptItems + (if (showBrowserCard) 1 else 0) +
-        (if (state.goalLine != null) 1 else 0) +
         (if (streamingReasoning.isNotBlank()) 1 else 0) +
         (if (streamingText.isNotBlank()) 1 else 0) +
         (if (liveStatusStart != null) 1 else 0) +
@@ -811,13 +820,6 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    state.goalLine?.let { line ->
-                        item(key = "goal-line") {
-                            GoalLine(line, state.goalAttachOffer, onAttachGoal)
-                        }
-                    }
-                    // Goal first, then the interruption notice, then the transcript: restoring a
-                    // saved session must never put the recovery banner above the user's goal.
                     if (showInterruptedTurn) item(key = "interrupted-turn") {
                         InterruptedTurnRow(
                             recovery = state.runRecovery,
@@ -1186,7 +1188,7 @@ private fun TurnTextPart(part: TurnPart<TimelineDisplayEntry>, state: ChatUiStat
             )
         }
         is TurnPart.Notice -> (part.item.item as? AgentConversationItem.SystemNotice)?.let {
-            SystemNoticeRow(it.text)
+            it.goalCreated?.let { goal -> GoalCreatedCard(goal) } ?: SystemNoticeRow(it.text)
         }
         is TurnPart.Process -> Unit
     }
@@ -1409,8 +1411,7 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
         }
         val goalRound = message.goalRound
         if (goalRound != null) {
-            Text(goalRound.label, style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            GoalRoundRow(goalRound, messageKey)
         } else if (message.role == AgentRole.User) {
             val display = remember(message) { message.userDisplay() }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1874,20 +1875,6 @@ private fun InterruptedTurnRow(recovery: String?, spendLabel: String?,
                 TextButton(onClick = onRetry) { Text(if (recovery == null) "Retry" else "Resume") }
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.chat_error_dismiss)) }
             }
-        }
-    }
-}
-
-@Composable
-private fun GoalLine(line: String, attachOffer: Boolean, onAttach: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(6.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(displaySafeText(line), modifier = Modifier.weight(1f),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall)
-            if (attachOffer) TextButton(onClick = onAttach) { Text("Attach to project") }
         }
     }
 }
