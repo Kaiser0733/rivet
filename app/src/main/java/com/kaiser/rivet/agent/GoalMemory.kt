@@ -31,8 +31,9 @@ data class GoalDocument(
     val roundsStarted: Int = 0,
     val maxRounds: Int = DEFAULT_MAX_ROUNDS,
     val id: String? = null,
+    val workspaceId: String? = null,
 ) {
-    internal fun editKey() = GoalEditKey(id, sessionId, setOn, text, state)
+    internal fun editKey() = GoalEditKey(id, sessionId, setOn, text, state, workspaceId)
 
     fun statusLine(): String =
         "Goal: ${text.take(200)} · ${state.wire} · set $setOn"
@@ -116,7 +117,7 @@ data class GoalDocument(
                         else GoalProgress("", withoutSession, session)
                     }
                 }.takeLast(200) else emptyList()
-            return GoalDocument(text, state, setOn, session, progress, roundsStarted, maxRounds, goalId)
+            return GoalDocument(text, state, setOn, session, progress, roundsStarted, maxRounds, goalId, null)
         }
 
         fun render(goal: GoalDocument): String = buildString {
@@ -162,6 +163,7 @@ data class GoalDocument(
 
 internal data class GoalEditKey(
     val id: String?, val sessionId: String?, val setOn: String, val objective: String, val state: GoalState,
+    val workspaceId: String? = null,
 )
 
 sealed interface GoalCommand {

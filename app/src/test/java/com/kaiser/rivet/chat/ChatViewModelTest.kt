@@ -3949,6 +3949,44 @@ class ChatViewModelTest {
         })
     }
 
+    @Test fun attachingASessionGoalRejectsAProjectSwitchBeforeTheTap() = runBlocking {
+        val authority = "com.kaiser.rivet.goal-attach"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val other = DocumentsContract.buildTreeDocumentUri(authority, "other")
+        val documents = projectDocuments(authority)
+        documents.nodes["other"] = TestDocumentsProvider.Node("Other project", null, true,
+            java.io.File.createTempFile("other-project", ".test", app.cacheDir))
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
+            { _, _ -> QueueProvider(ArrayDeque()) })
+        await(viewModel) { it.ready && it.currentSessionId == id }
+        viewModel.send("/goal --rounds 1 Ship the docs")
+        val withGoal = await(viewModel) { it.commandAckCount == 1L && it.goal != null }
+        val key = requireNotNull(withGoal.goal).editKey()
+
+        viewModel.moveConversationProject(tree, projectGrantFlags, id)
+        awaitProject(viewModel) {
+            it.currentSessionId == id && it.currentSessionWorkspaceId == tree.toString() &&
+                !it.projectLoading && it.goalAttachOffer
+        }
+        viewModel.moveConversationProject(other, projectGrantFlags, id)
+        awaitProject(viewModel) {
+            it.currentSessionId == id && it.currentSessionWorkspaceId == other.toString() && !it.projectLoading
+        }
+
+        viewModel.attachGoalToProject(key, tree.toString())
+        delay(200)
+
+        assertNull(com.kaiser.rivet.storage.SessionGoalStore(app)
+            .loadProject(tree.toString()) { null })
+        assertNull(com.kaiser.rivet.storage.SessionGoalStore(app)
+            .loadProject(other.toString()) { null })
+        assertEquals("Ship the docs", com.kaiser.rivet.storage.SessionGoalStore(app).load(id)?.text)
+    }
+
     private suspend fun startGoalTest(provider: QueueProvider): ChatViewModel {
         val sessions = CodingSessions(app)
         val id = requireNotNull(sessions.create(null).id)

@@ -1456,7 +1456,8 @@ class ChatViewModel internal constructor(
         val owner = selectedState
         val sessionId = owner.value.currentSessionId ?: return
         val projectId = owner.value.currentSessionWorkspaceId
-        if (expected != null && (!owner.value.ready || owner.value.goal?.editKey() != expected)) return
+        if (expected != null && (!owner.value.ready || owner.value.goal?.editKey() != expected ||
+                expected.workspaceId != null && expected.workspaceId != projectId)) return
         val changesGoal = command != GoalCommand.Status && command != GoalCommand.InvalidRoundLimit
         if (changesGoal) {
             if (command !is GoalCommand.SetRoundLimit) owner.goalCommandRevision++
@@ -1751,30 +1752,42 @@ class ChatViewModel internal constructor(
     }
 
     /** Move a no-project goal into the folder the user just opened. */
-    fun attachGoalToProject() {
-        val sessionId = selectedState.value.currentSessionId ?: return
+    internal fun attachGoalToProject(expected: GoalEditKey, projectId: String?) {
+        val owner = selectedState
+        val sessionId = owner.value.currentSessionId ?: return
+        if (projectId == null || !sameWorkspaceTree(owner.value.currentSessionWorkspaceId, projectId)) return
+        if (owner.value.goal?.editKey() != expected) return
         viewModelScope.launch {
             try {
-                val workspace = workspaceSelection.restore()?.first ?: return@launch
+                val workspace = workspaceSelection.openTree(Uri.parse(projectId))
                 val files = ProjectStateFiles(workspace)
-                val existing = readProjectGoal(workspace.tree.toString(), files)
-                if (existing != null) {
-                    selectedState.update { it.copy(goalAttachOffer = false,
-                        notice = "This project already has a goal.") }
-                    return@launch
+                goalChanges.withLock {
+                    if (selectedState !== owner || owner.value.currentSessionId != sessionId ||
+                        !sameWorkspaceTree(owner.value.currentSessionWorkspaceId, projectId) ||
+                        owner.value.goal?.editKey() != expected) return@launch
+                    val existing = readProjectGoal(projectId, files)
+                    if (existing != null) {
+                        owner.update { it.copy(goalAttachOffer = false,
+                            notice = "This project already has a goal.") }
+                        return@launch
+                    }
+                    val pending = sessionGoals.load(sessionId) ?: return@launch
+                    if (pending.editKey() != expected) return@launch
+                    val attached = pending.copy(workspaceId = projectId)
+                        .withProgress("Attached to this project", sessionId)
+                    sessionGoals.saveProject(projectId, attached)
+                    sessionGoals.save(sessionId, null)
+                    owner.projectState = files
+                    owner.projectGoal = attached
+                    owner.sessionGoal = null
+                    owner.update { it.copy(goal = attached, goalLine = attached.lineForSession(it.currentSessionId),
+                        goalAttachOffer = false, notice = "Goal attached to this project.") }
                 }
-                val pending = sessionGoals.load(sessionId) ?: return@launch
-                val attached = pending.withProgress("Attached to this project", sessionId)
-                sessionGoals.saveProject(workspace.tree.toString(), attached)
-                sessionGoals.save(sessionId, null)
-                projectState = files
-                projectGoal = attached
-                sessionGoal = null
-                selectedState.update { it.copy(goal = attached, goalLine = attached.lineForSession(it.currentSessionId),
-                    goalAttachOffer = false, notice = "Goal attached to this project.") }
             } catch (e: CancellationException) { throw e
             } catch (_: Exception) {
-                selectedState.update { it.copy(error = "Rivet couldn't attach the goal to this project.") }
+                if (selectedState === owner) owner.update {
+                    it.copy(error = "Rivet couldn't attach the goal to this project.")
+                }
             }
         }
     }
@@ -2185,6 +2198,7 @@ class ChatViewModel internal constructor(
     private suspend fun readProjectGoal(workspaceId: String?, files: ProjectStateFiles?): GoalDocument? =
         sessionGoals.loadProject(workspaceId) { files?.loadLegacyGoal() }
             ?.takeIf { it.state != GoalState.Dropped }
+            ?.let { if (workspaceId != null) it.copy(workspaceId = workspaceId) else it }
 
     private data class StoredGoals(
         val projectId: String?, val project: GoalDocument?, val session: GoalDocument?, val ownedProject: GoalDocument?,
@@ -2202,10 +2216,11 @@ class ChatViewModel internal constructor(
     private suspend fun SessionRun.saveGoal(
         stored: StoredGoals, sessionId: String, next: GoalDocument, creating: Boolean = false,
     ) {
-        val shown = next.ownedBy(sessionId)
         val project = stored.projectId.takeIf { stored.ownedProject != null || creating && stored.project == null }
+        val saved = if (project != null) next.copy(workspaceId = project) else next.copy(workspaceId = null)
+        val shown = saved.ownedBy(sessionId)
         if (project != null) {
-            sessionGoals.saveProject(project, next)
+            sessionGoals.saveProject(project, saved)
             projectGoal = shown
             sessionGoal = stored.session
         } else {

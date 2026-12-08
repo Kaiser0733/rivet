@@ -142,6 +142,7 @@ import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
 import com.kaiser.rivet.workspace.ExternalDeleteUndo
 import com.kaiser.rivet.workspace.FilePreviewResult
+import com.kaiser.rivet.workspace.sameWorkspaceTree
 import com.kaiser.rivet.subagent.SubagentScheduler
 import com.kaiser.rivet.subagent.WorkerRecord
 import com.kaiser.rivet.chat.UnsupportedReasoningNotice
@@ -467,7 +468,10 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                             style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                val goal = state.goal
+                val goal = state.goal?.takeIf { shown ->
+                    !state.projectLoading && (shown.workspaceId == null ||
+                        sameWorkspaceTree(shown.workspaceId, state.currentSessionWorkspaceId))
+                }
                 if (goal != null) {
                     val goalKey = goal.editKey()
                     GoalBar(goal, ready = state.ready && !state.projectLoading,
@@ -476,7 +480,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         onResume = { chatViewModel.resumeGoal(goalKey) },
                         onEdit = { chatViewModel.editGoal(goalKey, it) },
                         onClear = { chatViewModel.clearGoal(goalKey) },
-                        onAttach = chatViewModel::attachGoalToProject,
+                        onAttach = { chatViewModel.attachGoalToProject(goalKey, state.currentSessionWorkspaceId) },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
                 }
                 InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
