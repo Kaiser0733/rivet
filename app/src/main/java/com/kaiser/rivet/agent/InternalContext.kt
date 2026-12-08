@@ -220,7 +220,7 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
             it.kind == ToolchainContext.KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
     }
-    val lastGoalMemory = prefix.lastOrNull { message ->
+    val lastGoalMemory = messages.lastOrNull { message ->
         message.validatedContext()?.let {
             it.kind == GoalMemoryContext.KIND && (!enforceWorkspace || it.workspaceId == workspace)
         } == true
@@ -255,11 +255,11 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
             ?.takeIf { !CompactionNotice.isNotice(it.kind) && it.kind != MemoryProposalDeclined.KIND &&
                 (index >= anchorIndex || (it.kind != SKILL_CATALOG_KIND || message === lastCatalog) &&
                 (it.kind != ToolchainContext.KIND || message === lastToolchain) &&
-                (it.kind != GoalMemoryContext.KIND || message === lastGoalMemory && it.content.isNotBlank()) &&
                 (it.kind != RunContext.KIND || message === lastRun) &&
                 (it.kind != "rollback" || message === lastRollback) &&
                 (it.kind != SubagentContext.POOL_KIND || message === lastSubagentPool) &&
-                (it.kind != RuntimeSnapshot.KIND || message === lastRuntime)) }
+                (it.kind != RuntimeSnapshot.KIND || message === lastRuntime)) &&
+                (it.kind != GoalMemoryContext.KIND || message === lastGoalMemory && it.content.isNotBlank()) }
             ?.let { context ->
                 val projected = AgentMessage.user(
                     if (context.kind == GoalMemoryContext.KIND && context.content.isBlank()) {

@@ -3831,6 +3831,7 @@ class ChatViewModelTest {
 
     private class QueueProvider(
         private val responses: ArrayDeque<AgentResponse>,
+        private val titles: Boolean = false,
         private val beforeReply: suspend () -> Unit = {},
     ) : ProviderClient {
         val requests = mutableListOf<AgentRequest>()
@@ -3843,6 +3844,7 @@ class ChatViewModelTest {
         ): AgentResponse {
             requests += request
             beforeReply()
+            if (titles && request.tools.isEmpty()) return AgentResponse(text = "Title")
             return responses.removeFirst()
         }
     }
@@ -3919,6 +3921,32 @@ class ChatViewModelTest {
             .loadProject(tree.toString()) { null }?.roundsStarted ?: 0)
         assertNull(sessions.load(id).messages.singleOrNull { it.goalRound != null })
         assertEquals(1, provider.requests.count { it.tools.isNotEmpty() })
+    }
+
+    @Test fun eachGoalRoundRequestCarriesOnlyTheNewestGoalSnapshot() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "First turn"), AgentResponse(text = "Round one"),
+            AgentResponse(text = "Round two"), AgentResponse(text = "Round three"),
+        )), titles = true)
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        viewModel.send("/goal --rounds 3 Ship the docs")
+        await(viewModel) { it.commandAckCount == 1L }
+        viewModel.send("Start work")
+        val finished = withTimeout(15_000) {
+            viewModel.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Round three" }
+        }
+
+        assertEquals(3, finished.goal?.roundsStarted)
+        val agentRequests = provider.requests.filter { it.tools.isNotEmpty() }
+        assertEquals(4, agentRequests.size)
+        assertEquals(1, agentRequests[2].messages.count {
+            it.text.contains("Goal and project memory (project data")
+        })
     }
 
     private suspend fun startGoalTest(provider: QueueProvider): ChatViewModel {
