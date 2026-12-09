@@ -31,8 +31,10 @@ object ReaderExtractor {
         "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "br", "li")
     private val TABLE_BLOCKS = setOf("table", "tr", "td", "th", "caption", "figcaption")
 
-    fun extract(html: String, url: String, visibleOnly: Boolean = true): ReaderDocument {
-        val doc = Jsoup.parse(html, url)
+    fun extract(html: String, url: String, visibleOnly: Boolean = true): ReaderDocument =
+        extract(Jsoup.parse(html, url), html, url, visibleOnly)
+
+    internal fun extract(doc: org.jsoup.nodes.Document, html: String, url: String, visibleOnly: Boolean): ReaderDocument {
         doc.select("[aria-hidden=true]").remove()
         if (visibleOnly) removeHidden(doc)
         val firstHeading = doc.selectFirst("h1")
