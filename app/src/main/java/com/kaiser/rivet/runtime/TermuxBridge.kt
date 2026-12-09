@@ -84,7 +84,7 @@ internal class TermuxBridge(context: Context) {
     suspend fun test(): String {
         if (!installed()) return requireNotNull(AgentToolError.action("termux_missing"))
         val result = execute(Arguments("echo rivet-ok", "", 10_000), Location(""))
-        return result.error?.let { code ->
+        return result.failureCode?.let { code ->
             listOfNotNull(AgentToolError.action(code), result.detail?.takeIf { it.isNotBlank() })
                 .joinToString("\n")
         } ?: listOf(result.stdout, result.stderr)
@@ -140,7 +140,7 @@ internal class TermuxBridge(context: Context) {
             PendingIntent.FLAG_ONE_SHOT or mutable)
         try {
             TermuxResultReceiver.register(action) { outcome ->
-                if (outcome.error != TERMUX_NO_RESULT || fallback == null) returned.complete(outcome.toResult(fallback != null))
+                returned.complete(outcome.toResult(fallback != null))
             }
             val command = fallback?.let { TermuxCommand.withFileOutput(args.command, it.absolute, OUTPUT_BYTES) } ?: args.command
             val spec = buildRunCommandIntent(args.command, location.cwd)
@@ -212,18 +212,19 @@ internal class TermuxBridge(context: Context) {
     private data class Arguments(val command: String, val cwd: String, val timeout: Long)
     private fun TermuxOutcome.toResult(filePreview: Boolean) = TermuxRunResult(
         stdout = stdout, stderr = stderr, exitCode = exitCode, error = error,
-        detail = detail, truncated = truncated || filePreview &&
+        detail = detail, capturedBothStreams = capturedBothStreams, truncated = truncated || filePreview &&
             (stdout.toByteArray(Charsets.UTF_8).size > OUTPUT_BYTES || stderr.toByteArray(Charsets.UTF_8).size > OUTPUT_BYTES),
     )
 
     private fun failure(call: AgentToolCall, code: String) = toolResult(call, TermuxRunResult(error = code))
 
     private fun toolResult(call: AgentToolCall, result: TermuxRunResult): AgentToolResult {
+        val failure = result.failureCode
         var limit = OUTPUT_BYTES
         var content: String
         do {
             content = buildJsonObject {
-                result.error?.let { code ->
+                failure?.let { code ->
                     put("error", code)
                     AgentToolError.action(code)?.let { put("required_action", it) }
                     result.detail?.let { put("detail", it.take(400)) }
@@ -241,9 +242,12 @@ internal class TermuxBridge(context: Context) {
             }.toString()
             limit /= 2
         } while (content.toByteArray(Charsets.UTF_8).size > AgentLoop.MAX_TOOL_RESULT_BYTES && limit > 0)
-        return AgentToolResult(call.id, call.name, content, error = result.error != null,
-            summary = result.error?.let(AgentToolError::action)
-                ?: "Termux command finished")
+        val summary = when (failure) {
+            null -> "Termux command finished"
+            "termux_nonzero_exit" -> "Termux exited with code ${result.exitCode}"
+            else -> AgentToolError.action(failure) ?: failure
+        }
+        return AgentToolResult(call.id, call.name, content, error = failure != null, summary = summary)
     }
 
     private fun string(json: JsonObject, key: String): String? {

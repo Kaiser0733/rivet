@@ -1,5 +1,7 @@
 package com.kaiser.rivet.runtime
 
+import android.app.Activity
+
 /**
  * The raw fields Termux puts in the result bundle. Values arrive as objects so a
  * build that stores a number where a string is expected (or the reverse) still
@@ -22,32 +24,31 @@ internal data class TermuxOutcome(
     val error: String? = null,
     val detail: String? = null,
     val truncated: Boolean = false,
+    val capturedBothStreams: Boolean = false,
 )
 
 internal const val TERMUX_NO_RESULT = "termux_no_result"
 
-/**
- * Termux sends the original stdout/stderr lengths as strings and the exit code as
- * an int; reading them all through the same narrow accessor keeps every stage's
- * error honest. A non-zero err is Termux reporting its own failure, so its message
- * is kept as [TermuxOutcome.detail] instead of being flattened into one generic code.
- */
 internal fun parseTermuxResult(raw: TermuxResultBundle): TermuxOutcome {
     val stdout = raw.stdout.orEmpty()
     val stderr = raw.stderr.orEmpty()
     val errmsg = raw.errmsg?.trim()?.takeIf { it.isNotEmpty() }
-    val err = asInt(raw.err) ?: 0
+    val err = asInt(raw.err)
+    val exitCode = asInt(raw.exitCode)
     val error = when {
-        err == 0 -> null
+        raw.err != null && err == null -> TERMUX_NO_RESULT
+        // err is Termux's Android result, not the shell exit status (RESULT_OK is -1).
+        err == null || err == Activity.RESULT_OK -> if (exitCode == null) TERMUX_NO_RESULT else null
         errmsg?.contains("allow-external-apps", ignoreCase = true) == true -> "termux_external_apps_off"
         else -> "termux_command_failed"
     }
     return TermuxOutcome(
         stdout = stdout,
         stderr = stderr,
-        exitCode = asInt(raw.exitCode),
+        exitCode = exitCode,
         error = error,
         detail = errmsg?.take(400),
+        capturedBothStreams = raw.stdout != null && raw.stderr != null,
         truncated = asLong(raw.stdoutOriginalLength) > stdout.length ||
             asLong(raw.stderrOriginalLength) > stderr.length,
     )
@@ -55,8 +56,7 @@ internal fun parseTermuxResult(raw: TermuxResultBundle): TermuxOutcome {
 
 private fun asInt(value: Any?): Int? = when (value) {
     is Int -> value
-    is Number -> value.toInt()
-    is String -> value.trim().toIntOrNull()
+    is Number, is String -> value.toString().trim().toIntOrNull()
     else -> null
 }
 

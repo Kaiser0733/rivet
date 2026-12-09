@@ -79,6 +79,7 @@ internal object AgentToolError {
         "termux_timeout" to "Rivet stopped waiting. The command may still be running in Termux.",
         "command_timeout" to "The foreground command timed out.",
         "termux_output_missing" to "Check workspace access and read the saved Termux output at output_path.",
+        "termux_nonzero_exit" to "Check exit_code, stdout and stderr before retrying.",
         "termux_command_failed" to "Termux reported an error. Check the returned details before retrying.",
         "grant_missing" to "Choose a folder in Settings → Phone access, then use its exact grants/ path.",
         "grant_alias_ambiguous" to "More than one granted folder has that displayed path. Use the exact grants/ path.",
