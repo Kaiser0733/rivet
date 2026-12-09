@@ -62,7 +62,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -120,6 +119,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
@@ -629,14 +630,16 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
         AgentToolLifecycleStage.Queued, AgentToolLifecycleStage.AwaitingApproval,
         AgentToolLifecycleStage.Started,
     ) }
-    val streamingText = state.streamingText
+    var listWidth by remember { mutableStateOf(0) }
+    val inset = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val answerPages = rememberAnswerPages(state, listWidth - 2 * inset)
     val streamingReasoning = state.streamingReasoning
     var displayedCount by remember(state.currentSessionId) { mutableStateOf(state.acceptedMessageCount) }
     val justSent = remember(state.acceptedMessageCount) { state.acceptedMessageCount > displayedCount }
     SideEffect { displayedCount = state.acceptedMessageCount }
     val messageProgress = entryProgress(state.acceptedMessageCount, justSent, RivetMotion.MESSAGE_MS)
-    var hadText by remember(state.currentSessionId) { mutableStateOf(streamingText.isNotBlank()) }
-    val textArrived = streamingText.isNotBlank()
+    val textArrived = answerPages != null
+    var hadText by remember(state.currentSessionId) { mutableStateOf(textArrived) }
     val startsWriting = remember(state.turnStartedAt, textArrived) { textArrived && !hadText }
     SideEffect { hadText = textArrived }
     val answerProgress = entryProgress(state.turnStartedAt to textArrived, startsWriting, RivetMotion.MESSAGE_MS)
@@ -648,13 +651,12 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     // value so they cannot disagree about whether the row exists.
     val liveStatusStart = if (streaming && !state.compacting) state.turnStartedAt else null
     val toolRunning = liveOperation != null
-    val writing = streamingText.isNotBlank()
     val waitingForApproval = state.pendingApproval != null || liveOperation?.stage ==
         AgentToolLifecycleStage.AwaitingApproval
     val statusLabel = liveStatusLabel(
         activity = state.activity,
         toolRunning = toolRunning,
-        writing = writing,
+        writing = textArrived,
         waitingForApproval = waitingForApproval,
     )
     val showActivity = !streaming && state.activity != null
@@ -702,7 +704,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     val totalItems = transcriptItems + (if (hasOlder) 1 else 0) + (if (page != null) 1 else 0) +
         (if (showBrowserCard) 1 else 0) +
         (if (streamingReasoning.isNotBlank()) 1 else 0) +
-        (if (streamingText.isNotBlank()) 1 else 0) +
+        (answerPages?.size ?: 0) +
         (if (liveStatusStart != null) 1 else 0) +
         (if (showActivity) 1 else 0) +
         (if (state.compacting) 1 else 0) +
@@ -788,7 +790,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     // the list's edge until the next bucket, or for good if the stream stalled there (device
     // finding, kaiser, 2026-11-02). Growth is followed by the settle effect below; this one only
     // has to handle rows appearing or disappearing, which move everything at once.
-    LaunchedEffect(pageKey, segmentedTurns.size, streamingReasoning.isNotBlank(), streamingText.isNotBlank(),
+    LaunchedEffect(pageKey, segmentedTurns.size, streamingReasoning.isNotBlank(), textArrived,
         state.streaming, state.activity, state.toolLifecycle, state.interruptedTurn, state.error,
         state.notice, showBrowserCard, state.compacting, totalItems, state.acceptedMessageCount, state.commandAckCount) {
         if (followBottom && totalItems > 0 && !userScrolling && !listState.isScrollInProgress) {
@@ -823,14 +825,15 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     Box(modifier.fillMaxSize()) {
         PlatformSelectionToolbar {
             SelectionContainer {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(transcriptScrollConnection),
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
+                    .onSizeChanged { listWidth = it.width }.nestedScroll(transcriptScrollConnection),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (hasOlder) item(key = "earlier-messages") {
+                        start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)) {
+                    val rows = TranscriptRows(this)
+                    if (hasOlder) rows.item(key = "earlier-messages") {
                         TextButton(onClick = { pagingForward = false; onLoadOlder() }) { Text("Earlier messages") }
                     }
-                    if (showInterruptedTurn) item(key = "interrupted-turn") {
+                    if (showInterruptedTurn) rows.item(key = "interrupted-turn") {
                         InterruptedTurnRow(
                             recovery = state.runRecovery,
                             spendLabel = state.spendLabel,
@@ -841,7 +844,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                     segmentedTurns.forEach { turn ->
                         val isLastTurn = turn.turnIndex == segmentedTurns.lastIndex
                         val isOpen = !turn.spec.canFold || turn.turnIndex in openTurns
-                        item(key = turn.turnIndex) {
+                        rows.item(key = turn.turnIndex) {
                             TurnHeader(
                                 turn = turn,
                                 state = state,
@@ -854,7 +857,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                             )
                         }
                         val firstPart = if (isOpen) 0 else turn.processBodySize
-                        items(
+                        rows.items(
                             count = turn.parts.size - firstPart,
                             key = { index -> "part-${turn.turnIndex}-${firstPart + index}" },
                         ) { row ->
@@ -872,7 +875,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                                 )
                             } else TurnTextPart(part, state)
                         }
-                        items(deliverables[turn.userItem?.messageIndex].orEmpty()) { file ->
+                        rows.items(deliverables[turn.userItem?.messageIndex].orEmpty()) { file ->
                             if (file.inlineImage) {
                                 val links = LocalAssistantFileLinks.current
                                 val image = ChatMarkdownBlock.Image(file.description, file.path)
@@ -887,32 +890,35 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                             }
                         }
                     }
-                    if (page != null) item(key = "newer-messages") {
+                    if (page != null) rows.item(key = "newer-messages") {
                         TextButton(onClick = { pagingForward = true; onLoadNewer() }) { Text("Newer messages") }
                     }
-                    if (showBrowserCard) item(key = "live-browser") {
+                    if (showBrowserCard) rows.item(key = "live-browser") {
                         LiveBrowserCard(browser, browserState)
                     }
-                    if (streamingReasoning.isNotBlank()) item(key = "streaming-thinking") {
+                    if (streamingReasoning.isNotBlank()) rows.item(key = "streaming-thinking") {
                         ReasoningRow(
                             streamingReasoning, streaming = true, id = "streaming",
                             showWaitFallback = statusLabel == "Thinking" && state.activity == "Working on it…",
                         )
                     }
-                    if (streamingText.isNotBlank()) item(key = "streaming-assistant") {
-                        Box(Modifier.messageEntry(answerProgress)) {
-                            AssistantMessage(displaySafeText(streamingText), streaming = true)
+                    if (answerPages != null) rows.items(answerPages.size,
+                        key = { "streaming-assistant-$it" }, oneMessage = true) { index ->
+                        val answerPage = answerPages[index]
+                        Box(Modifier.fillMaxWidth().messageEntry(answerProgress)) {
+                            Text(answerPage.text, maxLines = answerPage.maxLines,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Default))
                         }
                     }
                     liveStatusStart?.let { start ->
-                        item(key = "live-status") { LiveStatusRow(statusLabel, start) }
+                        rows.item(key = "live-status") { LiveStatusRow(statusLabel, start) }
                     }
-                    if (state.compacting) item(key = "manual-compaction") { CompactingRow() }
+                    if (state.compacting) rows.item(key = "manual-compaction") { CompactingRow() }
                     if (showActivity) state.activity?.let { activity ->
-                        item { Text(activity, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        rows.item { Text(activity, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
-                    state.notice?.let { notice -> item { Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-                    state.error?.let { error -> item {
+                    state.notice?.let { notice -> rows.item { Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+                    state.error?.let { error -> rows.item {
                         ErrorRow(error, onDismissError,
                             when (state.errorAction) {
                                 ChatErrorAction.OpenSettings -> "Open Settings"
@@ -933,7 +939,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                                     state.currentSessionWorkspaceId?.let { it != state.projectIdentity } != true
                             })
                     } }
-                    state.unsupportedReasoning?.let { notice -> item(key = "reasoning-choice") {
+                    state.unsupportedReasoning?.let { notice -> rows.item(key = "reasoning-choice") {
                         ReasoningFallbackRow(notice, onChooseReasoning)
                     } }
                 }
@@ -1463,7 +1469,7 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
                 }
             }
         } else {
-            AssistantMessage(displaySafeText(message.text), streaming = false)
+            AssistantMessage(displaySafeText(message.text))
         }
     }
 }
@@ -1630,15 +1636,13 @@ private fun MarkdownTable(table: ChatMarkdownBlock.Table) {
 }
 
 @Composable
-private fun AssistantMessage(text: String, streaming: Boolean) {
+private fun AssistantMessage(text: String) {
     val decoded = remember(text) { com.kaiser.rivet.chat.decodeEntities(text) }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (streaming) {
-            Text(streamingAssistantText(decoded), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Default))
-        } else AssistantMarkdown(decoded)
+        AssistantMarkdown(decoded)
     }
 }
 

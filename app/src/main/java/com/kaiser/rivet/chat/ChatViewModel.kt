@@ -223,6 +223,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class UnsupportedReasoningNotice(
     val providerId: String,
@@ -230,6 +231,8 @@ data class UnsupportedReasoningNotice(
     val recommendedLevel: ReasoningLevel,
     val alternativeLevels: List<ReasoningLevel>,
 )
+
+private val streamingTextIds = AtomicLong()
 
 data class ChatUiState(
     val messages: List<AgentMessage> = emptyList(),
@@ -239,6 +242,7 @@ data class ChatUiState(
     val streaming: Boolean = false,
     val compacting: Boolean = false,
     val streamingText: String = "",
+    val streamingTextId: Long = 0,
     val streamingReasoning: String = "",
     val messageReasoning: Map<Int, String> = emptyMap(),
     val pendingApproval: AgentApprovalRequest? = null,
@@ -3116,6 +3120,7 @@ class ChatViewModel internal constructor(
             activeMessages = durable.toList()
             var lastSystem = ""
             val streamPreview = StringBuilder()
+            var streamId = streamingTextIds.incrementAndGet()
             val reasoningPreview = StringBuilder()
             var failedReasoning = ""
             var replayReasoning = snapshot.config.model !in snapshot.config.reasoningReplayBlocked
@@ -3206,7 +3211,7 @@ class ChatViewModel internal constructor(
                     if (runRegistry.isActive(owner) && !userCancelled) {
                         val text = streamPreview.toString()
                         if (text.isNotEmpty() && owner.value.streamingText != text) {
-                            owner.update { it.copy(streamingText = text) }
+                            owner.update { it.copy(streamingText = text, streamingTextId = streamId) }
                         }
                     }
                     if (sessionId != null) {
@@ -3248,6 +3253,7 @@ class ChatViewModel internal constructor(
                 },
                 onRequestRetry = {
                     streamPreview.setLength(0)
+                    streamId = streamingTextIds.incrementAndGet()
                     if (reasoningPreview.isNotEmpty()) failedReasoning = reasoningPreview.toString()
                     reasoningPreview.setLength(0)
                     if (runRegistry.isActive(owner)) owner.update {
@@ -3410,7 +3416,7 @@ class ChatViewModel internal constructor(
                             if (runRegistry.isActive(owner) && !userCancelled && delta.isNotEmpty() &&
                                 textWindow.shouldPublish(System.nanoTime())) {
                                 val preview = streamPreview.toString()
-                                owner.update { it.copy(streamingText = preview) }
+                                owner.update { it.copy(streamingText = preview, streamingTextId = streamId) }
                             }
                         },
                         reasoningNow = ::liveReasoning,
@@ -3442,6 +3448,7 @@ class ChatViewModel internal constructor(
                                 durable += message
                                 activeMessages = durable.toList()
                                 streamPreview.setLength(0)
+                                streamId = streamingTextIds.incrementAndGet()
                                 val finishedReasoning = if (message.role == AgentRole.Assistant) {
                                     val live = reasoningPreview.toString()
                                     reasoningPreview.setLength(0)

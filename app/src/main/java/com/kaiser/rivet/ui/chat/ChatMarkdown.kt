@@ -167,8 +167,11 @@ internal class MarkdownBlocks {
 private val imageSyntax = Regex("""!\[([^\]\r\n]*)]\((<[^<>\r\n]+>|[^\s()]+)\)""")
 private val unfinishedImageSyntax = Regex("""!\[[^\]\r\n]*(?:](?:\((?:<[^<>\r\n]*>?|[^\s()]*))?)?\z""")
 
-internal fun streamingAssistantText(text: String): String =
-    unfinishedImageSyntax.replace(imageSyntax.replace(text, ""), "").removeSuffix("!")
+internal fun streamingAssistantText(text: String): String {
+    // A trailing bang may be the first half of an image opener on the next delta.
+    if ("![" !in text) return text.removeSuffix("!")
+    return unfinishedImageSyntax.replace(imageSyntax.replace(text, ""), "").removeSuffix("!")
+}
 
 private fun image(line: String): ChatMarkdownBlock.Image? =
     imageSyntax.matchEntire(line.trim())?.let(::imageReference)
