@@ -1,406 +1,149 @@
-# File-card duplication and prompt framing
+# Rivet 2.2.0 environment pack
 
-Branch: `fix/card-dupes-prompt-diet`, based on `da6f326977176d8846bc392b469e7157fa5be0bf` (merge of #55). Both changes were implemented and tested by separate GPT-6.2 Astra subagents running at max reasoning; Maki reviewed the changes and prepared the commits. No version changes, APK build, self-updater changes, pull request, or merge.
+Branch: `fix/env-bridge-browser`; parent: `0bc4de7bf04f4b55f842c062e36febfacdaaba0a` (Rivet 2.1.3 / 42). This branch does not change the app version. All Rivet implementation and test code was written by GPT-6.2 Astra subagents at max reasoning after the cloud computer was attached. Maki reviewed and integrated their changes, ran the combined checks, wrote this report and published through the GitHub connector as Kaiser0733.
 
-## A. Keep file cards with their own turns
+## A. Termux exit status
 
-Commit: `cc0020a8671fa327aee180b4b7479733d6945c64`.
+`TermuxResult.kt`, `TermuxBridge.kt`, `TermuxFileWait.kt`, and `AgentLoop.kt` distinguish bridge status from shell exit. [Termux's contract](https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent#run_command-intent-result-extras) uses `Activity.RESULT_OK` (−1), not 0, to report transport success. Exit 0 stays successful with stderr present. The result includes both streams. Three nonzero/transport failures lock the tool; malformed arguments do not count toward the lock.
 
-The parent projection attributed any successful raw presentation result to the last user row. A clean synthetic browser follow-up did not duplicate anything. Adding one unmatched copy of the previous presentation result and serializing/reloading the transcript did: the parent put the same four files under both turns. That reproduced the projection fault before production code was edited. It does not establish where the original phone session got its extra receipt.
+**Parent:** `TermuxAgentResultTest` stopped after three warning-producing successes; nonzero output returned the wrong failure code. Its no-broadcast control already passed. An independent 28-test Kotlin/JUnit/Robolectric run using the real loop, result receiver and Bash had nine failures on the parent and 28 passes with A.
 
-Cards and activity now use the assistant tool call's ID and name to associate a result with its own turn. The timeline uses the original transcript row index so reasoning-only entries no longer knock delivery cards out of alignment. At presentation, Rivet streams the file's existing SHA-256 fingerprint once; a phone screenshot reuses the fingerprint from the save. Comparing content catches same-size edits without reading files at render time. Correlated receipts keep the fingerprint and unchanged marker. The session stores the latest fingerprint by path to keep deduplication working past the visible history limit and across reopening.
+## B. Shared Termux and sandbox workspace
 
-Files:
-- `app/src/main/java/com/kaiser/rivet/agent/AgentActivityProjection.kt`
-- `app/src/main/java/com/kaiser/rivet/agent/AgentProtocol.kt`
-- `app/src/main/java/com/kaiser/rivet/agent/AgentToolExecutor.kt`
-- `app/src/main/java/com/kaiser/rivet/agent/PresentedFile.kt`
-- `app/src/main/java/com/kaiser/rivet/agent/RoutedAgentWorkspace.kt`
-- `app/src/main/java/com/kaiser/rivet/agent/SafAgentWorkspace.kt`
-- `app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`
-- `app/src/main/java/com/kaiser/rivet/runtime/PhoneCaptureTool.kt`
-- `app/src/main/java/com/kaiser/rivet/storage/CodingSessions.kt`
-- `app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt`
-- `app/src/main/java/com/kaiser/rivet/ui/chat/PresentedFiles.kt`
-- `app/src/test/java/com/kaiser/rivet/agent/AgentActivityProjectionTest.kt`
-- `app/src/test/java/com/kaiser/rivet/agent/AgentToolExecutorTest.kt`
-- `app/src/test/java/com/kaiser/rivet/agent/PresentedFilesTest.kt`
-- `app/src/test/java/com/kaiser/rivet/runtime/PhoneCaptureToolTest.kt`
-- `app/src/test/java/com/kaiser/rivet/storage/CodingSessionsTest.kt`
-- `app/src/test/java/com/kaiser/rivet/ui/chat/PresentedCardProjectionTest.kt`
+`TermuxWorkspace.kt`, `TermuxBridge.kt`, `TermuxCommand.kt`, `RuntimeController.kt`, `WorkspaceMirror.kt`, and `ChatViewModel.kt` route commands to an explicitly granted, supported local project. A per-call write/read check proves the same folder is visible to both sides before the script runs. Output names the shared path and `RIVET_WORKSPACE`; private absolute commands are explicitly not shared. Same-size/mtime external edits are refreshed before the next sandbox command, and a dirty private mirror is not overwritten. Losing the project grant fails instead of silently running in HOME.
 
-New projection JiTTests in `PresentedCardProjectionTest`:
-- `aReplayedReceiptInTheBrowserTurnCannotPresentFourCards`
-- `unchangedBytesAtTheSamePathDoNotMakeAnotherCard`
-- `aSameSizeEditNeedsAFreshPresentAndGetsANewCard`
-- `aScreenshotNeedsItsOwnCallAndOnlyNewBytesGetAnInlineCard`
-- `reopeningKeepsEachVersionOnItsOriginalTurnOnce`
-- `goalRoundsOwnOnlyTheFilesTheirCallsPresented`
-- `aRepeatDoesNotGainACardWhenTheFirstTurnLeavesTheVisibleHistory`
+**Parent:** `TermuxSharedOutputTest` observed the user command execute in HOME after shared setup failed. All four original `TermuxSharedProjectTest` cases hit behavior failures: missing output, read-only dispatch, dirty-mirror handling or wrong project scope. Six focused JVM/Bash checks passed with B. Real Android UIDs, OEM storage policies and removable storage still need a phone. Unsupported opaque/cloud providers and inaccessible folders fail clearly; they do not get an automatic `Download` copy or a silent sync fallback. Choose a writable local folder for direct sharing.
 
-The existing `anInterruptedReasoningOnlyMessageStillReachesTheTranscript` now checks the original row indices. Also added `CodingSessionsTest.reopenRemembersOnlyCorrelatedPresentationsBeyondTheVisibleHistory` for storage, reopening, orphan filtering, the 100-row boundary, and clearing. That test and the updated full `AgentToolExecutorTest` were not run here.
+## C. Browser load, waits, renderer and raw text
 
-## B. Keep casual questions out of workspace mode
+`BrowserSession.kt`, `BrowserTools.kt`, `ReaderService.kt`, `BrowserActionLock.kt`, `ProjectToolDeadline.kt`, `BrowserHost.kt`, `LiveBrowserCard.kt` and the browser bitmap/cache helpers cover these paths:
 
-Commit: `8df9c15e9547d7e089903412d843c362eb160f2c`.
+- **C1:** One chosen reader or rendered route per open; reader text is returned in that call. The original public auto-open did two loads instead of one. The rendered preview made a surplus request before navigating.
+- **C2:** Bounds cover the queue, reader request and body, WebView startup, page callbacks and DOM probes. A timed-out navigation is stopped. Outer cancellation is not mislabeled as a page timeout. On the parent, a queued call still ran after its bound and a late reader stream escaped the whole-call timer.
+- **C3:** Startup or renderer death ends the pending call with the actual cause and puts a stopped state on the card. The next visual call can start a fresh renderer. The parent death path returned `browser_timeout`, not `browser_renderer_died`.
+- **C4:** Paint probes and stored thumbnails are downsampled before allocation; explicit screenshots keep their size. The test fixture went from an 800×1,200 probe to 320×480. That is bitmap geometry, not a measured PSS reduction. Existing 250 MB / 2 GB choices, default 2 GB, loopback exemption and renderer termination order stay intact.
+- **C5:** Known raw/text routes bypass the renderer. Raw source keeps indentation and final newline, and source that looks like HTML is not handed to the readability heuristic. The parent returned empty text on one already-attached path and stripped formatting on another.
 
-Workspace questions and opinions use the conversation and attachments. A project file is read only if the answer needs a file the user referred to. Inspection, verification, and reporting are scoped to edits. A short length rule comes last, including after optional phone and tool guidance. Existing safety, browser routing, approvals, Undo, goal, and memory rules retain their meaning. `ToolGuidance.kt` and the separate 4K local-provider prompt were not changed.
+**Parent:** the final 13 engine/reader JiTs failed against the real parent classes and passed against the engine plus its tool wiring. Gradle independently reproduced the extra load, wrong result codes, hung callback, full-size paint frame and raw-text loss. Physical Chromium startup/death at the target RAM level, PSS, PixelCopy support and OEM/WebView differences are unverified.
 
-Files:
-- `app/src/main/java/com/kaiser/rivet/agent/PromptSpine.kt`
-- `app/src/test/java/com/kaiser/rivet/agent/PromptSpineTest.kt`
-- `scripts/test_improvements.py`
+## D. Sandbox Python TLS
 
-`PromptSpineTest` updates the opener pin and adds `questionsUseAttachmentsAndOnlyTheProjectFilesTheyNeed`, `inspectionAndVerificationApplyToFileEdits`, and `replyLengthIsTheLastWorkspaceParagraph`. The existing Python wiring pin in `scripts/test_improvements.py` was updated.
+`Toolchain.kt`, `toolchain/src/main/assets/python-network/*.py`, and `toolchain/python-recipe.md` load the required native modules from the installed directory instead of relying on their farm links. Setup refuses to publish a broken Python entry point. If a required native import fails in a Python child, it names the module and failure and stays failed for the rest of that Rivet run; there is no retry or change to certificate verification.
 
-## Verification run here
+**Parent:** same five tests with real host CPython 3.12 shared extensions and the shipped stdlib had four failures, reproducing both field messages; 5/5 passed with the fix. The independent Toolchain JVM run went from 9/11 to 11/11. Real constrained Linux `dlopen` failures were reported; the original phone's memory cause, Android loader and live HTTPS on that phone remain unverified.
 
-- A, before the fix: standalone Kotlin/JUnit executed the actual parent projection and session codec. The browser follow-up control passed; the orphan-receipt reproduction failed with the four duplicate cards (1 failure in 2 initial checks).
-- A, final: ran the same seven projection JiTTests against the parent and the branch through the standalone Kotlin runner and JUnitCore. Parent: seven assertion failures. Branch: seven passes. Wider standalone JVM slice: 34/34 passed across `PresentedCardProjectionTest`, `PresentedFilesTest`, `PhoneCaptureToolTest`, and `AgentActivityProjectionTest` (the 34 include the seven). The runner compiled the actual protocol, codec, projections, presentation verification, and screenshot tool, with small stand-ins for unrelated services. Kotlin 2.1.10, kotlinx.serialization 1.7.3, JUnit 4.
-- B: standalone Kotlin/JUnit ran `PromptSpineTest` against the parent and branch with the same 52 complete tool definitions extracted from source. Four pins failed on the parent; all seven passed on the branch. The assembled workspace prompt measured 3,491 characters (parent 3,316), under the existing 3,500-character cap for that fixture. Non-workspace output was byte-identical for all four phone/guidance combinations. The existing `PromptLeakInstructionTest` passed on both against the extracted, unchanged `ChatViewModel.systemInstruction` delegate.
-- `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'`: 106/106 passed on the parent and on the combined branch.
-- `git diff --check` and staged diff checks: clean.
+## E. Tab reuse and one bounded wait
 
-## Honest gaps and handoff
+`BrowserTools.kt`, `BrowserSession.kt`, `BrowserWaitCondition.kt` and `BrowserWaitLimits.kt` reuse the current tab unless `new_tab` is explicitly true. Omitted/false/true already passed on the parent; the real regression was malformed string `"true"` opening a tab. Wait accepts URL, selector and text, reports match or timeout, and observes the current SPA page instead of reloading it. The standard wait is 30 seconds, capped at 120; queue time is bounded too. The parent rejected URL-only waits, treated unreadable selector probes as matched, and let a WebView callback outlive its requested bound.
 
-No Android SDK was configured here. The Android/Gradle suite, Compose/device behavior, and the SQLite/Robolectric integration test were not run. The signed-out or restarted phone flow and actual model response to the chart prompt were not tested on device. Old receipts or providers that cannot supply a fingerprint may still show a genuinely re-presented card: without the prior bytes Rivet keeps the card rather than hiding a possible edit. Orphan results are still excluded without a fingerprint. hb should run the full suite, parent checks, and the device walk before merge.
+## F. Price and context window
 
-The first fix pack is on `fix/card-dupes-prompt-diet`; it is under audit in [PR #56](https://github.com/Kaiser0733/rivet/pull/56).
+`EndpointCatalog.kt`, `DeepSeekRates.kt`, `model-prices.tsv`, `SpendAccounting.kt`, `RunSpendLedger.kt`, `ContextMeter.kt` and the provider usage path apply metadata to the actual endpoint and model. For the exact [River deployment](https://docs.river.ai/guides/inference-models/), DeepSeek-V4.1-Flash-1017 has a 1,048,576-token window and [USD list rates](https://river.ai/) per million of $0.12 input, $0.0024 cached input, and $0.48 output. At 272,000 tokens its window shows about 26% used. [River's stream option](https://docs.river.ai/guides/inference/) requests the usage needed for the estimate. Manual/deployment limits still win, and unrelated gateways do not get River's price. Truly unknown windows or prices leave a token-only display. List estimates are not invoices, and custom, private or unlisted rates are not guessed.
 
----
+**Parent:** all seven catalog/footer and both Compose tests failed. The prior UI hid River's denominator, showed placeholder text, and applied a publisher's price to an unrelated gateway. A separate scoped Kotlin/JUnit catalog and ledger run passed 40/40. Mixed runs with any unpriced call retain known spend internally without presenting it as the whole run.
 
-# Reasoning continuity (2.1.3)
+## G. Why a goal paused
+
+`GoalMemory.kt`, `ChatViewModel.kt` and `GoalUi.kt` distinguish a model pause from a user pause. The bar clips the model's reason for scanning; the existing details surface keeps the full reason. Old pauses without a recorded actor use a neutral label. Resume, clear, completion and round scheduling stay in the same flow.
 
-Branch `fix/reasoning-replay`, cut from `main` at `29e81a6e`.
+**Parent:** the model's pause actor was null and the goal bar did not show the required reason or distinct user label. Independent exact-parent/branch tests (including Compose and cold storage) went from 25/29 to 29/29. The model-completion control already passed.
 
-## Phase 1 research
+## H. Address words become search
 
-### dsh reference
+`BrowserUrlPolicy.kt`, `BrowserScreen.kt` and `BrowserTools.kt` share one classifier. Words become a Google search, a bare host becomes a site, an allowed full URL stays a URL, and rejected URLs are not sent to search. The direct agent route threw an invalid-address error on the parent; three existing classifier/policy controls passed.
 
-dsh keeps reasoning text as a durable content block (`{type:'reasoning', text}`) inside the assistant message; signatures and redacted payloads live only in the adapter-private replay envelope (`source.replayState`), index-aligned with the content blocks. `BlockAssembler.interruptedBlocks()` keeps closed and open text/reasoning blocks with non-whitespace content in stream order, assembles an unclosed reasoning block from the delivered prefix, and drops tool calls and unknown blocks. The abort path writes an `assistant/message` with `interrupted:true` and that prefix (or an `assistant/attempt` when empty). Aborts normally bypass the terminal finish event, so interrupted reasoning has no signature; dsh still keeps and displays it, and adapters replay it unsigned. Replay validates the envelope kind/version/model/block count; a bad envelope degrades to unsigned or foreign text rather than failing the request. Only an adapter that owns both the old and new route keeps replay metadata; switching adapters drops signatures but keeps the reasoning text.
+## I. Open in the user's browser
 
-Files: `dsh-llm/src/assembler.ts:162-179`, `dsh-llm/src/types.ts:467-486`, `dsh-agent-loop/src/agent.ts:505-531`, `dsh-llm-deepseek/src/serialize.ts:26-38` / `replay.ts:39-63`, `dsh-llm-pi-ai/src/replay.ts:193-276`.
+`OpenInBrowserButton.kt`, `BrowserScreen.kt` and `LiveBrowserCard.kt` provide one tap from the tab strip and the chat preview. It opens the current HTTP(S) address with the default-browser intent. Nothing fires on render, the in-app view is unchanged, and browser automation cannot call the button. It accepts local previews, rejects non-web and credential-bearing addresses, and reports a missing handler. The parent lacked the one-tap controls on those surfaces, and its nested option used a Custom Tab. The four Compose/intent checks reproduced the missing or wrong behavior on the parent. Test real OEM default-browser and loopback reachability on a phone.
 
-### Rivet today
+## J. Scoped, one-use browser file upload
 
-`AgentMessage` has no reasoning field. `ChatViewModel.reasoningPreview` feeds only the transient `messageReasoning` UI map; `AgentLoop` persists a partial assistant only when answer text exists and gives it no reasoning. Anthropic thinking text/signature rides in `transportState`; Gemini keeps only signatures in `transportState`; OpenAI-compatible and ChatGPT-plan deliver reasoning text to `onReasoning` and discard it; local llama.cpp strips think tags before the callback, so it has no reasoning channel to show or replay. The request builders ignore reasoning except Anthropic's `transportState` replay, which currently sends blocks even when a signature is missing.
+`BrowserUploadTool.kt`, `BrowserUploadSource.kt`, `BrowserUploadStore.kt`, `BrowserUploadProvider.kt`, `BrowserUploads.kt`, `BrowserUploadInput.kt`, `BrowserSession.kt`, and `BrowserFilePicker.kt` implement `browser_upload(selector, paths)` for a live top-level file input. The tool accepts 1–8 files, with a 64 MiB aggregate limit. Sources are the open workspace and, for the coordinator, its own session inbox. Workers can read only workspace files. No raw URI, arbitrary absolute phone path, other-session inbox or external grant is accepted.
 
-### Per provider: accepts reasoning back?
+The approval names the page origin, the requested input and each file's name, size and MIME. Ask and Basic use the existing approval gate; Full YOLO uses its existing auto-approval. The file's SHA-256, size and metadata are checked again while streaming into private storage after approval. Changed bytes, a stale run/origin, or user control cancel the attempt. A matching chooser consumes it once; accept, single/multiple and capture rules are enforced before offering a URI. The user's own picker stays separate. Cancelled or expired attempts cannot spill into a later chooser, and recovered successful receipts are not replayed. If handoff may already have started, check the page before retrying. The result records files offered to the chooser, not site acceptance.
 
-- **Anthropic** — yes, as signed `thinking` blocks. Signature required; unsigned or foreign blocks can produce a 400. Rivet has the signature in the stream (`signature_delta`) and already stores it per thinking block. Missing signature: store and display only; never send.
-- **Gemini** — yes, as `thought` parts carrying `thoughtSignature`. Same rule: only signed thought parts replay; unsigned thought text stays in the transcript. Rivet currently captures one text signature and drops thought text, so a thought part cannot be reconstructed.
-- **DeepSeek chat API** — yes when the request carries tools. DeepSeek's Thinking Mode docs (https://api-docs.deepseek.com/guides/thinking_mode) state that with `tools` present, `reasoning_content` from all previous turns must be passed back and is concatenated into context; omitting it returns 400. Without tools, it is ignored and not concatenated. Rivet's agent requests carry tools, so DeepSeek is a replay provider, using `reasoning_content` with no signature. `ProviderType.OpenAiCompatible` endpoints confirmed by host/model name as DeepSeek are covered.
-- **OpenRouter** — its OpenAI-compatible reasoning models use interleaved `reasoning_content`; OpenRouter model metadata advertises `interleaved.field: reasoning_content`. Replay as `reasoning_content` (no signature).
-- **OpenAI official chat-completions** — no reasoning-content field on assistant input. Store and display only.
-- **ChatGPT plan (Responses API)** — reasoning items carry opaque `encrypted_content` and item ids; Rivet currently stores neither and sends `store:false`. Capturing/replaying those items is a separate change; store and display only for now, documented as a gap.
-- **Local llama.cpp** — no reasoning callback; think tags are filtered out. No replay and no visible reasoning; no channel to preserve.
+Accepted copies are held privately for up to ten minutes so Android can open the URI after the callback. The app limits the cache to 32 files / 128 MiB. Launch after process death invalidates old URI references and cleans orphaned files. MIME is provider metadata or an extension fallback, not content inspection. An already-open read is not forcibly stopped by the lease expiry.
 
-### Plumbing findings
+**Parent:** all 17 chooser/session cases and all nine dispatch cases failed on exact `0bc4de7b`: there was no agent upload dispatch, the user callback was declined, and the old replay path repeated the completed action. The same cases passed on the patch. The tool/store/budget run was 26/26, and there were 32/32 existing browser regressions in the engine sweep. The 53-tool request measured **7,897 synthetic and 7,911 DeepSeek tokens**, below the unchanged 8,000-token cap on the 16,000-token fixture.
 
-`AgentContext.serializedBytes` and `ContextBudget` already count every serialized message field, so a defaulted reasoning field is included in the budget automatically. Compaction preserves whole assistant messages (including opaque state) but its summary input ignores reasoning, so removed reasoning does not leak back through the checkpoint. The trimming lever is missing: `ContextBudget` can only drop whole messages or prune tool results, never old reasoning while keeping its assistant text. `SecretRedactor` does not touch `transportState`; a new reasoning field needs the same redaction. Old rows are forward-compatible because the session JSON ignores unknown keys and new fields can be defaulted.
+**Device gap:** Android supplies no trusted frame identity in this callback. The one-use marker distinguishes ordinary unrelated chooser requests; the trust boundary is the approved page origin, which can forward bytes once it receives them. Verify actual hardware/WebView activation, chooser marker and MIME propagation, content URI consumption, user takeover, and site acceptance (for example on Kaggle) before release. JVM tests exercised simulated callbacks and reopened the staged bytes, not a live phone or site.
 
-## Phase 2 implementation
+## Full branch verification
 
-Fix commit: `1e142841 Keep reasoning with its assistant message`.
+- **App:** `:app:testDebugUnitTest` ran 2,300 cases: **2,299 passed, one failed, zero skipped**. All A–J regression cases passed on the final integration. J ran 17 chooser, nine dispatch and five source/store checks. All three coordinator budget checks also passed.
+- **Exception:** `ProviderEditorRequestsTest.signInChatGptPlanUsesEditorIdAndSkipsPersistWhenModelFetchFails` hit the unchanged five-second timeout during full runs. This symptom also occurred on the clean `0bc4de7b` parent in the prior fix-pack verification. In this job, the same isolated, unmodified test passed on the frozen exact parent, the pre-J app and the final A–J app. The source is unchanged and the full-run cause is unverified. It was not disabled or skipped.
+- **Terminal:** `:terminal-emulator:testDebugUnitTest` passed 2/2, and the Linux native command-owner-death check passed.
+- **Python:** `python3 -m unittest discover -s scripts -p 'test_*.py'` ran 115 cases: 114 passed, one skipped because the default host lacks the pair of shared-module builds required by that case, zero failed. Item D's separate real shared-extension CPython run passed all five Python cases. These independent runs are not added to the full totals.
+- **Parent and correction runs:** Two app test-only overlays used exact parent `0bc4de7b` (41 and 29 cases, with overlaps); the per-item notes above distinguish true failures from existing-behavior controls. The initial integrated run also exposed a same-page modal wait and Android frame callback race, an A/B test fixture that did not execute the real wrapped command, and a tool catalog over its token budget. The subagents corrected the causes, not the hard limits. Final tests include the original browser behavior and the revised wrapped Bash fixture.
+- **Environment:** Gradle 8.13, JDK 21, Android SDK 35, Robolectric, and source-linked JVM/host checks. `git diff --check` passed. No Android device suite or APK build was used.
 
-### Durable reasoning
+## Commits and affected files
 
-`AgentMessage` now carries `reasoning: AgentReasoning?` (`provider`, requested `model`, ordered `AgentReasoningBlock`s with text, signature, redacted flag) and `interrupted: Boolean`. Both default, so old rows decode unchanged. The session codec, SQLite/DataStore saves, context-budget byte count, secret redaction and compaction copies all carry the field; no separate side store was added.
-
-`AgentLoop` accepts a `reasoningNow` snapshot from the live stream and attaches it to every assistant message it creates: completed responses use the provider's structured response when available, otherwise the displayed text; cancellations, mid-stream provider errors and incomplete generations create an interrupted assistant even when no answer text arrived, with the exact streamed reasoning prefix. An incomplete reply that still has text keeps the existing `[Reply incomplete …]` marker. Completed tool-call messages are already durable before the next request, so an interrupted reasoning message is appended after them, not spliced in.
-
-The Thinking fold now reads the stored trace when the transient `messageReasoning` map is empty (app restart/reopen), and an interrupted trace is titled `Think · stopped`. The transcript projection keeps reasoning-only and interrupted assistant messages instead of dropping them because their text is empty.
-
-### Replay by provider
-
-- **Anthropic** — signed `thinking` blocks are rebuilt before answer text. Unsigned blocks and foreign/other-model traces are never emitted. Redacted thinking is emitted as `redacted_thinking` only when its opaque payload is present. Legacy sessions that still have signed blocks in `transportState` keep replaying; unsigned legacy blocks stop being sent.
-- **Gemini** — signed thought parts are rebuilt as `thought: true` parts with their `thoughtSignature`. Unsigned thought text stays display-only. Answer-text signatures and per-tool-call signatures retain their existing path.
-- **DeepSeek** — `reasoning_content` is replayed on assistant messages. DeepSeek's Thinking Mode docs state that with tools present, all previous turns' reasoning must be passed back or the API returns 400; without tools it is ignored. Rivet's agent requests carry tools. DeepSeek is detected by provider host or model name on the OpenAI-compatible path.
-- **OpenRouter** — replayed as `reasoning_content`, matching its interleaved reasoning field.
-- **OpenAI official / ChatGPT plan / Local** — store and display only. OpenAI chat-completions has no accepted assistant reasoning field; ChatGPT Responses reasoning items need opaque `encrypted_content` and item ids that Rivet does not capture; local llama.cpp never surfaces reasoning to the callback.
-
-### Rejection fallback and learning
-
-`AgentRequest.replayReasoning` lets a turn suppress replay without rewriting messages. A provider error that plausibly concerns a replayed block (request-style provider message, invalid response, or HTTP 400–499) gets exactly one immediate retry with `replayReasoning = false`. Before the retry, `ProviderConfig.reasoningReplayBlocked` records the model, so later turns omit replay for that provider+model. Endpoint edits clear the set. The retry remains inside the turn, so the turn still succeeds and the error surface is not reached. A second failure propagates normally; there is no retry loop.
-
-### Budget, compaction and cache shape
-
-`AgentContext.dropOldestReasoning` removes whole reasoning traces from oldest assistant messages first and always keeps the newest trace. `ContextPreparation` tries that removal before tool-body pruning or summarisation; `CodingSessions.validProjection` allows an assistant message's reasoning to differ during that compaction step. Old reasoning never comes back through the summary because summary input still reads only text/tool calls. Removed assistant messages remove their reasoning with them.
-
-Replay builds request JSON without touching the stored messages. The cache test serialises the earlier messages before and after a replay build and asserts byte equality; the reasoning rides on its own assistant message only.
-
-### State walk
-
-1. Stop before answer/tool: interrupted assistant with partial reasoning, persisted, fold shows it with `stopped`. Covered by `stopDuringReasoningPersistsAnInterruptedAssistantWithThePlan`.
-2. Stop after text starts: same message carries partial text and reasoning; text keeps its existing cancellation/incomplete handling. Covered by `stopAfterAnswerTextStartsKeepsBothPartialTextAndReasoning`.
-3. Tool calls completed before the stop: the new interrupted assistant is appended after the tool result, verified at the loop seam by `interruptedReasoningIsAddedAfterCompletedToolMessages`.
-4. Next turn: stored reasoning is attached to its assistant message and provider clients replay it in the accepted shape. Covered by `completedTurnReasoningIsInTheNextRequest`, `aStopOnDeepSeekReplaysItsReasoningWithoutASignature`, and the Anthropic/Gemini/DeepSeek wire tests.
-5. Completed turn: reasoning is stored on the assistant and replayed on later turns. Covered by the completed-turn test above.
-6. Provider error mid-reasoning: interrupted reasoning is persisted and the existing error surface stays. Covered by `aProviderErrorMidReasoningAlsoKeepsThePartialPlan`.
-7. Restart/reopen: the codec round-trip test and the Compose fold test decode the stored message and show the same text and stopped badge without the transient map.
-8. Model switch: the provider/model attribution is checked before replay; foreign or other-model signed thinking is withheld and no request is built with it. Covered by `foreignSignedThinkingIsWithheldWithoutAnError` and the model match in each client. If the target still refuses for another reason, the one-retry fallback applies.
-9. Compaction: surviving assistant messages keep reasoning; removed groups and their reasoning are gone, and the summary does not recreate thoughts.
-10. Goal rounds use the same message list and request builder; no goal-specific reasoning branch was added, so the existing goal-chain cache shape is unchanged.
-
-### Tests and evidence
-
-New/updated tests: `ReasoningReplayTest` (Anthropic signed/unsigned/foreign, Gemini thought part, DeepSeek/OpenAI split, cache bytes, codec round-trip, oldest-first trim), `AgentLoopTest` (reasoning-only stop, stop after tool results, partial text unchanged), `ChatViewModelTest` (stop durability, reasoning in next request, provider error, one-retry success and learning), `AgentActivityProjectionTest` (reasoning-only projection), `ReasoningTranscriptTest` (stored fold + stopped badge after codec).
-
-Parent-red evidence (`main` at `29e81a6e`, production reverted, equivalent parent-compatible tests): `redStopDuringReasoningLeavesADurableAssistantMessage`, `redStopAfterPartialTextKeepsReasoningInDurableJson`, and `redRejectedReplayRetriesOnceAndTheTurnSucceeds` all failed on the parent (log `reason-red-runtime2.log`: 3 tests, 3 failed). New-API tests failed compilation on the parent because `AgentReasoning`, the reasoning fields, `reasoningNow`, and `replayReasoning` do not exist (`reason-red-compile.log`).
-
-Branch-green evidence: focused reasoning/agent/provider/UI runs all green; final app suite **2,175 tests across 353 classes, 0 failures, 0 errors, 0 skips**. Terminal module rerun **2 tests, 0 failures**. Total **2,177**.
-
-### Honest gaps
-
-- No provider was exercised against a live API in this session. The shapes come from Rivet's existing clients, dsh's adapters, DeepSeek's published Thinking Mode docs, and OpenRouter model metadata; Anthropic/Gemini signature rules are enforced from documented behaviour, not a live 400 probe.
-- The retry trigger is heuristic (provider-style error, invalid response, or 400–499). A 400 caused by something else while reasoning is present will also get one reasoning-free retry before the real error is shown.
-- Anthropic/Gemini partial reasoning from a cancelled stream is normally unsigned, so it is stored and displayed but not replayed. Only a completed response yields a usable signature. This is the provider limit the brief allows, not a resumed plan.
-- Gemini legacy `transportState` carries only signatures, not thought text; old sessions cannot reconstruct signed thought parts. Old Anthropic signed thinking still replays.
-- ChatGPT-plan reasoning items (`encrypted_content`, item ids) are not captured, so that route is store/display only.
-- Local llama.cpp never exposes reasoning to Rivet; it is neither shown nor replayed.
-- The UI stopped badge and reopen path are covered by a Compose seam (`ReasoningTranscriptTest`), not a device run.
-- No goal-round-specific reasoning test was added; goal rounds are covered by the shared message/request path and the existing goal suite.
-
-# Goal rounds
-
-Branch `feat/goal-rounds` from `6d01e8ce`.
-
-## Changes
-
-- `6599fd9e` added goal-round provenance in `AgentProtocol.kt` and pinned the original request boundary in `InternalContext.kt` and `TimeContext.kt`. The continuation is appended after the existing conversation. The original clock line, archive tail, and earlier context stay at the original boundary.
-- `efaa6e65` added the round decision and prompt in `GoalRounds.kt`, evidence and blocker handling in `GoalTool.kt`, and coordinator integration in `ChatViewModel.kt` and `SessionRun.kt`. A successful turn can reserve one next round. The reservation is saved before the previous run releases its slot. User input takes priority over continuing, and Stop, goal edits that end the chain, errors, and the cap stop refiring. The chain pins its provider and workspace. If the autonomy setting changes, an in-flight round falls back to Ask and the chain stops at that boundary.
-- `efaa6e65` added the count and cap to `GoalMemory.kt` and made `SessionGoalStore.kt` confirm writes before starting reserved rounds. Legacy `.rivet/goal.md` supports both fields and defaults to zero started rounds and a cap of 50. Runtime persistence follows the branch’s existing app-owned goal storage from `db04ecfe`.
-- `519f7ab7` labels an automatic message `Goal round N/M` in `ChatScreen.kt`. The slash menu in `SlashMenu.kt` points to `/goal --rounds <number>`. Use that command on its own to edit the cap, or add an objective to set a goal with that cap.
-
-## Verification
-
-`GoalRoundsTest.kt` checks the decision table, prompt, cap command, tool validation, and Markdown round-trip and legacy defaults. These APIs are new.
-
-`ChatViewModelTest.kt` checks continuation at the cap, unchanged system and message prefix, durable round provenance, model completion and pause, user pause and Stop, and provider errors. All seven continuation checks timed out on `6d01e8ce` waiting for the missing continuation and passed in focused branch runs. The empty-response test advances through all five provider retries and checks that every attempt stays in the same round.
-
-The full Gradle `testDebugUnitTest` suite passed with **2,127 tests, zero failures, and zero skips**. The app ran 2,125 tests across 350 classes. Gradle reused the two passing tests for the unchanged terminal-emulator module. The toolchain module has no unit tests. The run used cached Robolectric resources and supplied Hamcrest to the local Espresso runtime through a scratch init script. Logs and the runner are in `.scratch/goal-rounds/`.
-
-## Honest gaps
-
-Provider cache billing, live model decisions, and low-RAM device behavior were not measured. The cache check compares the system prompt and message prefix with fixed provider configuration and tools. Compaction can rebuild that prefix when the context limit requires it. Automatic continuation is process-scoped. A later manual turn can continue from the saved count. The project Markdown file is a legacy input. Current counts live in app-owned storage.
-
-## Goal UI
-
-### Changes
-
-- `59f35e5d` added `GoalUi.kt` and wired it into `ChatScreen.kt`. The goal bar sits above the composer, collapses to one row (target icon, phase label, objective), and exposes edit, clear, and pause or resume as icon actions in the dsh order. Edit turns the strip into an inline field; Save and Cancel are inside the same strip. A local edit is keyed by the saved goal identity, so a replaced or cleared goal closes the editor and a stale save does nothing.
-- `59f35e5d` renders a created goal as a compact card with status, objective, and `Rounds: 0/<cap>`. Automatic rounds render as slim collapsible rows with `Continuing goal`, the round start time, and `Round N/M` on expand. The old transcript `GoalLine` was removed.
-- `59f35e5d` uses the dsh radius tokens: 12dp bar, 16dp round row, 4dp insets, 1dp border, so nested corners are 7dp and 11dp. The bar background and border come from the dsh menu tokens for light and dark themes.
-- `543b4cb6` adds `GoalCreated` to the command reply projection and adds `editGoal`, `pauseGoal`, `resumeGoal`, and `clearGoal` to `ChatViewModel.kt`. Each bar action carries the goal's edit key and is rejected if the goal changed underneath it, including when the session or project switched.
-- `1781ab3a` adds a stable goal `id`, a `GoalEditKey`, and `Goal ID:` round-trip support in `GoalMemory.kt`.
-- `ChatViewModelTest.kt` covers the created event, pause, resume, inline edit, stale-draft rejection, and clear. `GoalUiTest.kt` covers bar action derivation, edit invalidation, and the two compact rows.
-
-### Verification
-
-- `GoalUiTest`: 3 tests, 0 failures, 0 skips.
-- `ChatViewModelTest.goalBarVerbsUseTheSavedGoalAndRejectAReplacedDraft`: passed.
-- The app unit suite (`:app:testDebugUnitTest`) passed with **2,129 tests across 351 classes, 0 failures, 0 skips**. A following root `testDebugUnitTest` passed with the two terminal-emulator tests, for **2,131 tests, 0 failures, 0 skips**.
-- The run used Gradle 8.13, cached Robolectric 4.14.1 jars, and the scratch Hamcrest init script from the backend phase. The container needs `LANG=C.UTF-8` for the existing Unicode-path test in `WorkspaceMirrorTest`; without it, Java rejects the Greek path before any goal code runs.
-- No APK was built and no version field was changed.
-
-### Honest gaps
-
-- No device or emulator screenshot was taken. This model cannot read the reference JPEG and had no OCR tool available, so visual acceptance is still open. Layout follows the brief and the dsh `GoalBar.tsx` / `GoalBar.module.css` geometry, not a pixel comparison with the screenshot.
-- The bar is single-row on a 393dp-wide layout, but long objectives ellipsize and landscape, tablet, and large-font layouts were not exercised.
-- Bar verbs reuse the command reply path, so each action leaves a short `/goal <verb>` system notice in the transcript. dsh performs these silently. Keeping one write path avoids a second goal mutation route; a silent variant would need an explicit no-notice flag.
-- Rounds saved before this change have no `startedAtMillis`, so their rows show no time. New rounds do.
-- Rivet has no blocked goal phase, so the bar only has active and paused faces. The existing Attach to project offer remains under the bar when it applies.
-
-## Fix pack
-
-### Findings
-
-- **F1 — model goal changes are gated and visible.** `9f8c74cd` adds `AgentToolEffect.GoalStateChange` for `update_goal`, supplies an approval request with the model's reason, and keeps Full YOLO ungated. A complete or pause now appends a `goal_update` transcript notice ("Goal marked complete by the model: …" / "Goal paused by the model: …") in every mode. The non-blank reason check is unchanged, and a blank or unknown action returns a plain tool error without asking for approval.
-- **F2 — a round is counted only when it starts.** `9dddfb9f` makes `reserveGoalRound` return a reservation without writing `roundsStarted`. `startTurnNow` persists the round transcript first, then commits the count under `goalChanges`. A pre-start project switch or failed transcript leaves the count untouched. The cap check uses the post-transcript count.
-- **F3 — only the newest goal snapshot reaches the model.** `c38e23bb` finds the newest goal-memory context across the full message list and keeps only that row, even after the request anchor. A cap-3 chain's third request now carries one goal snapshot, not three.
-- **F4 — Attach is guarded.** `023eeb55` gives `GoalDocument` a project `workspaceId`, adds it to `GoalEditKey`, and makes Attach take the key and the tap-time project. The action checks the selected owner, session, project and goal key after opening the project, and does all goal reads and writes inside `goalChanges`. The other bar verbs reject a project-goal key from a different project before `stopRun`.
-- **F9 — goal rounds use the local slot.** `487d156d` routes goal continuations through `startTurn` instead of `startTurnNow`, carrying the goal chain through the local queue. A round waits for the local model when another local run is active and starts on drain.
-- **F5 — bar actions are silent.** `2d24c209` adds a silent command path for pause, resume, edit and clear. They still save and acknowledge, but no synthetic `/goal …` command or reply row is written. Typed `/goal` commands keep their rows.
-- **F6 — the round cap is bounded.** `551853c3` clamps `/goal --rounds` to 200 in both the objective and limit forms. The default remains 50.
-- **F7 — legacy goals are recoverable.** `325562b8` passes the reading session to the legacy Markdown parser, so a hand-edited `.rivet/goal.md` without a session field is owned by that session. Malformed project-goal JSON now falls back to the Markdown file instead of returning null.
-- **F8 — stale project controls are gone.** `c7fc3d87` hides the bar while a project switch is loading and while a project goal belongs to a different project. `GoalEditKey.matches` rejects a stale project key before any send, revision bump or `stopRun`.
-- **F10 — tests, prompt, and colours.** `e3db5287` makes the round-decision test cover only the states production passes, removes the unreachable error/cancelled branches, renames the reason test to what it checks, adds run-cleanup waits to the pause/stop/error tests, covers a rejected save and the whole bar disappearing on Done, and says `update_goal` in the system spine. The bar now uses `MaterialTheme.surfaceContainerHigh` and `outlineVariant` instead of hardcoded ARGB. This corrects the earlier report claim that the bar used dsh menu tokens.
-
-### Verification
-
-- Red-first checks: F1 failed on the approval and notice assertions; F2 failed `expected:<0> but was:<1>`; F3 failed `expected:<1> but was:<3>`; F5 failed `expected:<2> but was:<6>`; F6 failed `expected:<Set(maxRounds=200)> but was:<Set(maxRounds=9999)>`; F7's corrupt-JSON test returned null; F9 failed that the continuation was queued. F4 and F8 introduce guarded APIs and seams, so their first red side was the missing API/helper before the focused green run.
-- Final app suite: **2,141 tests across 351 classes, 0 failures, 0 errors, 0 skips**. A rerun of `:terminal-emulator:testDebugUnitTest` passed its two tests, for **2,143 tests** total.
-- The final run used Gradle 8.13, JDK 17, `LANG=C.UTF-8`, cached Robolectric jars, and one test fork. Two-fork runs exposed a pre-existing `Dispatchers.Main is used concurrently with setting it` flake in `ChatAutonomyIndicatorTest`; that class passes alone and in the one-fork receipt.
-- A stale incremental unit-test class produced a `NoSuchMethodError` for the old `GoalDocument` constructor. Deleting `app/build/tmp/kotlin-classes/debugUnitTest` and recompiling removed it; the final receipt is from that recompiled tree.
-- No APK was built and no version field was changed.
-
-### Honest gaps
-
-- F2 is tested as a project switch before the round transcript starts. The count write happens after transcript persistence but not atomically with it; a process kill between those two writes undercounts the round, which is safer than burning the cap but is still a gap.
-- F4's test invokes the captured Attach action after the switch, not while a SAF read is actually suspended. The guard uses the captured project plus the selected-state and goal-key checks, but the real suspension window is not paused in the test.
-- F8 is covered by pure visibility/key tests and the VM guard path, not by a full Compose project-switch interaction test.
-- F9 uses an injected active local run; it does not run two real local model requests or measure memory.
-- F1 checks the approval policy and the visible notice, not a rendered approval prompt or Full YOLO device run.
-- The screenshot comparison remains open. No image-capable reviewer or device build was available.
-
-## Goal ignition
-
-Branch `fix/goal-ignition`, cut from `main` at `f72ef1ca`. One commit: `37266b21 Start a goal round when a goal is set or resumed`.
-
-### Changes
-
-- A successful new-goal `/goal …` (`expected == null`) or `/goal resume` now arms round 1. If the session is idle, `igniteGoalRound` resolves the provider through `providerSnapshot`, reserves the round with `reserveGoalRound`, and accepts the round prompt with the same `GoalChain` machinery the continuation uses. The local-model slot, autonomy capture, revision, project and pending-change guards all stay in that path. The chain starts with `prefix = null`; `startTurnNow` builds the round prefix from the round prompt exactly as it does for the first continuation round.
-- If a turn is already running, the command records a process-local `goalIgnitionPending` edge instead of starting a second turn. The running turn's `afterFinish` consumes it once, after the registry slot is released, and only after a clean completion. The flag is not persisted, is cleared by pause/done/clear, and is never set on session load, so a restart stays disarmed like dsh.
-- A `Set` while a goal round is in flight keeps stop-then-replace: the old round is stopped, and the new goal does not arm from that command.
-- Round counting remains the F2 rule: `reserveGoalRound` does not persist; `commitGoalRound` runs after the round transcript is persisted. The ignition test asserts `roundsStarted == 1` after the first reply.
-
-### Tests
-
-- `settingAGoalOnAnIdleSessionStartsItsFirstRound`
-- `resumingAPausedGoalOnAnIdleSessionStartsItsFirstRound`
-- `settingAGoalWhileATurnRunsWaitsForThatTurn` (no request while the first turn is gated, then exactly one round after it finishes)
-- Red on parent `f72ef1ca`: all three timed out waiting for the round (`3 tests completed, 3 failed`, `.scratch/goal-ui/ignition-red3.log`). Green on the branch: all three pass.
-- Existing continuation tests now seed an active goal instead of typing `/goal`, because typing it now starts a round by design. The affected helpers/tests are `startGoalTest`, the continuation/cap, snapshot, local-slot, attach and compaction cases; this keeps their original intent.
-
-### Verification
-
-- Final app suite: **2,143 tests across 351 classes, 0 failures, 0 errors, 0 skips**.
-- Terminal module rerun: **2 tests, 0 failures**. Total **2,145**.
-- Gradle 8.13, JDK 17, one test fork, cached Robolectric dependencies.
-- No version change (`2.1.2` / `41`), no APK, no PR, no merge.
-
-### Honest gaps
-
-- The old `aRoundAbortedBeforeItsTranscriptStartsDoesNotBurnTheCap` test was removed. With ignition, round 1 persists its transcript before the first provider call, so the project switch it used can no longer happen before that write; its expected 0 became 1. I did not replace it with a persistence-failure variant; F2's normal start path is covered by the new round-count assertion, but the aborted-start edge is no longer directly tested.
-- The running-turn path uses a one-shot process-local pending flag; there is no explicit UI state showing that a set/resume is waiting for the current turn.
-- The ignition tests use the existing `QueueProvider`; they do not exercise a real local llama.cpp slot or a real device restart.
-- No screenshot/device verification.
-
-## Goal pause/resume
-
-Branch `fix/goal-pause-resume`, cut from `main` at `aa6afe3c`. One fix commit: `f0351767 Let an explicit goal re-arm clear its stop`.
-
-### Cause and choice
-
-Pausing a goal round goes through the goal-command stop path, which sets `userCancelled`; session Stop does the same. Only `launchRun` cleared that flag, and no turn could start because `goalRoundAllowed` rejected the poisoned session. Resume therefore deadlocked: the flag blocked the only path that would clear it.
-
-The fix keeps the automatic-chain gate untouched and makes the human re-arm carry a process-local stop generation:
-
-- Every `stopRun`/`pauseRun` increments `stopGeneration`.
-- A human new Set or Resume records `goalIgnitionPending` with the current generation, then calls `consumeGoalIgnition`.
-- `consumeGoalIgnition` runs only when the session is idle, the generation still matches, and the F2/F9/autonomy/project guards hold. It clears `userCancelled`/`pauseRequested` only at that point, after the stopped run is actually gone, then starts the round through the existing reserve/accept path.
-- A later Stop (or a second re-arm) bumps the generation and discards the pending arm, so a stop that was requested after the Resume wins. Automatic continuation still uses the unchanged `goalRoundAllowed`, so a session Stop with no Resume never fires a round.
-
-The pending path now also works: Resume during a stop records the arm, and the running turn's `afterFinish` consumes it once the slot is free. Resume is no longer blocked by `inGoalRound`; Set-replace during a goal round still stops and does not arm.
-
-### Cache-hit law
-
-Resume does not rewrite the transcript. It appends a normal `renderGoalRoundPrompt` user message through the same `GoalChain(prefix = null)` + `startTurnNow` construction as a continuation round. The test compares:
-
-- the system prefix of a continuation round 2 and a Resume-ignited round 2,
-- their final round-prompt text, and
-- the round prompt against `renderGoalRoundPrompt(resumedGoal, 2)`.
-
-It also asserts the pre-Resume visible transcript is an unchanged prefix after the resumed round is appended. F3's single goal-memory row is untouched, and no system or history message is re-rendered.
-
-### Tests
-
-All five run through the existing `ChatViewModelTest` goal seams:
-
-- `resumingAfterBarPauseStartsTheNextRound` — bar Pause while the round is streaming, Resume before the stop fully unwinds.
-- `resumingAfterPauseWithANewModelStartsTheNextRound` — same, with the session model switched to `second-model` before Resume.
-- `resumingAfterPauseContinuesTheRoundChain` — round 1 is paused, Resume produces round 2 and the chain stops at its cap.
-- `sessionStopNeverRefiresUntilAnExplicitResume` — session Stop produces no automatic round, then an explicit Resume does start one.
-- `aResumedRoundHasTheSamePromptAndPrefixAsAContinuationRound` — the cache-shape comparison above.
-
-Red on parent `aa6afe3c`: **5 tests completed, 5 failed**, all timeouts waiting for the resumed round (`.scratch/goal-ui/pause-red3.log`). Green on the branch: all five pass (`.scratch/goal-ui/pause-green4.log`).
-
-### Verification
-
-- Final app suite: **2,148 tests across 351 classes, 0 failures, 0 errors, 0 skips**.
-- Terminal module rerun: **2 tests, 0 failures**. Total **2,150**.
-- Gradle 8.13, JDK 17, one test fork, cached Robolectric dependencies.
-- No version change (`2.1.2` / `41`), no APK, no PR, no merge.
-
-### Honest gaps
-
-- The tests use the provider-runtime seam and a switched session model; they do not run a real second provider or a device model switch.
-- The cache test proves the system prefix, round prompt and visible transcript are unchanged. The two scenarios cannot have byte-identical full message lists because pause/resume legitimately adds goal progress, which is data, not rewritten history.
-- The generation is process-local and is not persisted; that matches the armed-edge rule, but a process death during a pending re-arm simply loses the re-arm.
-
-## Shared images and attachment refusals
-
-Branch `fix/image-persistence`, cut from `main` at `4ea27cad`. One fix commit: `cc61975a Keep shared images and surface attachment refusals`.
-
-### Image hydration
-
-`ProviderVisionAttachments.prepare` now finds the newest user message with a real shared image (video frames excluded) and keeps those images encoded even after later text-only turns. A newer user image replaces the older one. The existing trailing-video-frame rule for tool screenshots is unchanged. The visible assistant/video path is unaffected.
-
-The selected image still goes through `ImageAttachmentEncoder`, so the existing 256 KiB/1024-edge encoder limits apply, and `ContextBudget.attachedImageCount` now counts the carried image so context estimates do not under-report it. If the carried image cannot be encoded, the prepared message gets a plain "Shared image no longer available." note with no stale path.
-
-### Visible drops
-
-When the selected model is `Unsupported` or `Unknown`, or an image file is missing at send time, the turn appends a transcript-only `image_notice` context row naming the real reason. It is persisted with the turn, survives later turns, is not sent to the model, and is shown by the existing system-notice row. One notice per distinct reason is appended; a later model change with a different reason adds its own notice. The model-side note still names `inbox/<file>`, which `RoutedAgentWorkspace` maps to the same session inbox the tools can read; no absolute cache path is exposed.
-
-### Attach refusal
-
-A refused or failed image attach now sets `ChatUiState.attachmentRefusal` with the exact refusal from `attachmentDecision` / `prepareAttachment` / share failure. The composer renders a dismissible row above the input, the chip is still removed, and the reason remains until Dismiss or a model switch. Picker failures and share-copy exceptions use the same state instead of only the transient `notice`.
-
-### Tests
-
-- `anEarlierSharedImageStaysInTheRequestAfterALaterTextTurn`
-- `aNewerSharedImageReplacesTheEarlierOne`
-- `aTextOnlyModelLeavesAVisibleNoticeOnTheImageMessage`
-- `carryingTheImageForwardDoesNotMutateTheEarlierTranscript`
-- `aTextOnlyAttachmentRefusalStaysInTheChat`
-
-Parent `4ea27cad`, red proof: the four runtime tests failed (the three hydration/cache tests and the visible-notice test; `.scratch/goal-ui/image-red.log`). The attach-refusal test failed to compile on the parent because `attachmentRefusal`/`dismissAttachmentRefusal` did not exist (`.scratch/goal-ui/image-red-compile2.log`). All five pass on the branch (`.scratch/goal-ui/image-green-final.log`).
-
-The cache law test asserts the prepared prefix from the image turn is unchanged after a later text turn, that no earlier message text changes, and that the image is still encoded. `ComposerMultiAttachmentTest` was updated because its old expectation was exactly the bug: a historic photo was deliberately not re-encoded.
-
-### Verification
-
-- Final app suite: **2,153 tests across 351 classes, 0 failures, 0 errors, 0 skips**.
-- Terminal module rerun: **2 tests, 0 failures**. Total **2,155**.
-- Gradle 8.13, JDK 17, one test fork, cached Robolectric dependencies.
-- No version change (`2.1.2` / `41`), no APK, no PR, no merge.
-
-### Honest gaps
-
-- The visible notice is derived at turn start from model support and a missing-file check. A present-but-corrupt image that fails at encode time, or an image dropped by some future budget rule, still gets only the model-side note, not the transcript row.
-- The attach reason is held in the session run state, not persisted across process death; it survives turns, Dismiss and model switches, but a restart clears it.
-- The `inbox/<name>` reachability relies on the existing `RoutedAgentWorkspace`/`InboxRoutingTest` behaviour; no new end-to-end tool-read test was added for the image note path.
-- No device verification of the Nemotron/River paths or the screenshot transcript.
-
----
-
-## Round 2: hb audit findings (PR #56)
-
-Audit base: `aa8f4d64c3a2dc66e42f2a12d888c9d7b0eb1043`. hb ran 2,186 tests and reported three old-prompt pin failures. PR #56 was already open; this round does not open a PR, merge, change the version, build an APK, or touch the self-updater.
-
-### 1–2. Restore browser routing and move the stale pins
-
-Commit: `153ca14d726c71a23efd3b88e61aee2a3c60fc13`.
-
-- `app/src/main/java/com/kaiser/rivet/agent/PromptSpine.kt`: restored the explicit rule that `open_url` is never used to carry out a web task. Tightened only the round-one question and reply-length wording to fit; the other safety wording is unchanged.
-- `app/src/test/java/com/kaiser/rivet/agent/PromptSpineTest.kt`: updated the shortened wording pins and added `openUrlHandsOffPagesButNeverCarriesOutWebTasks`.
-- `app/src/test/java/com/kaiser/rivet/chat/CoordinatorBudgetTest.kt`: updated the device pin from 7,935 to 7,992 and synthetic pin from 7,921 to 7,978. `ChatViewModelTest.kt` in the same directory now checks the actual `Use remember` instruction rather than the old phrase.
-
-The full 52-tool device fixture renders **3,491 characters** (3,499 UTF-8 bytes), below the 3,500-character cap. The estimated token baselines match both new pins; the four non-workspace phone/tool combinations are byte-identical to the audit base. Standalone Kotlin/JUnit reproduced all three stale-pin failures, and the new browser-rule test also failed on the audit base. The focused green run passed **13/13**, using the production rendering and budget calculation with the 52 tool definitions and lightweight stand-ins for unrelated Android components.
-
-### 3. Keep unchanged inbox files from producing a second card
-
-Commit: `a8bcf50d9a89efb3b4a5c03fb74dd712f993f83a`.
-
-- `app/src/main/java/com/kaiser/rivet/agent/RoutedAgentWorkspace.kt`: fingerprints raw bytes via the existing session-inbox resolver. Presentation accepts only a single inbox filename, not inbox folders, nested paths, or folder grants/aliases.
-- `AgentToolExecutor.kt` and `PresentedFile.kt` in the same directory: route presentation through that permission check; skip project-only image hydration for inbox files. No preview or render-time reads were added. A file that disappears after a valid delivery does not erase that card; a path that was never verified still fails closed. The accepted legacy-receipt gap is unchanged.
-- `app/src/test/java/com/kaiser/rivet/agent/InboxPresentationTest.kt`: covers unchanged re-presentation across saved turns, a same-length binary edit, raw-byte hashing, a saved no-hash card whose file later goes missing, and rejection of grant paths and aliases.
-
-The standalone inbox JUnit run had **4 behavior failures on the audit base, 22/22 passes with the fix**. On the audit base the real present call was rejected before hashing; in a controlled check retaining the fixed validator but restoring only the old hash route, the same regression produced two cards instead of one. A separate unprivileged JVM check verified that a real file accepted by stat but denied during hash read still produced a visible null-fingerprint card. The green run uses the actual router, protocol/codec, card projection, and the extracted production `present` branch with unrelated Android dependencies omitted or replaced by stand-ins. This covers project-bound sessions with an inbox; it does not change projectless tool availability or how a card opens in the project preview.
-
-### Local verification and gaps
-
-- Prompt harness: `run.sh audit aa8f4d64 aa8f4d64`, `run.sh red aa8f4d64 working`, and `run.sh green working working`.
-- Inbox harness: `run.sh red`, `run.sh green`, and the isolated old-hash `compare-hash.sh` check. Both standalone Kotlin harnesses were outside the repository.
-- `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'`: **106/106** passed on the combined working tree. `git diff --check` passed.
-- Full Android/Gradle, SQLite, Compose, and on-device tests were **not run here**. hb should re-audit the new head before merge.
+- **A** [`abb4c4c2292331b5a68f9965e9e93f945ab43e2b`](https://github.com/Kaiser0733/rivet/commit/abb4c4c2292331b5a68f9965e9e93f945ab43e2b) Use Termux transport status and shell exit separately
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/AgentLoop.kt`, `app/src/main/java/com/kaiser/rivet/agent/AgentToolError.kt`, `app/src/main/java/com/kaiser/rivet/runtime/TermuxBridge.kt`, `app/src/main/java/com/kaiser/rivet/runtime/TermuxFileWait.kt`, `app/src/main/java/com/kaiser/rivet/runtime/TermuxResult.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxAgentResultTest.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxBridgeTest.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxFileWaitTest.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxResultReceiverTest.kt`
+- **B** [`4cd2d53ad88f1a019bdb9d106108652fa1cab48d`](https://github.com/Kaiser0733/rivet/commit/4cd2d53ad88f1a019bdb9d106108652fa1cab48d) Run Termux in the verified, granted project folder
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/AgentToolError.kt`, `app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`, `app/src/main/java/com/kaiser/rivet/runtime/RuntimeController.kt`, `app/src/main/java/com/kaiser/rivet/runtime/TermuxBridge.kt`, `app/src/main/java/com/kaiser/rivet/runtime/TermuxCommand.kt`, `app/src/main/java/com/kaiser/rivet/runtime/TermuxWorkspace.kt`, `app/src/main/java/com/kaiser/rivet/runtime/WorkspaceMirror.kt`, `app/src/main/java/com/kaiser/rivet/ui/provider/SettingsScreen.kt`, `app/src/test/java/com/kaiser/rivet/runtime/LocalTreeForTermux.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxBridgeTest.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxSharedOutputTest.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxSharedProjectTest.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxWorkspaceTest.kt`
+- **C2/C5** [`57998255370b43172d144e5b33ebd6607a3e3ab4`](https://github.com/Kaiser0733/rivet/commit/57998255370b43172d144e5b33ebd6607a3e3ab4) Bound reader transfers across redirects and keep raw source intact
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/ReaderExtractor.kt`, `app/src/main/java/com/kaiser/rivet/browser/ReaderService.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserReaderLimitsTest.kt`
+- **C4** [`0143b50b8c6d6c2528404283d7872c2c85bef8a9`](https://github.com/Kaiser0733/rivet/commit/0143b50b8c6d6c2528404283d7872c2c85bef8a9) Downsample browser previews and thumbnails before allocating their bitmaps
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserBitmapSize.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserDiet.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserSnapshotStore.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserEngineRegressionTest.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserReaderLimitsTest.kt`
+- **C1–C3** [`70535fd38e3043dc5274dd6d6fa89621c42e32a9`](https://github.com/Kaiser0733/rivet/commit/70535fd38e3043dc5274dd6d6fa89621c42e32a9) Choose one browser route and retire failed renderers before reuse
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserActionLock.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserModeDecision.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserNoticeCopy.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserEngineRegressionTest.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserSourceSafetyTest.kt`
+- **C3** [`1fca4068c9bec8922cf3b658832d8ffdc49f4077`](https://github.com/Kaiser0733/rivet/commit/1fca4068c9bec8922cf3b658832d8ffdc49f4077) Show renderer startup and death on the browser card
+  - Files: `app/src/main/java/com/kaiser/rivet/ui/browser/BrowserHost.kt`, `app/src/main/java/com/kaiser/rivet/ui/chat/LiveBrowserCard.kt`
+- **D** [`9185c196400aa2b9ed7dc6e6651d3176a08874e3`](https://github.com/Kaiser0733/rivet/commit/9185c196400aa2b9ed7dc6e6651d3176a08874e3) Serialize toolchain setup and report broken Python preparations
+  - Files: `app/src/main/java/com/kaiser/rivet/runtime/Toolchain.kt`, `app/src/test/java/com/kaiser/rivet/runtime/PythonPreparationFailureTest.kt`
+- **D** [`86b1039f30183e5bbfd8735b863e819fc4b8e726`](https://github.com/Kaiser0733/rivet/commit/86b1039f30183e5bbfd8735b863e819fc4b8e726) Load sandbox TLS modules from the installed native directory
+  - Files: `app/src/main/java/com/kaiser/rivet/runtime/Toolchain.kt`, `scripts/test_python_network_modules.py`, `toolchain/python-recipe.md`, `toolchain/src/main/assets/python-network/_rivet_native.py`, `toolchain/src/main/assets/python-network/_ssl.py`, `toolchain/src/main/assets/python-network/unicodedata.py`
+- **H** [`2a41d23f0b5b697ad6b3efecc50b96c7f7bdb06b`](https://github.com/Kaiser0733/rivet/commit/2a41d23f0b5b697ad6b3efecc50b96c7f7bdb06b) Use the address bar's search rule for agent opens
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserTools.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserUrlPolicy.kt`, `app/src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserUrlPolicyTest.kt`
+- **C2** [`3402c65b788fc5c82dcab68780c47bdede84da55`](https://github.com/Kaiser0733/rivet/commit/3402c65b788fc5c82dcab68780c47bdede84da55) Bound browser preparation, driving queues and execution
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/AgentLoop.kt`, `app/src/main/java/com/kaiser/rivet/agent/AgentToolError.kt`, `app/src/main/java/com/kaiser/rivet/agent/ProjectToolDeadline.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserTools.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserWaitLimits.kt`, `app/src/test/java/com/kaiser/rivet/agent/BrowserDeadlineTest.kt`
+- **E2** [`74fe10e50cc15df94c600620cf279007f98738ad`](https://github.com/Kaiser0733/rivet/commit/74fe10e50cc15df94c600620cf279007f98738ad) Wait on the current page's URL and DOM within one bound
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/AgentToolError.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserTools.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserWaitCondition.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserWaitContractTest.kt`
+- **C1/C5/E1** [`82b99748e783f86355783c54a82293c171cd385e`](https://github.com/Kaiser0733/rivet/commit/82b99748e783f86355783c54a82293c171cd385e) Expose single-route opens, return reader text and reuse the current tab
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserTools.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserPreviewTest.kt`
+- **E1** [`a7be0267e4272a50590f6b11d3655d9636c1d190`](https://github.com/Kaiser0733/rivet/commit/a7be0267e4272a50590f6b11d3655d9636c1d190) Keep mock HEAD responses empty for repeated tab controls
+  - Files: `app/src/test/java/com/kaiser/rivet/browser/BrowserPreviewTest.kt`
+- **E2** [`9a1ae7e32847ba174759fd83df7e9f31f00683e6`](https://github.com/Kaiser0733/rivet/commit/9a1ae7e32847ba174759fd83df7e9f31f00683e6) Observe a live tab without rewinding a redirect
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserWaitContractTest.kt`
+- **I** [`37d731049827c31b799945159aab36d70a21d2b8`](https://github.com/Kaiser0733/rivet/commit/37d731049827c31b799945159aab36d70a21d2b8) Hand the current page to the default browser on tap
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt`, `app/src/main/java/com/kaiser/rivet/ui/browser/OpenInBrowserButton.kt`, `app/src/main/java/com/kaiser/rivet/ui/chat/LiveBrowserCard.kt`, `app/src/main/res/drawable/ic_open_external.xml`, `app/src/test/java/com/kaiser/rivet/ui/browser/BrowserHandoffTest.kt`
+- **I** [`ab346f0e56da4c3b63afb8cfb92c99fb21001ee9`](https://github.com/Kaiser0733/rivet/commit/ab346f0e56da4c3b63afb8cfb92c99fb21001ee9) Use the Robolectric application's public access method
+  - Files: `app/src/test/java/com/kaiser/rivet/ui/browser/BrowserHandoffTest.kt`
+- **B** [`ae8deb9ce0796248b0bdf2141b70592e73b223d0`](https://github.com/Kaiser0733/rivet/commit/ae8deb9ce0796248b0bdf2141b70592e73b223d0) Keep lost project access from falling back to Termux HOME
+  - Files: `app/src/main/java/com/kaiser/rivet/runtime/TermuxBridge.kt`, `app/src/main/java/com/kaiser/rivet/runtime/TurnRunContext.kt`, `app/src/test/java/com/kaiser/rivet/runtime/TermuxSharedProjectTest.kt`
+- **E2** [`dccfbc2877eb5912d152120472d1fe0845dbe675`](https://github.com/Kaiser0733/rivet/commit/dccfbc2877eb5912d152120472d1fe0845dbe675) Measure network idle only when its page hook is active
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserWaitContractTest.kt`
+- **F** [`38460f7655b3591b61b7ef708ccf9d2d9a319e53`](https://github.com/Kaiser0733/rivet/commit/38460f7655b3591b61b7ef708ccf9d2d9a319e53) Bundle provider-scoped token rates and context windows
+  - Files: `THIRD_PARTY_NOTICES.md`, `app/src/main/resources/model-prices.tsv`, `scripts/generate_model_prices.py`, `scripts/test_model_prices.py`
+- **F** [`7fb682c34ed37dff1c173319add7138ac056d8a4`](https://github.com/Kaiser0733/rivet/commit/7fb682c34ed37dff1c173319add7138ac056d8a4) Show the active endpoint's window and estimated run cost
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/AgentProtocol.kt`, `app/src/main/java/com/kaiser/rivet/agent/RunSpendLedger.kt`, `app/src/main/java/com/kaiser/rivet/agent/SpendAccounting.kt`, `app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`, `app/src/main/java/com/kaiser/rivet/chat/ContextMeter.kt`, `app/src/main/java/com/kaiser/rivet/provider/DeepSeekRates.kt`, `app/src/main/java/com/kaiser/rivet/provider/EndpointCatalog.kt`, `app/src/main/java/com/kaiser/rivet/provider/OpenAiCompatibleClient.kt`, `app/src/main/java/com/kaiser/rivet/provider/Usage.kt`, `app/src/main/java/com/kaiser/rivet/subagent/SubagentPool.kt`, `app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt`, `app/src/main/java/com/kaiser/rivet/ui/chat/ContextMeter.kt`, `app/src/main/java/com/kaiser/rivet/ui/provider/SettingsScreen.kt`, `app/src/test/java/com/kaiser/rivet/agent/RunSpendLedgerTest.kt`, `app/src/test/java/com/kaiser/rivet/agent/SpendAccountingTest.kt`, `app/src/test/java/com/kaiser/rivet/chat/CatalogFooterContractTest.kt`, `app/src/test/java/com/kaiser/rivet/chat/ChatViewModelTest.kt`, `app/src/test/java/com/kaiser/rivet/provider/EndpointCatalogTest.kt`, `app/src/test/java/com/kaiser/rivet/subagent/SubagentPoolTest.kt`, `app/src/test/java/com/kaiser/rivet/ui/chat/CatalogContextMeterUiTest.kt`
+- **G** [`a8bafece09c888f64a98fe2460826b02096aa08f`](https://github.com/Kaiser0733/rivet/commit/a8bafece09c888f64a98fe2460826b02096aa08f) Show why the agent paused a goal
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/GoalMemory.kt`, `app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`, `app/src/main/java/com/kaiser/rivet/ui/chat/GoalUi.kt`, `app/src/test/java/com/kaiser/rivet/agent/GoalPauseStateTest.kt`, `app/src/test/java/com/kaiser/rivet/chat/ChatViewModelTest.kt`, `app/src/test/java/com/kaiser/rivet/ui/chat/GoalUiTest.kt`
+- **C3/C5** [`565ce6c884f7a3be44eb9e4e585787afaf5ff9be`](https://github.com/Kaiser0733/rivet/commit/565ce6c884f7a3be44eb9e4e585787afaf5ff9be) Report the selected reader page and memory refusal accurately
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserNoticeCopy.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserEngineRegressionTest.kt`
+- **C3** [`b163329a07b5e7026901fdb3c08306ccb41a2b59`](https://github.com/Kaiser0733/rivet/commit/b163329a07b5e7026901fdb3c08306ccb41a2b59) Guard renderer-free browser cards and stopped previews
+  - Files: `scripts/test_improvements.py`
+- **F** [`5b8d91d6b20dea9c64ac130dd0ef3739d9afd7c9`](https://github.com/Kaiser0733/rivet/commit/5b8d91d6b20dea9c64ac130dd0ef3739d9afd7c9) Keep a partial run subtotal out of the footer and recovery
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/RunSpendLedger.kt`, `app/src/main/java/com/kaiser/rivet/agent/SpendAccounting.kt`, `app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`, `app/src/main/java/com/kaiser/rivet/storage/SpendStore.kt`, `app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt`, `app/src/test/java/com/kaiser/rivet/agent/MixedSpendContractTest.kt`, `app/src/test/java/com/kaiser/rivet/agent/SpendAccountingTest.kt`, `app/src/test/java/com/kaiser/rivet/storage/SpendStoreTest.kt`, `scripts/test_fix_round.py`
+- **C2** [`06b3ff0fecec5e467d341702eefd502d923c3063`](https://github.com/Kaiser0733/rivet/commit/06b3ff0fecec5e467d341702eefd502d923c3063) Allow live target checks to finish before browser approval
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/ProjectToolDeadline.kt`, `app/src/test/java/com/kaiser/rivet/agent/BrowserDeadlineTest.kt`
+- **A/B** [`be55a3a6bb5e12b54a314eb2534af18e50904b15`](https://github.com/Kaiser0733/rivet/commit/be55a3a6bb5e12b54a314eb2534af18e50904b15) Run Termux regression tests through the wrapped command
+  - Files: `app/src/test/java/com/kaiser/rivet/runtime/TermuxAgentResultTest.kt`
+- **Shared budget** [`26daf284a1f08d94886329edacdfe682d5c53a84`](https://github.com/Kaiser0733/rivet/commit/26daf284a1f08d94886329edacdfe682d5c53a84) Fit browser and Termux guidance inside the coordinator budget
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/ToolGuidance.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserTools.kt`, `app/src/main/java/com/kaiser/rivet/runtime/PhoneIntents.kt`, `app/src/main/java/com/kaiser/rivet/runtime/TermuxBridge.kt`, `app/src/test/java/com/kaiser/rivet/chat/CoordinatorBudgetTest.kt`
+- **C2/C3** [`193345b0276b82bcdbdf1a4b18a66e5b262b4327`](https://github.com/Kaiser0733/rivet/commit/193345b0276b82bcdbdf1a4b18a66e5b262b4327) Keep live browser actions responsive across navigation
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserEvalSessionTest.kt`
+- **C2/C3** [`eb76be422fbc619e7fcb5731669bbde5992d2ffe`](https://github.com/Kaiser0733/rivet/commit/eb76be422fbc619e7fcb5731669bbde5992d2ffe) Check loopback status from a worker without leaving a frame loop
+  - Files: `app/src/test/java/com/kaiser/rivet/browser/BrowserEvalSessionTest.kt`
+- **J** [`a4f09fd1abf9d8f25c89f1feb03feb5a6b1ac500`](https://github.com/Kaiser0733/rivet/commit/a4f09fd1abf9d8f25c89f1feb03feb5a6b1ac500) Bind a one-use file chooser to the approved page and browser turn
+  - Files: `app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserUploadInput.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserUploads.kt`, `app/src/main/java/com/kaiser/rivet/ui/browser/BrowserFilePicker.kt`, `app/src/main/java/com/kaiser/rivet/ui/browser/BrowserHost.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserUploadChooserTest.kt`
+- **J** [`26423a131317231febeec385face16898a2a59c3`](https://github.com/Kaiser0733/rivet/commit/26423a131317231febeec385face16898a2a59c3) Serve bounded snapshots of workspace and inbox uploads privately
+  - Files: `app/src/main/AndroidManifest.xml`, `app/src/main/java/com/kaiser/rivet/browser/BrowserUploadProvider.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserUploadSource.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserUploadStore.kt`, `app/src/main/java/com/kaiser/rivet/workspace/SafWorkspace.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserUploadStoreTest.kt`
+- **J** [`d1c1bcaaa6daca3ee6b3b5cab6458ee75e41fce0`](https://github.com/Kaiser0733/rivet/commit/d1c1bcaaa6daca3ee6b3b5cab6458ee75e41fce0) Approve and dispatch uploads on their owning browser turn
+  - Files: `app/src/main/java/com/kaiser/rivet/agent/AgentActivityProjection.kt`, `app/src/main/java/com/kaiser/rivet/agent/AgentProtocol.kt`, `app/src/main/java/com/kaiser/rivet/agent/ProjectToolDeadline.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserTools.kt`, `app/src/main/java/com/kaiser/rivet/browser/BrowserUploadTool.kt`, `app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`, `app/src/main/java/com/kaiser/rivet/ui/chat/ChatProcessGroups.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserToolsTest.kt`, `app/src/test/java/com/kaiser/rivet/browser/BrowserUploadDispatchTest.kt`, `app/src/test/java/com/kaiser/rivet/chat/CoordinatorBudgetTest.kt`
+
+## Device verification still needed
+
+Walk the common flow on the target phone: run a warning-producing Kaggle CLI command in installed Termux; create, run and read a script through a selected shared project; test storage permission revocation; time a slow open and a raw open; kill or starve its real renderer; watch one job with `browser_wait_for`; sign in or hand a local preview to the phone's default browser by tapping; verify a CSV chooser offer and refusal of a PNG for CSV-only input, let a staged upload expire, and confirm Android Python HTTPS works without weakened TLS. No physical phone, Kaggle account, APK build, release, PR or merge was used. No companion-app or vanish/lag changes are included.
