@@ -65,7 +65,7 @@ Files:
 
 No Android SDK was configured here. The Android/Gradle suite, Compose/device behavior, and the SQLite/Robolectric integration test were not run. The signed-out or restarted phone flow and actual model response to the chart prompt were not tested on device. Old receipts or providers that cannot supply a fingerprint may still show a genuinely re-presented card: without the prior bytes Rivet keeps the card rather than hiding a possible edit. Orphan results are still excluded without a fingerprint. hb should run the full suite, parent checks, and the device walk before merge.
 
-GitHub rejected the connector's blob and tree writes with `403 Resource not accessible by integration`, so the remote branch was not published. The same reviewed commits are preserved on the local branch and in the accompanying Git bundle. No remote branch, PR, or merge was created.
+The first fix pack is on `fix/card-dupes-prompt-diet`; it is under audit in [PR #56](https://github.com/Kaiser0733/rivet/pull/56).
 
 ---
 
@@ -371,3 +371,36 @@ The cache law test asserts the prepared prefix from the image turn is unchanged 
 - The attach reason is held in the session run state, not persisted across process death; it survives turns, Dismiss and model switches, but a restart clears it.
 - The `inbox/<name>` reachability relies on the existing `RoutedAgentWorkspace`/`InboxRoutingTest` behaviour; no new end-to-end tool-read test was added for the image note path.
 - No device verification of the Nemotron/River paths or the screenshot transcript.
+
+---
+
+## Round 2: hb audit findings (PR #56)
+
+Audit base: `aa8f4d64c3a2dc66e42f2a12d888c9d7b0eb1043`. hb ran 2,186 tests and reported three old-prompt pin failures. PR #56 was already open; this round does not open a PR, merge, change the version, build an APK, or touch the self-updater.
+
+### 1–2. Restore browser routing and move the stale pins
+
+Commit: `153ca14d726c71a23efd3b88e61aee2a3c60fc13`.
+
+- `app/src/main/java/com/kaiser/rivet/agent/PromptSpine.kt`: restored the explicit rule that `open_url` is never used to carry out a web task. Tightened only the round-one question and reply-length wording to fit; the other safety wording is unchanged.
+- `app/src/test/java/com/kaiser/rivet/agent/PromptSpineTest.kt`: updated the shortened wording pins and added `openUrlHandsOffPagesButNeverCarriesOutWebTasks`.
+- `app/src/test/java/com/kaiser/rivet/chat/CoordinatorBudgetTest.kt`: updated the device pin from 7,935 to 7,992 and synthetic pin from 7,921 to 7,978. `ChatViewModelTest.kt` in the same directory now checks the actual `Use remember` instruction rather than the old phrase.
+
+The full 52-tool device fixture renders **3,491 characters** (3,499 UTF-8 bytes), below the 3,500-character cap. The estimated token baselines match both new pins; the four non-workspace phone/tool combinations are byte-identical to the audit base. Standalone Kotlin/JUnit reproduced all three stale-pin failures, and the new browser-rule test also failed on the audit base. The focused green run passed **13/13**, using the production rendering and budget calculation with the 52 tool definitions and lightweight stand-ins for unrelated Android components.
+
+### 3. Keep unchanged inbox files from producing a second card
+
+Commit: `a8bcf50d9a89efb3b4a5c03fb74dd712f993f83a`.
+
+- `app/src/main/java/com/kaiser/rivet/agent/RoutedAgentWorkspace.kt`: fingerprints raw bytes via the existing session-inbox resolver. Presentation accepts only a single inbox filename, not inbox folders, nested paths, or folder grants/aliases.
+- `AgentToolExecutor.kt` and `PresentedFile.kt` in the same directory: route presentation through that permission check; skip project-only image hydration for inbox files. No preview or render-time reads were added. A file that disappears after a valid delivery does not erase that card; a path that was never verified still fails closed. The accepted legacy-receipt gap is unchanged.
+- `app/src/test/java/com/kaiser/rivet/agent/InboxPresentationTest.kt`: covers unchanged re-presentation across saved turns, a same-length binary edit, raw-byte hashing, a saved no-hash card whose file later goes missing, and rejection of grant paths and aliases.
+
+The standalone inbox JUnit run had **4 behavior failures on the audit base, 22/22 passes with the fix**. On the audit base the real present call was rejected before hashing; in a controlled check retaining the fixed validator but restoring only the old hash route, the same regression produced two cards instead of one. A separate unprivileged JVM check verified that a real file accepted by stat but denied during hash read still produced a visible null-fingerprint card. The green run uses the actual router, protocol/codec, card projection, and the extracted production `present` branch with unrelated Android dependencies omitted or replaced by stand-ins. This covers project-bound sessions with an inbox; it does not change projectless tool availability or how a card opens in the project preview.
+
+### Local verification and gaps
+
+- Prompt harness: `run.sh audit aa8f4d64 aa8f4d64`, `run.sh red aa8f4d64 working`, and `run.sh green working working`.
+- Inbox harness: `run.sh red`, `run.sh green`, and the isolated old-hash `compare-hash.sh` check. Both standalone Kotlin harnesses were outside the repository.
+- `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'`: **106/106** passed on the combined working tree. `git diff --check` passed.
+- Full Android/Gradle, SQLite, Compose, and on-device tests were **not run here**. hb should re-audit the new head before merge.
