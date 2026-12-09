@@ -40,8 +40,10 @@ class BrowserPreviewTest {
     @Before fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest) = MockResponse()
-                .setHeader("Content-Type", "application/json").setBody("""{"finished":true}""")
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val response = MockResponse().setHeader("Content-Type", "application/json")
+                return if (request.method == "HEAD") response else response.setBody("""{"finished":true}""")
+            }
         }
         server.start()
         val app: Application = RuntimeEnvironment.getApplication()
