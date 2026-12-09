@@ -36,6 +36,28 @@ internal object AgentContext {
     fun serializedBytes(messages: List<AgentMessage>): Int =
         Json.encodeToString(serializer, messages).toByteArray(Charsets.UTF_8).size
 
+    /** Drops whole reasoning traces oldest-first, always keeping the newest thought. */
+    fun dropOldestReasoning(
+        messages: List<AgentMessage>,
+        minimumSavingsBytes: Int = 1,
+    ): List<AgentMessage>? {
+        require(minimumSavingsBytes >= 0)
+        val newest = messages.indexOfLast { it.role == AgentRole.Assistant && it.reasoning != null }
+        if (newest < 0 || messages.none { it.role == AgentRole.Assistant && it.reasoning != null && it !== messages[newest] }) {
+            return null
+        }
+        val original = serializedBytes(messages)
+        val result = messages.toMutableList()
+        for (index in result.indices) {
+            if (index == newest) continue
+            val message = result[index]
+            if (message.role != AgentRole.Assistant || message.reasoning == null) continue
+            result[index] = message.copy(reasoning = null)
+            if (original - serializedBytes(result) >= minimumSavingsBytes) return result
+        }
+        return result.takeIf { serializedBytes(it) < original }
+    }
+
     fun pruneOldResults(
         messages: List<AgentMessage>,
         protectedTailBytes: Int,

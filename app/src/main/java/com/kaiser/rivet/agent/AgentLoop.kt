@@ -85,7 +85,9 @@ class AgentLoop(
         // bug this parameter exists to prevent: a Settings flip must reach this turn.
         currentAutonomyMode: suspend () -> AutonomyMode = { AutonomyMode.Ask },
         onToolLifecycle: (AgentToolLifecycle) -> Unit = {},
-    ): AgentRunResult = Turn(initial, tools, onText, onMessage, currentAutonomyMode, onToolLifecycle).run()
+        reasoningNow: () -> AgentReasoning? = { null },
+    ): AgentRunResult = Turn(initial, tools, onText, onMessage, currentAutonomyMode,
+        onToolLifecycle, reasoningNow).run()
 
     private inner class Turn(
         initial: List<AgentMessage>,
@@ -94,6 +96,7 @@ class AgentLoop(
         private val onMessage: suspend (AgentMessage) -> Unit,
         private val currentAutonomyMode: suspend () -> AutonomyMode,
         private val onToolLifecycle: (AgentToolLifecycle) -> Unit,
+        private val reasoningNow: () -> AgentReasoning?,
     ) {
         private val messages = initial.toMutableList()
         private val priorAttempts = previousToolReceipts(initial) + resumeReceipts
@@ -191,11 +194,14 @@ class AgentLoop(
                 return recoverIncomplete(incomplete, streamed)
             } catch (e: Throwable) {
                 val partial = streamed.toString()
-                if (partial.isNotBlank()) {
+                val reasoning = reasoningNow()
+                if (partial.isNotBlank() || reasoning != null) {
                     // Cancellation is a user/run decision, not a broken stream; leave the
                     // completed text untouched so the existing stop UI can explain it.
                     val assistant = AgentMessage.assistant(
                         if (e is CancellationException) partial else markedIncomplete(partial),
+                        reasoning = reasoning,
+                        interrupted = true,
                     )
                     append(assistant)
                 }
@@ -210,8 +216,10 @@ class AgentLoop(
         ): AgentRunResult? {
             if (!incomplete.isLengthCut || incomplete.truncatedToolCalls.isEmpty()) {
                 val partial = streamed.toString().ifEmpty { DsmlToolCalls.hideIncomplete(incomplete.partialText) }
-                if (partial.isNotBlank()) {
-                    append(AgentMessage.assistant(markedIncomplete(partial)))
+                val reasoning = reasoningNow()
+                if (partial.isNotBlank() || reasoning != null) {
+                    append(AgentMessage.assistant(markedIncomplete(partial), reasoning = reasoning,
+                        interrupted = true))
                 }
                 throw incomplete
             }
@@ -234,6 +242,8 @@ class AgentLoop(
                 text = streamed.toString().ifEmpty { DsmlToolCalls.hideIncomplete(incomplete.partialText) },
                 toolCalls = truncatedCalls,
                 transportState = incomplete.transportState,
+                reasoning = reasoningNow(),
+                interrupted = true,
             )
             val recoveryResults = AgentMessage.tools(truncatedCalls.map { call ->
                 AgentToolResult(
@@ -257,6 +267,7 @@ class AgentLoop(
                 text = response.text,
                 toolCalls = calls,
                 transportState = response.transportState,
+                reasoning = response.reasoning ?: reasoningNow(),
             )
             append(assistant)
             if (calls.isEmpty()) return result(finishMemoryProposals())

@@ -37,6 +37,11 @@ internal object SecretRedactor {
                     summary = redact(result.summary, values),
                 )
             },
+            reasoning = message.reasoning?.let { reasoning ->
+                reasoning.copy(blocks = reasoning.blocks.map { block ->
+                    if (block.redacted) block else block.copy(text = redact(block.text, values))
+                })
+            },
         )
     }
 }

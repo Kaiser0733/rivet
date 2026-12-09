@@ -2,6 +2,8 @@ package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentReasoning
+import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
@@ -167,7 +169,10 @@ internal class OpenAiCompatibleClient(
                     put("role", "system")
                     put("content", request.system)
                 })
-                messages.forEach { message -> openAiMessages(message, images).forEach(::add) }
+                messages.forEach { message ->
+                    openAiMessages(message, images, request.replayReasoning,
+                        reasoningProvider(config.type, request.model, config.baseUrl), request.model).forEach(::add)
+                }
             })
             if (request.tools.isNotEmpty()) put("tools", buildJsonArray {
                 request.tools.forEach { tool -> add(buildJsonObject {
@@ -189,6 +194,8 @@ internal class OpenAiCompatibleClient(
             onReasoning = onReasoning,
             onDelta = onDelta,
             documentedCacheWrites = config.type == ProviderType.OpenRouter,
+            model = request.model,
+            provider = reasoningProvider(config.type, request.model, config.baseUrl),
         )
         val completed = try {
             http.sse(httpRequest) { payload -> stream.accept(payload) }
@@ -213,6 +220,9 @@ internal class OpenAiCompatibleClient(
 internal fun openAiMessages(
     message: AgentMessage,
     images: Map<String, EncodedImage> = emptyMap(),
+    replayReasoning: Boolean = true,
+    provider: String? = null,
+    model: String? = null,
 ): List<JsonObject> = when (message.role) {
     AgentRole.Context -> throw ProviderError.InvalidResponse("unprojected internal context")
     AgentRole.User -> listOf(buildJsonObject {
@@ -230,6 +240,13 @@ internal fun openAiMessages(
     })
     AgentRole.Assistant -> listOf(buildJsonObject {
         put("role", "assistant"); put("content", message.text)
+        val reasoning = message.reasoning
+        val wireProvider = provider ?: reasoning?.provider
+        if (replayReasoning && reasoning != null && reasoning.text.isNotBlank() &&
+            wireProvider in setOf("deepseek", "openrouter") &&
+            (model == null || reasoning.model == model)) {
+            put("reasoning_content", reasoning.text)
+        }
         if (message.toolCalls.isNotEmpty()) put("tool_calls", buildJsonArray {
             message.toolCalls.forEach { call -> add(buildJsonObject {
                 put("id", call.id); put("type", "function")
@@ -263,6 +280,8 @@ internal class OpenAiAgentStream(
     private val onReasoning: (String) -> Unit = {},
     private val onDelta: (String) -> Unit,
     private val documentedCacheWrites: Boolean = false,
+    private val model: String = "",
+    private val provider: String = "openai",
 ) {
     private data class Pending(
         var id: String? = null,
@@ -270,6 +289,7 @@ internal class OpenAiAgentStream(
         val arguments: StringBuilder = StringBuilder(),
     )
     private val text = StringBuilder()
+    private val reasoning = StringBuilder()
     private val tools = sortedMapOf<Int, Pending>()
     private var usage: com.kaiser.rivet.agent.AgentUsage? = null
     private var finishReason: String? = null
@@ -287,7 +307,7 @@ internal class OpenAiAgentStream(
         val delta = choice["delta"]?.obj() ?: return
         (delta["reasoning_content"]?.str()?.takeIf { it.isNotEmpty() }
             ?: delta["reasoning"]?.str()?.takeIf { it.isNotEmpty() })?.let { value ->
-            onReasoning(value)
+            reasoning.append(value); onReasoning(value)
         }
         delta["content"]?.str()?.takeIf { it.isNotEmpty() }?.let { value ->
             text.append(value); onDelta(value)
@@ -343,6 +363,10 @@ internal class OpenAiAgentStream(
             )
         },
         usage = usage,
+        reasoning = reasoning.takeIf { it.isNotEmpty() }?.let { text ->
+            AgentReasoning(provider, model,
+                listOf(AgentReasoningBlock(text.toString())))
+        },
         )
     }
 }

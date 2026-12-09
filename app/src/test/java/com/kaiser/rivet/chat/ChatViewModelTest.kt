@@ -19,6 +19,8 @@ import android.provider.DocumentsContract
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.SkillContext
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentReasoning
+import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.validatedContext
@@ -46,6 +48,7 @@ import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.ProviderType
+import com.kaiser.rivet.provider.openAiMessages
 import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.storage.SpendStore
 import com.kaiser.rivet.runtime.CheckpointFailure
@@ -91,6 +94,7 @@ import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 import java.io.File
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonPrimitive
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -993,6 +997,55 @@ class ChatViewModelTest {
             mirrorRelease.countDown()
             release.complete(Unit)
         }
+    }
+
+    @Test fun aStopOnDeepSeekReplaysItsReasoningWithoutASignature() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "DeepSeek stop")
+        var calls = 0
+        val requests = mutableListOf<AgentRequest>()
+        val started = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                requests += request
+                calls++
+                if (calls == 1) {
+                    onReasoning("Check the parser, then continue.")
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+                onDelta("Resumed")
+                return AgentResponse(text = "Resumed")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAiCompatible, "Test",
+            "https://api.deepseek.com/v1", "deepseek-chat")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("Start")
+        withTimeout(5_000) { started.await() }
+        viewModel.stop()
+        await(viewModel) { !it.streaming }
+
+        viewModel.send("Continue")
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Resumed" }
+
+        val stored = requests[1].messages.first { it.role == AgentRole.Assistant &&
+            it.reasoning?.text == "Check the parser, then continue." }
+        val wire = openAiMessages(stored, provider = "deepseek", model = "deepseek-chat").single()
+        assertEquals("Check the parser, then continue.",
+            wire["reasoning_content"]!!.jsonPrimitive.content)
     }
 
     @Test fun stoppedTurnKeepsItsStopNoticeWhenUndoWasBroken() = runBlocking {
@@ -2964,6 +3017,305 @@ class ChatViewModelTest {
         assertEquals("", completed.streamingReasoning)
         assertEquals("", completed.streamingText)
         assertEquals("Analyzing constraints", completed.messageReasoning[assistantIndex])
+    }
+
+    @Test fun stopDuringReasoningLeavesADurableAssistantMessage() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Reasoning durable")
+        val started = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                onReasoning("Keep this plan.")
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.Anthropic, "Test",
+            "https://example.invalid", "claude-x")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("Continue")
+        withTimeout(5_000) { started.await() }
+        viewModel.stop()
+        await(viewModel) { !it.streaming }
+
+        assertEquals(AgentRole.Assistant, requireNotNull(sessions.load(id)).messages.last().role)
+    }
+
+    @Test fun stopAfterAnswerTextKeepsReasoningInTheDurableJson() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Reasoning json")
+        val started = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                onReasoning("Keep this reasoning.")
+                onDelta("Partial")
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.Anthropic, "Test",
+            "https://example.invalid", "claude-x")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("Continue")
+        withTimeout(5_000) { started.await() }
+        viewModel.stop()
+        await(viewModel) { !it.streaming }
+
+        val saved = requireNotNull(sessions.load(id)).messages
+        val json = AgentSessionCodec.encode(saved).value
+        assertTrue(json.contains("Keep this reasoning."))
+        assertTrue(json.contains("\"reasoning\""))
+    }
+
+    @Test fun stopDuringReasoningPersistsAnInterruptedAssistantWithThePlan() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Reasoning stop")
+        val started = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                onReasoning("Inspect the parser first.")
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.Anthropic, "Test",
+            "https://example.invalid", "claude-x")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("Continue the fix")
+        withTimeout(5_000) { started.await() }
+        await(viewModel) { it.streamingReasoning.contains("Inspect the parser") }
+        viewModel.stop()
+        await(viewModel) { !it.streaming }
+
+        val last = requireNotNull(sessions.load(id)).messages.last()
+        assertEquals(AgentRole.Assistant, last.role)
+        assertTrue(last.interrupted)
+        assertEquals("Inspect the parser first.", requireNotNull(last.reasoning).text)
+    }
+
+    @Test fun aProviderErrorMidReasoningAlsoKeepsThePartialPlan() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Reasoning error")
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                onReasoning("Plan before the drop.")
+                throw ProviderError.Unauthorized()
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.Anthropic, "Test",
+            "https://example.invalid", "claude-x")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("Continue")
+        val failed = await(viewModel) { !it.streaming && it.error != null }
+
+        val last = requireNotNull(sessions.load(id)).messages.last()
+        assertTrue(last.interrupted)
+        assertEquals("Plan before the drop.", requireNotNull(last.reasoning).text)
+        assertTrue(failed.error != null)
+    }
+
+    @Test fun stopAfterAnswerTextStartsKeepsBothPartialTextAndReasoning() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Reasoning and text")
+        val started = CompletableDeferred<Unit>()
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                onReasoning("Plan the edit.")
+                onDelta("Half an answer")
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.Anthropic, "Test",
+            "https://example.invalid", "claude-x")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("Continue the fix")
+        withTimeout(5_000) { started.await() }
+        viewModel.stop()
+        await(viewModel) { !it.streaming }
+
+        val last = requireNotNull(sessions.load(id)).messages.last()
+        assertEquals("Half an answer", last.text)
+        assertEquals("Plan the edit.", requireNotNull(last.reasoning).text)
+        assertTrue(last.interrupted)
+    }
+
+    @Test fun completedTurnReasoningIsInTheNextRequest() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Reasoning replay")
+        val provider = QueueProvider(ArrayDeque(listOf(
+            AgentResponse(text = "First answer", reasoning = AgentReasoning("deepseek", "deepseek-chat",
+                listOf(AgentReasoningBlock("First plan")))),
+            AgentResponse(text = "Second answer"),
+        )))
+        val config = ProviderConfig("test", ProviderType.OpenAiCompatible, "Test",
+            "https://api.deepseek.com/v1", "deepseek-chat")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("One")
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "First answer" }
+        viewModel.send("Two")
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Second answer" }
+
+        val replay = provider.requests[1].messages.first { it.role == AgentRole.Assistant &&
+            it.text == "First answer" }
+        assertEquals("First plan", requireNotNull(replay.reasoning).text)
+    }
+
+    @Test fun aRejectedReplayIsRememberedForTheNextTurn() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Replay learning")
+        sessions.save(listOf(
+            AgentMessage.user("First"),
+            AgentMessage.assistant("Answer", transportState =
+                """{"provider":"anthropic","blocks":[{"type":"thinking","thinking":"Plan","signature":"sig"}]}"""),
+        ), interrupted = false)
+        var saved = ProviderConfig("test", ProviderType.Anthropic, "Test",
+            "https://example.invalid", "claude-x")
+        val source = object : ProviderRuntimeSource {
+            override suspend fun load() = ProviderRuntimeResult.Ready(saved, "key")
+            override suspend fun updateLimits(providerId: String, transform: (ProviderConfig) -> ProviderConfig) {
+                saved = transform(saved)
+            }
+        }
+        var calls = 0
+        val provider = object : ProviderClient {
+            val requests = mutableListOf<AgentRequest>()
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                requests += request
+                calls++
+                if (request.replayReasoning && request.messages.any { it.transportState != null || it.reasoning != null })
+                    throw ProviderError.Server(400, "invalid thinking block")
+                onDelta("done")
+                return AgentResponse(text = "done")
+            }
+        }
+        val viewModel = newChatViewModel(app, sessions, source, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("Continue")
+        await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "done" }
+        assertEquals(2, calls)
+        assertTrue("claude-x" in saved.reasoningReplayBlocked)
+
+        viewModel.send("Again")
+        await(viewModel) { !it.streaming && provider.requests.size >= 3 }
+        assertTrue(!provider.requests[2].replayReasoning)
+    }
+
+    @Test fun aRejectedReplayRetriesOnceWithoutItAndTheTurnSucceeds() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Replay rejection")
+        sessions.save(listOf(
+            AgentMessage.user("First"),
+            AgentMessage.assistant("Answer", transportState =
+                """{"provider":"anthropic","blocks":[{"type":"thinking","thinking":"Plan","signature":"sig"}]}"""),
+        ), interrupted = false)
+        var calls = 0
+        val provider = object : ProviderClient {
+            val requests = mutableListOf<AgentRequest>()
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(
+                request: AgentRequest,
+                onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit,
+            ): AgentResponse {
+                requests += request
+                calls++
+                if (calls == 1) throw ProviderError.Server(400, "invalid thinking block")
+                onDelta("Recovered")
+                return AgentResponse(text = "Recovered")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.Anthropic, "Test",
+            "https://example.invalid", "claude-x")
+        val viewModel = newChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+
+        viewModel.send("Continue")
+
+        val done = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Recovered" }
+        assertEquals(2, calls)
+        assertNull(done.error)
     }
 
     // A refused effort must cost the user one tap: the ladder comes back, and the

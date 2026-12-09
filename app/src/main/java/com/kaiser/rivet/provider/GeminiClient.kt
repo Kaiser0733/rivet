@@ -4,6 +4,8 @@ import com.kaiser.rivet.agent.MediaInput
 import kotlinx.coroutines.CancellationException
 import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentReasoning
+import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
@@ -139,7 +141,7 @@ internal class GeminiClient(
         val body = buildJsonObject {
             put("contents", buildJsonArray {
                 media.messages.forEach { m ->
-                    add(geminiMessage(m, images, media.payloads))
+                    add(geminiMessage(m, images, media.payloads, request.replayReasoning, request.model))
                 }
             })
             if (request.system.isNotEmpty()) {
@@ -166,7 +168,7 @@ internal class GeminiClient(
         val httpRequest = base(Endpoints.geminiChat(config.baseUrl, request.model))
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val stream = GeminiAgentStream(onReasoning, onDelta)
+        val stream = GeminiAgentStream(onReasoning, onDelta, request.model)
         val completed = http.sse(httpRequest) { payload ->
             stream.accept(payload)
         }
@@ -185,6 +187,8 @@ internal fun geminiMessage(
     message: AgentMessage,
     images: Map<String, EncodedImage> = emptyMap(),
     media: Map<MediaInput, String> = emptyMap(),
+    replayReasoning: Boolean = true,
+    model: String? = null,
 ): JsonObject {
     val state = message.transportState?.let { raw ->
         parseJsonObject(raw)
@@ -210,6 +214,22 @@ internal fun geminiMessage(
         AgentRole.Assistant -> buildJsonObject {
             put("role", "model")
             put("parts", buildJsonArray {
+                if (replayReasoning) {
+                    val reasoning = message.reasoning
+                    if (reasoning != null && reasoning.provider == "gemini" &&
+                        (model == null || reasoning.model == model)) {
+                        reasoning.blocks.forEach { block ->
+                            val signature = block.signature
+                            if (!block.redacted && block.text.isNotBlank() && !signature.isNullOrBlank()) {
+                                add(buildJsonObject {
+                                    put("text", block.text)
+                                    put("thought", true)
+                                    put("thoughtSignature", signature)
+                                })
+                            }
+                        }
+                    }
+                }
                 if (message.text.isNotEmpty() || textSignature != null) add(buildJsonObject {
                     put("text", message.text)
                     textSignature?.let { put("thoughtSignature", it) }
@@ -255,8 +275,10 @@ private fun geminiMediaPart(mime: String, data: String): JsonObject = buildJsonO
 internal class GeminiAgentStream(
     private val onReasoning: (String) -> Unit = {},
     private val onDelta: (String) -> Unit,
+    private val model: String = "",
 ) {
     private val text = StringBuilder()
+    private val reasoningBlocks = mutableListOf<AgentReasoningBlock>()
     private val calls = mutableListOf<AgentToolCall>()
     private val signatures = linkedMapOf<String, String>()
     private var textSignature: String? = null
@@ -279,15 +301,18 @@ internal class GeminiAgentStream(
         parts.forEach { element ->
             val part = element.obj() ?: throw ProviderError.InvalidResponse("invalid response part")
             val isThought = (part["thought"] as? JsonPrimitive)?.booleanOrNull == true
+            val signature = part["thoughtSignature"]?.str()?.takeIf { it.isNotBlank() }
             part["text"]?.str()?.let { value ->
                 if (value.isNotEmpty()) {
-                    if (isThought) onReasoning(value)
-                    else { text.append(value); onDelta(value) }
+                    if (isThought) {
+                        onReasoning(value)
+                        reasoningBlocks += AgentReasoningBlock(value, signature)
+                    } else { text.append(value); onDelta(value) }
                 }
             }
             val function = part["functionCall"]?.obj()
             if (function == null) {
-                part["thoughtSignature"]?.str()?.let { textSignature = it }
+                if (!isThought) signature?.let { textSignature = it }
             } else {
                 val id = function["id"]?.str()?.takeIf { it.isNotBlank() }
                     ?: "$GEMINI_LOCAL_ID_PREFIX${calls.size + 1}"
@@ -333,6 +358,8 @@ internal class GeminiAgentStream(
             calls.toList(),
             transportState(),
             usage,
+            reasoningBlocks.takeIf { it.isNotEmpty() }
+                ?.let { AgentReasoning("gemini", model, it) },
         )
     }
 }

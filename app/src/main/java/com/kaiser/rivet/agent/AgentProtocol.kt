@@ -52,6 +52,24 @@ data class GoalRoundSource(val number: Int, val maxRounds: Int, val startedAtMil
 data class GoalCreated(val objective: String, val maxRounds: Int)
 
 @Serializable
+data class AgentReasoningBlock(
+    val text: String,
+    /** Provider signature/opaque payload. Empty text with a signature is redacted thinking. */
+    val signature: String? = null,
+    val redacted: Boolean = false,
+)
+
+/** Provider-attributed reasoning attached to the assistant message that produced it. */
+@Serializable
+data class AgentReasoning(
+    val provider: String,
+    val model: String,
+    val blocks: List<AgentReasoningBlock>,
+) {
+    val text: String get() = blocks.filterNot { it.redacted }.joinToString("") { it.text }
+}
+
+@Serializable
 data class AgentMessage(
     val role: AgentRole,
     val text: String = "",
@@ -65,6 +83,8 @@ data class AgentMessage(
     val videoAttachments: List<VideoAttachment> = emptyList(),
     val goalRound: GoalRoundSource? = null,
     val goalCreated: GoalCreated? = null,
+    val reasoning: AgentReasoning? = null,
+    val interrupted: Boolean = false,
 ) {
     val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
 
@@ -75,11 +95,15 @@ data class AgentMessage(
             text: String,
             toolCalls: List<AgentToolCall> = emptyList(),
             transportState: String? = null,
+            reasoning: AgentReasoning? = null,
+            interrupted: Boolean = false,
         ) = AgentMessage(
             AgentRole.Assistant,
             text = text,
             toolCalls = toolCalls,
             transportState = transportState,
+            reasoning = reasoning,
+            interrupted = interrupted,
         )
 
         fun tools(results: List<AgentToolResult>) =
@@ -100,6 +124,7 @@ data class AgentResponse(
     val toolCalls: List<AgentToolCall> = emptyList(),
     val transportState: String? = null,
     val usage: AgentUsage? = null,
+    val reasoning: AgentReasoning? = null,
 )
 
 data class AgentUsage(

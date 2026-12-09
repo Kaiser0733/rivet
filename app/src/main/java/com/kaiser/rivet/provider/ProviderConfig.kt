@@ -148,6 +148,8 @@ data class ProviderConfig(
     val rememberedModels: Map<String, ModelInfo> = emptyMap(),
     val unavailableModels: Set<String> = emptySet(),
     val inputLearning: Map<String, Map<InputModality, VisionLearning>> = emptyMap(),
+    /** Models that answered a replayed reasoning block with a request error. */
+    val reasoningReplayBlocked: Set<String> = emptySet(),
 )
 
 fun parseTokenCount(raw: String): Int? {
@@ -434,8 +436,12 @@ fun ProviderConfig.withEndpoint(type: ProviderType, baseUrl: String): ProviderCo
     rememberedModels = emptyMap(),
     unavailableModels = emptySet(),
     inputLearning = emptyMap(),
+    reasoningReplayBlocked = emptySet(),
     localContextCeilingTokens = if (type == ProviderType.Local) localContextCeilingTokens else null,
 )
+
+fun ProviderConfig.withReasoningReplayBlocked(model: String): ProviderConfig =
+    copy(reasoningReplayBlocked = reasoningReplayBlocked + model)
 
 fun ProviderConfig.withLimitLearning(model: String, learning: ModelLimitLearning?): ProviderConfig {
     val next = if (learning == null) modelLimitLearning - model
@@ -443,6 +449,19 @@ fun ProviderConfig.withLimitLearning(model: String, learning: ModelLimitLearning
     return copy(modelLimitLearning = next)
 }
 
+
+/** The wire family whose replay metadata this provider can validate. */
+fun reasoningProvider(type: ProviderType, model: String, baseUrl: String): String = when (type) {
+    ProviderType.Anthropic -> "anthropic"
+    ProviderType.Gemini -> "gemini"
+    ProviderType.OpenRouter -> "openrouter"
+    ProviderType.ChatGptPlan -> "chatgpt"
+    ProviderType.Local -> "local"
+    ProviderType.OpenAi -> "openai"
+    ProviderType.OpenAiCompatible ->
+        if (model.contains("deepseek", ignoreCase = true) || baseUrl.contains("deepseek", ignoreCase = true))
+            "deepseek" else "openai"
+}
 
 internal enum class AnthropicThinkingMode { Unsupported, Manual, Adaptive }
 
