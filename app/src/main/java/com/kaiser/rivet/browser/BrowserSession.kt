@@ -1547,7 +1547,7 @@ class BrowserSession(
         evaluate(view, script)
     }
     internal var paintCapture: suspend (WebView) -> BrowserShot? = { view ->
-        runCatching { captureScreenshot(view) }.getOrNull()
+        runCatching { captureScreenshot(view, maxEdge = 480) }.getOrNull()
     }
 
     internal suspend fun samplePaint(sampledUrl: String? = null): PaintVerdict? {
@@ -2527,7 +2527,7 @@ class BrowserSession(
         windows[id] = saved
         targetStore.save(saved)
         targetStore.saveActiveWindow(id)
-        val view = renderer ?: return
+        val view = renderer?.takeIf { rendererFailure == null && _state.value.pageReady } ?: return
         view.evaluateJavascript(snapshotScript()) { raw ->
             if (snapshots !== targetStore) return@evaluateJavascript
             val latest = windows[id]?.takeIf { it.currentUrl == saved.currentUrl } ?: return@evaluateJavascript
@@ -2542,26 +2542,21 @@ class BrowserSession(
     private fun captureThumbnail(view: WebView, id: String) {
         val targetStore = snapshots
         scope.launch {
-            val shot = runCatching { captureScreenshot(view) }.getOrNull() ?: return@launch
-            if (snapshots !== targetStore) {
-                File(shot.path).delete()
-                return@launch
-            }
-            val original = android.graphics.BitmapFactory.decodeFile(shot.path) ?: return@launch
-            val thumb = try {
-                val targetWidth = 320.coerceAtMost(original.width)
-                val targetHeight = (original.height.toFloat() * targetWidth / original.width)
-                    .toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(original, targetWidth, targetHeight, true)
-            } finally { original.recycle() }
+            if (snapshots !== targetStore || view !== renderer || rendererFailure != null) return@launch
+            val (width, height) = browserBitmapSize(view.width, view.height, 320)
+            val thumb = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             try {
-                val file = File(app.filesDir, "browser-snapshots/$id.webp")
+                drawScaled(view, thumb)
+                val file = targetStore.thumbnail(id)
                 FileOutputStream(file).use { bitmap -> thumb.compress(Bitmap.CompressFormat.WEBP, 70, bitmap) }
-                File(shot.path).delete()
                 val snapshot = windows[id] ?: return@launch
                 windows[id] = snapshot.copy(thumbnailFile = file.absolutePath)
                 snapshots.save(snapshot.copy(thumbnailFile = file.absolutePath))
                 _state.update { it.copy(windows = windowSummaries()) }
+            } catch (failure: RuntimeException) {
+                android.util.Log.w("BrowserHost", "Thumbnail unavailable", failure)
+            } catch (failure: java.io.IOException) {
+                android.util.Log.w("BrowserHost", "Thumbnail could not be saved", failure)
             } finally { thumb.recycle() }
         }
     }
@@ -2720,7 +2715,7 @@ class BrowserSession(
                 url = url,
                 isForMainFrame = request.isForMainFrame,
                 acceptHeader = request.requestHeaders["Accept"],
-                secFetchDest = request.requestHeaders["Sec-Fetch-Dest"],
+                secFetchDest = request.requestHeaders.entries.firstOrNull { it.key.equals("Sec-Fetch-Dest", true) }?.value,
             )
             val declared = request.requestHeaders["Content-Length"]?.toLongOrNull() ?: 0L
             if (BrowserDiet.shouldBlock(url, kind, declared, rules, isForMainFrame = request.isForMainFrame)) {
@@ -2908,7 +2903,7 @@ class BrowserSession(
             state.error != null || !BrowserGovernor.canTakeScreenshot(state.tier)) return null
         val view = renderer ?: return null
         if (view.width == 0 || view.height == 0) return null
-        val scale = minOf(960f / view.width, 1f)
+        val scale = minOf(640f / view.width, 1f)
         val height = minOf(view.height.toFloat(), view.width * 9f / 16f)
         val bitmap = Bitmap.createBitmap((view.width * scale).toInt().coerceAtLeast(1),
             (height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
@@ -2923,10 +2918,10 @@ class BrowserSession(
         }
     }
 
-    private suspend fun captureScreenshot(view: WebView): BrowserShot = withContext(Dispatchers.Main) {
-        val width = view.width.coerceAtLeast(1)
-        val height = view.height.coerceAtLeast(1)
+    private suspend fun captureScreenshot(view: WebView, maxEdge: Int? = null): BrowserShot = withContext(Dispatchers.Main) {
+        val (width, height) = browserBitmapSize(view.width, view.height, maxEdge)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        var pendingCopy: CompletableDeferred<Boolean>? = null
         try {
             val location = IntArray(2).also { view.getLocationInWindow(it) }
             val activity = findActivity(view.context)
@@ -2934,16 +2929,29 @@ class BrowserSession(
                 val done = CompletableDeferred<Boolean>()
                 PixelCopy.request(activity.window,
                     android.graphics.Rect(location[0], location[1],
-                        location[0] + width, location[1] + height), bitmap,
+                        location[0] + view.width, location[1] + view.height), bitmap,
                     { result -> done.complete(result == PixelCopy.SUCCESS) },
                     Handler(Looper.getMainLooper()))
-                withTimeoutOrNull(5_000) { done.await() } == true
+                pendingCopy = done
+                withTimeoutOrNull(5_000) { done.await() } ?: throw BrowserFailure(
+                    "browser_timeout", "The browser screenshot did not finish in 5s. Check the page and try again.")
             } else false
-            if (!ok) Canvas(bitmap).also { canvas -> view.draw(canvas) }
+            if (!ok) drawScaled(view, bitmap)
             val file = shotStore.newShot(System.currentTimeMillis())
             FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.WEBP, 80, it) }
             BrowserShot(file.absolutePath, width, height)
-        } finally { bitmap.recycle() }
+        } finally {
+            val copy = pendingCopy
+            if (copy == null || copy.isCompleted) bitmap.recycle()
+            else copy.invokeOnCompletion { bitmap.recycle() }
+        }
+    }
+
+    private fun drawScaled(view: WebView, bitmap: Bitmap) {
+        val canvas = Canvas(bitmap)
+        canvas.scale(bitmap.width.toFloat() / view.width.coerceAtLeast(1),
+            bitmap.height.toFloat() / view.height.coerceAtLeast(1))
+        view.draw(canvas)
     }
 
     private fun findActivity(context: Context): Activity? {

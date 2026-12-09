@@ -47,7 +47,16 @@ class BrowserReaderLimitsTest {
         assertFalse(doc.needsRenderer)
     }
 
-
+    @Test fun extensionlessHeavyResourcesStillFollowTheSelectedDiet() {
+        val url = "https://example.org/assets/914"
+        val media = BrowserDiet.classifyResource(url, false, secFetchDest = "video")
+        val font = BrowserDiet.classifyResource(url, false, secFetchDest = "font")
+        val strict = BrowserDiet.rulesFor(BrowserTier.ReaderFirst, false)
+        assertTrue(BrowserDiet.shouldBlock(url, media, 0, strict))
+        assertTrue(BrowserDiet.shouldBlock(url, font, 0, strict))
+        assertFalse(BrowserDiet.shouldBlock(url, media, 0, BrowserDiet.rulesFor(BrowserTier.Normal, true)))
+        assertFalse(BrowserDiet.shouldBlock(url, font, 0, strict, isForMainFrame = true))
+    }
 }
 
 internal fun fixtureReader(body: String, onGet: () -> Unit = {}) = ReaderService(

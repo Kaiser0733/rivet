@@ -6,6 +6,8 @@ import java.io.File
 class BrowserSnapshotStore(private val dir: File) {
     init { dir.mkdirs() }
 
+    internal fun thumbnail(id: String) = File(dir, "$id.webp")
+
     fun save(snapshot: BrowserSnapshot): Boolean = runCatching {
         val temp = File(dir, "${snapshot.id}.json.tmp")
         temp.writeText(BrowserSnapshotCodec.encode(snapshot))

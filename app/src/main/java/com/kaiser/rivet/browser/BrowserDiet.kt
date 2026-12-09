@@ -57,6 +57,8 @@ object BrowserDiet {
             acceptHeader?.contains("application/xhtml+xml", ignoreCase = true) == true
         return when {
             dest == "image" -> BrowserResourceKind.Image
+            dest == "font" -> BrowserResourceKind.Font
+            dest == "video" || dest == "audio" -> BrowserResourceKind.Media
             !isDocumentAccept && (acceptHeader?.contains("image", ignoreCase = true) == true ||
                 imageExtRegex.matches(url)) -> BrowserResourceKind.Image
             fontExtRegex.matches(url) -> BrowserResourceKind.Font
