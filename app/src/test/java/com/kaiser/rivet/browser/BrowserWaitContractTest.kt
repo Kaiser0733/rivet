@@ -76,6 +76,15 @@ class BrowserWaitContractTest {
         assertEquals(0, probes)
     }
 
+    @Test fun aUrlConditionStillWorksWhenPageJavaScriptIsOff() = runTest {
+        session.setAllowJs(false)
+        val url = wait("""{"url":"$start","timeout_ms":500}""")
+        assertFalse(url.content, url.error)
+        val dom = wait("""{"selector":".ready","timeout_ms":500}""")
+        assertEquals("browser_js_disabled", JSONObject(dom.content).getString("error"))
+        assertEquals(0, probes)
+    }
+
     @Test fun anAlreadyNavigatedTabIsObservedWithoutReloadingItsOldUrl() = runTest {
         val target = "$start#already-finished"
         liveUrl = target

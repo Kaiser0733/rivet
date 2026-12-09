@@ -1105,8 +1105,8 @@ class BrowserSession(
 
     internal suspend fun waitFor(condition: BrowserWaitCondition, timeoutMs: Long, pollMs: Long): BrowserWaitResult {
         if (activeUrl.isBlank()) throw BrowserFailure("browser_not_open", "Open a page first.")
-        if (condition.js != null && !_state.value.allowJs) {
-            throw BrowserFailure("browser_js_disabled", "JavaScript is disabled. Use a URL condition instead.")
+        if ((condition.needsDom || condition.js != null) && !_state.value.allowJs) {
+            throw BrowserFailure("browser_js_disabled", "JavaScript is disabled. Wait for an exact URL or use browser_read.")
         }
         val started = SystemClock.elapsedRealtime()
         val matchedUrl = withTimeoutOrNull(timeoutMs) { waitOnPage(condition, pollMs) }
@@ -1123,6 +1123,7 @@ class BrowserSession(
             if (fromReader || withContext(Dispatchers.Main) { BrowserUrlPolicy.isBlankTab(view.url.orEmpty()) }) {
                 loadInteraction(view)
             }
+            if (condition.networkIdle) withContext(Dispatchers.Main) { installNetworkHook(view) }
             view
         }
         val scriptOrigin = if (condition.js == null) null else withContext(Dispatchers.Main) {
@@ -1235,7 +1236,7 @@ class BrowserSession(
           var body=txt&&document.body?document.body.innerText:'';
           var textMatch=txt?(gone?body.indexOf(txt)<0:body.indexOf(txt)>=0):true;
           return JSON.stringify({selector:!!selMatch,text:!!textMatch,
-            ready:document.readyState,inFlight:window.__rivetInFlight||0,
+            ready:document.readyState,inFlight:window.__rivetNetHook?(window.__rivetInFlight||0):-1,
             resources:(${condition.networkIdle}&&performance.getEntriesByType?performance.getEntriesByType('resource').length:0)});
         })()
     """.trimIndent()
