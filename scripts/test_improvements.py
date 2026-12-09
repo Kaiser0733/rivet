@@ -147,14 +147,18 @@ class ImprovementsTest(unittest.TestCase):
 
     def test_compaction_process_and_saved_notice_both_reach_the_timeline(self):
         chat = source("ui/chat/ChatScreen.kt")
-        self.assertIn('if (state.compacting) item(key = "manual-compaction") { CompactingRow() }', chat)
+        self.assertIn('if (state.compacting) rows.item(key = "manual-compaction") { CompactingRow() }', chat)
         self.assertIn("SystemNoticeRow(it.text)", chat)
         dots = source("ui/chat/CompactingRow.kt")
         self.assertIn("dots = dots % 3 + 1", dots)
         self.assertIn("RivetMotion.COMPACT_DOT_MS", dots)
         store = source("storage/CodingSessions.kt")
-        self.assertIn("if (message.isTranscriptEvent())", store)
-        self.assertIn("CompactionNotice.isNotice(validatedContext()?.kind)", source("agent/CompactionNotice.kt"))
+        self.assertIn("val rows = transcriptRows(db, id, Long.MAX_VALUE, older = true)", store)
+        self.assertIn("accept: (AgentMessage) -> Boolean = AgentMessage::isTranscriptEvent", store)
+        self.assertIn("if (accept(message)) add(TranscriptEvent(cursorId, message))", store)
+        notice = source("agent/CompactionNotice.kt")
+        self.assertIn("val kind = internalContext?.kind", notice)
+        self.assertIn("(CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND) && validatedContext() != null", notice)
         self.assertIn("!CompactionNotice.isNotice(it.kind)", source("agent/InternalContext.kt"))
 
     def test_context_meter_uses_the_active_config_and_updates_with_the_compaction_notice(self):
