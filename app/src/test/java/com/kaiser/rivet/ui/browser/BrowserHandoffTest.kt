@@ -1,6 +1,5 @@
 package com.kaiser.rivet.ui.browser
 
-import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.Intent
@@ -37,7 +36,7 @@ class BrowserHandoffTest {
     @get:Rule val compose = createComposeRule()
     private val label = "Open in my browser"
     private val launched = mutableListOf<Intent>()
-    private val session by lazy { BrowserSession(RuntimeEnvironment.getApplication<Application>(), null) }
+    private val session by lazy { BrowserSession(RuntimeEnvironment.getApplication(), null) }
 
     private fun show(noBrowser: Boolean = false, content: @Composable () -> Unit) {
         compose.setContent {
