@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserUiState
+import com.kaiser.rivet.ui.browser.OpenInBrowserButton
 import kotlinx.coroutines.delay
 
 @Composable
@@ -112,17 +113,20 @@ internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
                     }
                 }
             }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.small,
-                color = colors.surfaceContainerHigh,
-            ) {
-                Box(
-                    Modifier.heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.surfaceContainerHigh,
                 ) {
-                    Text("Open browser", style = typography.titleSmall)
+                    Box(
+                        Modifier.heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Open in Rivet", style = typography.titleSmall)
+                    }
                 }
+                OpenInBrowserButton(page.url)
             }
         }
     }

@@ -2337,14 +2337,6 @@ class BrowserSession(
         _state.update { it.copy(driving = BrowserDriving.Agent, notice = "Rivet can act again.") }
     }
 
-    fun openExternal(url: String) {
-        if (customTabOpener?.invoke(url) == true) return
-        runCatching {
-            app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
-    }
-
     fun confirmDownload() {
         val prompt = _state.value.downloadPrompt ?: return
         enqueueDownload(prompt)
