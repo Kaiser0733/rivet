@@ -949,8 +949,12 @@ class ChatViewModel internal constructor(
                 return@launch
             }
             if (ticket == generation && owner === selectedState) owner.update {
-                if (it.historyPage !== from || it.acceptedMessageCount != state.acceptedMessageCount) it
-                else it.copy(historyPage = page)
+                when {
+                    it.historyPage !== from || it.acceptedMessageCount != state.acceptedMessageCount -> it
+                    page != null || !older -> it.copy(historyPage = page)
+                    from != null -> it.copy(historyPage = from.copy(olderCursor = null))
+                    else -> it.copy(hasOlderMessages = false)
+                }
             }
         }
     }
@@ -3894,7 +3898,7 @@ class ChatViewModel internal constructor(
             persistTurn(durable, interrupted = true)
         }
         update { state ->
-            if (state.messages.lastOrNull() == accepted) state
+            if (state.messages.any { it === accepted } || state.messages.lastOrNull() == accepted) state
             else state.appendTranscript(accepted)
         }
     }

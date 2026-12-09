@@ -675,6 +675,7 @@ internal class CodingSessions(
     private fun promptBefore(db: SQLiteDatabase, id: String, before: Long): AgentMessage? {
         val key = promptAnchorKey(id)
         meta(db, key)?.let { saved ->
+            if (saved == "0") return null
             db.rawQuery("SELECT payload FROM events WHERE session_id=? AND id=? AND id<?",
                 arrayOf(id, saved, before.toString())).use {
                 if (it.moveToFirst()) return decode(it.getString(0))
@@ -682,9 +683,11 @@ internal class CodingSessions(
         }
         // Old databases and imported sessions predate the anchor. Backfill it on the first long turn.
         val row = transcriptRows(db, id, before, older = true, limit = 1, accept = AgentMessage::isComposerPrompt)
-            .firstOrNull() ?: return null
-        putMeta(db, key, row.id.toString())
-        return row.message
+            .firstOrNull()
+        // A second store may already have saved a newer composer row.
+        db.execSQL("INSERT OR IGNORE INTO metadata(key,value) VALUES(?,?)",
+            arrayOf(key, row?.id?.toString() ?: "0"))
+        return row?.message
     }
 
     suspend fun olderTranscript(id: String, beforeEventId: Long? = null): TranscriptPage? = onDatabase { db ->

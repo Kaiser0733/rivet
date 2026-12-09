@@ -5052,6 +5052,61 @@ class ChatViewModelTest {
         assertTrue(restored.messages.size <= 100)
     }
 
+    @Test fun stopAndProviderFailureInARefiredGoalKeepTheUsersPrompt() = runBlocking {
+        val human = AgentMessage.user("Keep checking the documents")
+        for (stop in listOf(true, false)) {
+            val store = CodingSessions(app)
+            val id = requireNotNull(store.create(null).id)
+            store.rename(id, "Long goal")
+            store.save(listOf(human) + List(355) { AgentMessage.assistant("Step $it") }, false, id)
+            val roundTwo = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var calls = 0
+            val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Round one")))) {
+                if (++calls == 2) {
+                    roundTwo.complete(Unit)
+                    release.await()
+                    throw ProviderError.Unauthorized()
+                }
+            }
+            val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+            val source = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }
+            val vm = newChatViewModel(app, store, source) { _, _ -> provider }
+            awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+            try {
+                assertTrue(vm.send("/goal --rounds 2 Check the result"))
+                withTimeout(20_000) { roundTwo.await() }
+                assertTrue(vm.uiState.value.messages.any { it.goalRound?.number == 2 })
+                assertTrue("A goal refire must not replace a real prompt", human in vm.uiState.value.messages)
+                if (stop) {
+                    var first = vm.uiState.value.historyPage
+                    var pages = 0
+                    do {
+                        val previous = first
+                        vm.loadOlderMessages()
+                        first = requireNotNull(awaitProject(vm) { it.historyPage !== previous }.historyPage)
+                        assertTrue(first.messages.size <= 100)
+                        pages++
+                    } while (first.olderCursor != null)
+                    assertTrue(pages >= 3)
+                    assertEquals(human, first.messages.first())
+                    assertTrue(vm.uiState.value.streaming)
+                    val oldest = first
+                    vm.loadNewerMessages()
+                    awaitProject(vm) { it.historyPage != null && it.historyPage !== oldest }
+                    vm.showLatestMessages()
+                    assertTrue(vm.uiState.value.historyPage == null && human in vm.uiState.value.messages)
+                    vm.stop()
+                } else release.complete(Unit)
+                val ended = awaitProject(vm) { !it.streaming && (stop || it.error != null) }
+                awaitRunCleanup(vm, id)
+                assertTrue(human in ended.messages)
+            } finally { release.complete(Unit) }
+            val fresh = newChatViewModel(app, CodingSessions(app), source) { _, _ -> provider }
+            assertTrue(human in awaitProject(fresh) { it.ready && it.currentSessionId == id }.messages)
+        }
+    }
+
     @Test fun busyChatAcknowledgesAndSendsItsDurableInboxInOrder() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
