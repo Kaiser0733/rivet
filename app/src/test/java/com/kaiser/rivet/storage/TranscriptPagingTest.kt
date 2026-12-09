@@ -1,0 +1,68 @@
+package com.kaiser.rivet.storage
+
+import android.app.Application
+import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.GoalRoundSource
+import com.kaiser.rivet.agent.InternalContext
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [28])
+class TranscriptPagingTest {
+    @Test fun pinnedPromptDoesNotSkipTheGapAndDuplicateRowsHaveDistinctCursors() = runBlocking {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(null).id)
+        val prompt = AgentMessage.user("Keep this question")
+        val duplicate = AgentMessage.assistant("Same reply")
+        val goal = AgentMessage.user("Work on the goal").copy(goalRound = GoalRoundSource(2, 3))
+        val hidden = InternalContext.summary("not a transcript row", null)
+        val older = List(130) { if (it % 2 == 0) AgentMessage.user("Old $it") else duplicate }
+        val raw = older + prompt + List(85) { duplicate } + List(160) { hidden } +
+            goal + List(140) { AgentMessage.assistant("Update $it") }
+        store.save(raw, false, id)
+        val other = requireNotNull(store.create(null).id)
+        store.save(listOf(AgentMessage.user("Another conversation")), false, other)
+
+        val reopened = CodingSessions(app)
+        val live = reopened.liveTranscript(id)
+        assertEquals(100, live.messages.size)
+        assertEquals(prompt, live.messages.first())
+        val seen = live.messages.drop(1).toMutableList()
+        var cursor = live.olderCursor
+        var pages = 0
+        var oldest: TranscriptPage? = null
+        while (cursor != null) {
+            val page = requireNotNull(reopened.olderTranscript(id, cursor))
+            assertTrue(page.messages.size in 1..100)
+            assertTrue(page.olderCursor == null || page.olderCursor < cursor)
+            seen.addAll(0, page.messages)
+            cursor = page.olderCursor
+            oldest = page
+            pages++
+        }
+        assertTrue("Walk at least two boundaries", pages >= 2)
+        assertEquals(raw.filterNot { it === hidden }, seen)
+        assertNotNull(oldest)
+        val start = requireNotNull(oldest)
+        val forward = start.messages.toMutableList()
+        var after = start.newerCursor
+        while (after != null) {
+            val newer = requireNotNull(reopened.newerTranscript(id, after))
+            assertTrue(newer.messages.size in 1..100)
+            forward += newer.messages
+            after = newer.newerCursor
+        }
+        assertEquals(seen, forward)
+        assertNull(reopened.olderTranscript(other))
+    }
+}

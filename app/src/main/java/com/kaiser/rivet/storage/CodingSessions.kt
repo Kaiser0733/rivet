@@ -191,11 +191,12 @@ internal class CodingSessions(
                 val message = messages[index]
                 recordPresentedFiles(db, id, messages, index)
                 val payload = json.encodeToString(AgentMessage.serializer(), message)
-                db.insertOrThrow("events", null, ContentValues().apply {
+                val eventId = db.insertOrThrow("events", null, ContentValues().apply {
                     put("session_id", id)
                     put("payload", payload)
                     put("created_at", System.currentTimeMillis())
                 })
+                if (message.isComposerPrompt()) putMeta(db, promptAnchorKey(id), eventId.toString())
                 db.insertOrThrow("active_events", null, ContentValues().apply {
                     put("session_id", id); put("payload", payload)
                 })
@@ -295,6 +296,7 @@ internal class CodingSessions(
             db.delete("usage", "session_id=?", arrayOf(id))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+            db.delete("metadata", "key=?", arrayOf(promptAnchorKey(id)))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             db.execSQL("UPDATE sessions SET interrupted=0, summary='', active_generation=active_generation+1, updated_at=? WHERE id=?",
                 arrayOf(System.currentTimeMillis(), id))
@@ -505,6 +507,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+            db.delete("metadata", "key=?", arrayOf(promptAnchorKey(id)))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             if (db.delete("sessions", "id=?", arrayOf(id)) != 1) throw IllegalArgumentException("Unknown session")
             val next = db.rawQuery("SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 1", null).use {
@@ -645,30 +648,81 @@ internal class CodingSessions(
         }
     }
 
-    suspend fun recent(id: String, limit: Int = 100): List<AgentMessage> = onDatabase { db ->
+    suspend fun recent(id: String, limit: Int = TRANSCRIPT_PAGE_SIZE): List<AgentMessage> = onDatabase { db ->
         require(limit in 1..500)
-        recentEvents(db, id, limit)
+        transcriptRows(db, id, Long.MAX_VALUE, older = true, limit = limit).asReversed().map { it.message }
     }
 
-    private fun recentEvents(db: SQLiteDatabase, id: String, limit: Int): List<AgentMessage> {
-        val visible = mutableListOf<AgentMessage>()
-        var before = Long.MAX_VALUE
-        while (visible.size < limit) {
+    suspend fun liveTranscript(id: String): TranscriptPage = onDatabase { liveTranscript(it, id) }
+
+    private fun liveTranscript(db: SQLiteDatabase, id: String): TranscriptPage {
+        val rows = transcriptRows(db, id, Long.MAX_VALUE, older = true)
+        val tail = rows.take(TRANSCRIPT_PAGE_SIZE).asReversed()
+        val hasOlder = rows.size > tail.size
+        val anchor = if (hasOlder && tail.none { it.message.isComposerPrompt() })
+            promptBefore(db, id, tail.first().id) else null
+        val start = if (anchor == null) 0 else 1
+        val messages = buildList {
+            if (anchor != null) add(anchor)
+            for (i in start until tail.size) add(tail[i].message)
+        }
+        // Page from the contiguous tail, not from a pinned row that might be thousands of events away.
+        return TranscriptPage(messages, if (hasOlder) tail[start].id else null, newerCursor = null)
+    }
+
+    private fun promptAnchorKey(id: String) = "transcript-anchor-$id"
+
+    private fun promptBefore(db: SQLiteDatabase, id: String, before: Long): AgentMessage? {
+        val key = promptAnchorKey(id)
+        meta(db, key)?.let { saved ->
+            db.rawQuery("SELECT payload FROM events WHERE session_id=? AND id=? AND id<?",
+                arrayOf(id, saved, before.toString())).use {
+                if (it.moveToFirst()) return decode(it.getString(0))
+            }
+        }
+        // Old databases and imported sessions predate the anchor. Backfill it on the first long turn.
+        val row = transcriptRows(db, id, before, older = true, limit = 1, accept = AgentMessage::isComposerPrompt)
+            .firstOrNull() ?: return null
+        putMeta(db, key, row.id.toString())
+        return row.message
+    }
+
+    suspend fun olderTranscript(id: String, beforeEventId: Long? = null): TranscriptPage? = onDatabase { db ->
+        val before = beforeEventId ?: liveTranscript(db, id).olderCursor ?: return@onDatabase null
+        val rows = transcriptRows(db, id, before, older = true)
+        val page = rows.take(TRANSCRIPT_PAGE_SIZE).asReversed()
+        if (page.isEmpty()) null else TranscriptPage(page.map { it.message },
+            page.first().id.takeIf { rows.size > page.size }, page.last().id)
+    }
+
+    suspend fun newerTranscript(id: String, afterEventId: Long): TranscriptPage? = onDatabase { db ->
+        val rows = transcriptRows(db, id, afterEventId, older = false)
+        val page = rows.take(TRANSCRIPT_PAGE_SIZE)
+        if (page.isEmpty()) null else TranscriptPage(page.map { it.message }, page.first().id,
+            page.last().id.takeIf { rows.size > page.size })
+    }
+
+    private data class TranscriptEvent(val id: Long, val message: AgentMessage)
+
+    private fun transcriptRows(
+        db: SQLiteDatabase, id: String, boundary: Long, older: Boolean, limit: Int = TRANSCRIPT_PAGE_SIZE + 1,
+        accept: (AgentMessage) -> Boolean = AgentMessage::isTranscriptEvent,
+    ): List<TranscriptEvent> = buildList {
+        val range = if (older) "id<? ORDER BY id DESC" else "id>? ORDER BY id"
+        var cursorId = boundary
+        while (size < limit) {
             var read = 0
-            db.rawQuery("SELECT id,payload FROM events WHERE session_id=? AND id<? ORDER BY id DESC LIMIT 64",
-                arrayOf(id, before.toString())).use { cursor ->
-                while (cursor.moveToNext() && visible.size < limit) {
+            db.rawQuery("SELECT id,payload FROM events WHERE session_id=? AND $range LIMIT 64",
+                arrayOf(id, cursorId.toString())).use { cursor ->
+                while (size < limit && cursor.moveToNext()) {
                     read++
-                    before = cursor.getLong(0)
+                    cursorId = cursor.getLong(0)
                     val message = decode(cursor.getString(1))
-                    if (message.isTranscriptEvent()) {
-                        visible += message
-                    }
+                    if (accept(message)) add(TranscriptEvent(cursorId, message))
                 }
             }
-            if (read == 0) break
+            if (read < 64) break
         }
-        return visible.asReversed()
     }
 
     override suspend fun compact(expected: List<AgentMessage>, retained: List<AgentMessage>, summary: String,

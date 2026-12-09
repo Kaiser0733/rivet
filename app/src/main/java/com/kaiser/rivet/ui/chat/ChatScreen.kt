@@ -399,9 +399,12 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                 onRetryTurn = chatViewModel::retryFailedTurn,
                                 onChooseReasoning = chatViewModel::chooseReasoningLevel,
                                 onOpenPreview = preview::open,
+                                onLoadOlder = chatViewModel::loadOlderMessages,
+                                onLoadNewer = chatViewModel::loadNewerMessages,
+                                onLatest = chatViewModel::showLatestMessages,
                                 missingFiles = preview.missing,
                                 browser = chatViewModel.browser,
-                                workers = workers,
+                                workers = if (state.historyPage == null) workers else emptyList(),
                                 modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally))
                         }
                     }
@@ -585,7 +588,7 @@ private data class TimelineDisplayEntry(
 )
 
 @Composable
-internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
+internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                         onOpenSettings: () -> Unit, onRetryProjectChanges: () -> Unit,
                         onDiscardProjectChanges: () -> Unit,
                         onRetryInterruptedTurn: () -> Unit,
@@ -597,9 +600,19 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         browser: com.kaiser.rivet.browser.BrowserSession,
                         modifier: Modifier = Modifier,
                         listState: LazyListState = rememberLazyListState(),
-                        workers: List<WorkerRecord> = emptyList()) {
+                        workers: List<WorkerRecord> = emptyList(),
+                        onLoadOlder: () -> Unit = {},
+                        onLoadNewer: () -> Unit = {},
+                        onLatest: () -> Unit = {}) {
+    val page = session.historyPage
+    val pageKey = page?.let { it.olderCursor ?: 0L }
+    val hasOlder = if (page == null) session.hasOlderMessages else page.olderCursor != null
+    // The run keeps publishing its live window while the reader stays on this frozen page.
+    val state = if (page == null) session else remember(page) {
+        ChatUiState(messages = page.messages, currentSessionId = session.currentSessionId)
+    }
     val browserState by browser.state.collectAsState()
-    val showBrowserCard = browserState.chatPreviewVisible(state.currentSessionId)
+    val showBrowserCard = page == null && browserState.chatPreviewVisible(state.currentSessionId)
     val deliverables = remember(state.messages) { presentedFilesForTurns(state.messages) }
     val timeline = remember(state.messages, state.toolLifecycle, state.messageReasoning, workers) {
         buildList {
@@ -671,7 +684,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             hasError = state.error != null,
         )
     }
-    var openTurns by rememberSaveable { mutableStateOf(emptyList<Int>()) }
+    var openTurns by rememberSaveable(pageKey) { mutableStateOf(emptyList<Int>()) }
     val liveTurn = segmentedTurns.lastOrNull()?.takeIf { it.spec.isLive }
     val liveTurnIndex = liveTurn?.turnIndex
     val lastLiveProcess = liveTurn?.parts?.indexOfLast { it is TurnPart.Process } ?: -1
@@ -686,7 +699,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         val hidden = if (open) 0 else turn.processBodySize
         1 + turn.parts.size - hidden + deliverables[turn.userItem?.messageIndex].orEmpty().size
     }
-    val totalItems = transcriptItems + (if (showBrowserCard) 1 else 0) +
+    val totalItems = transcriptItems + (if (hasOlder) 1 else 0) + (if (page != null) 1 else 0) +
+        (if (showBrowserCard) 1 else 0) +
         (if (streamingReasoning.isNotBlank()) 1 else 0) +
         (if (streamingText.isNotBlank()) 1 else 0) +
         (if (liveStatusStart != null) 1 else 0) +
@@ -696,7 +710,10 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         (if (state.notice != null) 1 else 0) +
         (if (state.error != null) 1 else 0) +
         (if (state.unsupportedReasoning != null) 1 else 0)
-    var followBottom by rememberSaveable { mutableStateOf(true) }
+    var followBottom by rememberSaveable(pageKey) { mutableStateOf(page == null) }
+    var pagingForward by remember { mutableStateOf(false) }
+    var scrollingToStart by remember(pageKey) { mutableStateOf(false) }
+    val requestOlder by rememberUpdatedState(onLoadOlder)
     var lastAcceptedCount by rememberSaveable { mutableStateOf(state.acceptedMessageCount) }
     var lastCommandCount by rememberSaveable { mutableStateOf(state.commandAckCount) }
     var userScrolling by remember { mutableStateOf(false) }
@@ -704,10 +721,11 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     var pausedTurnStart by rememberSaveable { mutableStateOf<Long?>(null) }
     val liveTurnStart by rememberUpdatedState(state.turnStartedAt.takeIf { streaming })
     val pausedForLiveTurn = liveTurnStart != null && pausedTurnStart == liveTurnStart
-    val transcriptScrollConnection = remember(listState) {
+    val transcriptScrollConnection = remember(listState, pageKey) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    scrollingToStart = available.y > 0f
                     if (available.y > 0f && listState.canScrollBackward) {
                         pausedTurnStart = liveTurnStart
                     }
@@ -718,14 +736,34 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             }
         }
     }
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, pageKey, hasOlder) {
+        if (hasOlder) androidx.compose.runtime.snapshotFlow {
+            scrollingToStart && !listState.canScrollBackward
+        }.collect { atStart ->
+            if (atStart) {
+                scrollingToStart = false
+                pagingForward = false
+                requestOlder()
+            }
+        }
+    }
+    LaunchedEffect(pageKey) {
+        if (page != null && totalItems > 0) {
+            programmaticScroll = true
+            try {
+                if (pagingForward) listState.scrollToItem(0)
+                else scrollToConversationBottom(listState, totalItems - 1)
+            } finally { programmaticScroll = false }
+        }
+    }
+    LaunchedEffect(listState, pageKey) {
         androidx.compose.runtime.snapshotFlow { Triple(listState.isScrollInProgress, programmaticScroll, userScrolling) }
             .collect { (scrolling, programmatic, manual) ->
                 if (scrolling && !programmatic && !manual) {
                     userScrolling = true
                     followBottom = false
                 } else if (!scrolling && manual) {
-                    followBottom = !listState.canScrollForward &&
+                    followBottom = page == null && !listState.canScrollForward &&
                         (liveTurnStart == null || pausedTurnStart != liveTurnStart)
                     userScrolling = false
                 }
@@ -736,7 +774,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     LaunchedEffect(state.acceptedMessageCount, state.commandAckCount) {
         val newReply = lastCommandCount != state.commandAckCount &&
             state.messages.lastOrNull()?.internalContext?.kind == CompactionNotice.COMMAND_KIND
-        if (lastAcceptedCount != state.acceptedMessageCount || newReply) {
+        if (page == null && (lastAcceptedCount != state.acceptedMessageCount || newReply)) {
             pausedTurnStart = null
             followBottom = true
         }
@@ -750,7 +788,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     // the list's edge until the next bucket, or for good if the stream stalled there (device
     // finding, kaiser, 2026-11-02). Growth is followed by the settle effect below; this one only
     // has to handle rows appearing or disappearing, which move everything at once.
-    LaunchedEffect(segmentedTurns.size, streamingReasoning.isNotBlank(), streamingText.isNotBlank(),
+    LaunchedEffect(pageKey, segmentedTurns.size, streamingReasoning.isNotBlank(), streamingText.isNotBlank(),
         state.streaming, state.activity, state.toolLifecycle, state.interruptedTurn, state.error,
         state.notice, showBrowserCard, state.compacting, totalItems, state.acceptedMessageCount, state.commandAckCount) {
         if (followBottom && totalItems > 0 && !userScrolling && !listState.isScrollInProgress) {
@@ -766,7 +804,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     // bottom padding included — sits below the viewport's end, scroll by that gap. This is what
     // keeps the last row fully visible through a wrap, and it settles exactly on the content's
     // end, so the live-status row keeps the padding under it.
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, pageKey) {
         androidx.compose.runtime.snapshotFlow {
             val layout = listState.layoutInfo
             val last = layout.visibleItemsInfo.lastOrNull() ?: return@snapshotFlow 0
@@ -789,6 +827,9 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (hasOlder) item(key = "earlier-messages") {
+                        TextButton(onClick = { pagingForward = false; onLoadOlder() }) { Text("Earlier messages") }
+                    }
                     if (showInterruptedTurn) item(key = "interrupted-turn") {
                         InterruptedTurnRow(
                             recovery = state.runRecovery,
@@ -846,6 +887,9 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                             }
                         }
                     }
+                    if (page != null) item(key = "newer-messages") {
+                        TextButton(onClick = { pagingForward = true; onLoadNewer() }) { Text("Newer messages") }
+                    }
                     if (showBrowserCard) item(key = "live-browser") {
                         LiveBrowserCard(browser, browserState)
                     }
@@ -895,10 +939,11 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                 }
             }
         }
-        if (listState.canScrollForward || pausedForLiveTurn) {
+        if (page != null || listState.canScrollForward || pausedForLiveTurn) {
             Surface(
                 onClick = {
-                    jumpScope.launch {
+                    if (page != null) onLatest()
+                    else jumpScope.launch {
                         userScrolling = false
                         pausedTurnStart = null
                         followBottom = true

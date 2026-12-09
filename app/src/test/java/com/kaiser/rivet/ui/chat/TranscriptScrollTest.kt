@@ -14,6 +14,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -23,6 +24,7 @@ import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.chat.ChatUiState
+import com.kaiser.rivet.storage.TranscriptPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,6 +39,38 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28])
 class TranscriptScrollTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun scrollingUpLoadsOlderMessagesWithoutFollowingTheLiveTurn() {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val browser = BrowserSession(app, models = null)
+        val list = LazyListState()
+        val live = (1..12).flatMap { listOf(AgentMessage.user("Question $it"), AgentMessage.assistant("Reply $it")) }
+        val state = mutableStateOf(ChatUiState(messages = live, hasOlderMessages = true))
+        var loads = 0
+        compose.setContent {
+            MessageList(state.value, onDismissError = {}, onOpenSettings = {}, onRetryProjectChanges = {},
+                onDiscardProjectChanges = {}, onRetryInterruptedTurn = {}, onDismissInterruptedTurn = {},
+                onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(),
+                browser = browser, listState = list, modifier = Modifier.size(340.dp, 360.dp),
+                onLoadOlder = {
+                    loads++
+                    state.value = state.value.copy(historyPage =
+                        TranscriptPage(listOf(AgentMessage.user("First question")), null, 1L))
+                }, onLatest = { state.value = state.value.copy(historyPage = null) })
+        }
+        compose.runOnIdle { assertEquals(0, loads) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        drag(direction = 1f, steps = 2)
+        compose.runOnIdle { assertEquals(1, loads) }
+        compose.onNodeWithText("First question").assertExists()
+        compose.runOnIdle { state.value = state.value.copy(streaming = true, turnStartedAt = 1L,
+            streamingText = "Live response", messages = live + AgentMessage.user("Latest question")) }
+        compose.onNodeWithText("Live response").assertDoesNotExist()
+        compose.onNodeWithText("First question").assertExists()
+        compose.onNodeWithText("Jump to latest").performClick()
+        compose.onNodeWithText("Live response").assertExists()
+        compose.onNodeWithText("First question").assertDoesNotExist()
+    }
 
     @Test fun jumpIsAvailableEvenWhenTheLatestRowIsPartlyVisible() {
         val app: Application = RuntimeEnvironment.getApplication()
