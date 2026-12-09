@@ -1,3 +1,74 @@
+# File-card duplication and prompt framing
+
+Branch: `fix/card-dupes-prompt-diet`, based on `da6f326977176d8846bc392b469e7157fa5be0bf` (merge of #55). Both changes were implemented and tested by separate GPT-6.2 Astra subagents running at max reasoning; Maki reviewed the changes and prepared the commits. No version changes, APK build, self-updater changes, pull request, or merge.
+
+## A. Keep file cards with their own turns
+
+Commit: `cc0020a8671fa327aee180b4b7479733d6945c64`.
+
+The parent projection attributed any successful raw presentation result to the last user row. A clean synthetic browser follow-up did not duplicate anything. Adding one unmatched copy of the previous presentation result and serializing/reloading the transcript did: the parent put the same four files under both turns. That reproduced the projection fault before production code was edited. It does not establish where the original phone session got its extra receipt.
+
+Cards and activity now use the assistant tool call's ID and name to associate a result with its own turn. The timeline uses the original transcript row index so reasoning-only entries no longer knock delivery cards out of alignment. At presentation, Rivet streams the file's existing SHA-256 fingerprint once; a phone screenshot reuses the fingerprint from the save. Comparing content catches same-size edits without reading files at render time. Correlated receipts keep the fingerprint and unchanged marker. The session stores the latest fingerprint by path to keep deduplication working past the visible history limit and across reopening.
+
+Files:
+- `app/src/main/java/com/kaiser/rivet/agent/AgentActivityProjection.kt`
+- `app/src/main/java/com/kaiser/rivet/agent/AgentProtocol.kt`
+- `app/src/main/java/com/kaiser/rivet/agent/AgentToolExecutor.kt`
+- `app/src/main/java/com/kaiser/rivet/agent/PresentedFile.kt`
+- `app/src/main/java/com/kaiser/rivet/agent/RoutedAgentWorkspace.kt`
+- `app/src/main/java/com/kaiser/rivet/agent/SafAgentWorkspace.kt`
+- `app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`
+- `app/src/main/java/com/kaiser/rivet/runtime/PhoneCaptureTool.kt`
+- `app/src/main/java/com/kaiser/rivet/storage/CodingSessions.kt`
+- `app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt`
+- `app/src/main/java/com/kaiser/rivet/ui/chat/PresentedFiles.kt`
+- `app/src/test/java/com/kaiser/rivet/agent/AgentActivityProjectionTest.kt`
+- `app/src/test/java/com/kaiser/rivet/agent/AgentToolExecutorTest.kt`
+- `app/src/test/java/com/kaiser/rivet/agent/PresentedFilesTest.kt`
+- `app/src/test/java/com/kaiser/rivet/runtime/PhoneCaptureToolTest.kt`
+- `app/src/test/java/com/kaiser/rivet/storage/CodingSessionsTest.kt`
+- `app/src/test/java/com/kaiser/rivet/ui/chat/PresentedCardProjectionTest.kt`
+
+New projection JiTTests in `PresentedCardProjectionTest`:
+- `aReplayedReceiptInTheBrowserTurnCannotPresentFourCards`
+- `unchangedBytesAtTheSamePathDoNotMakeAnotherCard`
+- `aSameSizeEditNeedsAFreshPresentAndGetsANewCard`
+- `aScreenshotNeedsItsOwnCallAndOnlyNewBytesGetAnInlineCard`
+- `reopeningKeepsEachVersionOnItsOriginalTurnOnce`
+- `goalRoundsOwnOnlyTheFilesTheirCallsPresented`
+- `aRepeatDoesNotGainACardWhenTheFirstTurnLeavesTheVisibleHistory`
+
+The existing `anInterruptedReasoningOnlyMessageStillReachesTheTranscript` now checks the original row indices. Also added `CodingSessionsTest.reopenRemembersOnlyCorrelatedPresentationsBeyondTheVisibleHistory` for storage, reopening, orphan filtering, the 100-row boundary, and clearing. That test and the updated full `AgentToolExecutorTest` were not run here.
+
+## B. Keep casual questions out of workspace mode
+
+Commit: `8df9c15e9547d7e089903412d843c362eb160f2c`.
+
+Workspace questions and opinions use the conversation and attachments. A project file is read only if the answer needs a file the user referred to. Inspection, verification, and reporting are scoped to edits. A short length rule comes last, including after optional phone and tool guidance. Existing safety, browser routing, approvals, Undo, goal, and memory rules retain their meaning. `ToolGuidance.kt` and the separate 4K local-provider prompt were not changed.
+
+Files:
+- `app/src/main/java/com/kaiser/rivet/agent/PromptSpine.kt`
+- `app/src/test/java/com/kaiser/rivet/agent/PromptSpineTest.kt`
+- `scripts/test_improvements.py`
+
+`PromptSpineTest` updates the opener pin and adds `questionsUseAttachmentsAndOnlyTheProjectFilesTheyNeed`, `inspectionAndVerificationApplyToFileEdits`, and `replyLengthIsTheLastWorkspaceParagraph`. The existing Python wiring pin in `scripts/test_improvements.py` was updated.
+
+## Verification run here
+
+- A, before the fix: standalone Kotlin/JUnit executed the actual parent projection and session codec. The browser follow-up control passed; the orphan-receipt reproduction failed with the four duplicate cards (1 failure in 2 initial checks).
+- A, final: ran the same seven projection JiTTests against the parent and the branch through the standalone Kotlin runner and JUnitCore. Parent: seven assertion failures. Branch: seven passes. Wider standalone JVM slice: 34/34 passed across `PresentedCardProjectionTest`, `PresentedFilesTest`, `PhoneCaptureToolTest`, and `AgentActivityProjectionTest` (the 34 include the seven). The runner compiled the actual protocol, codec, projections, presentation verification, and screenshot tool, with small stand-ins for unrelated services. Kotlin 2.1.10, kotlinx.serialization 1.7.3, JUnit 4.
+- B: standalone Kotlin/JUnit ran `PromptSpineTest` against the parent and branch with the same 52 complete tool definitions extracted from source. Four pins failed on the parent; all seven passed on the branch. The assembled workspace prompt measured 3,491 characters (parent 3,316), under the existing 3,500-character cap for that fixture. Non-workspace output was byte-identical for all four phone/guidance combinations. The existing `PromptLeakInstructionTest` passed on both against the extracted, unchanged `ChatViewModel.systemInstruction` delegate.
+- `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'`: 106/106 passed on the parent and on the combined branch.
+- `git diff --check` and staged diff checks: clean.
+
+## Honest gaps and handoff
+
+No Android SDK was configured here. The Android/Gradle suite, Compose/device behavior, and the SQLite/Robolectric integration test were not run. The signed-out or restarted phone flow and actual model response to the chart prompt were not tested on device. Old receipts or providers that cannot supply a fingerprint may still show a genuinely re-presented card: without the prior bytes Rivet keeps the card rather than hiding a possible edit. Orphan results are still excluded without a fingerprint. hb should run the full suite, parent checks, and the device walk before merge.
+
+GitHub rejected the connector's blob and tree writes with `403 Resource not accessible by integration`, so the remote branch was not published. The same reviewed commits are preserved on the local branch and in the accompanying Git bundle. No remote branch, PR, or merge was created.
+
+---
+
 # Reasoning continuity (2.1.3)
 
 Branch `fix/reasoning-replay`, cut from `main` at `29e81a6e`.
