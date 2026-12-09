@@ -36,7 +36,9 @@ class SoulSurfaceTest(unittest.TestCase):
         chat = (UI / "chat/ChatScreen.kt").read_text()
         row = chat.split("private fun ReasoningRow(", 1)[1].split("@Composable\nprivate fun", 1)[0]
         self.assertIn("displaySafeText(thinkingPreview(text, streaming, scan))", row)
-        self.assertIn('if (waitingWithoutPreview) "Waiting for a response" else "Think"', row)
+        self.assertIn('waitingWithoutPreview -> "Waiting for a response"', row)
+        self.assertIn('interrupted -> "Think · stopped"', row)
+        self.assertIn('else -> "Think"', row)
         self.assertIn("colorScheme.onSurface", row)
         self.assertNotIn("rememberInfiniteTransition", chat)
 
