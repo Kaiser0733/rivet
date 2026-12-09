@@ -1,10 +1,10 @@
 package com.kaiser.rivet.subagent
 
-import com.kaiser.rivet.agent.PricingTable
+import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ModelContextLimit
-import com.kaiser.rivet.provider.resolvedContextWindowTokens
+import com.kaiser.rivet.provider.footerWindow
 import com.kaiser.rivet.provider.withModelId
 import java.util.Locale
 import kotlinx.serialization.Serializable
@@ -36,12 +36,12 @@ data class ResolvedPoolEntry(
     val config: ProviderConfig,
     val label: String,
     val local: Boolean,
-    val windowTokens: Int,
+    val windowTokens: Int?,
     val priceTier: PriceTier,
 )
 
-enum class PriceTier(val wire: String) {
-    Unknown("unknown price"),
+enum class PriceTier(val wire: String?) {
+    Unknown(null),
     Budget("budget"),
     Standard("standard"),
     Premium("premium"),
@@ -151,20 +151,20 @@ object SubagentPool {
         config: ProviderConfig,
         local: Boolean,
     ): ResolvedPoolEntry {
-        val window = config.resolvedContextWindowTokens(entry.model)
-        val tier = priceTier(entry.model)
+        val window = config.footerWindow(entry.model)
+        val tier = priceTier(config, entry.model)
         val provider = config.name.ifBlank { config.type.name }
         val label = buildString {
             append(provider).append(" · ").append(entry.model)
-            append(" · ").append(windowLabel(window))
-            append(" · ").append(tier.wire)
+            window?.let { append(" · ").append(windowLabel(it)) }
+            tier.wire?.let { append(" · ").append(it) }
             if (local) append(" · local")
         }
         return ResolvedPoolEntry(alias, entry, config, label, local, window, tier)
     }
 
-    private fun priceTier(model: String): PriceTier {
-        val pricing = PricingTable.price(model) ?: return PriceTier.Unknown
+    private fun priceTier(config: ProviderConfig, model: String): PriceTier {
+        val pricing = EndpointCatalog.lookup(config, model)?.pricing ?: return PriceTier.Unknown
         val output = pricing.outputPerMillionUsd
         return when {
             output <= 1.0 -> PriceTier.Budget

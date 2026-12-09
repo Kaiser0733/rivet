@@ -1,6 +1,8 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.SpendStore
 
 data class RunSpendUpdate(
@@ -32,9 +34,10 @@ class RunSpendLedger(
 
     fun record(config: ProviderConfig, usage: AgentUsage, estimated: Boolean): RunSpendUpdate {
         val tokens = SpendAccounting.tokens(usage, config.type)
-        val local = isLocalEndpoint(config.baseUrl)
-        val cost = if (local) null else SpendAccounting.cost(
-            usage, PricingTable.price(config.model), config.type, readUserPricePerMillionUsd(),
+        val unmetered = isLocalEndpoint(config.baseUrl) || config.type == ProviderType.ChatGptPlan
+        val reported = usage.reportedCostUsd?.takeIf { EndpointCatalog.scope(config) == "openrouter" && it.isFinite() && it >= 0 }
+        val cost = if (unmetered) null else reported ?: SpendAccounting.cost(
+            usage, EndpointCatalog.lookup(config)?.pricing, config.type, readUserPricePerMillionUsd(),
         )
         return synchronized(lock) {
             runSpendTokens += tokens
@@ -42,8 +45,9 @@ class RunSpendLedger(
             addMonthlySpend(cost ?: 0.0, tokens)
             RunSpendUpdate(
                 label = when {
-                    local || cost != null -> SpendAccounting.liveLabel(runSpendUsd)
-                    else -> SpendAccounting.UNPRICED
+                    cost != null && runSpendUsd == 0.0 -> "$0.00"
+                    unmetered || cost != null -> SpendAccounting.liveLabel(runSpendUsd)
+                    else -> null
                 },
                 spendFromEstimate = estimated && cost != null,
                 runSpendUsd = runSpendUsd,

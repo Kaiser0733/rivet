@@ -13,7 +13,7 @@ import org.junit.Test
 
 class RunSpendLedgerTest {
     private fun cloudConfig(id: String) =
-        ProviderConfig(id, ProviderType.OpenAi, "Cloud", "https://example.invalid/v1", "gpt-4o")
+        ProviderConfig(id, ProviderType.OpenAi, "Cloud", ProviderType.OpenAi.defaultBaseUrl, "gpt-4o")
 
     @Test fun unpricedModelStillRecordsTokens() {
         var storedTokens = 0L
@@ -23,7 +23,7 @@ class RunSpendLedgerTest {
         }, { null })
         val config = cloudConfig("unknown").copy(model = "unknown-model")
         val recorded = ledger.record(config, AgentUsage(inputTokens = 500_000, outputTokens = 1), estimated = false)
-        assertEquals(SpendAccounting.UNPRICED, recorded.label)
+        assertNull(recorded.label)
         assertEquals(500_001L, recorded.runSpendTokens)
         assertEquals(500_001L, storedTokens)
         assertFalse(recorded.spendFromEstimate)

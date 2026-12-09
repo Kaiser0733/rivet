@@ -4,8 +4,8 @@ import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ReasoningLevel
-import com.kaiser.rivet.provider.resolvedContextWindowTokens
-import com.kaiser.rivet.provider.trustedInputLimitTokens
+import com.kaiser.rivet.provider.footerWindow
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class ContextMeterReading(
@@ -22,13 +22,20 @@ data class ContextMeterReading(
 
     internal fun matches(config: ProviderConfig): Boolean =
         providerId == config.id && model == config.model && endpoint == config.baseUrl &&
-            reasoning == config.reasoning && contextWindow == config.resolvedContextWindowTokens() &&
-            estimatedWindow == (config.trustedInputLimitTokens() == null)
+            reasoning == config.reasoning && contextWindow.takeIf { windowKnown } == config.footerWindow()
 }
 
-internal fun contextReading(config: ProviderConfig, tokens: Long): ContextMeterReading =
-    ContextMeterReading(config.id, config.model, config.baseUrl, config.reasoning, tokens,
-        config.resolvedContextWindowTokens(), config.trustedInputLimitTokens() == null)
+internal fun contextReading(config: ProviderConfig, tokens: Long): ContextMeterReading {
+    val window = config.footerWindow()
+    return ContextMeterReading(config.id, config.model, config.baseUrl, config.reasoning, tokens,
+        window ?: 0, window == null)
+}
+
+internal fun compactTokenCount(tokens: Long): String = when {
+    tokens >= 1_000_000 -> "%.2f".format(Locale.US, tokens / 1_000_000.0).trimEnd('0').trimEnd('.') + "M"
+    tokens >= 10_000 -> "%.0fk".format(Locale.US, tokens / 1_000.0)
+    else -> tokens.toString()
+}
 
 internal fun contextPercent(usedTokens: Long, contextWindow: Int): Int =
     (usedTokens.coerceAtLeast(0L).toDouble() / contextWindow.coerceAtLeast(1) * 100)

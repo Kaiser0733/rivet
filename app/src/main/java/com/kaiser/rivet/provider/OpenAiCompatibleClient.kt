@@ -155,13 +155,15 @@ internal class OpenAiCompatibleClient(
                 ProviderVisionAttachments.prepare(source, support, videoFrameLimit = videoFrameLimit)
             }
         } else source to emptyMap()
+        val scope = EndpointCatalog.scope(config)
         val body = buildJsonObject {
             put("model", request.model)
             put("stream", true)
             (request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let {
                 put("max_completion_tokens", it)
             }
-            if (config.type == ProviderType.OpenAi || config.type == ProviderType.OpenRouter) {
+            if (config.type == ProviderType.OpenAi || config.type == ProviderType.OpenRouter ||
+                scope == "river" || scope == "openrouter") {
                 put("stream_options", buildJsonObject { put("include_usage", true) })
             }
             put("messages", buildJsonArray {
@@ -193,7 +195,8 @@ internal class OpenAiCompatibleClient(
         val stream = OpenAiAgentStream(
             onReasoning = onReasoning,
             onDelta = onDelta,
-            documentedCacheWrites = config.type == ProviderType.OpenRouter,
+            documentedCacheWrites = config.type == ProviderType.OpenRouter || scope == "openrouter",
+            billingScope = scope,
             model = request.model,
             provider = reasoningProvider(config.type, request.model, config.baseUrl),
         )
@@ -282,6 +285,7 @@ internal class OpenAiAgentStream(
     private val documentedCacheWrites: Boolean = false,
     private val model: String = "",
     private val provider: String = "openai",
+    private val billingScope: String? = null,
 ) {
     private data class Pending(
         var id: String? = null,
@@ -301,7 +305,7 @@ internal class OpenAiAgentStream(
                 ?: throw ProviderError.InvalidResponse("invalid stream error")
             throw providerMessage(message, error.obj()?.get("code")?.str())
         }
-        openAiUsage(root, documentedCacheWrites)?.let { usage = it }
+        openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
         val choice = root["choices"]?.arr()?.firstOrNull()?.obj() ?: return
         choice["finish_reason"]?.str()?.let { finishReason = it }
         val delta = choice["delta"]?.obj() ?: return

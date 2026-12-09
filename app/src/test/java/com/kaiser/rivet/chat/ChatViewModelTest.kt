@@ -4802,7 +4802,7 @@ class ChatViewModelTest {
                 }
             }
             val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
-                baseUrl = "https://example.invalid/v1", model = "gpt-4o")
+                baseUrl = ProviderType.OpenAi.defaultBaseUrl, model = "gpt-4o")
             val viewModel = newChatViewModel(app, RejectingPersistence(),
                 ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
                 { _, _ -> provider })

@@ -149,6 +149,7 @@ data class AgentUsage(
     val reasoningTokens: Long? = null,
     val totalTokens: Long? = null,
     val cacheCreationTokens: Long? = null,
+    val reportedCostUsd: Double? = null,
 )
 
 data class AgentApprovalRequest(

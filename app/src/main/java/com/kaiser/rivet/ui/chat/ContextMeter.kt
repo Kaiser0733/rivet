@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.chat.ContextMeterReading
+import com.kaiser.rivet.chat.compactTokenCount
 
 @Composable
 internal fun ConversationContextMeter(reading: ContextMeterReading, modifier: Modifier = Modifier) {
@@ -25,11 +26,11 @@ internal fun ConversationContextMeter(reading: ContextMeterReading, modifier: Mo
     val percent = reading.percent
     if (percent == null) {
         Text(
-            "~${reading.usedTokens} tokens · window unknown",
+            "~${compactTokenCount(reading.usedTokens)} tokens",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier.clearAndSetSemantics {
-                contentDescription = "About ${reading.usedTokens} tokens used. The context window is not known yet."
+                contentDescription = "About ${reading.usedTokens} tokens used."
             },
         )
         return
@@ -52,7 +53,7 @@ internal fun ConversationContextMeter(reading: ContextMeterReading, modifier: Mo
                     useCenter = false, topLeft = inset, size = bounds, style = Stroke(line, cap = StrokeCap.Round))
             }
         }
-        Text("$percent%", style = MaterialTheme.typography.labelSmall,
+        Text("~${compactTokenCount(reading.usedTokens)} / ${compactTokenCount(reading.contextWindow.toLong())}", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -912,7 +912,8 @@ private fun AgentDetail(
         Spacer(Modifier.height(22.dp))
         UtilityFold(R.drawable.ic_memory, "Pricing estimate") {
             OutlinedTextField(value = price, onValueChange = { price = it },
-                label = { Text("Unknown model price / million tokens (USD)") }, singleLine = true,
+                label = { Text("Fallback input price per million tokens (USD)") }, singleLine = true,
+                supportingText = { Text("Without a listed price, output is estimated at twice this rate.") },
                 modifier = Modifier.fillMaxWidth())
             val validPrice = price.isBlank() || price.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true
             TextButton(enabled = validPrice, onClick = { onSaveSpendPrice(price.toDoubleOrNull()) }) {

@@ -72,7 +72,7 @@ import com.kaiser.rivet.browser.BrowserBookmarkPath
 import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserTools
-import com.kaiser.rivet.agent.PricingTable
+import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.agent.SlashCommands
 import com.kaiser.rivet.agent.BuiltInSlash
@@ -2146,7 +2146,7 @@ class ChatViewModel internal constructor(
     }
 
     private fun SessionRun.updateSpendEstimate(config: ProviderConfig) {
-        if (SpendStore.isLocal(config.baseUrl)) {
+        if (SpendStore.isLocal(config.baseUrl) || config.type == ProviderType.ChatGptPlan) {
             update { it.copy(spendEstimate = null) }
             return
         }
@@ -2155,7 +2155,7 @@ class ChatViewModel internal constructor(
             update { it.copy(spendEstimate = null) }
             return
         }
-        val label = SpendAccounting.estimateRange(PricingTable.price(config.model),
+        val label = SpendAccounting.estimateRange(EndpointCatalog.lookup(config)?.pricing,
             (tokens / 2)..(tokens + 8_000L), 500L..8_000L,
             value.userPricePerMillionUsd)
         update { it.copy(spendEstimate = label) }
