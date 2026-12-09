@@ -75,6 +75,7 @@ interface AgentWorkspace {
     suspend fun listPage(path: String, offset: Int, limit: Int): List<AgentWorkspaceEntry> =
         list(path).asSequence().drop(offset).take(limit).toList()
     suspend fun read(path: String): AgentFileSnapshot
+    suspend fun contentHash(path: String): String = read(path).sha256
     // Bounded region read so a document larger than Rivet's in-memory edit bound can
     // still be paged by offset. Implementations that can stream override this; the
     // default keeps the whole-file behaviour for everyone else.
@@ -266,7 +267,7 @@ class AgentToolExecutor(
                     val args = json.decodeFromString<PresentArguments>(call.arguments)
                     readOnly(call) {
                         val files = try {
-                            verifyPresentedFiles(args.files, workspace::stat)
+                            verifyPresentedFiles(args.files, workspace::contentHash, workspace::stat)
                         } catch (error: PresentationFailure) {
                             return@readOnly failure(call, error.code, subject = error.path)
                         } catch (_: IllegalArgumentException) {

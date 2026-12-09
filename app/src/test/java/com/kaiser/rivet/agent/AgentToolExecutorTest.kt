@@ -79,7 +79,7 @@ class AgentToolExecutorTest {
         val prepared = AgentToolExecutor(files).prepare(call)
         assertEquals(AgentToolEffect.ReadOnly, prepared.effect)
         assertNull(prepared.approval)
-        assertEquals(listOf(PresentedFile("docs/Plan.md", "The finished plan")),
+        assertEquals(listOf(PresentedFile("docs/Plan.md", "The finished plan", files.readHash)),
             prepared.execute().presentedFiles)
         files.directories += "docs/Plan.md"
         val directory = prepared.execute()

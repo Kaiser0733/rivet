@@ -602,48 +602,13 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     val showBrowserCard = browserState.chatPreviewVisible(state.currentSessionId)
     val deliverables = remember(state.messages) { presentedFilesForTurns(state.messages) }
     val timeline = remember(state.messages, state.toolLifecycle, state.messageReasoning, workers) {
-        val raw = AgentActivityProjection.conversation(state.messages, state.toolLifecycle, workers)
-        var cursor = 0
-        raw.map { item ->
-            when (item) {
-                is AgentConversationItem.Message -> {
-                    var matched: Int? = null
-                    while (cursor < state.messages.size) {
-                        val m = state.messages[cursor]
-                        cursor++
-                        if (m.internalContext != null && m.role != AgentRole.Context) continue
-                        if (m.role == AgentRole.User || (m.role == AgentRole.Assistant && m.text.isNotBlank())) {
-                            matched = cursor - 1
-                            break
-                        }
-                    }
-                    TimelineDisplayEntry(item, matched)
-                }
-                is AgentConversationItem.Activity -> {
-                    var matched: Int? = null
-                    for (idx in cursor until state.messages.size) {
-                        val m = state.messages[idx]
-                        if (m.internalContext != null && m.role != AgentRole.Context) continue
-                        if (m.role == AgentRole.Assistant && m.toolCalls.isNotEmpty()) {
-                            val groupId = com.kaiser.rivet.agent.AgentToolLifecycle.groupKeyFor(
-                                m.toolCalls.asSequence().map { it.id },
-                            )
-                            if (groupId == item.group.id) {
-                                matched = idx
-                                if (m.text.isBlank()) cursor = idx + 1
-                                break
-                            }
-                        }
-                    }
-                    val standalone = matched?.let { index ->
-                        splitMessageReasoning(
-                            state.messages[index],
-                            storedReasoning(state.messages[index], state.messageReasoning[index]),
-                        ).forActivity
-                    }
-                    TimelineDisplayEntry(item, matched, standalone)
-                }
-                is AgentConversationItem.SystemNotice -> TimelineDisplayEntry(item)
+        buildList {
+            AgentActivityProjection.forEachItem(state.messages, state.toolLifecycle, workers) { index, item ->
+                val message = state.messages[index]
+                val standalone = if (item is AgentConversationItem.Activity) {
+                    splitMessageReasoning(message, storedReasoning(message, state.messageReasoning[index])).forActivity
+                } else null
+                add(TimelineDisplayEntry(item, index, standalone))
             }
         }
     }

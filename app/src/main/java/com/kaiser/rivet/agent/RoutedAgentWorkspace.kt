@@ -92,6 +92,10 @@ internal class RoutedAgentWorkspace(
             ws.listPage(route.path.value, offset, limit).map { it.copy(path = route.qualify(it.path)) }
         }
 
+    override suspend fun contentHash(path: String): String = route(path) { ws, target ->
+        ws.contentHash(target.path.value)
+    }
+
     override suspend fun read(path: String): AgentFileSnapshot =
         if (GrantPath.parse(path).readOnly) withContext(Dispatchers.IO) {
             val file = inboxFile(GrantPath.parse(path).path)
