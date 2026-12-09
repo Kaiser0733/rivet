@@ -2034,12 +2034,14 @@ class ChatViewModel internal constructor(
         }
         turnSupport("run spend") {
             if (resumed == null) {
-                spendLedger.resetRun(previous?.let { spendStore.runTotals(it.id) } ?: (0.0 to 0L))
+                spendLedger.resetRun(previous?.let { spendStore.runTotals(it.id) } ?: (0.0 to 0L),
+                    previous?.let { spendStore.runContainsUnpriced(it.id) } == true)
                 update { it.copy(spendLabel = null, spendEstimate = null, runSpendUsd = 0.0) }
             } else if (spendRunId != next.id) {
                 val totals = spendStore.runTotals(next.id)
-                spendLedger.resetRun(totals)
-                update { it.copy(runSpendUsd = totals.first, spendLabel = SpendAccounting.liveLabel(totals.first)) }
+                val unpriced = spendStore.runContainsUnpriced(next.id)
+                spendLedger.resetRun(totals, unpriced)
+                update { it.copy(runSpendUsd = totals.first, spendLabel = SpendAccounting.liveLabel(totals.first).takeUnless { unpriced }) }
             }
             spendRunId = next.id
         }
@@ -2139,14 +2141,14 @@ class ChatViewModel internal constructor(
             turnSupport("spend accounting") {
                 val result = spendLedger.record(config, usage, estimated)
                 update { it.copy(spendLabel = result.label, spendFromEstimate = result.spendFromEstimate,
-                    runSpendUsd = result.runSpendUsd) }
-                spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.runSpendTokens) }
+                    spendEstimate = it.spendEstimate.takeUnless { result.containsUnpriced }, runSpendUsd = result.runSpendUsd) }
+                spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.runSpendTokens, result.containsUnpriced) }
             }
         }
     }
 
     private fun SessionRun.updateSpendEstimate(config: ProviderConfig) {
-        if (SpendStore.isLocal(config.baseUrl) || config.type == ProviderType.ChatGptPlan) {
+        if (spendLedger.containsUnpriced || SpendStore.isLocal(config.baseUrl) || config.type == ProviderType.ChatGptPlan) {
             update { it.copy(spendEstimate = null) }
             return
         }

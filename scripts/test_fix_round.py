@@ -88,9 +88,16 @@ class FixRoundSurfacesTest(unittest.TestCase):
 
     def test_chat_only_shows_a_real_price_inside_recovery(self):
         chat = (UI / "chat/ChatScreen.kt").read_text()
-        footer = chat.split("private fun ChangeSummary", 1)[1].split("private fun InterruptedTurnRow", 1)[0]
-        self.assertNotIn("spendLabel", footer)
-        self.assertIn('spendLabel?.takeUnless { it.startsWith("Unpriced model") }', chat)
+        summary, recovery = chat.split("private fun ChangeSummary", 1)[1].split("private fun InterruptedTurnRow", 1)
+        self.assertNotIn("spendLabel", summary)
+        self.assertIn("SpendAccounting.visibleUsd(spendLabel)?.let", recovery)
+        self.assertIn('Text("Spend $it"', recovery)
+        self.assertIn("val cost = SpendAccounting.visibleUsd(state.spendLabel)", chat)
+        self.assertIn('cost?.let { "Estimated run cost $it" } ?: state.spendEstimate', chat)
+        ledger = (UI.parent / "agent/RunSpendLedger.kt").read_text()
+        estimate = (UI.parent / "agent/SpendAccounting.kt").read_text()
+        self.assertIn("unpriced -> null", ledger)
+        self.assertNotIn('"unknown price"', estimate)
 
     def test_archive_fts_finds_stored_text_within_one_session(self):
         import re

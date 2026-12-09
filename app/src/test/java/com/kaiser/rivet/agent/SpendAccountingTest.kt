@@ -17,6 +17,11 @@ class SpendAccountingTest {
         assertNull(SpendAccounting.estimateRange(null, 1L..2L, 1L..2L))
     }
 
+    @Test fun presentAndRecoveredLabelsMustBeDollarAmounts() {
+        for (label in listOf("$1.23", "<$0.0001", "$0.00")) assertEquals(label, SpendAccounting.visibleUsd(label))
+        for (label in listOf(null, "Unpriced model", "unknown price", "$?", "$-2.00")) assertNull(SpendAccounting.visibleUsd(label))
+    }
+
     @Test fun knownAndUnknownPricingDegradeHonestly() {
         val usage = AgentUsage(inputTokens = 10_000, outputTokens = 2_000)
         assertNotNull(SpendAccounting.cost(usage, price("gpt-4o"), ProviderType.OpenAi))

@@ -10,6 +10,7 @@ data class RunSpendUpdate(
     val spendFromEstimate: Boolean,
     val runSpendUsd: Double,
     val runSpendTokens: Long,
+    val containsUnpriced: Boolean,
 )
 
 /** Synchronized usage accounting shared by the coordinator and workers in one run. */
@@ -26,10 +27,13 @@ class RunSpendLedger(
     private val lock = Any()
     private var runSpendUsd = 0.0
     private var runSpendTokens = 0L
+    private var unpriced = false
+    val containsUnpriced: Boolean get() = synchronized(lock) { unpriced }
 
-    fun resetRun(totals: Pair<Double, Long> = 0.0 to 0L) = synchronized(lock) {
+    fun resetRun(totals: Pair<Double, Long> = 0.0 to 0L, containsUnpriced: Boolean = false) = synchronized(lock) {
         runSpendUsd = totals.first
         runSpendTokens = totals.second
+        unpriced = containsUnpriced
     }
 
     fun record(config: ProviderConfig, usage: AgentUsage, estimated: Boolean): RunSpendUpdate {
@@ -40,18 +44,21 @@ class RunSpendLedger(
             usage, EndpointCatalog.lookup(config)?.pricing, config.type, readUserPricePerMillionUsd(),
         )
         return synchronized(lock) {
+            if (cost == null && !unmetered) unpriced = true
             runSpendTokens += tokens
             runSpendUsd += cost ?: 0.0
             addMonthlySpend(cost ?: 0.0, tokens)
             RunSpendUpdate(
                 label = when {
+                    unpriced -> null
                     cost != null && runSpendUsd == 0.0 -> "$0.00"
                     unmetered || cost != null -> SpendAccounting.liveLabel(runSpendUsd)
                     else -> null
                 },
-                spendFromEstimate = estimated && cost != null,
+                spendFromEstimate = estimated && cost != null && !unpriced,
                 runSpendUsd = runSpendUsd,
                 runSpendTokens = runSpendTokens,
+                containsUnpriced = unpriced,
             )
         }
     }

@@ -50,6 +50,17 @@ class SpendStoreTest {
         assertTrue(writer != null && writer !== caller)
     }
 
+    @Test fun partialRunCostStaysHiddenAcrossReopenAndOutOfOrderSaves() = runBlocking {
+        val store = SpendStore(context)
+        store.saveRunTotals("mixed", 0.50, 100_000, containsUnpriced = true)
+        store.saveRunTotals("mixed", 0.25, 50_000)
+        val reopened = SpendStore(context)
+        assertTrue(reopened.runContainsUnpriced("mixed"))
+        assertEquals(0.50 to 100_000L, reopened.runTotals("mixed"))
+        reopened.clearRunTotals("mixed")
+        assertFalse(reopened.runContainsUnpriced("mixed"))
+    }
+
     @Test fun optionalPriceAndMonthlyLedgerPersist() {
         val store = SpendStore(context)
         assertNull(store.userPricePerMillionUsd())

@@ -14,6 +14,9 @@ data class ModelPricing(
 }
 
 object SpendAccounting {
+    private val usdLabel = Regex("""<?\$[0-9]+\.[0-9]{2,4}""")
+    fun visibleUsd(label: String?): String? = label?.takeIf(usdLabel::matches)
+
     private data class Buckets(val input: Long, val read: Long, val write: Long, val output: Long)
 
     private fun buckets(usage: AgentUsage, type: ProviderType): Buckets {
