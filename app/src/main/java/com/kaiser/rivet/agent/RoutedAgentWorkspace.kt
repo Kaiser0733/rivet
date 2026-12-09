@@ -9,7 +9,9 @@ import com.kaiser.rivet.workspace.WorkspaceStructuralStamp
 import com.kaiser.rivet.workspace.WorkspaceText
 import com.kaiser.rivet.workspace.readWorkspaceTextRegion
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -29,6 +31,12 @@ internal class RoutedAgentWorkspace(
         val grant = aliases.getValue(alias).singleOrNull()
             ?: throw AgentWorkspaceFailure("grant_alias_ambiguous")
         return grant.toolPath + raw.removePrefix(alias)
+    }
+
+    fun presentationPath(raw: String): WorkspacePath {
+        val path = grantAlias(raw)
+        if (!path.startsWith("inbox/")) return presentablePath(path)
+        return WorkspacePath.parse(path).also { require(it.segments.size == 2) }
     }
 
     suspend fun checkWrite(raw: String) {
@@ -92,8 +100,25 @@ internal class RoutedAgentWorkspace(
             ws.listPage(route.path.value, offset, limit).map { it.copy(path = route.qualify(it.path)) }
         }
 
-    override suspend fun contentHash(path: String): String = route(path) { ws, target ->
-        ws.contentHash(target.path.value)
+    override suspend fun contentHash(path: String): String {
+        val target = GrantPath.parse(path)
+        if (!target.readOnly) return route(path) { ws, resolved -> ws.contentHash(resolved.path.value) }
+        return withContext(Dispatchers.IO) {
+            val file = inboxFile(target.path)
+            if (!file.isFile) throw AgentWorkspaceFailure("not_file")
+            val digest = MessageDigest.getInstance("SHA-256")
+            try {
+                file.forEachBlock(64 * 1024) { bytes, count ->
+                    ensureActive()
+                    digest.update(bytes, 0, count)
+                }
+            } catch (_: IOException) {
+                throw AgentWorkspaceFailure(if (file.exists()) "provider" else "missing")
+            } catch (_: SecurityException) {
+                throw AgentWorkspaceFailure("permission")
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
     }
 
     override suspend fun read(path: String): AgentFileSnapshot =

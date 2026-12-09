@@ -60,11 +60,12 @@ internal fun presentablePath(value: String): WorkspacePath {
 internal suspend fun verifyPresentedFiles(
     entries: List<RequestedFile>,
     contentHash: suspend (String) -> String,
+    resolvePath: (String) -> WorkspacePath = ::presentablePath,
     stat: suspend (String) -> AgentWorkspaceEntry,
 ): List<PresentedFile> {
     require(entries.size in 1..4 && entries.map { it.path }.distinct().size == entries.size)
     entries.forEach { file ->
-        presentablePath(file.path)
+        resolvePath(file.path)
         require(file.description.isNotBlank() && file.description.length <= 200 &&
             file.description.none(Char::isISOControl))
     }

@@ -267,14 +267,17 @@ class AgentToolExecutor(
                     val args = json.decodeFromString<PresentArguments>(call.arguments)
                     readOnly(call) {
                         val files = try {
-                            verifyPresentedFiles(args.files, workspace::contentHash, workspace::stat)
+                            val resolve = (workspace as? RoutedAgentWorkspace)?.let { it::presentationPath } ?: ::presentablePath
+                            verifyPresentedFiles(args.files, workspace::contentHash, resolve, workspace::stat)
                         } catch (error: PresentationFailure) {
                             return@readOnly failure(call, error.code, subject = error.path)
                         } catch (_: IllegalArgumentException) {
                             return@readOnly failure(call, "invalid_arguments")
                         }
                         val images = readProjectImage?.let { read ->
-                            files.mapNotNull { file -> read(file.path).takeIf { it.isImage }?.let { file.path to it } }
+                            files.filterNot { GrantPath.isExternal(it.path) }.mapNotNull { file ->
+                                read(file.path).takeIf { it.isImage }?.let { file.path to it }
+                            }
                         }.orEmpty()
                         success(call, buildJsonObject {
                             put("presented", files.size)
