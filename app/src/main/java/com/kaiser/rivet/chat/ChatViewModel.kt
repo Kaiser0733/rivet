@@ -691,11 +691,11 @@ class ChatViewModel internal constructor(
     @Volatile private var userCancelledTicket = 0L
     @Volatile private var pauseRequestedTicket = 0L
     @Volatile private var pauseReason: RunPauseReason = RunPauseReason.User
-    private val termuxBridge = TermuxBridge(app)
     private var sessionLoadJob: Job? = null
     private val runtimeController = RuntimeController(app, workspaceSelection, managedProcesses) {
         (activeRun ?: selectedState).value.projectName
     }
+    private val termuxBridge = TermuxBridge(app, runtimeController)
 
     // ONE interactive terminal. It lives in the view model, so closing the slide or
     // rotating keeps the PTY and its scrollback; a project switch closes it explicitly.
@@ -2796,7 +2796,7 @@ class ChatViewModel internal constructor(
                 return grantedFolders.resolve(id, write, expected)
             }
             val prepareTermux = phone?.let {
-                { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id) } }
+                { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
             }
             val capture = if (phone == null) null else turnSupport("phone capture") {
                 (getApplication<Application>() as? RivetApplication)?.phoneCapture

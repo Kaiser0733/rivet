@@ -708,6 +708,9 @@ private fun TermuxSettings() {
     }
     UtilityFold(R.drawable.ic_processes, "Termux bridge", if (installed) "Installed" else "Not installed") {
         Text(TermuxCommand.SETUP, style = MaterialTheme.typography.bodyMedium)
+        Text("For shared files, choose a project folder on device storage, such as Documents/MyProject. " +
+            "Termux needs access to that folder too. Cloud folders and Termux HOME are not shared.",
+            style = MaterialTheme.typography.bodyMedium)
         TextButton(enabled = installed && !testing, onClick = {
             testing = true
             output = null

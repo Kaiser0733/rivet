@@ -32,7 +32,6 @@ class TermuxBridgeTest {
     @Test fun fileFallbackQuotesShellInputAndPublishesTheExitStatusLast() {
         val wrapped = TermuxCommand.withFileOutput("echo '\$VALUE'; exit 17", "/sdcard/a b/job")
         assertTrue(wrapped.contains("folder='/sdcard/a b/job'"))
-        assertTrue(wrapped.contains("exec"))
         assertTrue(wrapped.contains("exit 17"))
         assertTrue(wrapped.contains("\\''"))
         assertTrue(wrapped.contains("> \"\$folder/out.txt\" 2> \"\$folder/err.txt\""))

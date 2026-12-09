@@ -104,7 +104,8 @@ class WorkspaceMirror(
     private val vcsCarry = File(base, "vcs-carry")
     private val mutex = mirrorLocks.computeIfAbsent(base.absolutePath) { Mutex() }
     private val localFingerprints = FingerprintIndex(File(base, "local-fingerprints.json"))
-    private val safFingerprints = FingerprintIndex(File(base, "saf-fingerprints.json"))
+    private val safIndexFile = File(base, "saf-fingerprints.json")
+    private val safFingerprints get() = FingerprintIndex(safIndexFile)
     val worktree: File get() = File(current, "worktree")
     val home: File get() = File(base, "home")
     val temporary: File get() = File(base, "tmp")
@@ -112,6 +113,24 @@ class WorkspaceMirror(
     suspend fun prepare(refreshExternal: Boolean = true): MirrorReady = withContext(Dispatchers.IO) {
         mutex.withLock {
             MirrorReady(worktree, prepareLocked(refreshExternal).first)
+        }
+    }
+
+    internal suspend fun <T> withExternalCommand(run: suspend () -> T): T = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            selected()
+            if (base.exists()) {
+                recover()
+                if (current.exists()) {
+                    val before = baseline()
+                    if (before.excluded.isNotEmpty() || readPartialCreate() != null || localSnapshot() != before.entries) {
+                        throw MirrorFailure("sync_required", before.excluded.firstOrNull())
+                    }
+                }
+                // An external editor can preserve both size and mtime, even across a Rivet restart.
+                Files.deleteIfExists(safIndexFile.toPath())
+            }
+            run()
         }
     }
 

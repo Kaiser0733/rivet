@@ -178,6 +178,16 @@ class RuntimeController(
         } else execute()
     }
 
+    internal suspend fun withTermuxWorkspace(identity: String, run: suspend () -> TermuxRunResult): TermuxRunResult =
+        projectLock(identity).withLock {
+            if (hasCommandIn(identity) || managedProcesses?.activeForWorkspace(identity).orEmpty()
+                    .any { it.kind != ManagedProcessKind.Preview }) {
+                return@withLock TermuxRunResult(error = "termux_workspace_busy")
+            }
+            val active = mirrorFor(identity) ?: throw MirrorFailure("workspace_unavailable")
+            active.withExternalCommand(run)
+        }
+
     private suspend fun prepareCommandWorktree(active: WorkspaceMirror): MirrorReady {
         val identity = active.workspaceIdentity
         val preparation = projectLock(identity).withLock {
@@ -1119,7 +1129,7 @@ class RuntimeController(
         val temporary = mirror.temporary.apply { mkdirs() }
         if (!home.isDirectory || !temporary.isDirectory) throw MirrorFailure("storage")
         return toolchain.commandEnvironment(
-            baseEnvironment(home, toolchain.path(), temporary, cwd),
+            baseEnvironment(home, toolchain.path(), temporary, cwd) + "RIVET_WORKSPACE=${mirror.worktree.absolutePath}",
         ).toTypedArray()
     }
 
