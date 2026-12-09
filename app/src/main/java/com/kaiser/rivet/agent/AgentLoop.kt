@@ -510,6 +510,10 @@ class AgentLoop(
                 }
                 val prepared = try {
                     call.withProjectDeadline { prepareTool(call) }
+                } catch (e: BrowserToolDeadline) {
+                    lifecycle(call, AgentToolLifecycleStage.Failed)
+                    results += e.result
+                    return null
                 } catch (_: ProjectDeadlineExceeded) {
                     lifecycle(call, AgentToolLifecycleStage.Failed)
                     results += stopped(call, "project_timeout")
@@ -633,6 +637,8 @@ class AgentLoop(
                         call.withProjectDeadline(execution = prepared.effect) {
                             prepared.execute().also(executedResult::set)
                         }
+                    } catch (e: BrowserToolDeadline) {
+                        e.result
                     } catch (_: ProjectDeadlineExceeded) {
                         val code = when {
                             prepared.effect != AgentToolEffect.ForegroundCommand -> "project_timeout"

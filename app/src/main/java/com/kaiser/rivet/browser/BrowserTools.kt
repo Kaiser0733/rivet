@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -73,6 +74,8 @@ class BrowserTools(private val session: BrowserSession) {
         } catch (e: BrowserFailure) {
             if (e.code == "browser_user_driving") userDrivingTool(call, e.message)
             else failed(call, e.code, e.message)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             failed(call, "browser_error", "The browser action could not be prepared.")
         }
