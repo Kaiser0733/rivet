@@ -164,9 +164,9 @@ class BrowserEvalSessionTest {
     @Test fun loopbackBudgetProbeCanRunOffTheUiThread() = runTest {
         val (session, _) = readySession()
         session.endSession()
-        withContext(Dispatchers.Default) {
-            session.refreshBudget(publish = false)
-        }
+        val status = withContext(Dispatchers.Default) { session.status() }
+        assertTrue(status.loopbackExempt)
+        session.endSession()
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 
