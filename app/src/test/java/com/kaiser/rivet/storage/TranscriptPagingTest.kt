@@ -2,6 +2,9 @@ package com.kaiser.rivet.storage
 
 import android.app.Application
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolResult
+import com.kaiser.rivet.agent.receiptsForCallsAt
 import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.chat.ChatUiState
@@ -20,6 +23,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
 class TranscriptPagingTest {
+    @Test fun aToolCardAtThePageSeamCanStillShowItsResult() = runBlocking {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(null).id)
+        val call = AgentToolCall("seam", "list_directory", "{}")
+        val assistant = AgentMessage.assistant("", listOf(call))
+        val result = AgentToolResult(call.id, call.name, "Directory read")
+        val tools = AgentMessage.tools(listOf(result))
+        val raw = listOf(AgentMessage.user("List the files")) + List(100) { AgentMessage.assistant("Step $it") } +
+            assistant + tools + List(98) { AgentMessage.assistant("Later $it") }
+        store.save(raw, false, id)
+        val page = requireNotNull(store.olderTranscript(id))
+        assertEquals(100, page.messages.size)
+        assertEquals(assistant, page.messages.last())
+        assertEquals(result, page.displayMessages().receiptsForCallsAt(page.messages.lastIndex)[call.id])
+        val newer = requireNotNull(store.newerTranscript(id, requireNotNull(page.newerCursor)))
+        assertEquals(tools, newer.messages.first())
+    }
+
     @Test fun pinnedPromptDoesNotSkipTheGapAndDuplicateRowsHaveDistinctCursors() = runBlocking {
         val app: Application = RuntimeEnvironment.getApplication()
         val store = CodingSessions(app)

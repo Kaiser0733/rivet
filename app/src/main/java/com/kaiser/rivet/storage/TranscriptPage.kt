@@ -9,7 +9,10 @@ data class TranscriptPage(
     val messages: List<AgentMessage>,
     val olderCursor: Long?,
     val newerCursor: Long?,
-)
+    val trailingReceipt: AgentMessage? = null,
+) {
+    internal fun displayMessages(): List<AgentMessage> = trailingReceipt?.let { messages + it } ?: messages
+}
 
 // Goal rounds are model prompts too, but they must not displace what the person sent.
 internal fun AgentMessage.isComposerPrompt() =

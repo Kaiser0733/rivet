@@ -610,7 +610,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     val hasOlder = if (page == null) session.hasOlderMessages else page.olderCursor != null
     // The run keeps publishing its live window while the reader stays on this frozen page.
     val state = if (page == null) session else remember(page) {
-        ChatUiState(messages = page.messages, currentSessionId = session.currentSessionId)
+        ChatUiState(messages = page.displayMessages(), currentSessionId = session.currentSessionId)
     }
     val browserState by browser.state.collectAsState()
     val showBrowserCard = page == null && browserState.chatPreviewVisible(state.currentSessionId)

@@ -694,15 +694,30 @@ internal class CodingSessions(
         val before = beforeEventId ?: liveTranscript(db, id).olderCursor ?: return@onDatabase null
         val rows = transcriptRows(db, id, before, older = true)
         val page = rows.take(TRANSCRIPT_PAGE_SIZE).asReversed()
-        if (page.isEmpty()) null else TranscriptPage(page.map { it.message },
+        if (page.isEmpty()) null else historyPage(db, id, page,
             page.first().id.takeIf { rows.size > page.size }, page.last().id)
     }
 
     suspend fun newerTranscript(id: String, afterEventId: Long): TranscriptPage? = onDatabase { db ->
         val rows = transcriptRows(db, id, afterEventId, older = false)
         val page = rows.take(TRANSCRIPT_PAGE_SIZE)
-        if (page.isEmpty()) null else TranscriptPage(page.map { it.message }, page.first().id,
+        if (page.isEmpty()) null else historyPage(db, id, page, page.first().id,
             page.last().id.takeIf { rows.size > page.size })
+    }
+
+    private fun historyPage(db: SQLiteDatabase, id: String, page: List<TranscriptEvent>,
+                            before: Long?, after: Long?): TranscriptPage {
+        val lastCall = page.lastOrNull { it.message.role != AgentRole.Context }?.message
+        // Tool results don't draw their own row. A call at the seam still needs its receipt.
+        val receipt = if (lastCall != null && lastCall.toolCalls.isNotEmpty()) {
+            transcriptRows(db, id, page.last().id, older = false, limit = 1) {
+                it.role != AgentRole.Context && it.internalContext == null
+            }.firstOrNull()?.message?.takeIf { row ->
+                row.role == AgentRole.Tool && row.toolResults.map { it.callId to it.name } ==
+                    lastCall.toolCalls.map { it.id to it.name }
+            }
+        } else null
+        return TranscriptPage(page.map { it.message }, before, after, receipt)
     }
 
     private data class TranscriptEvent(val id: Long, val message: AgentMessage)
