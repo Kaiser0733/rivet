@@ -111,10 +111,7 @@ class ChatViewModelTest {
 
     @Test fun workspacePromptTellsAgentToRememberEstablishedDecisionsConstraintsAndPreferences() {
         val instruction = ChatViewModel.systemInstruction(workspace = true, model = "test-model")
-        assertTrue(instruction.lines().any {
-            it.contains("decision, constraint, or preference") && it.contains("remember tool") &&
-                it.contains(".rivet/memory.md")
-        })
+        assertTrue(instruction.contains("Use remember to store lasting decisions, constraints or preferences in .rivet/memory.md."))
     }
 
     private val models = mutableListOf<ChatViewModel>()
