@@ -15,6 +15,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
+// These tools inspect the live target before deciding whether the user must approve it.
+private val browserTargetChecks = setOf("browser_click", "browser_key", "browser_tap")
+
 private val projectTools = setOf(
     "run_command", "termux_command", "start_preview", "spawn_process",
     "write_file", "apply_patch", "create_file", "create_directory", "rename_path", "move_path",
@@ -60,7 +63,7 @@ internal suspend fun <T> AgentToolCall.withProjectDeadline(
 ): T {
     if (name.startsWith("browser_")) {
         val millis = when {
-            execution == null -> 5_000L
+            execution == null && name !in browserTargetChecks -> 5_000L
             name == "browser_wait_for" -> requestedTimeout()
                 ?.takeIf { it in BrowserWaitLimits.MIN_MS.toLong()..BrowserWaitLimits.MAX_MS.toLong() }
                 ?: BrowserWaitLimits.DEFAULT_MS.toLong()

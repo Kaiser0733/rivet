@@ -45,6 +45,18 @@ class BrowserDeadlineTest {
         }
     }
 
+    @Test fun liveTargetChecksGetTimeToStartTheRendererBeforeApproval() = runTest {
+        for (name in listOf("browser_click", "browser_key", "browser_tap")) {
+            val call = AgentToolCall("step", name, "{}")
+            val result = runBrowser(call) {
+                delay(8_001)
+                PreparedAgentTool(it, AgentApprovalRequest(it, "Approve page action", "Submit form"),
+                    effect = AgentToolEffect.BrowserAction) { AgentToolResult(call.id, call.name, "dispatched") }
+            }
+            assertFalse("$name could not finish its target check: ${result.content}", result.error)
+        }
+    }
+
     @Test fun timeSpentInTheLeaseCountsAndTheExpiredWaitNeverRuns() = runTest {
         val lease = BrowserDrivingLease()
         val holding = CompletableDeferred<Unit>()
