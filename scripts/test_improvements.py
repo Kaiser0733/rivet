@@ -102,12 +102,27 @@ class ImprovementsTest(unittest.TestCase):
         self.assertIn("session.openForAgent(normalized", tools)
         session = source("browser/BrowserSession.kt")
         opened = session.split("suspend fun openForAgent(", 1)[1].split("suspend fun open(", 1)[0]
-        self.assertLess(opened.index("markChatBrowserWork(page)"), opened.index("openText("))
-        self.assertIn("chatPage = BrowserChatPage(result.url, result.title, excerpt)", opened)
-        self.assertIn("BrowserGovernor.canTakeScreenshot(result.tier)", opened)
+        mark = opened.index("markChatBrowserWork(page)")
+        for route in ("BrowserSurface.Text -> openText(", "BrowserSurface.Visual -> openVisual("):
+            self.assertLess(mark, opened.index(route))
+        self.assertIn("chatPage = BrowserChatPage(result.url, result.title, result.text.orEmpty().take(320))", opened)
+        self.assertNotIn("canTakeScreenshot", opened)
+
+        frame = session.split("fun chatPreviewFrame()", 1)[1].split("private suspend fun captureScreenshot(", 1)[0]
+        self.assertLess(frame.index("!BrowserGovernor.canTakeScreenshot(state.tier)"), frame.index("view.draw(canvas)"))
+        failed = session.split("private fun failRenderer(", 1)[1].split("private suspend fun awaitBrowserControl(", 1)[0]
+        self.assertIn("chatBrowserWorking = false", failed)
+        self.assertIn("chatBrowserError = if (it.chatPage != null) message else null", failed)
+        self.assertNotIn("chatPage = null", failed)
+
         card = source("ui/chat/LiveBrowserCard.kt")
+        self.assertIn("val error = state.chatBrowserError", card)
+        self.assertIn('if (error != null) "Stopped"', card)
+        self.assertLess(card.index("error != null -> Text(error"), card.index("image != null -> Image("))
         self.assertIn("ContentScale.Crop", card)
-        self.assertIn('Text("Open browser"', card)
+        self.assertIn("onClick = browser::openChatBrowser", card)
+        self.assertIn('Text("Open in Rivet"', card)
+        self.assertIn("OpenInBrowserButton(page.url)", card)
 
     def test_only_assistant_inline_images_use_the_bounded_tappable_renderer(self):
         chat = source("ui/chat/ChatScreen.kt")
