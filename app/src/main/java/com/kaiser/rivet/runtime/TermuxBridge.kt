@@ -29,6 +29,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -119,8 +120,13 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         } else GrantPath.parse(if (cwd == ".") "" else cwd.removePrefix("./"))
         if (route.readOnly) throw AgentWorkspaceFailure("termux_workspace_read_only")
         val workspace = route.grantId?.let { resolveGrant(it) } ?: project
-        if (workspace == null && cwd.isEmpty()) return Location("")
-        if (workspace == null) throw AgentWorkspaceFailure("termux_workspace_not_shared")
+        if (workspace == null) {
+            if (currentCoroutineContext()[TurnRunContext]?.startedWithProject == true) {
+                throw AgentWorkspaceFailure("workspace_unavailable")
+            }
+            if (cwd.isEmpty()) return Location("")
+            throw AgentWorkspaceFailure("termux_workspace_not_shared")
+        }
         val root = sharedRoot(workspace) ?: throw AgentWorkspaceFailure("termux_workspace_not_shared")
         val directory = workspace.stat(route.path)
         if (!directory.directory) throw WorkspaceFailure(WorkspaceFailure.Reason.NOT_DIRECTORY)

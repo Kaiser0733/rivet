@@ -19,6 +19,7 @@ import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
@@ -147,6 +148,18 @@ class TermuxSharedProjectTest {
         assertTrue(result.toString(), result["workspace"]?.jsonPrimitive?.content.orEmpty().contains("Not shared"))
         assertEquals("note", home.resolve("private.txt").readText())
         assertFalse(project.resolve("private.txt").exists() || project.resolve(".rivet-termux").exists())
+    }
+
+    @Test fun losingTheSessionProjectDoesNotRunInHome() = runBlocking {
+        val turn = TurnRunContext("session", workspace.tree.toString()).apply { workspaceId = null }
+        val call = AgentToolCall("lost", "termux_command", """{"command":"touch wrong-folder","timeout_ms":2500}""")
+        val result = withContext(turn) {
+            TermuxBridge(app).prepare(call, null) { error("No grants") }.execute()
+        }
+        assertEquals(result.content, "workspace_unavailable",
+            Json.parseToJsonElement(result.content).jsonObject["error"]?.jsonPrimitive?.content)
+        assertEquals(0, starts)
+        assertFalse(home.resolve("wrong-folder").exists())
     }
 
     @Test fun aDirtySandboxIsNotPassedOffAsACurrentWorkspace() = runBlocking {
