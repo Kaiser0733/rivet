@@ -222,7 +222,7 @@ class ImprovementsTest(unittest.TestCase):
         spine = source("agent/PromptSpine.kt")
         self.assertIn("val spine = if (workspace)", spine)
         self.assertIn("val guidance = ToolGuidance.render(tools)", spine)
-        self.assertIn('return spine + phone + (if (guidance.isEmpty()) "" else "\\n\\n$guidance")', spine)
+        self.assertIn('if (guidance.isNotEmpty()) append("\\n\\n").append(guidance)', spine)
         self.assertNotIn("PRESENT_DELIVERABLES_RULE", spine)
         model = source("chat/ChatViewModel.kt")
         self.assertIn("PromptSpine.render(workspace, model, phoneAccess, tools)", model)

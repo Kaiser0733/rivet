@@ -14,7 +14,8 @@ class PromptSpineTest {
     @Test fun spineNamesTheModelAndKeepsVolatileFactsOut() {
         val text = PromptSpine.render(workspace = true, model = "deepseek-ai/DeepSeek-V4.1-Flash",
             phoneAccess = false)
-        assertTrue(text.contains("You are Rivet's coding agent, running on deepseek-ai/DeepSeek-V4.1-Flash."))
+        assertEquals("You are Rivet's coding agent, running on deepseek-ai/DeepSeek-V4.1-Flash. Keep replies concise.",
+            text.substringBefore('\n'))
         listOf("Current project:", "Granted folders:", "Approval prompts are on", "Full YOLO",
             "HOME and TMPDIR", "Today is").forEach { assertFalse(it, text.contains(it)) }
     }
@@ -23,6 +24,29 @@ class PromptSpineTest {
         val text = PromptSpine.render(workspace = true, model = "test-model", phoneAccess = false)
         assertTrue(text.contains("update_goal"))
         assertTrue(text.contains("complete or pause it"))
+    }
+
+    @Test fun questionsUseAttachmentsAndOnlyTheProjectFilesTheyNeed() {
+        val text = PromptSpine.render(workspace = true, model = "test-model")
+        assertTrue(text.contains("For questions or opinions, use the conversation and attachments. " +
+            "Don't list, read or search project files for context. Look up a file the user referred to only if the answer needs it."))
+    }
+
+    @Test fun inspectionAndVerificationApplyToFileEdits() {
+        val text = PromptSpine.render(workspace = true, model = "test-model")
+        assertTrue(text.contains("When editing files, inspect them first, then verify changes with tool results and tests."))
+        assertTrue(text.contains("Report changes, results and any checks not run."))
+        assertFalse(text.contains("Inspect before editing, and verify changes"))
+    }
+
+    @Test fun replyLengthIsTheLastWorkspaceParagraph() {
+        val rule = "Match the length to the request. Answer short, casual questions in a sentence or two, without headings or bullets."
+        for (phone in listOf(true, false)) {
+            for (visible in listOf(tools, emptyList())) {
+                val text = PromptSpine.render(workspace = true, model = "test-model", phoneAccess = phone, tools = visible)
+                assertEquals(rule, text.substringAfterLast("\n\n"))
+            }
+        }
     }
 
     @Test fun toolParagraphsRiseAndFallWithTheirTools() {
