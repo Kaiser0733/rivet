@@ -1333,7 +1333,8 @@ internal object InterruptedTurnRecovery {
         if (original == projected) return true
         if (original.role == AgentRole.Assistant && projected.role == AgentRole.Assistant) {
             if (original.toolCalls.size != projected.toolCalls.size ||
-                original.copy(toolCalls = projected.toolCalls) != projected) return false
+                original.copy(toolCalls = projected.toolCalls, reasoning = projected.reasoning) != projected)
+                return false
             return original.toolCalls.zip(projected.toolCalls).all { (before, after) ->
                 if (before == after) true else {
                     val marker = try {

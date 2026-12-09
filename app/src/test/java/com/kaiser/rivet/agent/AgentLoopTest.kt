@@ -1367,7 +1367,72 @@ class AgentLoopTest {
 
         running.cancelAndJoin()
 
-        assertEquals(listOf(AgentMessage.assistant("Partial answer")), completed)
+        assertEquals(listOf(AgentMessage.assistant("Partial answer", interrupted = true)), completed)
+    }
+
+    @Test
+    fun cancellationBeforeAnswerKeepsTheReasoningPrefixAndMarksItInterrupted() = runTest {
+        val completed = mutableListOf<AgentMessage>()
+        val loop = AgentLoop(
+            requestModel = { _, _, _ -> awaitCancellation() },
+            prepareTool = { error("No complete tool call exists") },
+            requestApproval = { error("No approval should be requested") },
+        )
+        val running = async {
+            loop.run(
+                listOf(AgentMessage.user("Inspect")),
+                emptyList(),
+                onMessage = { completed += it },
+                reasoningNow = {
+                    AgentReasoning("deepseek", "deepseek-chat",
+                        listOf(AgentReasoningBlock("Read the parser first.")))
+                },
+            )
+        }
+        yield()
+
+        running.cancelAndJoin()
+
+        assertEquals(1, completed.size)
+        assertTrue(completed.single().interrupted)
+        assertEquals("Read the parser first.", requireNotNull(completed.single().reasoning).text)
+        assertEquals("", completed.single().text)
+    }
+
+    @Test
+    fun interruptedReasoningIsAddedAfterCompletedToolMessages() = runBlocking {
+        val persisted = mutableListOf<AgentMessage>()
+        var requests = 0
+        val call = AgentToolCall("read-1", "read_file", """{"path":"A.kt"}""")
+        val loop = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                else awaitCancellation()
+            },
+            prepareTool = { prepared -> PreparedAgentTool(prepared, null) {
+                AgentToolResult(prepared.id, prepared.name, "class A")
+            } },
+            requestApproval = { true },
+        )
+        val running = async {
+            loop.run(
+                listOf(AgentMessage.user("Inspect")),
+                emptyList(),
+                onMessage = { persisted += it },
+                reasoningNow = {
+                    AgentReasoning("deepseek", "deepseek-chat",
+                        listOf(AgentReasoningBlock("Second step.")))
+                },
+            )
+        }
+        while (requests < 2) yield()
+        running.cancelAndJoin()
+
+        assertEquals(AgentRole.Tool, persisted[persisted.size - 2].role)
+        val interrupted = persisted.last()
+        assertEquals(AgentRole.Assistant, interrupted.role)
+        assertTrue(interrupted.interrupted)
+        assertEquals("Second step.", requireNotNull(interrupted.reasoning).text)
     }
 
     @Test

@@ -30,6 +30,8 @@ data class AgentRequest(
     val tools: List<AgentToolDefinition>,
     /** A same-turn output-limit retry may clamp the request below the configured cap. */
     val outputLimitOverride: Int? = null,
+    /** False after this provider+model refused replayed reasoning. */
+    val replayReasoning: Boolean = true,
 )
 
 interface ProviderClient {

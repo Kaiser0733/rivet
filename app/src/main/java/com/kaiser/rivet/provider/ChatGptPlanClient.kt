@@ -1,6 +1,8 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentReasoning
+import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
@@ -96,7 +98,7 @@ internal class ChatGptPlanClient(
         val httpRequest = base(Endpoints.openAiResponses(config.baseUrl))
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val stream = ResponsesAgentStream(onReasoning, onDelta)
+        val stream = ResponsesAgentStream(onReasoning = onReasoning, onDelta = onDelta, model = request.model)
         http.responsesSse(httpRequest) { payload ->
             stream.accept(payload)
         }
@@ -200,6 +202,7 @@ internal fun responsesInputItems(
 // comes from the events themselves (completed/failed/incomplete) — this
 // stream has no [DONE] sentinel, so EOF without a terminal event is a failure.
 internal class ResponsesAgentStream(
+    private val model: String = "",
     private val onReasoning: (String) -> Unit = {},
     private val onDelta: (String) -> Unit,
 ) {
@@ -211,6 +214,7 @@ internal class ResponsesAgentStream(
     )
 
     private val text = StringBuilder()
+    private val reasoning = StringBuilder()
     private val toolCalls = sortedMapOf<Int, PendingCall>()
     private var usage: AgentUsage? = null
     private var terminalError: ProviderError? = null
@@ -229,7 +233,7 @@ internal class ResponsesAgentStream(
             "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta" -> {
                 (root["delta"]?.str()?.takeIf { it.isNotEmpty() }
                     ?: root["delta"]?.obj()?.get("text")?.str()?.takeIf { it.isNotEmpty() })?.let { value ->
-                    onReasoning(value)
+                    reasoning.append(value); onReasoning(value)
                 }
             }
             "response.output_text.done", "response.refusal.done" -> {
@@ -355,6 +359,10 @@ internal class ResponsesAgentStream(
                 )
             },
             usage = usage,
+            reasoning = reasoning.takeIf { it.isNotEmpty() }?.let { text ->
+                AgentReasoning("chatgpt", model,
+                    listOf(AgentReasoningBlock(text.toString())))
+            },
         )
     }
 }

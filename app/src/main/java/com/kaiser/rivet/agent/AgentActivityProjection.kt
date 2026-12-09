@@ -59,8 +59,10 @@ object AgentActivityProjection {
             when (message.role) {
                 AgentRole.User -> items += AgentConversationItem.Message(message)
                 AgentRole.Assistant -> {
-                    if (message.text.isNotBlank()) items += AgentConversationItem.Message(
-                        AgentMessage.assistant(message.text))
+                    if (message.text.isNotBlank() || message.reasoning != null || message.interrupted) {
+                        items += AgentConversationItem.Message(AgentMessage.assistant(
+                            message.text, reasoning = message.reasoning, interrupted = message.interrupted))
+                    }
                     if (message.toolCalls.isNotEmpty()) {
                         val resultIndex = nextToolIndex[index]
                         val correlated = if (resultIndex < 0) emptyMap()

@@ -638,7 +638,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     val standalone = matched?.let { index ->
                         splitMessageReasoning(
                             state.messages[index],
-                            state.messageReasoning[index],
+                            storedReasoning(state.messages[index], state.messageReasoning[index]),
                         ).forActivity
                     }
                     TimelineDisplayEntry(item, matched, standalone)
@@ -1132,7 +1132,8 @@ private fun TurnHeader(
                 Box(Modifier.messageEntry(messageProgress)) {
                     MessageRow(
                         message = entry.item.message,
-                        reasoning = entry.messageIndex?.let { state.messageReasoning[it] },
+                        reasoning = storedReasoning(entry.item.message,
+                            entry.messageIndex?.let { state.messageReasoning[it] }),
                         messageKey = entry.messageIndex ?: entry.item.message.hashCode(),
                     )
                 }
@@ -1184,7 +1185,8 @@ private fun TurnTextPart(part: TurnPart<TimelineDisplayEntry>, state: ChatUiStat
         is TurnPart.Answer -> {
             val entry = part.item
             val item = entry.item as? AgentConversationItem.Message ?: return
-            val owned = splitMessageReasoning(item.message, entry.messageIndex?.let { state.messageReasoning[it] })
+            val owned = splitMessageReasoning(item.message,
+                storedReasoning(item.message, entry.messageIndex?.let { state.messageReasoning[it] }))
             MessageRow(
                 message = item.message,
                 reasoning = owned.forAnswer,
@@ -1416,11 +1418,17 @@ private suspend fun scrollToConversationBottom(state: androidx.compose.foundatio
     if (offset != 0) state.scrollToItem(index, offset)
 }
 
+private fun storedReasoning(message: AgentMessage, live: String?): String? =
+    live?.takeIf { it.isNotBlank() } ?: message.reasoning?.text?.takeIf { it.isNotBlank() }
+
 @Composable
 internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messageKey: Int = 0) {
+    val shownReasoning = reasoning?.takeIf { it.isNotBlank() }
+        ?: message.reasoning?.text?.takeIf { it.isNotBlank() }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (message.role == AgentRole.Assistant && !reasoning.isNullOrBlank()) {
-            ReasoningRow(reasoning, streaming = false, id = "thinking-$messageKey")
+        if (message.role == AgentRole.Assistant && !shownReasoning.isNullOrBlank()) {
+            ReasoningRow(shownReasoning, streaming = false, id = "thinking-$messageKey",
+                interrupted = message.interrupted)
         }
         val goalRound = message.goalRound
         if (goalRound != null) {
@@ -1460,6 +1468,7 @@ private fun ReasoningRow(
     id: String,
     modifier: Modifier = Modifier,
     showWaitFallback: Boolean = false,
+    interrupted: Boolean = false,
 ) {
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
     val rotation = foldChevronRotation(expanded)
@@ -1505,7 +1514,11 @@ private fun ReasoningRow(
             }
             Spacer(Modifier.width(6.dp))
             Text(
-                text = if (waitingWithoutPreview) "Waiting for a response" else "Think",
+                text = when {
+                    waitingWithoutPreview -> "Waiting for a response"
+                    interrupted -> "Think · stopped"
+                    else -> "Think"
+                },
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                 color = MaterialTheme.colorScheme.tertiary
             )

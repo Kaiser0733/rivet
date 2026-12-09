@@ -7,6 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentActivityProjectionTest {
+    @Test fun anInterruptedReasoningOnlyMessageStillReachesTheTranscript() {
+        val reasoning = AgentReasoning("deepseek", "deepseek-chat",
+            listOf(AgentReasoningBlock("Read the parser.", null)))
+        val projected = AgentActivityProjection.conversation(listOf(
+            AgentMessage.assistant("", reasoning = reasoning, interrupted = true),
+        )).single() as AgentConversationItem.Message
+
+        assertEquals("Read the parser.", requireNotNull(projected.message.reasoning).text)
+        assertTrue(projected.message.interrupted)
+    }
+
     @Test fun interruptedWorkerAwaitShowsTheFailureAndLinksItsWorker() {
         val spawn = AgentToolCall("start", "spawn_subagent", """{"job":"Inspect"}""")
         val wait = AgentToolCall("wait", "await_subagents", "{}")

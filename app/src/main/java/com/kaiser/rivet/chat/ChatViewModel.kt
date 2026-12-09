@@ -31,6 +31,8 @@ import com.kaiser.rivet.agent.ToolOutputStore
 import com.kaiser.rivet.agent.AgentToolEffect
 import com.kaiser.rivet.agent.AgentToolLifecycle
 import com.kaiser.rivet.agent.AgentRunControl
+import com.kaiser.rivet.agent.AgentReasoning
+import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.GoalCommand
 import com.kaiser.rivet.agent.GoalDocument
@@ -109,6 +111,8 @@ import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
+import com.kaiser.rivet.provider.reasoningProvider
+import com.kaiser.rivet.provider.withReasoningReplayBlocked
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
 import com.kaiser.rivet.provider.OpenAiCompatibleClient
@@ -1665,7 +1669,8 @@ class ChatViewModel internal constructor(
             } else textMessages
         } else timed
         return AgentRequest(config.model, requestMessages, wire?.system ?: baseSystem,
-            config.reasoning, wire?.tools ?: tools)
+            config.reasoning, wire?.tools ?: tools,
+            replayReasoning = config.model !in config.reasoningReplayBlocked)
     }
 
     private fun turnFileTools(hasWorkspace: Boolean, skills: SkillCatalog?) =
@@ -3088,6 +3093,8 @@ class ChatViewModel internal constructor(
             var lastSystem = ""
             val streamPreview = StringBuilder()
             val reasoningPreview = StringBuilder()
+            var failedReasoning = ""
+            var replayReasoning = snapshot.config.model !in snapshot.config.reasoningReplayBlocked
             val textWindow = PreviewWindow()
 
             suspend fun persistLearning(learning: com.kaiser.rivet.provider.ModelLimitLearning) {
@@ -3097,6 +3104,13 @@ class ChatViewModel internal constructor(
                     }
                 }
             }
+            fun liveReasoning(): AgentReasoning? {
+                val text = reasoningPreview.toString().ifBlank { failedReasoning }
+                if (text.isBlank()) return null
+                return AgentReasoning(reasoningProvider(snapshot.config.type, snapshot.config.model,
+                    snapshot.config.baseUrl), snapshot.config.model,
+                    listOf(AgentReasoningBlock(text)))
+            }
             val loop = AgentLoop(
                 secretValues = redactions,
                 requestModel = request@{ messages, _, onText ->
@@ -3105,7 +3119,8 @@ class ChatViewModel internal constructor(
                             ?.takeIf { ArchiveRecall.asksForGoal(prompt) }?.statusLine()
                         return@request AgentResponse(text = listOfNotNull(recalledAnswer, goal).joinToString("\n\n"))
                     }
-                    val request = context.requestFor(messages)
+                    val built = context.requestFor(messages)
+                    val request = if (replayReasoning) built else built.copy(replayReasoning = false)
                     lastSystem = request.system
                     val runtimePhase = owner.runtimeContext
                     val sawToken = AtomicBoolean()
@@ -3126,8 +3141,8 @@ class ChatViewModel internal constructor(
                     }
                     runtimePhase?.log("model request start")
                     requestStarted = true
-                    val response = try { client.streamAgent(
-                        request = request,
+                    suspend fun stream(active: AgentRequest) = client.streamAgent(
+                        request = active,
                         onReasoning = { delta ->
                             firstToken(delta)
                             if (delta.isNotEmpty()) {
@@ -3143,7 +3158,23 @@ class ChatViewModel internal constructor(
                             }
                             onText(delta)
                         },
-                    ) } finally { runtimePhase?.log("model request end") }
+                    )
+                    val response = try {
+                        try { stream(request) } catch (e: ProviderError) {
+                            if (!request.replayReasoning ||
+                                request.messages.none { it.reasoning != null || it.replayState() != null } ||
+                                !e.mayBeReasoningReplay()) throw e
+                            replayReasoning = false
+                            runCatching {
+                                providerSource.updateLimits(snapshot.config.id) { current ->
+                                    current.withReasoningReplayBlocked(snapshot.config.model)
+                                }
+                            }
+                            reasoningPreview.setLength(0)
+                            failedReasoning = ""
+                            stream(request.copy(replayReasoning = false))
+                        }
+                    } finally { runtimePhase?.log("model request end") }
                     publishReasoning()
                     if (runRegistry.isActive(owner) && !userCancelled) {
                         val text = streamPreview.toString()
@@ -3190,6 +3221,7 @@ class ChatViewModel internal constructor(
                 },
                 onRequestRetry = {
                     streamPreview.setLength(0)
+                    if (reasoningPreview.isNotEmpty()) failedReasoning = reasoningPreview.toString()
                     reasoningPreview.setLength(0)
                     if (runRegistry.isActive(owner)) owner.update {
                         it.copy(streamingText = "", streamingReasoning = "")
@@ -3351,6 +3383,7 @@ class ChatViewModel internal constructor(
                                 owner.update { it.copy(streamingText = preview) }
                             }
                         },
+                        reasoningNow = ::liveReasoning,
                         onToolLifecycle = { event ->
                             if (runRegistry.isActive(owner) && !userCancelled) owner.update { state ->
                                 val current = state.toolLifecycle.filterNot {
@@ -3380,7 +3413,10 @@ class ChatViewModel internal constructor(
                                 activeMessages = durable.toList()
                                 streamPreview.setLength(0)
                                 val finishedReasoning = if (message.role == AgentRole.Assistant) {
-                                    reasoningPreview.toString().also { reasoningPreview.setLength(0) }
+                                    val live = reasoningPreview.toString()
+                                    reasoningPreview.setLength(0)
+                                    failedReasoning = ""
+                                    message.reasoning?.text ?: live
                                 } else ""
                                 val completedToolKeys = message.toolResults.mapTo(mutableSetOf()) {
                                     AgentToolLifecycle.keyFor(it.callId)
@@ -4467,4 +4503,14 @@ class ChatViewModel internal constructor(
             tools: List<com.kaiser.rivet.agent.AgentToolDefinition> = emptyList(),
         ): String = PromptSpine.render(workspace, model, phoneAccess, tools)
     }
+}
+
+
+private fun AgentMessage.replayState(): String? =
+    transportState?.takeIf { it.contains("\"provider\"") && it.contains("signature") }
+
+private fun ProviderError.mayBeReasoningReplay(): Boolean = when (this) {
+    is ProviderError.ProviderMessage, is ProviderError.InvalidResponse -> true
+    is ProviderError.Server -> status in 400..499
+    else -> false
 }

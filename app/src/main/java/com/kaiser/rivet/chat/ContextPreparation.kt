@@ -186,6 +186,12 @@ internal class ContextPreparation(
         val pinned = previous.copy(goal = goal)
         // A long pasted request still stays intact in the transcript and can benefit from stubbing.
         val stubCheckpoint = summary
+        // Old reasoning is the cheapest content to lose: its assistant message and tool
+        // call stay, and the newest thought always survives.
+        AgentContext.dropOldestReasoning(messages)?.let { withoutOldReasoning ->
+            commitStub(durableStore, messages, withoutOldReasoning, stubCheckpoint, attempt,
+                baseline, targetTokens + 1)?.let { return it }
+        }
         // Old successful tool bodies can be removed without asking a model or changing history.
         val pruned = AgentContext.pruneOldResults(messages, protectedTailBytes = 48 * 1024)
         if (pruned != null) {

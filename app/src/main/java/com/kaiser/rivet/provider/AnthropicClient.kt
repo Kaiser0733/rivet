@@ -2,6 +2,8 @@ package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentReasoning
+import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
@@ -110,7 +112,7 @@ internal class AnthropicClient(
         val httpRequest = base(Endpoints.anthropicChat(config.baseUrl))
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val stream = AnthropicAgentStream(onReasoning, onDelta)
+        val stream = AnthropicAgentStream(onReasoning, onDelta, request.model)
         val completed = http.sse(httpRequest) { payload ->
             stream.accept(payload)
         }
@@ -167,7 +169,7 @@ internal class AnthropicClient(
         val wireMessages = modelMessages(request.messages)
         put("messages", buildJsonArray {
             wireMessages.forEach { m ->
-                add(anthropicMessage(m, images))
+                add(anthropicMessage(m, images, request.replayReasoning, request.model))
             }
         })
         if (request.tools.isNotEmpty()) put("tools", buildJsonArray {
@@ -187,9 +189,45 @@ internal class AnthropicClient(
     }
 }
 
+private fun reasoningBlocks(message: AgentMessage, model: String?): List<JsonObject> {
+    val reasoning = message.reasoning
+    if (reasoning != null) {
+        if (reasoning.provider != "anthropic" || model != null && reasoning.model != model) return emptyList()
+        return reasoning.blocks.mapNotNull { block ->
+            when {
+                block.redacted && !block.signature.isNullOrBlank() -> buildJsonObject {
+                    put("type", "redacted_thinking"); put("data", block.signature)
+                }
+                !block.redacted && !block.signature.isNullOrBlank() && block.text.isNotBlank() -> buildJsonObject {
+                    put("type", "thinking"); put("thinking", block.text); put("signature", block.signature)
+                }
+                else -> null
+            }
+        }
+    }
+    // Sessions written before reasoning moved onto the message keep signatures here.
+    val state = message.transportState?.let(::parseJsonObject) ?: return emptyList()
+    if (state["provider"]?.str() != "anthropic") return emptyList()
+    return state["blocks"]?.arr().orEmpty().mapNotNull { element ->
+        val block = element.obj() ?: return@mapNotNull null
+        when {
+            block["type"]?.str() == "thinking" && !block["signature"]?.str().isNullOrBlank() -> buildJsonObject {
+                put("type", "thinking"); put("thinking", block["thinking"]?.str().orEmpty())
+                put("signature", block["signature"]?.str())
+            }
+            block["type"]?.str() == "redacted_thinking" && !block["data"]?.str().isNullOrBlank() -> buildJsonObject {
+                put("type", "redacted_thinking"); put("data", block["data"]?.str())
+            }
+            else -> null
+        }
+    }
+}
+
 internal fun anthropicMessage(
     message: AgentMessage,
     images: Map<String, EncodedImage> = emptyMap(),
+    replayReasoning: Boolean = true,
+    model: String? = null,
 ): JsonObject = when (message.role) {
     AgentRole.Context -> throw ProviderError.InvalidResponse("unprojected internal context")
     AgentRole.User -> buildJsonObject {
@@ -210,12 +248,7 @@ internal fun anthropicMessage(
     AgentRole.Assistant -> buildJsonObject {
         put("role", "assistant")
         put("content", buildJsonArray {
-            message.transportState?.let { raw ->
-                val state = parseJsonObject(raw)
-                if (state?.get("provider")?.str() == "anthropic") {
-                    state["blocks"]?.arr()?.forEach(::add)
-                }
-            }
+            if (replayReasoning) reasoningBlocks(message, model).forEach(::add)
             if (message.text.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", message.text) })
             message.toolCalls.forEach { call ->
                 val input = parseJsonObject(call.arguments)
@@ -261,6 +294,7 @@ internal fun anthropicMessage(
 internal class AnthropicAgentStream(
     private val onReasoning: (String) -> Unit = {},
     private val onDelta: (String) -> Unit,
+    private val model: String = "",
 ) {
     private data class Tool(
         val id: String,
@@ -342,6 +376,21 @@ internal class AnthropicAgentStream(
         }
     }
 
+    private fun reasoning(): AgentReasoning? {
+        val blocks = thinking.values.mapNotNull { block ->
+            when {
+                block.type == "thinking" && !block.signature.isNullOrBlank() ->
+                    AgentReasoningBlock(block.thinking.toString(), block.signature)
+                block.type == "redacted_thinking" && block.data != null ->
+                    AgentReasoningBlock("", block.data, redacted = true)
+                else -> null
+            }
+        }
+        return blocks.takeIf { it.isNotEmpty() }?.let {
+            AgentReasoning("anthropic", model, it)
+        }
+    }
+
     private fun transportState(): String? {
         val blocks = thinking.values.map { block -> buildJsonObject {
             put("type", block.type)
@@ -386,7 +435,7 @@ internal class AnthropicAgentStream(
             }
             AgentToolCall(tool.id, tool.name, arguments)
         }
-        return AgentResponse(text.toString(), calls, transportState(), usage)
+        return AgentResponse(text.toString(), calls, transportState(), usage, reasoning())
     }
 }
 
