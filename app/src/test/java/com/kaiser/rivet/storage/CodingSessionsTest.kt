@@ -11,6 +11,9 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.PresentedFile
+import com.kaiser.rivet.agent.PresentationHistory
+import com.kaiser.rivet.ui.chat.presentedFilesForTurns
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentToolError
 import com.kaiser.rivet.agent.AgentUsage
@@ -43,6 +46,44 @@ class CodingSessionsTest {
         app.deleteDatabase("coding-sessions.db")
         app.getSharedPreferences("workspace", Context.MODE_PRIVATE).edit().clear().commit()
         AgentSessionStore(app).clear()
+    }
+
+    @Test fun reopenRemembersOnlyCorrelatedPresentationsBeyondTheVisibleHistory() = runBlocking {
+        val store = CodingSessions(app)
+        val id = store.load().id!!
+        val path = "draft.md"
+        fun result(callId: String, hash: Char) = AgentToolResult(callId, "present", """{"presented":1}""",
+            presentedFiles = listOf(PresentedFile(path, "Draft", hash.toString().repeat(64))))
+        fun exchange(r: AgentToolResult) = listOf(
+            AgentMessage.assistant("", listOf(AgentToolCall(r.callId, r.name, "{}"))), AgentMessage.tools(listOf(r)))
+        val first = result("first", 'a')
+        val orphan = first.copy(presentedFiles = result("stray", 'b').presentedFiles)
+        val history = listOf(AgentMessage.user("Make a draft")) + exchange(first) +
+            AgentMessage.user("Preview") + AgentMessage.tools(listOf(orphan)) + AgentMessage.assistant("Done.")
+        store.save(history, false, id)
+        val reopened = CodingSessions(app)
+        reopened.load(id)
+        assertEquals(mapOf(0 to listOf(path)), presentedFilesForTurns(reopened.recent(id))
+            .mapValues { (_, cards) -> cards.map { it.path } })
+        assertEquals(first.presentedFiles.single().sha256, reopened.presentedHash(id, path))
+
+        val tracker = PresentationHistory { reopened.presentedHash(id, it) }
+        val repeat = tracker.mark(result("repeat", 'a'))
+        val edit = tracker.mark(result("edit", 'b'))
+        assertTrue(repeat.presentedFiles.single().unchanged)
+        assertFalse(edit.presentedFiles.single().unchanged)
+        val later = history + List(100) { AgentMessage.user("Check $it") } + AgentMessage.user("Again") +
+            exchange(repeat) + AgentMessage.user("Revised") + exchange(edit) + AgentMessage.assistant("Done.")
+        reopened.save(later, false, id)
+        val again = CodingSessions(app)
+        again.load(id)
+        val visible = again.recent(id)
+        val revised = visible.indexOf(AgentMessage.user("Revised"))
+        assertEquals(mapOf(revised to listOf(path)), presentedFilesForTurns(visible)
+            .mapValues { (_, cards) -> cards.map { it.path } })
+        assertEquals(edit.presentedFiles.single().sha256, again.presentedHash(id, path))
+        again.clear(id)
+        assertEquals(null, again.presentedHash(id, path))
     }
 
     @Test fun archiveCanFindRawFactsAndOldCheckpointLayers() = runBlocking {

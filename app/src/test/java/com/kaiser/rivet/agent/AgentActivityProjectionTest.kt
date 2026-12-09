@@ -16,6 +16,13 @@ class AgentActivityProjectionTest {
 
         assertEquals("Read the parser.", requireNotNull(projected.message.reasoning).text)
         assertTrue(projected.message.interrupted)
+
+        val history = listOf(AgentMessage.user("One"), AgentMessage.assistant("", reasoning = reasoning),
+            AgentMessage.assistant("", listOf(AgentToolCall("r", "present", "{}"))),
+            AgentMessage.tools(listOf(AgentToolResult("r", "present", "{}"))), AgentMessage.user("Two"))
+        val indices = mutableListOf<Int>()
+        AgentActivityProjection.forEachItem(history, emptyList(), emptyList()) { index, _ -> indices += index }
+        assertEquals(listOf(0, 1, 2, 4), indices)
     }
 
     @Test fun interruptedWorkerAwaitShowsTheFailureAndLinksItsWorker() {

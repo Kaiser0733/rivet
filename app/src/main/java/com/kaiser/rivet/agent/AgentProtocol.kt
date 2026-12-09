@@ -111,6 +111,21 @@ data class AgentMessage(
     }
 }
 
+internal fun List<AgentMessage>.receiptsForCallsAt(index: Int): Map<String, AgentToolResult> {
+    val calls = this[index].toolCalls.associateBy { it.id }
+    val receipts = mutableMapOf<String, AgentToolResult>()
+    for (i in index + 1 until size) {
+        val row = this[i]
+        if (row.internalContext != null || row.role == AgentRole.Context) continue
+        if (row.role != AgentRole.Tool) break
+        for (receipt in row.toolResults) {
+            if (calls[receipt.callId]?.name == receipt.name) receipts.putIfAbsent(receipt.callId, receipt)
+        }
+        if (receipts.size == calls.size) break
+    }
+    return receipts
+}
+
 data class AgentToolDefinition(
     val name: String,
     val description: String,

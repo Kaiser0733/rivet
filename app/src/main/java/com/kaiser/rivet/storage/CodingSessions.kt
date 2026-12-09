@@ -1,6 +1,7 @@
 package com.kaiser.rivet.storage
 
 import com.kaiser.rivet.agent.CompactionNotice
+import com.kaiser.rivet.agent.recordedPresentationsAt
 import com.kaiser.rivet.agent.isTranscriptEvent
 import android.content.ContentValues
 import android.content.Context
@@ -186,7 +187,9 @@ internal class CodingSessions(
                 db.delete("active_events", "id=?", arrayOf(tail.first().first.toString()))
                 db.execSQL("DELETE FROM events WHERE id=(SELECT MAX(id) FROM events WHERE session_id=?)", arrayOf(id))
             }
-            messages.drop(count).forEach { message ->
+            for (index in count until messages.size) {
+                val message = messages[index]
+                recordPresentedFiles(db, id, messages, index)
                 val payload = json.encodeToString(AgentMessage.serializer(), message)
                 db.insertOrThrow("events", null, ContentValues().apply {
                     put("session_id", id)
@@ -290,6 +293,7 @@ internal class CodingSessions(
             db.delete("archive_pins", "session_id=?", arrayOf(id))
             db.delete("context_attempts", "session_id=?", arrayOf(id))
             db.delete("usage", "session_id=?", arrayOf(id))
+            db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             db.execSQL("UPDATE sessions SET interrupted=0, summary='', active_generation=active_generation+1, updated_at=? WHERE id=?",
@@ -407,7 +411,8 @@ internal class CodingSessions(
         db.beginTransaction()
         try {
             insertSession(db, id, cleanTitle, workspaceId, false)
-            events.forEach { message ->
+            events.forEachIndexed { index, message ->
+                recordPresentedFiles(db, id, events, index)
                 db.insertOrThrow("events", null, ContentValues().apply {
                     put("session_id", id)
                     put("payload", json.encodeToString(AgentMessage.serializer(), message))
@@ -498,6 +503,7 @@ internal class CodingSessions(
         db.beginTransaction()
         try {
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
+            db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             if (db.delete("sessions", "id=?", arrayOf(id)) != 1) throw IllegalArgumentException("Unknown session")
@@ -625,6 +631,17 @@ internal class CodingSessions(
             val line = "Turn ${window.turn} (${window.source}): ${window.match}"
             if (window.match.isNotBlank()) db.execSQL(
                 "INSERT OR IGNORE INTO archive_pins(session_id,excerpt) VALUES(?,?)", arrayOf(id, line))
+        }
+    }
+
+    internal suspend fun presentedHash(id: String, path: String): String? =
+        onDatabase { db -> meta(db, "presentation-$id/$path") }
+
+    private fun recordPresentedFiles(db: SQLiteDatabase, id: String, messages: List<AgentMessage>, index: Int) {
+        for (file in messages.recordedPresentationsAt(index)) {
+            val key = "presentation-$id/${file.path}"
+            if (file.sha256 != null) putMeta(db, key, file.sha256)
+            else db.delete("metadata", "key=?", arrayOf(key))
         }
     }
 

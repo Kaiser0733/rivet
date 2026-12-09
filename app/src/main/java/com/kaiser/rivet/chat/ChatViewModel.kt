@@ -22,6 +22,9 @@ import com.kaiser.rivet.agent.SecretRedactor
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentRunResult
 import com.kaiser.rivet.agent.AgentStopReason
+import com.kaiser.rivet.agent.AgentFileSnapshot
+import com.kaiser.rivet.agent.PresentationHistory
+import com.kaiser.rivet.agent.presentsFiles
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.AgentToolError
@@ -2798,12 +2801,12 @@ class ChatViewModel internal constructor(
             val capture = if (phone == null) null else turnSupport("phone capture") {
                 (getApplication<Application>() as? RivetApplication)?.phoneCapture
             }
-            val saveCapture: (suspend (String) -> String)? = workspace?.let { selected ->
+            val saveCapture: (suspend (String) -> AgentFileSnapshot)? = workspace?.let { selected ->
                 { capturePath ->
                     val file = File(capturePath)
                     val name = "screenshot-${file.name}"
                     file.inputStream().use { input ->
-                        SafAgentWorkspace(selected).writeDownloaded(name, input, expectedExistingHash = null).path
+                        SafAgentWorkspace(selected).writeDownloaded(name, input, expectedExistingHash = null)
                     }
                 }
             }
@@ -3111,6 +3114,9 @@ class ChatViewModel internal constructor(
                     snapshot.config.baseUrl), snapshot.config.model,
                     listOf(AgentReasoningBlock(text)))
             }
+            val presentationHistory = PresentationHistory { path ->
+                sessionId?.let { turnSupport("presented file version") { sessions?.presentedHash(it, path) } }
+            }
             val loop = AgentLoop(
                 secretValues = redactions,
                 requestModel = request@{ messages, _, onText ->
@@ -3265,7 +3271,9 @@ class ChatViewModel internal constructor(
                             summary = "Failed  ${call.name}",
                         )
                     }
-                    if (project == null) prepared else prepared.withExecute {
+                    if (call.name.presentsFiles()) {
+                        prepared.withExecute { presentationHistory.mark(prepared.execute()) }
+                    } else if (project == null) prepared else prepared.withExecute {
                         prepared.execute().also { result ->
                             if (!result.error) {
                                 val targets = project.targets(call).filterKeys {

@@ -1,5 +1,7 @@
 package com.kaiser.rivet.runtime
 
+import com.kaiser.rivet.agent.AgentFileSnapshot
+import com.kaiser.rivet.agent.PresentedFile
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentToolError
@@ -17,7 +19,7 @@ internal object PhoneCaptureTool {
     fun prepare(
         call: AgentToolCall,
         vision: () -> VisionSupport,
-        saveToProject: (suspend (String) -> String)? = null,
+        saveToProject: (suspend (String) -> AgentFileSnapshot)? = null,
         capture: suspend () -> PhoneCaptureResult,
     ) = PreparedAgentTool(call, null) {
         val args = runCatching { Json.parseToJsonElement(call.arguments) }.getOrNull()
@@ -26,14 +28,14 @@ internal object PhoneCaptureTool {
         val result = capture()
         val path = result.path ?: return@PreparedAgentTool failure(call, result.error ?: "phone_shot_unavailable",
             result.stage ?: "capture")
-        val savedPath = try { projectDeadline(30_000) { saveToProject(path) } }
+        val saved = try { projectDeadline(30_000) { saveToProject(path) } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return@PreparedAgentTool failure(call, "phone_shot_save_failed", "project_save") }
         val attachment = VisionCapability.shotAttachment(vision(), path)
         val screen = if (result.rivetVisible) "Rivet's own screen" else "the phone screen"
         val label = "Captured $screen. The screenshot is saved in the project and shown to the user in chat."
         val content = buildJsonObject {
-            put("path", savedPath)
+            put("path", saved.path)
             put("mime", "image/png")
             put("width", result.width)
             put("height", result.height)
@@ -42,7 +44,8 @@ internal object PhoneCaptureTool {
             if (!attachment.attached) put("vision_note", "The model can't view it, but the user can see it in chat.")
         }
         AgentToolResult(call.id, call.name, content.toString(), summary = label,
-            imagePath = attachment.imagePath, imageMime = if (attachment.attached) "image/png" else null)
+            imagePath = attachment.imagePath, imageMime = if (attachment.attached) "image/png" else null,
+            presentedFiles = listOf(PresentedFile(saved.path, "Phone screenshot", saved.sha256)))
     }
 
     private fun failure(call: AgentToolCall, code: String, stage: String = "request") =

@@ -14,7 +14,8 @@ class PromptSpineTest {
     @Test fun spineNamesTheModelAndKeepsVolatileFactsOut() {
         val text = PromptSpine.render(workspace = true, model = "deepseek-ai/DeepSeek-V4.1-Flash",
             phoneAccess = false)
-        assertTrue(text.contains("You are Rivet's coding agent, running on deepseek-ai/DeepSeek-V4.1-Flash."))
+        assertEquals("You are Rivet's coding agent, running on deepseek-ai/DeepSeek-V4.1-Flash. Keep replies concise.",
+            text.substringBefore('\n'))
         listOf("Current project:", "Granted folders:", "Approval prompts are on", "Full YOLO",
             "HOME and TMPDIR", "Today is").forEach { assertFalse(it, text.contains(it)) }
     }
@@ -23,6 +24,36 @@ class PromptSpineTest {
         val text = PromptSpine.render(workspace = true, model = "test-model", phoneAccess = false)
         assertTrue(text.contains("update_goal"))
         assertTrue(text.contains("complete or pause it"))
+    }
+
+    @Test fun questionsUseAttachmentsAndOnlyTheProjectFilesTheyNeed() {
+        val text = PromptSpine.render(workspace = true, model = "test-model")
+        assertTrue(text.contains("For questions or opinions, use the chat and attachments. " +
+            "Don't list, read or search project files for context. Read a file the user mentioned only if needed."))
+    }
+
+    @Test fun inspectionAndVerificationApplyToFileEdits() {
+        val text = PromptSpine.render(workspace = true, model = "test-model")
+        assertTrue(text.contains("When editing files, inspect them first, then verify changes with tool results and tests."))
+        assertTrue(text.contains("Report changes, results and any checks not run."))
+        assertFalse(text.contains("Inspect before editing, and verify changes"))
+    }
+
+    @Test fun replyLengthIsTheLastWorkspaceParagraph() {
+        val rule = "Match length to the request. Short, casual questions: a sentence or two, no headings or bullets."
+        for (phone in listOf(true, false)) {
+            for (visible in listOf(tools, emptyList())) {
+                val text = PromptSpine.render(workspace = true, model = "test-model", phoneAccess = phone, tools = visible)
+                assertEquals(rule, text.substringAfterLast("\n\n"))
+            }
+        }
+    }
+
+    @Test fun openUrlHandsOffPagesButNeverCarriesOutWebTasks() {
+        val text = PromptSpine.render(workspace = true, model = "test-model", phoneAccess = false)
+        assertTrue(text.contains("Use Rivet's browser_* tools for web tasks (open, search, read, click, type)."))
+        assertTrue(text.contains("open_url only hands a page to the user to view in their own browser; " +
+            "never use open_url to carry out a web task."))
     }
 
     @Test fun toolParagraphsRiseAndFallWithTheirTools() {

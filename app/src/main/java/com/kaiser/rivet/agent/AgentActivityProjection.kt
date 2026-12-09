@@ -43,39 +43,39 @@ object AgentActivityProjection {
         messages: List<AgentMessage>,
         liveEvents: List<AgentToolLifecycle> = emptyList(),
         workers: List<WorkerRecord> = emptyList(),
-    ): List<AgentConversationItem> {
+    ): List<AgentConversationItem> = buildList {
+        forEachItem(messages, liveEvents, workers) { _, item -> add(item) }
+    }
+
+    internal fun forEachItem(
+        messages: List<AgentMessage>,
+        liveEvents: List<AgentToolLifecycle>,
+        workers: List<WorkerRecord>,
+        emit: (Int, AgentConversationItem) -> Unit,
+    ) {
         val live = liveEvents.associateBy { it.correlationKey }
         val workersById = workers.associateBy { it.id }
         val spawnDetails = mutableMapOf<String, String>()
-        val nextToolIndex = IntArray(messages.size)
-        var nearestToolIndex = -1
-        for (index in messages.indices.reversed()) {
-            nextToolIndex[index] = nearestToolIndex
-            if (messages[index].role == AgentRole.Tool) nearestToolIndex = index
-        }
-        val items = mutableListOf<AgentConversationItem>()
         messages.forEachIndexed { index, message ->
             if (message.internalContext != null && message.role != AgentRole.Context) return@forEachIndexed
             when (message.role) {
-                AgentRole.User -> items += AgentConversationItem.Message(message)
+                AgentRole.User -> emit(index, AgentConversationItem.Message(message))
                 AgentRole.Assistant -> {
                     if (message.text.isNotBlank() || message.reasoning != null || message.interrupted) {
-                        items += AgentConversationItem.Message(AgentMessage.assistant(
-                            message.text, reasoning = message.reasoning, interrupted = message.interrupted))
+                        emit(index, AgentConversationItem.Message(AgentMessage.assistant(
+                            message.text, reasoning = message.reasoning, interrupted = message.interrupted)))
                     }
                     if (message.toolCalls.isNotEmpty()) {
-                        val resultIndex = nextToolIndex[index]
-                        val correlated = if (resultIndex < 0) emptyMap()
-                            else messages[resultIndex].toolResults.associateBy { it.callId }
+                        val correlated = messages.receiptsForCallsAt(index)
                         val operations = message.toolCalls.flatMap { call ->
                             operations(call, correlated[call.id], live[AgentToolLifecycle.keyFor(call.id)],
                                 workersById, spawnDetails)
                         }
-                        items += AgentConversationItem.Activity(AgentActivityGroup(
+                        emit(index, AgentConversationItem.Activity(AgentActivityGroup(
                             id = AgentToolLifecycle.groupKeyFor(message.toolCalls.asSequence().map { it.id }),
                             summary = summarize(operations),
                             operations = operations,
-                        ))
+                        )))
                     }
                 }
                 AgentRole.Tool -> Unit
@@ -83,15 +83,14 @@ object AgentActivityProjection {
                     val context = message.validatedContext()
                     when {
                         context?.kind == MemoryProposalDeclined.KIND ->
-                            items += AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE)
+                            emit(index, AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE))
                         context != null && CompactionNotice.isNotice(context.kind) ->
-                            items += AgentConversationItem.SystemNotice(CompactionNotice.display(context.content),
-                                message.goalCreated.takeIf { context.kind == CompactionNotice.COMMAND_KIND })
+                            emit(index, AgentConversationItem.SystemNotice(CompactionNotice.display(context.content),
+                                message.goalCreated.takeIf { context.kind == CompactionNotice.COMMAND_KIND }))
                     }
                 }
             }
         }
-        return items
     }
 
     private fun operations(

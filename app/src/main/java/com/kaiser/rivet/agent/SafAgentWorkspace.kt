@@ -28,6 +28,10 @@ class SafAgentWorkspace(private val workspace: SafWorkspace) : AgentWorkspace {
         }
     }
 
+    override suspend fun contentHash(path: String): String = call {
+        workspace.fingerprint(WorkspacePath.parse(path)).sha256
+    }
+
     override suspend fun read(path: String): AgentFileSnapshot = call {
         workspace.readTextFile(WorkspacePath.parse(path)).let {
             AgentFileSnapshot(it.path.value, it.text, it.sha256, it.size)
