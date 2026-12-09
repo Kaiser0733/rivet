@@ -1,3 +1,95 @@
+# Reasoning continuity (2.1.3)
+
+Branch `fix/reasoning-replay`, cut from `main` at `29e81a6e`.
+
+## Phase 1 research
+
+### dsh reference
+
+dsh keeps reasoning text as a durable content block (`{type:'reasoning', text}`) inside the assistant message; signatures and redacted payloads live only in the adapter-private replay envelope (`source.replayState`), index-aligned with the content blocks. `BlockAssembler.interruptedBlocks()` keeps closed and open text/reasoning blocks with non-whitespace content in stream order, assembles an unclosed reasoning block from the delivered prefix, and drops tool calls and unknown blocks. The abort path writes an `assistant/message` with `interrupted:true` and that prefix (or an `assistant/attempt` when empty). Aborts normally bypass the terminal finish event, so interrupted reasoning has no signature; dsh still keeps and displays it, and adapters replay it unsigned. Replay validates the envelope kind/version/model/block count; a bad envelope degrades to unsigned or foreign text rather than failing the request. Only an adapter that owns both the old and new route keeps replay metadata; switching adapters drops signatures but keeps the reasoning text.
+
+Files: `dsh-llm/src/assembler.ts:162-179`, `dsh-llm/src/types.ts:467-486`, `dsh-agent-loop/src/agent.ts:505-531`, `dsh-llm-deepseek/src/serialize.ts:26-38` / `replay.ts:39-63`, `dsh-llm-pi-ai/src/replay.ts:193-276`.
+
+### Rivet today
+
+`AgentMessage` has no reasoning field. `ChatViewModel.reasoningPreview` feeds only the transient `messageReasoning` UI map; `AgentLoop` persists a partial assistant only when answer text exists and gives it no reasoning. Anthropic thinking text/signature rides in `transportState`; Gemini keeps only signatures in `transportState`; OpenAI-compatible and ChatGPT-plan deliver reasoning text to `onReasoning` and discard it; local llama.cpp strips think tags before the callback, so it has no reasoning channel to show or replay. The request builders ignore reasoning except Anthropic's `transportState` replay, which currently sends blocks even when a signature is missing.
+
+### Per provider: accepts reasoning back?
+
+- **Anthropic** — yes, as signed `thinking` blocks. Signature required; unsigned or foreign blocks can produce a 400. Rivet has the signature in the stream (`signature_delta`) and already stores it per thinking block. Missing signature: store and display only; never send.
+- **Gemini** — yes, as `thought` parts carrying `thoughtSignature`. Same rule: only signed thought parts replay; unsigned thought text stays in the transcript. Rivet currently captures one text signature and drops thought text, so a thought part cannot be reconstructed.
+- **DeepSeek chat API** — yes when the request carries tools. DeepSeek's Thinking Mode docs (https://api-docs.deepseek.com/guides/thinking_mode) state that with `tools` present, `reasoning_content` from all previous turns must be passed back and is concatenated into context; omitting it returns 400. Without tools, it is ignored and not concatenated. Rivet's agent requests carry tools, so DeepSeek is a replay provider, using `reasoning_content` with no signature. `ProviderType.OpenAiCompatible` endpoints confirmed by host/model name as DeepSeek are covered.
+- **OpenRouter** — its OpenAI-compatible reasoning models use interleaved `reasoning_content`; OpenRouter model metadata advertises `interleaved.field: reasoning_content`. Replay as `reasoning_content` (no signature).
+- **OpenAI official chat-completions** — no reasoning-content field on assistant input. Store and display only.
+- **ChatGPT plan (Responses API)** — reasoning items carry opaque `encrypted_content` and item ids; Rivet currently stores neither and sends `store:false`. Capturing/replaying those items is a separate change; store and display only for now, documented as a gap.
+- **Local llama.cpp** — no reasoning callback; think tags are filtered out. No replay and no visible reasoning; no channel to preserve.
+
+### Plumbing findings
+
+`AgentContext.serializedBytes` and `ContextBudget` already count every serialized message field, so a defaulted reasoning field is included in the budget automatically. Compaction preserves whole assistant messages (including opaque state) but its summary input ignores reasoning, so removed reasoning does not leak back through the checkpoint. The trimming lever is missing: `ContextBudget` can only drop whole messages or prune tool results, never old reasoning while keeping its assistant text. `SecretRedactor` does not touch `transportState`; a new reasoning field needs the same redaction. Old rows are forward-compatible because the session JSON ignores unknown keys and new fields can be defaulted.
+
+## Phase 2 implementation
+
+Fix commit: `1e142841 Keep reasoning with its assistant message`.
+
+### Durable reasoning
+
+`AgentMessage` now carries `reasoning: AgentReasoning?` (`provider`, requested `model`, ordered `AgentReasoningBlock`s with text, signature, redacted flag) and `interrupted: Boolean`. Both default, so old rows decode unchanged. The session codec, SQLite/DataStore saves, context-budget byte count, secret redaction and compaction copies all carry the field; no separate side store was added.
+
+`AgentLoop` accepts a `reasoningNow` snapshot from the live stream and attaches it to every assistant message it creates: completed responses use the provider's structured response when available, otherwise the displayed text; cancellations, mid-stream provider errors and incomplete generations create an interrupted assistant even when no answer text arrived, with the exact streamed reasoning prefix. An incomplete reply that still has text keeps the existing `[Reply incomplete …]` marker. Completed tool-call messages are already durable before the next request, so an interrupted reasoning message is appended after them, not spliced in.
+
+The Thinking fold now reads the stored trace when the transient `messageReasoning` map is empty (app restart/reopen), and an interrupted trace is titled `Think · stopped`. The transcript projection keeps reasoning-only and interrupted assistant messages instead of dropping them because their text is empty.
+
+### Replay by provider
+
+- **Anthropic** — signed `thinking` blocks are rebuilt before answer text. Unsigned blocks and foreign/other-model traces are never emitted. Redacted thinking is emitted as `redacted_thinking` only when its opaque payload is present. Legacy sessions that still have signed blocks in `transportState` keep replaying; unsigned legacy blocks stop being sent.
+- **Gemini** — signed thought parts are rebuilt as `thought: true` parts with their `thoughtSignature`. Unsigned thought text stays display-only. Answer-text signatures and per-tool-call signatures retain their existing path.
+- **DeepSeek** — `reasoning_content` is replayed on assistant messages. DeepSeek's Thinking Mode docs state that with tools present, all previous turns' reasoning must be passed back or the API returns 400; without tools it is ignored. Rivet's agent requests carry tools. DeepSeek is detected by provider host or model name on the OpenAI-compatible path.
+- **OpenRouter** — replayed as `reasoning_content`, matching its interleaved reasoning field.
+- **OpenAI official / ChatGPT plan / Local** — store and display only. OpenAI chat-completions has no accepted assistant reasoning field; ChatGPT Responses reasoning items need opaque `encrypted_content` and item ids that Rivet does not capture; local llama.cpp never surfaces reasoning to the callback.
+
+### Rejection fallback and learning
+
+`AgentRequest.replayReasoning` lets a turn suppress replay without rewriting messages. A provider error that plausibly concerns a replayed block (request-style provider message, invalid response, or HTTP 400–499) gets exactly one immediate retry with `replayReasoning = false`. Before the retry, `ProviderConfig.reasoningReplayBlocked` records the model, so later turns omit replay for that provider+model. Endpoint edits clear the set. The retry remains inside the turn, so the turn still succeeds and the error surface is not reached. A second failure propagates normally; there is no retry loop.
+
+### Budget, compaction and cache shape
+
+`AgentContext.dropOldestReasoning` removes whole reasoning traces from oldest assistant messages first and always keeps the newest trace. `ContextPreparation` tries that removal before tool-body pruning or summarisation; `CodingSessions.validProjection` allows an assistant message's reasoning to differ during that compaction step. Old reasoning never comes back through the summary because summary input still reads only text/tool calls. Removed assistant messages remove their reasoning with them.
+
+Replay builds request JSON without touching the stored messages. The cache test serialises the earlier messages before and after a replay build and asserts byte equality; the reasoning rides on its own assistant message only.
+
+### State walk
+
+1. Stop before answer/tool: interrupted assistant with partial reasoning, persisted, fold shows it with `stopped`. Covered by `stopDuringReasoningPersistsAnInterruptedAssistantWithThePlan`.
+2. Stop after text starts: same message carries partial text and reasoning; text keeps its existing cancellation/incomplete handling. Covered by `stopAfterAnswerTextStartsKeepsBothPartialTextAndReasoning`.
+3. Tool calls completed before the stop: the new interrupted assistant is appended after the tool result, verified at the loop seam by `interruptedReasoningIsAddedAfterCompletedToolMessages`.
+4. Next turn: stored reasoning is attached to its assistant message and provider clients replay it in the accepted shape. Covered by `completedTurnReasoningIsInTheNextRequest`, `aStopOnDeepSeekReplaysItsReasoningWithoutASignature`, and the Anthropic/Gemini/DeepSeek wire tests.
+5. Completed turn: reasoning is stored on the assistant and replayed on later turns. Covered by the completed-turn test above.
+6. Provider error mid-reasoning: interrupted reasoning is persisted and the existing error surface stays. Covered by `aProviderErrorMidReasoningAlsoKeepsThePartialPlan`.
+7. Restart/reopen: the codec round-trip test and the Compose fold test decode the stored message and show the same text and stopped badge without the transient map.
+8. Model switch: the provider/model attribution is checked before replay; foreign or other-model signed thinking is withheld and no request is built with it. Covered by `foreignSignedThinkingIsWithheldWithoutAnError` and the model match in each client. If the target still refuses for another reason, the one-retry fallback applies.
+9. Compaction: surviving assistant messages keep reasoning; removed groups and their reasoning are gone, and the summary does not recreate thoughts.
+10. Goal rounds use the same message list and request builder; no goal-specific reasoning branch was added, so the existing goal-chain cache shape is unchanged.
+
+### Tests and evidence
+
+New/updated tests: `ReasoningReplayTest` (Anthropic signed/unsigned/foreign, Gemini thought part, DeepSeek/OpenAI split, cache bytes, codec round-trip, oldest-first trim), `AgentLoopTest` (reasoning-only stop, stop after tool results, partial text unchanged), `ChatViewModelTest` (stop durability, reasoning in next request, provider error, one-retry success and learning), `AgentActivityProjectionTest` (reasoning-only projection), `ReasoningTranscriptTest` (stored fold + stopped badge after codec).
+
+Parent-red evidence (`main` at `29e81a6e`, production reverted, equivalent parent-compatible tests): `redStopDuringReasoningLeavesADurableAssistantMessage`, `redStopAfterPartialTextKeepsReasoningInDurableJson`, and `redRejectedReplayRetriesOnceAndTheTurnSucceeds` all failed on the parent (log `reason-red-runtime2.log`: 3 tests, 3 failed). New-API tests failed compilation on the parent because `AgentReasoning`, the reasoning fields, `reasoningNow`, and `replayReasoning` do not exist (`reason-red-compile.log`).
+
+Branch-green evidence: focused reasoning/agent/provider/UI runs all green; final app suite **2,175 tests across 353 classes, 0 failures, 0 errors, 0 skips**. Terminal module rerun **2 tests, 0 failures**. Total **2,177**.
+
+### Honest gaps
+
+- No provider was exercised against a live API in this session. The shapes come from Rivet's existing clients, dsh's adapters, DeepSeek's published Thinking Mode docs, and OpenRouter model metadata; Anthropic/Gemini signature rules are enforced from documented behaviour, not a live 400 probe.
+- The retry trigger is heuristic (provider-style error, invalid response, or 400–499). A 400 caused by something else while reasoning is present will also get one reasoning-free retry before the real error is shown.
+- Anthropic/Gemini partial reasoning from a cancelled stream is normally unsigned, so it is stored and displayed but not replayed. Only a completed response yields a usable signature. This is the provider limit the brief allows, not a resumed plan.
+- Gemini legacy `transportState` carries only signatures, not thought text; old sessions cannot reconstruct signed thought parts. Old Anthropic signed thinking still replays.
+- ChatGPT-plan reasoning items (`encrypted_content`, item ids) are not captured, so that route is store/display only.
+- Local llama.cpp never exposes reasoning to Rivet; it is neither shown nor replayed.
+- The UI stopped badge and reopen path are covered by a Compose seam (`ReasoningTranscriptTest`), not a device run.
+- No goal-round-specific reasoning test was added; goal rounds are covered by the shared message/request path and the existing goal suite.
+
 # Goal rounds
 
 Branch `feat/goal-rounds` from `6d01e8ce`.
