@@ -35,24 +35,23 @@ class BrowserTools(private val session: BrowserSession) {
         visionSupport: () -> VisionSupport = { VisionSupport.Unknown },
     ): PreparedAgentTool? {
         if (call.name !in NAMES) return null
-        val prepared = prepare(call, visionSupport) { true } ?: return null
+        val prepared = prepare(call, visionSupport) ?: return null
         return lease?.wrap(owner, prepared) ?: prepared
     }
 
     suspend fun prepare(call: AgentToolCall): PreparedAgentTool? =
-        prepare(call, { VisionSupport.Unknown }) { true }
+        prepare(call) { VisionSupport.Unknown }
 
     private suspend fun prepare(
         call: AgentToolCall,
         visionSupport: () -> VisionSupport,
-        claimRenderer: () -> Boolean,
     ): PreparedAgentTool? {
         if (call.name !in NAMES) return null
         val prepared = try {
             val args = runCatching { json.parseToJsonElement(call.arguments).jsonObject }
                 .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
             when (call.name) {
-                "browser_open" -> prepareOpen(call, args, claimRenderer)
+                "browser_open" -> prepareOpen(call, args)
                 "browser_eval" -> readOnly(call) { eval(call, args) }
                 "browser_console" -> readOnly(call) { console(call, args) }
                 "browser_key" -> prepareKey(call, args)
@@ -81,15 +80,24 @@ class BrowserTools(private val session: BrowserSession) {
         }
         return prepared?.withExecute {
             session.noteAgentTool(call.name)
-            prepared.execute()
+            try { prepared.execute() } finally { session.finishChatBrowserWork() }
         }
     }
 
     private suspend fun prepareOpen(
         call: AgentToolCall,
         args: JsonObject,
-        claimRenderer: () -> Boolean,
     ): PreparedAgentTool {
+        val mode = when (args.string("mode").ifEmpty { "auto" }) {
+            "auto" -> BrowserOpenMode.Auto
+            "reader" -> BrowserOpenMode.Reader
+            "visual" -> BrowserOpenMode.Visual
+            else -> throw BrowserFailure("invalid_arguments", "mode must be auto, reader, or visual.")
+        }
+        val newWindow = args["new_window"]?.let { flag ->
+            (flag as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+                ?: throw BrowserFailure("invalid_arguments", "new_window must be true or false.")
+        } ?: false
         val previewEntry = args.string("preview_entry")
         val url = if (previewEntry.isNotBlank()) {
             val root = args.string("preview_root")
@@ -101,7 +109,7 @@ class BrowserTools(private val session: BrowserSession) {
         return readOnly(call) {
             val normalized = BrowserUrlPolicy.normalize(url)
             val preview = previewEntry.isNotBlank() || BrowserAuthGuard.isLoopback(normalized)
-            val result = session.openForAgent(normalized, args.bool("new_window"), preview, claimRenderer)
+            val result = session.openForAgent(normalized, newWindow, preview, mode)
             value(call, buildJsonObject {
                 put("url", result.url)
                 put("title", result.title)
@@ -121,7 +129,14 @@ class BrowserTools(private val session: BrowserSession) {
                 put("viewport", buildJsonObject {
                     put("width", result.viewportWidth); put("height", result.viewportHeight)
                 })
-                if (preview) put("visual", true)
+                val visual = result.surface == BrowserSurface.Visual
+                put("visual", visual)
+                put("mode", if (visual) "visual" else "reader")
+                result.text?.let {
+                    put("text", it)
+                    put("chunk", 0)
+                    put("is_last", result.chunks <= 1)
+                }
             }, "Opened  ${result.title.ifBlank { result.url }}")
         }
     }
@@ -257,7 +272,9 @@ class BrowserTools(private val session: BrowserSession) {
     }
 
     private suspend fun targetFailure(call: AgentToolCall, message: String): AgentToolResult {
-        val shot = runCatching { session.screenshot() }.getOrNull()
+        val shot = try { session.screenshot() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
         return failure(call, "browser_target", message, requiredAction = null) {
             if (shot != null) {
                 put("screenshot", shot.path)
@@ -610,8 +627,10 @@ class BrowserTools(private val session: BrowserSession) {
 
         val definitions = listOf(
             AgentToolDefinition("browser_open",
-                "Open an address or search Google for words. Pass preview_root/preview_entry for a project preview.",
-                schema(emptyList(), "url" to string, "new_window" to boolean,
+                "Open an address or search Google in the current tab. Auto reads public text and renders local previews. Use visual for signed-in or interactive pages; raw text always uses the reader. Set new_window=true only to open another tab.",
+                schema(emptyList(), "url" to string, "mode" to buildJsonObject {
+                    put("type", "string"); put("enum", JsonArray(listOf("auto", "reader", "visual").map(::JsonPrimitive)))
+                }, "new_window" to buildJsonObject { put("type", "boolean"); put("default", false) },
                     "preview_root" to string, "preview_entry" to string),
                 guidance = com.kaiser.rivet.agent.ToolGuidance.UNTRUSTED_WEB),
             AgentToolDefinition("browser_eval",
