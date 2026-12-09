@@ -1103,84 +1103,63 @@ class BrowserSession(
             title, width, height, budget.tier, alive, detail)
     }
 
-    suspend fun waitFor(
-        selector: String? = null,
-        text: String? = null,
-        gone: Boolean = false,
-        networkIdle: Boolean = false,
-        js: String? = null,
-        timeoutMs: Long = 5_000L,
-        pollMs: Long = 150L,
-    ): BrowserWaitResult {
-        if (selector.isNullOrBlank() && text.isNullOrBlank() && !networkIdle && js.isNullOrBlank()) {
-            throw BrowserFailure("invalid_arguments",
-                "Provide at least one condition: selector, text, network_idle, or js.")
-        }
+    internal suspend fun waitFor(condition: BrowserWaitCondition, timeoutMs: Long, pollMs: Long): BrowserWaitResult {
         if (activeUrl.isBlank()) throw BrowserFailure("browser_not_open", "Open a page first.")
-        if (!js.isNullOrBlank() && !_state.value.allowJs) {
-            throw BrowserFailure("browser_js_disabled",
-                "JavaScript is disabled. Enable JavaScript or wait on selector/text instead.")
-        }
-        val timeout = timeoutMs.coerceIn(100L, 15_000L)
-        val poll = pollMs.coerceIn(50L, 1_000L)
-        actionLock.withLock {
-            val view = ensureRenderer()
-            loadForInteraction(view, activeUrl)
-            val url = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-            installNetworkHook(view)
-            installConsoleErrorHook(view)
+        if (condition.js != null && !_state.value.allowJs) {
+            throw BrowserFailure("browser_js_disabled", "JavaScript is disabled. Use a URL condition instead.")
         }
         val started = SystemClock.elapsedRealtime()
-        var stableSince = 0L
-        var stableCount = -1
-        val condition = buildString {
-            if (!selector.isNullOrBlank()) append("selector:$selector")
-            if (!text.isNullOrBlank()) append(if (isNotEmpty()) " + " else "").append("text:\"$text\"")
-            if (networkIdle) append(if (isNotEmpty()) " + " else "").append("network_idle")
-            if (!js.isNullOrBlank()) append(if (isNotEmpty()) " + " else "").append("js")
-            if (gone) append(" (gone=true)")
+        val matchedUrl = withTimeoutOrNull(timeoutMs) { waitOnPage(condition, pollMs) }
+        return BrowserWaitResult(matchedUrl != null, SystemClock.elapsedRealtime() - started,
+            matchedUrl ?: currentUrl(), _state.value.title, condition.describe())
+    }
+
+    private suspend fun waitOnPage(condition: BrowserWaitCondition, pollMs: Long): String {
+        val view = actionLock.withLock {
+            requireNoPageModal()
+            ensureRenderer().also { loadInteraction(it) }
         }
+        var quietSince = 0L
+        var lastCount = -1
+        var lastUrl: String? = null
         while (true) {
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (_state.value.driving == BrowserDriving.User) {
-                throw BrowserFailure("browser_user_driving",
-                    "The user is driving the browser. Ask them to hand it back, then retry browser_wait_for.")
-            }
-            if (renderer == null || _state.value.teardownRequested) {
-                throw BrowserFailure("browser_renderer_unavailable",
-                    "The browser renderer stopped during the wait. Call browser_reset(reopen=true) and retry.")
-            }
-            val probe = actionLock.withLock { waitProbe(selector, text, gone, networkIdle, js) }
-            var networkMatched = true
-            if (networkIdle) {
-                val now = SystemClock.elapsedRealtime()
-                if (!pageLoading && probe.readyComplete && probe.inFlight == 0) {
-                    if (stableCount != probe.resourceCount) {
-                        stableCount = probe.resourceCount
-                        stableSince = now
-                    }
-                    networkMatched = stableSince > 0L && now - stableSince >= 500L
-                } else {
-                    stableSince = 0L
-                    stableCount = -1
-                    networkMatched = false
+            val match = actionLock.withLock {
+                requireNoPageModal()
+                if (_state.value.driving == BrowserDriving.User) {
+                    throw BrowserFailure("browser_user_driving", "The user is driving the browser. Ask them to hand it back.")
                 }
+                if (renderer !== view || _state.value.teardownRequested) {
+                    throw rendererFailure?.let(::observed) ?: BrowserFailure("browser_renderer_lost",
+                        "The page view closed during the wait. Try opening it again.")
+                }
+                val url = withContext(Dispatchers.Main) { view.url }
+                if (url != lastUrl) lastCount = -1
+                lastUrl = url
+                if (condition.url != null && url != condition.url) return@withLock null
+
+                if (condition.needsDom) {
+                    val probe = waitProbe(view, condition)
+                    if (condition.networkIdle) {
+                        if (pageLoading || !probe.readyComplete || probe.inFlight != 0) {
+                            lastCount = -1
+                            return@withLock null
+                        }
+                        val now = SystemClock.elapsedRealtime()
+                        if (lastCount != probe.resourceCount) {
+                            quietSince = now
+                            lastCount = probe.resourceCount
+                        }
+                        if (now - quietSince < 500L) return@withLock null
+                    }
+                    if (!probe.selectorMatched || !probe.textMatched) return@withLock null
+                }
+                if (condition.js != null && !evalPredicate(view, condition.js)) return@withLock null
+                // A redirect during the DOM probe cannot satisfy conditions on the previous URL.
+                if (condition.url != null && withContext(Dispatchers.Main) { view.url } != url) null
+                else url ?: activeUrl
             }
-            var matched = probe.selectorMatched && probe.textMatched && networkMatched
-            if (js != null && js.isNotBlank() && matched) {
-                matched = evalPredicate(js)
-            }
-            if (matched) {
-                val url = currentUrl()
-                return BrowserWaitResult(true, SystemClock.elapsedRealtime() - started,
-                    url, _state.value.title, condition)
-            }
-            val elapsed = SystemClock.elapsedRealtime() - started
-            if (elapsed >= timeout) {
-                throw BrowserFailure("browser_wait_timeout",
-                    "Timed out after ${elapsed}ms waiting for $condition. Inspect current state with browser_status, browser_console, or browser_read.")
-            }
-            delay(poll)
+            if (match != null) return match
+            delay(pollMs)
         }
     }
 
@@ -1192,34 +1171,31 @@ class BrowserSession(
         val resourceCount: Int,
     )
 
-    private suspend fun waitProbe(
-        selector: String?,
-        text: String?,
-        gone: Boolean,
-        networkIdle: Boolean,
-        js: String?,
-    ): WaitProbe {
-        val raw = evaluate(renderer ?: throw BrowserFailure("browser_renderer_unavailable",
-            "The browser renderer stopped during the wait. Call browser_reset(reopen=true) and retry."),
-            waitProbeScript(selector, text, gone))
+    private suspend fun waitProbe(view: WebView, condition: BrowserWaitCondition): WaitProbe {
+        val raw = evalScript(view, waitProbeScript(condition))
         val clean = BrowserElementRefs.unwrapJsResult(raw)
         val obj = runCatching { org.json.JSONObject(clean) }.getOrNull()
+            ?: throw BrowserFailure("browser_wait_probe_failed", "The page did not return the wait condition.")
+        if (obj.optBoolean("invalidSelector")) throw BrowserFailure("invalid_arguments", "Use a valid CSS selector.")
         return WaitProbe(
-            selectorMatched = obj?.optBoolean("selector", true) ?: true,
-            textMatched = obj?.optBoolean("text", true) ?: true,
-            readyComplete = obj?.optString("ready", "") == "complete",
-            inFlight = obj?.optInt("inFlight", 0) ?: 0,
-            resourceCount = obj?.optInt("resources", 0) ?: 0,
+            selectorMatched = obj.optBoolean("selector", false),
+            textMatched = obj.optBoolean("text", false),
+            readyComplete = obj.optString("ready") == "complete",
+            inFlight = obj.optInt("inFlight", -1),
+            resourceCount = obj.optInt("resources", -1),
         )
     }
 
-    private suspend fun evalPredicate(expression: String): Boolean {
-        val view = renderer ?: return false
-        val wrapped = try { BrowserEvalPolicy.wrapScript(expression) } catch (_: IllegalArgumentException) { return false }
+    private suspend fun evalPredicate(view: WebView, expression: String): Boolean {
+        val wrapped = try { BrowserEvalPolicy.wrapScript(expression) } catch (e: IllegalArgumentException) {
+            throw BrowserFailure("invalid_arguments", e.message ?: "The JS condition is not valid.")
+        }
         val raw = withTimeoutOrNull(500L) { evalScript(view, wrapped) } ?: return false
         val clean = BrowserElementRefs.unwrapJsResult(raw)
-        val obj = runCatching { org.json.JSONObject(clean) }.getOrNull() ?: return false
-        if (!obj.optBoolean("ok", false)) return false
+        val obj = runCatching { org.json.JSONObject(clean) }.getOrNull()
+            ?: throw BrowserFailure("browser_wait_probe_failed", "The page did not return the JS condition.")
+        if (!obj.optBoolean("ok", false)) throw BrowserFailure("browser_eval_exception",
+            obj.optString("message", "The page could not run the JS condition."))
         return when (val value = obj.opt("value")) {
             is Boolean -> value
             is Number -> value.toDouble() != 0.0
@@ -1229,7 +1205,7 @@ class BrowserSession(
         }
     }
 
-    private fun waitProbeScript(selector: String?, text: String?, gone: Boolean): String = """
+    private fun waitProbeScript(condition: BrowserWaitCondition): String = """
         (function(){
           function visible(el){
             if(!el) return false;
@@ -1239,16 +1215,18 @@ class BrowserSession(
             var r=el.getBoundingClientRect();
             return r.width>0&&r.height>0;
           }
-          var sel=${jsonString(selector)};
-          var txt=${jsonString(text)};
-          var gone=${gone};
-          var el=sel?document.querySelector(sel):null;
+          var sel=${jsonString(condition.selector)};
+          var txt=${jsonString(condition.text)};
+          var gone=${condition.gone};
+          var el;
+          try { el=sel?document.querySelector(sel):null; }
+          catch(e) { return JSON.stringify({invalidSelector:true}); }
           var selMatch=sel?(gone?!visible(el):visible(el)):true;
-          var body=(document.body&&document.body.innerText)||'';
+          var body=txt&&document.body?document.body.innerText:'';
           var textMatch=txt?(gone?body.indexOf(txt)<0:body.indexOf(txt)>=0):true;
           return JSON.stringify({selector:!!selMatch,text:!!textMatch,
             ready:document.readyState,inFlight:window.__rivetInFlight||0,
-            resources:(performance.getEntriesByType?performance.getEntriesByType('resource').length:0)});
+            resources:(${condition.networkIdle}&&performance.getEntriesByType?performance.getEntriesByType('resource').length:0)});
         })()
     """.trimIndent()
 

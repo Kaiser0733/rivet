@@ -1,0 +1,108 @@
+package com.kaiser.rivet.browser
+
+import android.app.Application
+import android.webkit.ValueCallback
+import android.webkit.WebView
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [28])
+class BrowserWaitContractTest {
+    private val start = "http://127.0.0.1:3100/job"
+    private var liveUrl = start
+    private lateinit var session: BrowserSession
+    private var probes = 0
+    private var answer: (ValueCallback<String>?) -> Unit = { it?.onReceiveValue("null") }
+
+    @Before fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val app: Application = RuntimeEnvironment.getApplication()
+        session = BrowserSession(app, null)
+        val view = object : WebView(app) {
+            override fun getUrl() = liveUrl
+            override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {
+                if (script.contains("var sel=")) {
+                    probes++
+                    answer(callback)
+                } else callback?.onReceiveValue("null")
+            }
+        }
+        view.layout(0, 0, 720, 1480)
+        session.attach(view)
+        view.right = 720
+        view.bottom = 1480
+        view.webViewClient.onPageFinished(view, start)
+    }
+
+    @After fun tearDown() {
+        runBlocking { session.awaitPendingWorkForTest() }
+        Dispatchers.resetMain()
+    }
+
+    private suspend fun wait(args: String): AgentToolResult =
+        BrowserTools(session).prepare(AgentToolCall("wait", "browser_wait_for", args))!!.execute()
+
+    @Test fun exactUrlCanChangeDuringOneWaitWithoutDomOrScriptEvaluation() = runTest {
+        val target = "$start#finished"
+        launch { delay(750); liveUrl = target }
+        val result = wait("""{"url":"$target","timeout_ms":30000,"poll_ms":250}""")
+        assertFalse(result.content, result.error)
+        val reply = JSONObject(result.content)
+        assertTrue(reply.getBoolean("matched"))
+        assertFalse(reply.getBoolean("timed_out"))
+        assertEquals(target, reply.getString("url"))
+        assertEquals(0, probes)
+    }
+
+    @Test fun allConditionsMustMatchOnTheSamePage() = runTest {
+        val target = "$start#done"
+        answer = { callback ->
+            callback?.onReceiveValue(JSONObject.quote("""{"selector":true,"text":${probes >= 2}}"""))
+        }
+        launch { delay(250); liveUrl = target }
+        val reply = wait("""{"selector":".ready","text":"finished","url":"$target","timeout_ms":2000,"poll_ms":250}""")
+        assertFalse(reply.content, reply.error)
+        assertEquals(target, JSONObject(reply.content).getString("url"))
+        assertEquals(2, probes)
+    }
+
+    @Test fun stalledWebViewCallbackExpiresInsideTheRequestedBound() = runTest {
+        answer = { }
+        val result = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+            wait("""{"selector":"#complete","timeout_ms":100}""")
+        }
+        val reply = JSONObject(requireNotNull(result) { "Wait outlived its 100ms bound" }.content)
+        assertEquals("browser_wait_timeout", reply.getString("error"))
+        assertFalse(reply.getBoolean("matched"))
+        assertTrue(reply.getBoolean("timed_out"))
+        assertTrue(reply.getString("required_action").isNotBlank())
+    }
+
+    @Test fun anUnreadableSelectorProbeIsNeverReportedAsPresent() = runTest {
+        val result = wait("""{"selector":"[","timeout_ms":300}""")
+        assertTrue(result.content, result.error)
+        assertEquals("browser_wait_probe_failed", JSONObject(result.content).getString("error"))
+    }
+}

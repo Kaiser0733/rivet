@@ -346,27 +346,28 @@ class BrowserTools(private val session: BrowserSession) {
     }
 
     private suspend fun waitFor(call: AgentToolCall, args: JsonObject): AgentToolResult {
-        val selector = args.string("selector").takeIf { it.isNotBlank() }
-        val text = args.string("text").takeIf { it.isNotBlank() }
-        val networkIdle = args.bool("network_idle")
-        val js = args.string("js").takeIf { it.isNotBlank() }
-        if (selector == null && text == null && !networkIdle && js == null) {
-            throw BrowserFailure("invalid_arguments",
-                "Provide at least one condition: selector, text, network_idle, or js.")
+        val condition = BrowserWaitCondition(
+            args.string("selector").takeIf { it.isNotBlank() }, args.string("text").takeIf { it.isNotBlank() },
+            args.string("url").takeIf { it.isNotBlank() }, args.bool("gone"), args.bool("network_idle"),
+            args.string("js").takeIf { it.isNotBlank() },
+        )
+        val timeout = args.int("timeout_ms") ?: BrowserWaitLimits.DEFAULT_MS
+        val poll = args.int("poll_ms") ?: BrowserWaitLimits.DEFAULT_POLL_MS
+        if (timeout !in BrowserWaitLimits.MIN_MS..BrowserWaitLimits.MAX_MS) {
+            throw BrowserFailure("invalid_arguments", "timeout_ms must be ${BrowserWaitLimits.MIN_MS}..${BrowserWaitLimits.MAX_MS}.")
         }
-        val timeout = args.int("timeout_ms") ?: 5_000
-        val poll = args.int("poll_ms") ?: 150
-        if (timeout !in 100..15_000) throw BrowserFailure("invalid_arguments", "timeout_ms must be 100..15000.")
         if (poll !in 50..1_000) throw BrowserFailure("invalid_arguments", "poll_ms must be 50..1000.")
-        val result = session.waitFor(selector, text, args.bool("gone"), networkIdle, js,
-            timeout.toLong(), poll.toLong())
-        return value(call, buildJsonObject {
+        val result = session.waitFor(condition, timeout.toLong(), poll.toLong())
+        val details: JsonObjectBuilder.() -> Unit = {
             put("matched", result.matched)
+            put("timed_out", !result.matched)
             put("elapsed_ms", result.elapsedMs)
             put("url", result.url)
             put("title", result.title)
             put("condition", result.condition)
-        }, "Browser condition matched")
+        }
+        return if (result.matched) value(call, buildJsonObject(details), "Browser condition matched")
+        else failure(call, "browser_wait_timeout", "The condition was not met within ${timeout}ms.", details = details)
     }
 
     private suspend fun reset(call: AgentToolCall, args: JsonObject): AgentToolResult {
@@ -637,11 +638,11 @@ class BrowserTools(private val session: BrowserSession) {
                         put("type", "integer"); put("minimum", 0); put("maximum", 2000)
                     })),
             AgentToolDefinition("browser_wait_for",
-                "Wait for all supplied conditions: visible selector/text (or gone), 500 ms network idle, or a JS predicate. Use this instead of run_command sleep polling.",
-                schema(emptyList(), "selector" to string, "text" to string, "gone" to boolean,
+                "Wait for all supplied conditions in the current tab: visible selector/text (gone checks absence), exact URL, 500 ms network idle, or a JS predicate. Default 30 s, maximum 120 s. Use instead of run_command sleep polling.",
+                schema(emptyList(), "selector" to string, "text" to string, "url" to string, "gone" to boolean,
                     "network_idle" to boolean, "js" to string,
                     "timeout_ms" to buildJsonObject {
-                        put("type", "integer"); put("minimum", 100); put("maximum", 15000)
+                        put("type", "integer"); put("minimum", BrowserWaitLimits.MIN_MS); put("maximum", BrowserWaitLimits.MAX_MS)
                     },
                     "poll_ms" to buildJsonObject {
                         put("type", "integer"); put("minimum", 50); put("maximum", 1000)
