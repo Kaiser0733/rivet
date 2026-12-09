@@ -136,10 +136,9 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
     }
     val navigate: (String) -> Unit = { input ->
         clearUrlFocus()
-        val target = BrowserUrlPolicy.addressTarget(input)
-        if (target != null) scope.launch {
+        if (!BrowserUrlPolicy.isBlankTab(input.trim())) scope.launch {
             try {
-                session.openVisual(target, userInitiated = true)
+                session.openVisual(input, userInitiated = true)
             } catch (error: BrowserFailure) {
                 session.showError(error)
             }

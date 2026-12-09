@@ -96,7 +96,7 @@ class BrowserTools(private val session: BrowserSession) {
         } else args.string("url")
         if (url.isBlank()) throw BrowserFailure("browser_invalid_url", "browser_open needs a URL or a preview entry.")
         return readOnly(call) {
-            val normalized = BrowserOpenPreflight.normalize(url)
+            val normalized = BrowserUrlPolicy.normalize(url)
             val preview = previewEntry.isNotBlank() || BrowserAuthGuard.isLoopback(normalized)
             val result = session.openForAgent(normalized, args.bool("new_window"), preview, claimRenderer)
             value(call, buildJsonObject {
@@ -606,7 +606,7 @@ class BrowserTools(private val session: BrowserSession) {
 
         val definitions = listOf(
             AgentToolDefinition("browser_open",
-                "Open HTTP(S) in Rivet, or pass preview_root/preview_entry for a project preview.",
+                "Open an address or search Google for words. Pass preview_root/preview_entry for a project preview.",
                 schema(emptyList(), "url" to string, "new_window" to boolean,
                     "preview_root" to string, "preview_entry" to string),
                 guidance = com.kaiser.rivet.agent.ToolGuidance.UNTRUSTED_WEB),

@@ -23,8 +23,10 @@ object BrowserUrlPolicy {
 
     internal fun isBlankTab(url: String): Boolean = url.isBlank() || url == "about:blank"
 
-    /** Typed loopback URLs are normalized, wildcard hosts and cleartext are named. */
-    fun normalize(raw: String): String = BrowserOpenPreflight.normalize(raw)
+    fun normalize(raw: String): String {
+        val target = addressTarget(raw) ?: throw BrowserFailure("browser_invalid_url", "Enter a page address or search terms.")
+        return BrowserOpenPreflight.normalize(target)
+    }
 
     fun validate(raw: String): String {
         val url = raw.trim()
