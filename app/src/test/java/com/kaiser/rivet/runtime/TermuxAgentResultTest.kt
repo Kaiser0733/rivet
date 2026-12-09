@@ -45,7 +45,7 @@ class TermuxAgentResultTest {
 
     @Test fun warningOnlySuccessesDoNotLockTheFourthCommand() = runTest {
         val command = args("printf 'job 42'; printf 'warning' >&2")
-        val (starts, results) = turn(List(4) { command }, ::shell)
+        val (starts, results) = turn(List(4) { command })
         assertEquals(4, starts)
         for (result in results) {
             assertFalse(result.content, result.error)
@@ -57,7 +57,7 @@ class TermuxAgentResultTest {
 
     @Test fun aNonzeroExitReturnsBothStreamsAndThreeFailuresLockTheFourthCommand() = runTest {
         val command = args("printf 'job 42'; printf 'bad input' >&2; exit 7")
-        val (starts, results) = turn(List(4) { command }, ::shell)
+        val (starts, results) = turn(List(4) { command })
         assertEquals(3, starts)
         for (result in results.take(3)) {
             assertTrue(result.error)
@@ -70,24 +70,23 @@ class TermuxAgentResultTest {
     }
 
     @Test fun threeMissingBroadcastsStillLockTheFourthCommand() = runTest {
-        val (starts, results) = turn(List(4) { args("true") }) { null }
+        val (starts, results) = turn(List(4) { args("true") }) { true }
         assertEquals(3, starts)
         assertTrue(results.take(3).all { it.error && it.field("error") == "termux_timeout" })
         assertTrue(results.last().content.contains("stopped after three"))
     }
 
     @Test fun aTransportFailureCountsBetweenTwoDifferentShellFailures() = runTest {
-        val (starts, results) = turn(listOf("exit 2", "lost", "exit 15", "true").map(::args)) {
-            if (it == "lost") null else shell(it)
-        }
+        val (starts, results) = turn(listOf("exit 2", "true", "exit 15", "true").map(::args)) { it == 2 }
         assertEquals(3, starts)
         assertEquals(listOf("termux_nonzero_exit", "termux_timeout", "termux_nonzero_exit"),
             results.take(3).map { it.field("error") })
+        assertEquals(listOf("2", null, "15"), results.take(3).map { it.field("exit_code") })
         assertTrue(results.last().content.contains("stopped after three"))
     }
 
     @Test fun invalidArgumentsDoNotLockOutACorrectedCommand() = runTest {
-        val (starts, results) = turn(listOf("{}", "{}", "{}", args("printf ready")), ::shell)
+        val (starts, results) = turn(listOf("{}", "{}", "{}", args("printf ready")))
         assertEquals(1, starts)
         assertTrue(results.take(3).all { it.error && it.field("error") == "invalid_arguments" })
         assertEquals("ready", results.last().field("stdout"))
@@ -98,8 +97,10 @@ class TermuxAgentResultTest {
     private fun AgentToolResult.field(name: String) =
         Json.parseToJsonElement(content).jsonObject[name]?.jsonPrimitive?.content
 
-    private fun shell(command: String): Bundle {
-        val process = ProcessBuilder("bash", "-c", command).start()
+    private fun shell(intent: Intent): Bundle {
+        assertEquals(TermuxCommand.BASH, intent.getStringExtra("com.termux.RUN_COMMAND_PATH"))
+        val argv = requireNotNull(intent.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS"))
+        val process = ProcessBuilder(listOf("bash") + argv.map { it.replace(TermuxCommand.BASH, "bash") }).start()
         return Bundle().apply {
             putInt("err", Activity.RESULT_OK)
             putString("stdout", process.inputStream.bufferedReader().use { it.readText() })
@@ -109,7 +110,10 @@ class TermuxAgentResultTest {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun TestScope.turn(args: List<String>, reply: (String) -> Bundle?): Pair<Int, List<AgentToolResult>> {
+    private suspend fun TestScope.turn(
+        args: List<String>,
+        dropReply: (Int) -> Boolean = { false },
+    ): Pair<Int, List<AgentToolResult>> {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app.packageManager).installPackage(PackageInfo().apply {
@@ -121,8 +125,8 @@ class TermuxAgentResultTest {
             override fun getApplicationContext(): Context = this
             override fun startForegroundService(service: Intent): ComponentName? {
                 starts++
-                val command = service.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS")!!.last()
-                reply(command)?.let { bundle ->
+                val bundle = shell(service)
+                if (!dropReply(starts)) {
                     val token = service.getParcelableExtra<PendingIntent>("com.termux.RUN_COMMAND_PENDING_INTENT")!!
                     TermuxResultReceiver().onReceive(this, Intent(shadowOf(token).savedIntent).putExtra("result", bundle))
                 }
