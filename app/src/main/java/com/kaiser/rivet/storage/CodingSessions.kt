@@ -120,8 +120,8 @@ internal class CodingSessions(
 
     private fun load(db: SQLiteDatabase, id: String, recover: Boolean = true): AgentSession {
         val header = header(db, id)
-        trimCompactedHistory(db, id)
         validateProjection(db, id)
+        trimCompactedHistory(db, id)
         val summary = summary(db, id)
         val active = activeMessages(db, id)
         val interrupted = hasPendingToolCall(active.lastOrNull()) ||
@@ -730,12 +730,13 @@ internal class CodingSessions(
 
     override suspend fun compact(expected: List<AgentMessage>, retained: List<AgentMessage>, summary: String,
                         attempt: ContextAttempt?,
-                        expectedSessionId: String?): List<AgentMessage> = onDatabase { db ->
+                        expectedSessionId: String?, summaryCoversRemoved: Boolean): List<AgentMessage> = onDatabase { db ->
         val id = expectedSessionId ?: activeId(db)
         val target = header(db, id)
         val bytes = summary.toByteArray(Charsets.UTF_8).size
         require(bytes <= MAX_SUMMARY_BYTES)
-        require(retained != expected || summary != this.summary(db, id))
+        val oldSummary = this.summary(db, id)
+        require(retained != expected || summary != oldSummary)
         require(validProjection(expected, retained))
         val projected = ProjectContext.projection(expected, retained, summary, target.workspaceId)
         require(AgentContext.validGroups(projected))
@@ -746,6 +747,9 @@ internal class CodingSessions(
             if (activeMessages(db, id) != expected) throw IllegalStateException("Active context changed")
             val through = db.rawQuery("SELECT MAX(id) FROM events WHERE session_id=?", arrayOf(id)).use {
                 it.moveToFirst(); if (it.isNull(0)) 0L else it.getLong(0)
+            }
+            if (summaryCoversRemoved && summary.isNotBlank() && summary != oldSummary) {
+                markSummarizedPrefix(db, id, expected, retained)
             }
             val prefixHash = canonicalPrefixHash(db, id, through)
             val compactionId = db.insertOrThrow("compactions", null, ContentValues().apply {
@@ -766,7 +770,8 @@ internal class CodingSessions(
                 })
             }
             db.execSQL("UPDATE sessions SET summary=?, active_generation=active_generation+1 WHERE id=?", arrayOf(summary, id))
-            if (!trimCompactedHistory(db, id)) db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
+            db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
+            trimCompactedHistory(db, id)
             if (attempt != null) insertContextAttempt(db, id, through, compactionId, attempt,
                 AgentContext.serializedBytes(expected), AgentContext.serializedBytes(projected),
                 summary.toByteArray(Charsets.UTF_8).size)
@@ -1076,32 +1081,68 @@ internal class CodingSessions(
         val summaryHash: String?,
     )
 
-    /**
-     * Completed compactions already carry the old history in `compactions.summary`.
-     * Once a session outgrows the event budget, the raw rows before the latest
-     * compaction boundary are redundant; keep the summary and the post-boundary
-     * events that back the active projection.
-     */
-    private fun trimCompactedHistory(db: SQLiteDatabase, id: String): Boolean {
-        if (maxEventsPerSession <= 0) return false
+    private fun markSummarizedPrefix(
+        db: SQLiteDatabase, id: String, expected: List<AgentMessage>, retained: List<AgentMessage>,
+    ) {
+        val source = expected.filter { it.role != AgentRole.Context }
+        val firstKept = retained.firstOrNull { it.role != AgentRole.Context }
+        val currentTurn = source.indexOfLast { it.role == AgentRole.User && it.goalRound == null && it.internalContext == null }
+        val end = minOf(currentTurn, if (firstKept == null) source.size else
+            source.indexOfFirst { InterruptedTurnRecovery.sameOrPruned(it, firstKept) })
+        if (end <= 0 || source.take(end).none { it.role == AgentRole.Assistant || it.role == AgentRole.Tool }) return
+
+        // Active history can be an edited subsequence of the transcript. Equal payloads are not row IDs.
+        fun match(backwards: Boolean): LongArray? {
+            val rows = LongArray(source.size)
+            var i = if (backwards) source.lastIndex else 0
+            val order = if (backwards) "DESC" else "ASC"
+            db.rawQuery("SELECT id,payload FROM events WHERE session_id=? ORDER BY id $order", arrayOf(id)).use { c ->
+                while (i in source.indices && c.moveToNext()) {
+                    val raw = decode(c.getString(1))
+                    if (!InterruptedTurnRecovery.sameOrPruned(raw, source[i])) continue
+                    // A summary of a pruned tool result does not cover its original body.
+                    if (i < end && raw != source[i]) return null
+                    rows[i] = c.getLong(0)
+                    i += if (backwards) -1 else 1
+                }
+            }
+            return rows.takeUnless { i in source.indices }
+        }
+
+        val first = match(backwards = false) ?: return
+        val last = match(backwards = true) ?: return
+        if (!first.contentEquals(last)) return
+        db.compileStatement("UPDATE events SET summary_covered=1 WHERE id=?").use { mark ->
+            for (i in 0 until end) {
+                if (source[i].role != AgentRole.Assistant && source[i].role != AgentRole.Tool) continue
+                mark.bindLong(1, first[i])
+                mark.executeUpdateDelete()
+            }
+        }
+    }
+
+    private fun trimCompactedHistory(db: SQLiteDatabase, id: String) {
+        if (maxEventsPerSession <= 0) return
+        val pending = db.rawQuery("SELECT 1 FROM events WHERE session_id=? AND summary_covered=1 LIMIT 1",
+            arrayOf(id)).use { it.moveToFirst() }
+        if (!pending) return
         val total = db.rawQuery("SELECT COUNT(*) FROM events WHERE session_id=?", arrayOf(id)).use {
             it.moveToFirst(); it.getInt(0)
         }
-        if (total <= maxEventsPerSession) return false
-        val through = db.rawQuery(
-            "SELECT through_event_id FROM compactions WHERE session_id=? ORDER BY id DESC LIMIT 1",
-            arrayOf(id),
-        ).use { if (it.moveToFirst()) it.getLong(0) else null } ?: return false
-        val deleted = db.delete("events", "session_id=? AND id<=?", arrayOf(id, through.toString()))
-        if (deleted > 0) {
-            db.execSQL(
-                "UPDATE compactions SET prefix_hash=NULL WHERE session_id=? " +
-                    "AND id=(SELECT MAX(id) FROM compactions WHERE session_id=?)",
-                arrayOf(id, id),
-            )
-            putMeta(db, trimmedPrefixKey(id), "1")
-        }
-        return deleted > 0
+        if (total <= maxEventsPerSession) return
+
+        db.beginTransaction()
+        try {
+            val through = db.rawQuery("SELECT through_event_id FROM compactions WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                arrayOf(id)).use { if (it.moveToFirst()) it.getLong(0) else null }
+            if (through != null && db.delete("events", "session_id=? AND summary_covered=1 AND id<=?",
+                    arrayOf(id, through.toString())) > 0) {
+                // Replay still starts at the checkpoint, not at the last row we could discard.
+                db.execSQL("UPDATE compactions SET prefix_hash=? WHERE id=(SELECT MAX(id) FROM compactions WHERE session_id=?)",
+                    arrayOf(canonicalPrefixHash(db, id, through), id))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     private fun warnAboutStorage(db: SQLiteDatabase) {
@@ -1230,6 +1271,7 @@ internal class CodingSessions(
         val prefix = canonicalPrefixHash(db, id, through)
         db.beginTransaction()
         try {
+            db.execSQL("UPDATE events SET summary_covered=0 WHERE session_id=? AND summary_covered=1", arrayOf(id))
             db.delete("active_events", "session_id=?", arrayOf(id))
             recovered.forEach { message ->
                 db.insertOrThrow("active_events", null, ContentValues().apply {
@@ -1403,7 +1445,7 @@ internal object InterruptedTurnRecovery {
         return true
     }
 
-    private fun sameOrPruned(original: AgentMessage, projected: AgentMessage): Boolean {
+    fun sameOrPruned(original: AgentMessage, projected: AgentMessage): Boolean {
         if (original == projected) return true
         if (original.role == AgentRole.Assistant && projected.role == AgentRole.Assistant) {
             if (original.toolCalls.size != projected.toolCalls.size ||
@@ -1442,7 +1484,7 @@ internal object InterruptedTurnRecovery {
     }
 }
 
-private const val SESSION_SCHEMA_VERSION = 10
+private const val SESSION_SCHEMA_VERSION = 11
 
 private class SessionDatabase(context: Context) :
     SQLiteOpenHelper(context, "coding-sessions.db", null, SESSION_SCHEMA_VERSION) {
@@ -1459,6 +1501,7 @@ private class SessionDatabase(context: Context) :
         createContextAttempts(db)
         createArchive(db)
         createComposerInbox(db)
+        addTrimEvidence(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -1498,6 +1541,13 @@ private class SessionDatabase(context: Context) :
             db.execSQL("ALTER TABLE sessions ADD COLUMN provider_id TEXT")
             db.execSQL("ALTER TABLE sessions ADD COLUMN model_id TEXT")
         }
+        if (oldVersion <= 10) addTrimEvidence(db)
+    }
+
+    private fun addTrimEvidence(db: SQLiteDatabase) {
+        // Older checkpoints recorded only the replay boundary, not which rows the summary covered.
+        db.execSQL("ALTER TABLE events ADD COLUMN summary_covered INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX events_trim_ready ON events(session_id) WHERE summary_covered=1")
     }
 
     private fun createComposerInbox(db: SQLiteDatabase) {

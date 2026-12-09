@@ -2301,6 +2301,36 @@ class ChatViewModelTest {
         assertFalse(done.streaming)
     }
 
+    @Test fun manualCompactionUnderStoragePressureKeepsSentMessagesAfterReopen() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app).apply { maxEventsPerSession = 3 }
+        val id = sessions.load().id!!
+        val history = (1..10).flatMap {
+            listOf(AgentMessage.user("Inspect file $it"), AgentMessage.assistant("Report $it: " + "y".repeat(4_000)))
+        }
+        sessions.save(history, false, id)
+        val endpoint = "https://example.invalid"
+        val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
+            modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
+        val runtime = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = """{"STATE":["Inspected files"]}"""))))
+        val chat = newChatViewModel(app, sessions, runtime, { _, _ -> provider })
+        awaitProject(chat) { it.ready && !it.projectLoading }
+        chat.compactHistory()
+        val done = awaitProject(chat) { !it.compacting && it.messages.any { m ->
+            m.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+        } }
+        val users = history.filter { it.role == AgentRole.User }
+        assertEquals(users, done.messages.filter { it.role == AgentRole.User })
+        assertTrue(sessions.fullEventCount(id) < history.size + 1)
+
+        val reopened = newChatViewModel(app, CodingSessions(app), runtime, { _, _ -> provider })
+        val restored = awaitProject(reopened) { it.ready && !it.projectLoading }
+        assertEquals(users, restored.messages.filter { it.role == AgentRole.User })
+        assertTrue(history.last() in restored.messages)
+    }
+
     @Test fun pdfBytesAreRefusedAtShareTimeEvenWhenTaggedAsAnImage() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
