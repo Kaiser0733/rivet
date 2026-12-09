@@ -1117,7 +1117,16 @@ class BrowserSession(
     private suspend fun waitOnPage(condition: BrowserWaitCondition, pollMs: Long): String {
         val view = actionLock.withLock {
             requireNoPageModal()
-            ensureRenderer().also { loadInteraction(it) }
+            val fromReader = textPage != null
+            val view = ensureRenderer()
+            // A live tab may have redirected or changed its fragment since the last page-finished callback.
+            if (fromReader || withContext(Dispatchers.Main) { BrowserUrlPolicy.isBlankTab(view.url.orEmpty()) }) {
+                loadInteraction(view)
+            }
+            view
+        }
+        val scriptOrigin = if (condition.js == null) null else withContext(Dispatchers.Main) {
+            BrowserEvalPolicy.originOf(view.url.orEmpty())
         }
         var quietSince = 0L
         var lastCount = -1
@@ -1128,10 +1137,7 @@ class BrowserSession(
                 if (_state.value.driving == BrowserDriving.User) {
                     throw BrowserFailure("browser_user_driving", "The user is driving the browser. Ask them to hand it back.")
                 }
-                if (renderer !== view || _state.value.teardownRequested) {
-                    throw rendererFailure?.let(::observed) ?: BrowserFailure("browser_renderer_lost",
-                        "The page view closed during the wait. Try opening it again.")
-                }
+                requireRenderer(view)
                 val url = withContext(Dispatchers.Main) { view.url }
                 if (url != lastUrl) lastCount = -1
                 lastUrl = url
@@ -1153,10 +1159,14 @@ class BrowserSession(
                     }
                     if (!probe.selectorMatched || !probe.textMatched) return@withLock null
                 }
-                if (condition.js != null && !evalPredicate(view, condition.js)) return@withLock null
+                if (condition.js != null) {
+                    val origin = withContext(Dispatchers.Main) { BrowserEvalPolicy.originOf(view.url.orEmpty()) }
+                    if (scriptOrigin == null || origin != scriptOrigin) throw BrowserFailure("browser_origin_mismatch",
+                        "The page origin changed. Inspect the new page before waiting on a JS condition.")
+                    if (!evalPredicate(view, condition.js)) return@withLock null
+                }
                 // A redirect during the DOM probe cannot satisfy conditions on the previous URL.
-                if (condition.url != null && withContext(Dispatchers.Main) { view.url } != url) null
-                else url ?: activeUrl
+                if (withContext(Dispatchers.Main) { view.url } != url) null else url ?: activeUrl
             }
             if (match != null) return match
             delay(pollMs)

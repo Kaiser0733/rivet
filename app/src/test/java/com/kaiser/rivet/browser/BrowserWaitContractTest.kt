@@ -76,6 +76,15 @@ class BrowserWaitContractTest {
         assertEquals(0, probes)
     }
 
+    @Test fun anAlreadyNavigatedTabIsObservedWithoutReloadingItsOldUrl() = runTest {
+        val target = "$start#already-finished"
+        liveUrl = target
+        session.loadInteraction = { error("Wait should not navigate away from $target") }
+        val result = wait("""{"url":"$target","timeout_ms":500}""")
+        assertFalse(result.content, result.error)
+        assertEquals(target, JSONObject(result.content).getString("url"))
+    }
+
     @Test fun allConditionsMustMatchOnTheSamePage() = runTest {
         val target = "$start#done"
         answer = { callback ->
