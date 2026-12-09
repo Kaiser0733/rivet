@@ -43,16 +43,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class BrowserMode { Reader, Renderer }
@@ -116,6 +113,8 @@ data class BrowserUiState(
     val watchSessionId: String? = null,
     val chatPage: BrowserChatPage? = null,
     val chatBrowserWorking: Boolean = false,
+    val chatBrowserError: String? = null,
+    val rendererGeneration: Long = 0,
     val visualScreenshot: String? = null,
     val tier: BrowserTier = BrowserTier.Normal,
     val capMb: Int = 0,
@@ -163,6 +162,8 @@ data class BrowserOpenResult(
     val jsEnabled: Boolean = true,
     val viewportWidth: Int = 0,
     val viewportHeight: Int = 0,
+    val surface: BrowserSurface = BrowserSurface.Text,
+    val text: String? = null,
 )
 
 data class BrowserEvalResult(val content: String, val origin: String)
@@ -264,7 +265,7 @@ class BrowserSession(
     private val models: LocalModelManager?,
 ) : ComponentCallbacks2 {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val actionLock = Mutex()
+    private val actionLock = BrowserActionLock()
     private val prefs = app.getSharedPreferences("browser", Context.MODE_PRIVATE)
     private val memorySettings = BrowserMemorySettings(app)
     private var sessionMemoryLimit: BrowserMemoryLimit? = null
@@ -284,7 +285,7 @@ class BrowserSession(
     }
     private val tabIcons = mutableMapOf<String, Pair<String, android.graphics.Bitmap>>()
     private var activeWindowId: String? = null
-    private var reader: ReaderDocument? = null
+    private var textPage: ReaderPage? = null
     private var readerSampleJob: kotlinx.coroutines.Job? = null
     private val paintWatchdog = PaintWatchdog()
     private val hangValve = BrowserHangValve()
@@ -300,7 +301,7 @@ class BrowserSession(
     private var activeTitle: String = ""
     private var renderer: WebView? = null
     /** The view the session last tore down, so a caller can tell "released" from "never mine". */
-    private var releasedRenderer: WebView? = null
+    private var releasedRenderer: java.lang.ref.WeakReference<WebView>? = null
     private var pendingModal: PendingModal? = null
     private var teardown = RendererTeardown()
     private val processRegistry = RendererProcessRegistry()
@@ -316,7 +317,9 @@ class BrowserSession(
             }
         } else null
     }
-    private var rendererFailure: String? = null
+    private var rendererFailure: BrowserFailure? = null
+    private val unreportedDeath = java.util.concurrent.atomic.AtomicReference<BrowserFailure?>()
+    private var rendererEnded = CompletableDeferred<BrowserFailure>()
     private var rendererReady: CompletableDeferred<WebView>? = null
     private var pageFinished: CompletableDeferred<Unit>? = null
     private var budget = BrowserGovernor.decide(BrowserMemorySignals(0))
@@ -401,8 +404,13 @@ class BrowserSession(
         _state.update {
             val target = page ?: it.chatPage
             if (!it.agentRunActive || it.watchSessionId == null || target == null) it
-            else it.copy(chatPage = target, chatBrowserWorking = true)
+            else it.copy(chatPage = target, chatBrowserWorking = true,
+                chatBrowserError = if (page != null) null else it.chatBrowserError)
         }
+    }
+
+    internal fun finishChatBrowserWork() {
+        _state.update { it.copy(chatBrowserWorking = false) }
     }
 
     fun endAgentRun() {
@@ -524,6 +532,8 @@ class BrowserSession(
 
     /** The visible Close control and browser_close: save, destroy, free, clear the card. */
     fun endSession() {
+        unreportedDeath.set(null)
+        textPage = null
         sessionMemoryLimit = null
         pendingRestart = null
         postLoadBudgetJob?.cancel()
@@ -704,41 +714,34 @@ class BrowserSession(
         url: String,
         newWindow: Boolean,
         projectPreview: Boolean,
-        claimRenderer: () -> Boolean,
+        mode: BrowserOpenMode = BrowserOpenMode.Auto,
     ): BrowserOpenResult {
         val page = BrowserChatPage(url)
         markChatBrowserWork(page)
         try {
-            if (projectPreview) {
-                return openVisual(url, userInitiated = false, newWindow = newWindow,
-                    projectPreview = true, agentAction = true)
+            unreportedDeath.getAndSet(null)?.let { throw it }
+            val result = when (mode.surface(url, projectPreview)) {
+                BrowserSurface.Text -> openText(url, newWindow, projectPreview)
+                BrowserSurface.Visual -> openVisual(url, userInitiated = false, newWindow = newWindow,
+                    projectPreview = projectPreview, agentAction = true)
             }
-
-            val result = openText(url, newWindow)
-            val excerpt = reader?.text.orEmpty().trim().take(320)
             _state.update {
                 if (it.chatPage !== page) it
-                else it.copy(chatPage = BrowserChatPage(result.url, result.title, excerpt))
-            }
-            if (_state.value.agentRunActive &&
-                BrowserGovernor.canTakeScreenshot(result.tier) && claimRenderer()) {
-                try {
-                    openVisual(result.url, userInitiated = false, agentAction = true)
-                } catch (_: BrowserFailure) { }
+                else it.copy(chatPage = BrowserChatPage(result.url, result.title, result.text.orEmpty().take(320)),
+                    chatBrowserWorking = false)
             }
             return result
         } catch (failure: BrowserFailure) {
-            dismissUnfinishedChatPreview(page)
+            _state.update {
+                if (it.chatPage !== page) it
+                else it.copy(chatBrowserWorking = false, chatBrowserError = browserNoticeCopy(failure.code, failure.message).text)
+            }
             throw failure
         } catch (cancelled: CancellationException) {
-            dismissUnfinishedChatPreview(page)
+            _state.update {
+                if (it.chatPage !== page) it else it.copy(chatPage = null, chatBrowserWorking = false)
+            }
             throw cancelled
-        }
-    }
-
-    private fun dismissUnfinishedChatPreview(page: BrowserChatPage) {
-        _state.update {
-            if (it.chatPage !== page) it else it.copy(chatPage = null, chatBrowserWorking = false)
         }
     }
 
@@ -749,27 +752,30 @@ class BrowserSession(
     suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
             val url = BrowserUrlPolicy.normalize(rawUrl)
-            historyView = null
-            startMemoryBudget()
-            activeTitle = ""
-            activeUrl = url
-            elementRefs = emptyList()
-            navigateReader()
-            refreshBudget(publish = false)
-            if (newWindow || activeWindowId == null) createWindow(url, publish = false)
-            activeUrl = url
             val page = readerService.fetchPage(url, visibleOnly = true)
             val document = page.document
-            readerCache.record(readerCache.navigationToken, document, visibleOnly = true)
-            page.rawHtml?.let { readerCache.recordRaw(readerCache.navigationToken, it) }
-            reader = document
-            activeTitle = document.title
-            recordVisit(url, projectPreview || BrowserAuthGuard.isLoopback(url), publish = false)
-            updateActiveWindow(url, document.title, publish = false)
-            BrowserOpenResult(url, document.title, document.chunks.size,
+            withContext(Dispatchers.Main.immediate) {
+                if (renderer != null && !_state.value.visible && !_state.value.teardownRequested &&
+                    _state.value.driving != BrowserDriving.User) {
+                    requestRendererTeardown()
+                }
+                historyView = null
+                startMemoryBudget()
+                activeUrl = document.url
+                activeTitle = document.title
+                elementRefs = emptyList()
+                navigateReader()
+                textPage = page
+                refreshBudget(publish = false)
+                if (newWindow || activeWindowId == null) createWindow(document.url, publish = false)
+                recordVisit(document.url, projectPreview || BrowserAuthGuard.isLoopback(url), publish = false)
+                updateActiveWindow(document.url, document.title, publish = false)
+            }
+            BrowserOpenResult(document.url, document.title, document.chunks.size,
                 document.needsRenderer, budget.tier, budget.capMb,
                 httpStatus = page.httpStatus, nodeCount = page.nodeCount,
-                hasCanvas = page.hasCanvas, jsEnabled = _state.value.allowJs)
+                hasCanvas = page.hasCanvas, jsEnabled = _state.value.allowJs,
+                text = document.chunks.firstOrNull()?.text)
         }
 
     /** Full visual load for a human or an agent interaction. */
@@ -786,11 +792,6 @@ class BrowserSession(
             pendingMainFrameError = null
             lastMainHttpStatus = null
             lastHttpWarning = null
-            if (BrowserAuthGuard.isLoopback(url)) {
-                val probe = withContext(Dispatchers.IO) { BrowserOpenPreflight.probeLoopback(url) }
-                lastMainHttpStatus = probe.httpStatus
-                lastHttpWarning = probe.warning
-            }
             elementRefs = emptyList()
             navigateReader()
             refreshBudget(publish = true)
@@ -799,7 +800,7 @@ class BrowserSession(
                 createWindow(url, publish = userInitiated)
             }
             activeUrl = url
-            reader = null
+            textPage = null
             unparkRenderer()
             // Wait until ensureRenderer() eligibility checks pass before flipping rendererVisible.
             _state.update {
@@ -825,7 +826,7 @@ class BrowserSession(
                     activeWindowId = activeWindowId,
                     windows = if (userInitiated) windowSummaries() else it.windows)
             }
-            val diagnostics = runCatching {
+            val diagnostics = if (!_state.value.allowJs) null else {
                 val raw = evaluate(view, """
                     (function(){return JSON.stringify({
                       nodes:document.querySelectorAll('*').length,
@@ -833,8 +834,8 @@ class BrowserSession(
                     });})()
                 """.trimIndent())
                 val clean = BrowserElementRefs.unwrapJsResult(raw)
-                org.json.JSONObject(clean)
-            }.getOrNull()
+                runCatching { org.json.JSONObject(clean) }.getOrNull()
+            }
             val vw = withContext(Dispatchers.Main) { view.width }
             val vh = withContext(Dispatchers.Main) { view.height }
             BrowserOpenResult(activeUrl, activeTitle, 0, false, budget.tier, budget.capMb,
@@ -845,7 +846,7 @@ class BrowserSession(
                 nodeCount = diagnostics?.optInt("nodes", 0) ?: 0,
                 hasCanvas = diagnostics?.optBoolean("canvas", false) ?: false,
                 jsEnabled = _state.value.allowJs,
-                viewportWidth = vw, viewportHeight = vh)
+                viewportWidth = vw, viewportHeight = vh, surface = BrowserSurface.Visual)
         }
 
     /**
@@ -921,7 +922,7 @@ class BrowserSession(
             width = view.width, height = view.height,
             rendererLost = rendererWasLost(
                 teardownRequested = _state.value.teardownRequested,
-                released = releasedRenderer,
+                released = releasedRenderer?.get(),
                 current = renderer,
                 view = view,
             ),
@@ -932,9 +933,6 @@ class BrowserSession(
             while (true) {
                 when (withContext(Dispatchers.Main) { outcome() }) {
                     LayoutWait.Ready -> return@withTimeoutOrNull true
-                    // The memory governor can take the renderer away while the sheet is
-                    // still attaching. That is not a degenerate viewport, and saying so
-                    // sent people to a browser_reset call they cannot make from the UI.
                     LayoutWait.LostRenderer -> return@withTimeoutOrNull false
                     LayoutWait.Waiting -> delay(16L)
                 }
@@ -942,18 +940,24 @@ class BrowserSession(
             @Suppress("UNREACHABLE_CODE") false
         } ?: false
         if (!finished) {
-            throw BrowserFailure("browser_renderer_unavailable",
-                "The browser viewport is degenerate (1x1 or not laid out). Call browser_reset(reopen=true) to rebuild the renderer.")
+            rendererFailure?.let { throw observed(it) }
+            if (withContext(Dispatchers.Main) { outcome() } == LayoutWait.LostRenderer) {
+                throw BrowserFailure("browser_renderer_lost", "The page view was released before it was ready. Try opening it again.")
+            }
+            val failure = BrowserFailure("browser_renderer_unavailable",
+                "The page view did not get a usable size in ${timeoutMs}ms. Reopen it or call browser_reset(reopen=true).")
+            withContext(Dispatchers.Main.immediate) { if (renderer === view) failRenderer(failure) }
+            throw failure
         }
     }
 
     /** Non-destructive health probe. Never creates or attaches a renderer. */
     suspend fun status(): BrowserStatusResult {
         refreshBudget(publish = false)
-        val alive = renderer != null && !_state.value.teardownRequested
+        val alive = renderer != null && !_state.value.teardownRequested && rendererFailure == null
         var width = 0
         var height = 0
-        if (renderer != null) {
+        if (alive) {
             withContext(Dispatchers.Main) {
                 width = renderer?.width ?: 0
                 height = renderer?.height ?: 0
@@ -961,9 +965,10 @@ class BrowserSession(
         }
         val loopback = budget.loopbackExempt || BrowserAuthGuard.isLoopback(activeUrl)
         val guide = BrowserGovernor.tierGuide(budget.tier, loopback)
-        val readerMode = renderer == null && activeUrl.isNotBlank()
+        val readerMode = textPage != null || (renderer == null && rendererFailure == null && activeUrl.isNotBlank())
         val healthy = when {
             readerMode -> true
+            rendererFailure != null -> false
             alive -> width > 1 && height > 1 && rendererFailure == null
             else -> false
         }
@@ -971,6 +976,7 @@ class BrowserSession(
         val hint = when {
             modal != null -> "page_modal_blocked: a JavaScript ${modal.kind.name.lowercase()} dialog is showing. " +
                 "Call browser_reset(reopen=true) to clear it."
+            rendererFailure != null && !readerMode -> "Open the page again to start a fresh renderer, or use reader mode."
             alive && (width <= 1 || height <= 1) ->
                 "Viewport is degenerate (1x1). Call browser_reset(reopen=true) to rebuild the renderer."
             else -> null
@@ -979,8 +985,8 @@ class BrowserSession(
             alive = alive,
             healthy = healthy,
             mode = when {
-                alive -> "renderer"
                 readerMode -> "reader"
+                alive -> "renderer"
                 else -> "none"
             },
             url = _state.value.url.ifBlank { activeUrl },
@@ -995,7 +1001,7 @@ class BrowserSession(
             allowJs = _state.value.allowJs,
             userDriving = _state.value.driving == BrowserDriving.User,
             jsErrors = consoleBuffer.errorCount(),
-            lastError = consoleBuffer.lastErrorMessage(),
+            lastError = if (readerMode) consoleBuffer.lastErrorMessage() else rendererFailure?.let(::observed)?.message ?: consoleBuffer.lastErrorMessage(),
             hint = hint,
             modal = modal,
         )
@@ -1016,10 +1022,11 @@ class BrowserSession(
         rotationScroll.clear()
         lastPaintedFrame = null
         rendererFailure = null
+        unreportedDeath.set(null)
         pageLoading = false
         readerDirty = true
         readerCache.invalidate()
-        reader = null
+        textPage = null
         elementRefs = emptyList()
         consoleBuffer.clear()
         renderer?.clearCache(true)
@@ -1091,7 +1098,7 @@ class BrowserSession(
         } else if (reopen) {
             detail = "There was no previous URL to reopen."
         }
-        val alive = renderer != null && !_state.value.teardownRequested
+        val alive = renderer != null && !_state.value.teardownRequested && rendererFailure == null
         return BrowserResetResult(true, true, storageCleared, reopened, previousUrl, url,
             title, width, height, budget.tier, alive, detail)
     }
@@ -1421,17 +1428,7 @@ class BrowserSession(
         actionLock.withLock {
             val runMarker = runProgress.value?.marker
             markChatBrowserWork()
-            val document = if (renderer != null && activeUrl.isNotBlank()) {
-                renderedReaderDocument(visibleOnly)
-            } else {
-                val cached = readerCache.cached(visibleOnly)
-                cached ?: readerCache.rawHtml()?.let { raw ->
-                    ReaderExtractor.extract(raw, activeUrl, visibleOnly).also {
-                        readerCache.record(readerCache.navigationToken, it, visibleOnly)
-                    }
-                } ?: throw BrowserFailure("browser_not_open",
-                    "Open a page first, or retry with visible_only=${!visibleOnly} after a text open.")
-            }
+            val document = documentForRead(visibleOnly)
             if (document.needsRenderer) throw BrowserFailure("browser_needs_renderer",
                 "This page needs the renderer for readable text. Rivet will start a quiet visual session.")
             if (document.chunks.isEmpty()) throw BrowserFailure("browser_empty",
@@ -1447,23 +1444,30 @@ class BrowserSession(
                     ?: progress
             }
             BrowserReadResult(document.url, document.title, index, document.chunks.size,
-                selected.anchor, selected.text, index == document.chunks.lastIndex, elementRefs)
+                selected.anchor, selected.text, index == document.chunks.lastIndex, if (textPage == null) elementRefs else emptyList())
         }
 
     suspend fun find(text: String): List<ReaderHit> = actionLock.withLock {
         markChatBrowserWork()
-        val document = if (renderer != null && activeUrl.isNotBlank()) {
-            renderedReaderDocument(visibleOnly = true)
-        } else {
-            readerCache.cached(visibleOnly = true) ?: readerCache.rawHtml()?.let { raw ->
-                ReaderExtractor.extract(raw, activeUrl, true).also {
-                    readerCache.record(readerCache.navigationToken, it, visibleOnly = true)
-                }
-            } ?: throw BrowserFailure("browser_not_open", "Open a page first.")
-        }
+        val document = documentForRead(visibleOnly = true)
         if (document.needsRenderer) throw BrowserFailure("browser_needs_renderer",
             "This page needs the renderer for searchable text. Rivet will start a quiet visual session.")
         ReaderExtractor.find(document.text, text)
+    }
+
+    private suspend fun documentForRead(visibleOnly: Boolean): ReaderDocument {
+        unreportedDeath.getAndSet(null)?.let { throw it }
+        textPage?.let { page ->
+            if (visibleOnly || page.rawHtml == null) return page.document
+            return ReaderExtractor.extract(page.rawHtml, page.document.url, false)
+        }
+        if (rendererFailure != null && activeUrl.isNotBlank()) {
+            loadForInteraction(ensureRenderer(showWatch = false), activeUrl)
+        }
+        if (renderer != null && !_state.value.teardownRequested && activeUrl.isNotBlank()) {
+            return renderedReaderDocument(visibleOnly)
+        }
+        return readerCache.cached(visibleOnly) ?: throw BrowserFailure("browser_not_open", "Open a page first.")
     }
 
     /** Text read found a DOM-only page: start a quiet visual session, no card yet. */
@@ -1475,7 +1479,7 @@ class BrowserSession(
     /** The explicit in-browser Reader toggle; this is allowed to change screen state. */
     suspend fun showReader() = actionLock.withLock {
         if (activeUrl.isBlank()) throw BrowserFailure("browser_not_open", "Open a page first.")
-        val cached = readerCache.cached()
+        val cached = textPage?.document ?: readerCache.cached()
         val document = if (cached != null && cached.url == activeUrl) cached
         else if (renderer != null && activeUrl.isNotBlank()) readRenderedDocument()
         else readerService.fetch(activeUrl).also {
@@ -1771,15 +1775,13 @@ class BrowserSession(
             ?: readRenderedDocument(visibleOnly)
 
     private suspend fun refreshElementRefs(view: WebView) {
-        elementRefs = runCatching {
-            val raw = evaluate(view, """
-                JSON.stringify([].slice.call(document.querySelectorAll(
-                  'a,button,input,[role=button]')).slice(0,40).map(function(e){
-                  return {label:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim(),tag:(e.tagName||'').toLowerCase()};
-                }))
-            """.trimIndent())
-            BrowserElementRefs.fromJson(raw)
-        }.getOrDefault(emptyList())
+        val raw = evaluate(view, """
+            JSON.stringify([].slice.call(document.querySelectorAll(
+              'a,button,input,[role=button]')).slice(0,40).map(function(e){
+              return {label:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim(),tag:(e.tagName||'').toLowerCase()};
+            }))
+        """.trimIndent())
+        elementRefs = BrowserElementRefs.fromJson(raw)
     }
 
     private suspend fun readRenderedDocument(visibleOnly: Boolean = true): ReaderDocument {
@@ -1809,7 +1811,6 @@ class BrowserSession(
                 "The page changed while Rivet was reading it. Retry browser_read after the page finishes loading.")
         }
         readerDirty = false
-        reader = result
         recordVisit(pageUrl, publish = false)
         return result
     }
@@ -1817,6 +1818,7 @@ class BrowserSession(
     fun currentUrl(): String = _state.value.url
 
     internal fun errorPageIdentity(): Pair<String, String> {
+        textPage?.document?.let { return it.url to it.title }
         val state = _state.value
         val url = activeUrl.ifBlank { currentUrl() }
         val title = when (url) {
@@ -1969,6 +1971,7 @@ class BrowserSession(
 
     private suspend fun traverseHistory(back: Boolean, userInitiated: Boolean): String =
         withContext(Dispatchers.Main) {
+            unreportedDeath.getAndSet(null)?.let { throw it }
             val unavailable = if (back) BrowserFailure("browser_no_back", "There is no previous page in this window.")
                 else BrowserFailure("browser_no_forward", "There is no forward page in this window.")
             val view = renderer?.takeUnless { _state.value.teardownRequested || resetNativeHistoryOnFinish }
@@ -1984,10 +1987,11 @@ class BrowserSession(
             pageFinished = ready
             try {
                 if (back) view.goBack() else view.goForward()
-                withTimeoutOrNull(3_000) { ready.await() }
+                withTimeoutOrNull(3_000) { awaitReply(view, ready) } ?: throw BrowserFailure(
+                    "browser_timeout", "History navigation did not finish in 3s. Check the page before trying again.")
                 activeUrl
             } finally {
-                if (pageFinished === ready) pageFinished = null
+                finishNavigationWait(view, ready)
             }
         }
 
@@ -2041,7 +2045,8 @@ class BrowserSession(
                 "New renderer attach superseded pending teardown state=$previousTeardown")
             _state.update { it.copy(teardownRequested = false) }
         }
-        rendererFailure = null
+        rendererEnded.complete(BrowserFailure("browser_renderer_lost", "The browser changed page views. Try again."))
+        rendererEnded = CompletableDeferred()
         resolvePageModal()
         releasedRenderer = null
         readerDirty = true
@@ -2054,13 +2059,14 @@ class BrowserSession(
         }
         view.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
         configure(view)
-        rendererReady?.complete(view)
         view.webChromeClient = chromeClientFor(view)
         view.webViewClient = clientFor(view)
         view.setDownloadListener { url, _, contentDisposition, mime, contentLength ->
             onDownloadRequested(url, contentDisposition, mime, contentLength)
         }
-        _state.update { it.copy(rendererVisible = true) }
+        rendererFailure = null
+        _state.update { it.copy(rendererVisible = true, chatBrowserError = null) }
+        rendererReady?.complete(view)
         lastRendererStart = System.currentTimeMillis()
         lastActivityAt = System.currentTimeMillis()
         periodic?.cancel()
@@ -2241,7 +2247,7 @@ class BrowserSession(
         consoleBuffer.clear()
         readerDirty = true
         readerCache.invalidate()
-        reader = null
+        textPage = null
         elementRefs = emptyList()
         trail.clear()
         pendingSnapshotRestore = null
@@ -2294,7 +2300,7 @@ class BrowserSession(
         activeWindowId = null
         activeUrl = ""
         activeTitle = ""
-        reader = null
+        textPage = null
         pendingSnapshotRestore = null
         elementRefs = emptyList()
         _state.update {
@@ -2365,6 +2371,7 @@ class BrowserSession(
         if (id == activeWindowId) return
         val target = windows[id] ?: snapshots.load(id) ?: return
         historyView = null
+        textPage = null
         windows[id] = target
         if (BrowserUrlPolicy.isBlankTab(target.currentUrl.orEmpty())) {
             showBlankTab(id)
@@ -2401,7 +2408,7 @@ class BrowserSession(
         pendingRestart = null
         pendingMainFrameError = null
         pageLoading = false
-        reader = null
+        textPage = null
         navigateReader()
         _state.update { it.copy(activeWindowId = activeWindowId, windows = windowSummaries(),
             url = "", title = "", readerMode = false, rendererVisible = false, pageReady = false,
@@ -2419,6 +2426,7 @@ class BrowserSession(
             id,
         )
         if (wasActive) {
+            textPage = null
             readerSampleJob?.cancel()
             readerSampleJob = null
             unparkRenderer(verifyPaint = false)
@@ -2670,7 +2678,6 @@ class BrowserSession(
                 return
             }
             activeTitle = view.title.orEmpty()
-            if (lastMainHttpStatus == null) lastMainHttpStatus = 200
             recordVisit(actual)
             updateActiveWindow(actual, activeTitle, publish = false)
             activeWindowId?.let { id ->
@@ -2733,7 +2740,7 @@ class BrowserSession(
             request: WebResourceRequest,
             error: android.webkit.WebResourceError,
         ) {
-            if (_state.value.teardownRequested) return
+            if (view !== renderer || _state.value.teardownRequested) return
             recordRenderProcess(view)
             val description = error.description?.toString().orEmpty()
             if (request.isForMainFrame) {
@@ -2741,11 +2748,14 @@ class BrowserSession(
                 pendingMainFrameError = if (description.contains("CLEARTEXT", ignoreCase = true)) {
                     BrowserFailure("browser_cleartext_blocked",
                         "Cleartext http:// was blocked for ${request.url}. Use https://, or pass preview_root/preview_entry for local files.")
+                } else if (error.errorCode == ERROR_CONNECT && BrowserAuthGuard.isLoopback(request.url.toString())) {
+                    BrowserFailure("browser_loopback_unreachable", "The local server refused the connection. Start the project preview or server and try again.")
                 } else {
                     BrowserFailure("browser_load_failed",
                         "Failed to load ${request.url}: $description. Check the URL, network, or server process.")
                 }
             }
+            if (request.isForMainFrame) pendingMainFrameError?.let { pageFinished?.completeExceptionally(it) }
             consoleBuffer.add(BrowserConsoleLevel.NetworkError, "webview", 0,
                 "$description ${request.url}", request.url.toString())
             super.onReceivedError(view, request, error)
@@ -2756,6 +2766,7 @@ class BrowserSession(
             request: WebResourceRequest,
             errorResponse: WebResourceResponse,
         ) {
+            if (view !== renderer || _state.value.teardownRequested) return
             recordRenderProcess(view)
             if (request.isForMainFrame) lastMainHttpStatus = errorResponse.statusCode
             if (errorResponse.statusCode >= 400) {
@@ -2782,10 +2793,34 @@ class BrowserSession(
                 android.util.Log.d("BrowserHost", "onRenderProcessGone for a stale view ignored")
                 return true
             }
-            rendererFailure = "The page renderer stopped. Reader mode and a reload are available."
-            requestRendererTeardown()
+            if (!_state.value.teardownRequested) {
+                val failure = BrowserFailure("browser_renderer_died",
+                    "The page renderer died. Inspect the page in a fresh renderer before repeating an action.")
+                unreportedDeath.set(failure)
+                failRenderer(failure)
+            }
             return true
         }
+    }
+
+    private fun observed(failure: BrowserFailure): BrowserFailure {
+        unreportedDeath.compareAndSet(failure, null)
+        return failure
+    }
+
+    internal fun rendererStartFailed() {
+        failRenderer(BrowserFailure("browser_renderer_unavailable",
+            "The page renderer could not start. Try again or open the page in reader mode."))
+    }
+
+    private fun failRenderer(failure: BrowserFailure) {
+        rendererFailure = failure
+        val message = browserNoticeCopy(failure.code, failure.message).text
+        _state.update { it.copy(pageReady = false, error = message, errorRetry = true,
+            chatBrowserWorking = false, chatBrowserError = if (it.chatPage != null) message else null) }
+        rendererEnded.complete(failure)
+        rendererReady?.completeExceptionally(failure)
+        requestRendererTeardown()
     }
 
     private suspend fun awaitBrowserControl(allowUserDriving: Boolean) {
@@ -2802,59 +2837,101 @@ class BrowserSession(
 
     private suspend fun ensureRenderer(showWatch: Boolean = true,
                                        allowUserDriving: Boolean = false,
-                                       agentAction: Boolean = true): WebView {
+                                       agentAction: Boolean = true): WebView = withContext(Dispatchers.Main.immediate) {
+        unreportedDeath.getAndSet(null)?.let { throw it }
+        awaitBrowserControl(allowUserDriving)
+        textPage?.let {
+            activeUrl = it.document.url
+            activeTitle = it.document.title
+        }
         refreshBudget()
         if (!BrowserGovernor.canOpenRenderer(budget.tier, interaction = true)) {
             throw BrowserFailure("browser_renderer_blocked", BrowserGovernor.refusalReason(budget))
         }
-        awaitBrowserControl(allowUserDriving)
         idleJob?.cancel()
         idleJob = null
         idleArming.onActivity()
         lastActivityAt = System.currentTimeMillis()
         if (_state.value.teardownRequested) {
             withTimeoutOrNull(2_500) {
-                while (_state.value.teardownRequested) kotlinx.coroutines.delay(50)
-            }
-            if (_state.value.teardownRequested) {
-                throw BrowserFailure("browser_teardown_pending",
-                    "The visual browser is resetting. Try again in a moment.")
-            }
+                while (_state.value.teardownRequested) delay(50)
+            } ?: throw BrowserFailure("browser_teardown_pending",
+                "The visual browser is resetting. Try again in a moment.")
         }
+        textPage = null
         if (agentAction) markChatBrowserWork()
-        _state.update { it.copy(rendererVisible = true,
+        val existing = renderer
+        val ready = if (existing == null) CompletableDeferred<WebView>() else null
+        rendererReady = ready
+        _state.update { it.copy(rendererVisible = true, chatBrowserError = null, error = null,
+            rendererGeneration = if (ready != null) it.rendererGeneration + 1 else it.rendererGeneration,
             watchVisible = it.watchVisible || showWatch || (agentAction && it.agentRunActive),
             agentRendererUse = it.agentRendererUse || agentAction) }
-        val existing = renderer
-        if (existing != null) return existing
-        val ready = CompletableDeferred<WebView>()
-        rendererReady = ready
-        val attached = withTimeoutOrNull(8_000) { ready.await() }
-        if (attached == null) {
-            throw BrowserFailure("browser_renderer_unavailable",
-                "The visual browser could not start. Try opening it again.")
+        if (existing != null) return@withContext existing
+        try {
+            val attached = withTimeoutOrNull(8_000) { ready!!.await() }
+                ?: throw BrowserFailure("browser_renderer_unavailable",
+                    "The page renderer did not start in 8s. Try again or open the page in reader mode.")
+            awaitLaidOut(attached)
+            attached
+        } catch (failure: BrowserFailure) {
+            if (failure.code == "browser_renderer_unavailable" && rendererFailure !== failure) failRenderer(failure)
+            throw observed(failure)
+        } catch (cancelled: CancellationException) {
+            if (rendererReady === ready && !_state.value.teardownRequested) requestRendererTeardown()
+            throw cancelled
+        } finally {
+            if (rendererReady === ready) rendererReady = null
         }
-        awaitLaidOut(attached)
-        return attached
     }
 
-    private suspend fun loadForInteraction(view: WebView, url: String) {
+    private fun requireRenderer(view: WebView) {
+        if (view !== renderer || _state.value.teardownRequested || rendererFailure != null) {
+            throw rendererFailure?.let(::observed) ?: BrowserFailure("browser_renderer_lost", "The page view was released. Try again.")
+        }
+    }
+
+    private suspend fun <T> awaitReply(view: WebView, reply: CompletableDeferred<T>): T {
+        requireRenderer(view)
+        return select {
+            rendererEnded.onAwait { throw observed(it) }
+            reply.onAwait { it }
+        }
+    }
+
+    private suspend fun loadForInteraction(view: WebView, url: String) = withContext(Dispatchers.Main.immediate) {
+        requireRenderer(view)
         if (_state.value.readerMode) unparkRenderer()
-        if (activeUrl.isBlank()) throw BrowserFailure("browser_not_open", "Open a page first.")
-        if (view.url == activeUrl) return
+        if (url.isBlank()) throw BrowserFailure("browser_not_open", "Open a page first.")
+        val alreadyHere = view.url == url
+        if (alreadyHere && !pageLoading) return@withContext
         val ready = CompletableDeferred<Unit>()
         pageFinished = ready
-        withContext(Dispatchers.Main) { view.loadUrl(activeUrl) }
-        try { withTimeout(30_000) { ready.await() } }
-        catch (_: TimeoutCancellationException) {
-            throw BrowserFailure("browser_timeout", "The page took too long to load.")
+        try {
+            if (!alreadyHere) view.loadUrl(url)
+            withTimeoutOrNull(30_000) { awaitReply(view, ready) }
+                ?: throw BrowserFailure("browser_timeout",
+                    "The page did not finish loading in 30s. Try reader mode or check the server.")
+        } finally {
+            finishNavigationWait(view, ready)
         }
     }
 
-    private suspend fun evaluate(view: WebView, script: String): String = withContext(Dispatchers.Main) {
-        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
-            view.evaluateJavascript(script) { value -> continuation.resumeWith(Result.success(value ?: "")) }
+    private fun finishNavigationWait(view: WebView, ready: CompletableDeferred<Unit>) {
+        if (pageFinished !== ready) return
+        pageFinished = null
+        if (!ready.isCompleted && view === renderer && rendererFailure == null && !_state.value.teardownRequested) {
+            view.stopLoading()
+            requestRendererTeardown()
         }
+    }
+
+    private suspend fun evaluate(view: WebView, script: String): String = withContext(Dispatchers.Main.immediate) {
+        requireRenderer(view)
+        val reply = CompletableDeferred<String>()
+        view.evaluateJavascript(script) { reply.complete(it.orEmpty()) }
+        withTimeoutOrNull(5_000) { awaitReply(view, reply) } ?: throw BrowserFailure("browser_eval_timeout",
+            "The page did not answer in 5s. Check browser_status before retrying.")
     }
 
     private fun parseClickTarget(raw: String): BrowserClickTarget =
@@ -2933,7 +3010,7 @@ class BrowserSession(
                     { result -> done.complete(result == PixelCopy.SUCCESS) },
                     Handler(Looper.getMainLooper()))
                 pendingCopy = done
-                withTimeoutOrNull(5_000) { done.await() } ?: throw BrowserFailure(
+                withTimeoutOrNull(5_000) { awaitReply(view, done) } ?: throw BrowserFailure(
                     "browser_timeout", "The browser screenshot did not finish in 5s. Check the page and try again.")
             } else false
             if (!ok) drawScaled(view, bitmap)
@@ -3123,6 +3200,7 @@ class BrowserSession(
             finishRendererTeardown(null)
             return
         }
+        rendererEnded.complete(BrowserFailure("browser_renderer_lost", "The page view was released. Try again."))
         val requested = teardown.requestDetach()
         android.util.Log.d("BrowserHost", "requestDetach state=${teardown.state} accepted=$requested")
         if (!requested) {
@@ -3231,7 +3309,7 @@ class BrowserSession(
         android.util.Log.d("BrowserHost", "finishRendererTeardown failure=${failure != null}")
         scrollLayoutListener?.let { renderer?.removeOnLayoutChangeListener(it) }
         scrollLayoutListener = null
-        renderer?.let { releasedRenderer = it }
+        renderer?.let { releasedRenderer = java.lang.ref.WeakReference(it) }
         renderer = null
         readerSampleJob?.cancel()
         readerSampleJob = null
@@ -3244,16 +3322,15 @@ class BrowserSession(
         baselineAvailMem = 0L
         lastOwnGrowthBytes = 0L
         observedBrowserBytes = 0L
-        rendererReady?.cancel()
+        rendererReady?.completeExceptionally(rendererFailure ?: BrowserFailure("browser_renderer_lost",
+            "The page view closed before it was ready. Try again."))
         rendererReady = null
         periodic?.cancel()
         periodic = null
         postLoadBudgetJob?.cancel()
         postLoadBudgetJob = null
         processRegistry.terminateAll(rendererTerminateSupported())
-        val message = rendererFailure ?: failure?.let { "The browser view could not be closed cleanly." }
-        if (rendererFailure != null && _state.value.chatPage?.excerpt.isNullOrBlank()) dismissChatPreview()
-        rendererFailure = null
+        val message = failure?.let { "The browser view could not be closed cleanly." }
         _state.update {
             val combined = listOfNotNull(it.error, message).distinct().joinToString(" ")
             it.copy(teardownRequested = false, rendererVisible = false, watchVisible = false,

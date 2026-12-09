@@ -3,6 +3,26 @@ package com.kaiser.rivet.browser
 /** The two browser surfaces: invisible text for the AI, full-screen visual for people. */
 enum class BrowserSurface { Text, Visual }
 
+internal enum class BrowserOpenMode { Auto, Reader, Visual }
+
+private val textHosts = setOf("raw.githubusercontent.com", "api.github.com")
+private val textExtensions = setOf("txt", "md", "csv", "tsv", "json", "jsonl", "ndjson", "yaml", "yml", "log")
+
+internal fun isTextAddress(url: String): Boolean {
+    val uri = java.net.URI(url)
+    val host = uri.host?.lowercase(java.util.Locale.ROOT)
+    val path = uri.path.orEmpty()
+    if (host == "github.com" && "/blob/" in path) return false
+    return host in textHosts || path.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in textExtensions
+}
+
+internal fun BrowserOpenMode.surface(url: String, projectPreview: Boolean): BrowserSurface =
+    when {
+        isTextAddress(url) || this == BrowserOpenMode.Reader -> BrowserSurface.Text
+        projectPreview || this == BrowserOpenMode.Visual -> BrowserSurface.Visual
+        else -> BrowserSurface.Text
+    }
+
 enum class BrowserIntent {
     UserOpen,
     ToolOpen,

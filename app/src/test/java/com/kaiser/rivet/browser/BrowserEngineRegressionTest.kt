@@ -79,6 +79,125 @@ class BrowserEngineRegressionTest {
         bottom = 1200
     }
 
+    private suspend fun open(url: String, mode: String = "visual"): JSONObject {
+        val args = JSONObject().put("url", url).put("mode", mode)
+        val call = AgentToolCall("open", "browser_open", args.toString())
+        return JSONObject(tools.prepare(call)!!.execute().content)
+    }
+
+    @Test fun publicOpenRunsOnlyTheChosenLoader() = runBlocking {
+        val gets = java.util.concurrent.atomic.AtomicInteger()
+        val reader = fixtureReader("<article>${"public article ".repeat(24)}</article>") { gets.incrementAndGet() }
+        BrowserSession::class.java.getDeclaredField("readerService").apply {
+            isAccessible = true
+            set(session, reader)
+        }
+        val view = attach()
+        val url = "https://example.test/article"
+        val asText = open(url, mode = "auto")
+        assertFalse(asText.toString(), asText.has("error"))
+        assertEquals("One reader GET with no visual navigation", 1, gets.get() + view.loads)
+        assertEquals(1, gets.get())
+        session.onRendererReleased(view) { null }
+
+        val fresh = attach()
+        val visual = open(url, mode = "visual")
+        assertFalse(visual.toString(), visual.has("error"))
+        assertEquals("No reader probe before an explicit visual load", 1, gets.get())
+        assertEquals(1, fresh.loads)
+    }
+
+    @Test fun aVisualPreviewLoadsOnceWithoutAnExtraHttpProbe() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("preview"))
+            val view = attach()
+            val result = open(server.url("/page").toString())
+            assertFalse(result.toString(), result.has("error"))
+            assertEquals(1, view.loads)
+            assertEquals("An extra request happened before WebView navigation", 0, server.requestCount)
+        }
+    }
+
+    @Test fun rawOpenAndReadUseOneGetNotTheAlreadyAttachedRenderer() = runBlocking {
+        MockWebServer().use { server ->
+            val text = "  val answer = 42\n"
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/plain").setBody(text))
+            val view = attach()
+            val result = open(server.url("/source.txt").toString(), "auto")
+            assertEquals(text, result.optString("text"))
+            assertEquals(text, session.read().text)
+            assertEquals(text, session.read(visibleOnly = false).text)
+            assertEquals(0, view.loads)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun loadTimeoutStopsNavigationAndNamesTheDeadline() = runTest {
+        val view = attach().apply { onLoad = {} }
+        val failure = runCatching { session.openVisual("https://example.test/stuck", false) }.exceptionOrNull()
+        assertEquals("browser_timeout", (failure as? BrowserFailure)?.code)
+        assertTrue(failure!!.message.orEmpty().contains("30s"))
+        assertTrue("load still running", view.stops > 0)
+    }
+
+    @Test fun outerCancellationDoesNotBecomeAPageTimeout() = runTest {
+        val view = attach().apply { onLoad = {} }
+        val result = withTimeoutOrNull(50) { session.openVisual("https://example.test/stuck", false) }
+        assertNull(result)
+        assertTrue("cancelled load still running", view.stops > 0)
+    }
+
+    @Test fun internalDomReadCannotWaitForeverForAJsCallback() = runTest {
+        val view = attach()
+        view.loadUrl("https://example.test/read")
+        view.hangJs = true
+        val error = withTimeoutOrNull(7_000) {
+            runCatching { session.read() }.exceptionOrNull() as? BrowserFailure
+        }
+        assertEquals("browser_eval_timeout", error?.code)
+    }
+
+    @Test fun aRendererDeathWakesTheLoadAndPreservesTheStoppedCard() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse())
+            val url = server.url("/running").toString()
+            val view = attach().apply { onLoad = { webViewClient.onRenderProcessGone(this, null) } }
+            val result = open(url)
+            assertEquals("browser_renderer_died", result.optString("error"))
+            assertFalse(session.state.value.chatBrowserWorking)
+            assertNotNull(session.state.value.chatPage)
+            assertTrue(session.state.value.error.orEmpty().contains("renderer", ignoreCase = true))
+            session.onRendererReleased(view) { null }
+            val status = session.status()
+            assertFalse(status.healthy)
+            assertTrue(status.lastError.orEmpty().contains("renderer", ignoreCase = true))
+            server.enqueue(MockResponse())
+            val next = async(start = CoroutineStart.UNDISPATCHED) { open(url) }
+            val fresh = attach()
+            assertFalse(next.await().has("error"))
+            assertEquals(1, fresh.loads)
+            assertEquals(1, view.loads)
+        }
+    }
+
+    @Test fun missingHostReturnsAStartFailureAndCanAttachOnTheNextOpen() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse())
+            val url = server.url("/view").toString()
+            val result = open(url)
+            assertEquals("browser_renderer_unavailable", result.optString("error"))
+            assertFalse(session.state.value.rendererVisible)
+            assertFalse(session.state.value.chatBrowserWorking)
+            assertNotNull(session.state.value.chatPage)
+            assertNotNull(session.state.value.error)
+            server.enqueue(MockResponse())
+            val next = async(start = CoroutineStart.UNDISPATCHED) { open(url) }
+            val fresh = attach()
+            assertFalse(next.await().has("error"))
+            assertEquals(1, fresh.loads)
+        }
+    }
+
     @Test fun paintWatchdogSamplesASmallFrameButUserScreenshotKeepsTheViewport() = runTest {
         val view = attach()
         view.loadUrl("https://example.test/paint")
