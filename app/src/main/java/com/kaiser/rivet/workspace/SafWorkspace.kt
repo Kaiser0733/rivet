@@ -118,6 +118,12 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         stream(resolve(path), output, maxBytes)
     }
 
+    internal suspend fun readForUpload(path: WorkspacePath, output: OutputStream?, limit: Long):
+        Pair<WorkspaceEntry, BinaryFingerprint> = io {
+        val entry = resolve(path)
+        entry to stream(entry, output, limit)
+    }
+
     suspend fun fingerprint(path: WorkspacePath): BinaryFingerprint = io {
         stream(resolve(path), null)
     }
