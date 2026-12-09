@@ -436,6 +436,7 @@ class ContextPreparationTest {
                 summary: String,
                 attempt: ContextAttempt?,
                 expectedSessionId: String?,
+                summaryCoversRemoved: Boolean,
             ): List<AgentMessage> {
                 compactions++
                 return retained

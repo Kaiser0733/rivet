@@ -62,7 +62,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -120,6 +119,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
@@ -399,9 +400,12 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                 onRetryTurn = chatViewModel::retryFailedTurn,
                                 onChooseReasoning = chatViewModel::chooseReasoningLevel,
                                 onOpenPreview = preview::open,
+                                onLoadOlder = chatViewModel::loadOlderMessages,
+                                onLoadNewer = chatViewModel::loadNewerMessages,
+                                onLatest = chatViewModel::showLatestMessages,
                                 missingFiles = preview.missing,
                                 browser = chatViewModel.browser,
-                                workers = workers,
+                                workers = if (state.historyPage == null) workers else emptyList(),
                                 modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally))
                         }
                     }
@@ -585,7 +589,7 @@ private data class TimelineDisplayEntry(
 )
 
 @Composable
-internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
+internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                         onOpenSettings: () -> Unit, onRetryProjectChanges: () -> Unit,
                         onDiscardProjectChanges: () -> Unit,
                         onRetryInterruptedTurn: () -> Unit,
@@ -597,13 +601,24 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         browser: com.kaiser.rivet.browser.BrowserSession,
                         modifier: Modifier = Modifier,
                         listState: LazyListState = rememberLazyListState(),
-                        workers: List<WorkerRecord> = emptyList()) {
+                        workers: List<WorkerRecord> = emptyList(),
+                        onLoadOlder: () -> Unit = {},
+                        onLoadNewer: () -> Unit = {},
+                        onLatest: () -> Unit = {}) {
+    val page = session.historyPage
+    val pageKey = page?.let { it.olderCursor ?: 0L }
+    val hasOlder = if (page == null) session.hasOlderMessages else page.olderCursor != null
+    // The run keeps publishing its live window while the reader stays on this frozen page.
+    val state = if (page == null) session else remember(page) {
+        ChatUiState(messages = page.displayMessages(), currentSessionId = session.currentSessionId)
+    }
     val browserState by browser.state.collectAsState()
-    val showBrowserCard = browserState.chatPreviewVisible(state.currentSessionId)
+    val showBrowserCard = page == null && browserState.chatPreviewVisible(state.currentSessionId)
     val deliverables = remember(state.messages) { presentedFilesForTurns(state.messages) }
-    val timeline = remember(state.messages, state.toolLifecycle, state.messageReasoning, workers) {
+    val projection = remember(state.currentSessionId) { AgentActivityProjection() }
+    val timeline = remember(projection, state.messages, state.toolLifecycle, state.messageReasoning, workers) {
         buildList {
-            AgentActivityProjection.forEachItem(state.messages, state.toolLifecycle, workers) { index, item ->
+            projection.forEachItem(state.messages, state.toolLifecycle, workers) { index, item ->
                 val message = state.messages[index]
                 val standalone = if (item is AgentConversationItem.Activity) {
                     splitMessageReasoning(message, storedReasoning(message, state.messageReasoning[index])).forActivity
@@ -616,14 +631,16 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         AgentToolLifecycleStage.Queued, AgentToolLifecycleStage.AwaitingApproval,
         AgentToolLifecycleStage.Started,
     ) }
-    val streamingText = state.streamingText
+    var listWidth by remember { mutableStateOf(0) }
+    val inset = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val answerPages = rememberAnswerPages(state, listWidth - 2 * inset)
     val streamingReasoning = state.streamingReasoning
     var displayedCount by remember(state.currentSessionId) { mutableStateOf(state.acceptedMessageCount) }
     val justSent = remember(state.acceptedMessageCount) { state.acceptedMessageCount > displayedCount }
     SideEffect { displayedCount = state.acceptedMessageCount }
     val messageProgress = entryProgress(state.acceptedMessageCount, justSent, RivetMotion.MESSAGE_MS)
-    var hadText by remember(state.currentSessionId) { mutableStateOf(streamingText.isNotBlank()) }
-    val textArrived = streamingText.isNotBlank()
+    val textArrived = answerPages != null
+    var hadText by remember(state.currentSessionId) { mutableStateOf(textArrived) }
     val startsWriting = remember(state.turnStartedAt, textArrived) { textArrived && !hadText }
     SideEffect { hadText = textArrived }
     val answerProgress = entryProgress(state.turnStartedAt to textArrived, startsWriting, RivetMotion.MESSAGE_MS)
@@ -635,13 +652,12 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     // value so they cannot disagree about whether the row exists.
     val liveStatusStart = if (streaming && !state.compacting) state.turnStartedAt else null
     val toolRunning = liveOperation != null
-    val writing = streamingText.isNotBlank()
     val waitingForApproval = state.pendingApproval != null || liveOperation?.stage ==
         AgentToolLifecycleStage.AwaitingApproval
     val statusLabel = liveStatusLabel(
         activity = state.activity,
         toolRunning = toolRunning,
-        writing = writing,
+        writing = textArrived,
         waitingForApproval = waitingForApproval,
     )
     val showActivity = !streaming && state.activity != null
@@ -671,7 +687,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             hasError = state.error != null,
         )
     }
-    var openTurns by rememberSaveable { mutableStateOf(emptyList<Int>()) }
+    var openTurns by rememberSaveable(pageKey) { mutableStateOf(emptyList<Int>()) }
     val liveTurn = segmentedTurns.lastOrNull()?.takeIf { it.spec.isLive }
     val liveTurnIndex = liveTurn?.turnIndex
     val lastLiveProcess = liveTurn?.parts?.indexOfLast { it is TurnPart.Process } ?: -1
@@ -686,9 +702,10 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         val hidden = if (open) 0 else turn.processBodySize
         1 + turn.parts.size - hidden + deliverables[turn.userItem?.messageIndex].orEmpty().size
     }
-    val totalItems = transcriptItems + (if (showBrowserCard) 1 else 0) +
+    val totalItems = transcriptItems + (if (hasOlder) 1 else 0) + (if (page != null) 1 else 0) +
+        (if (showBrowserCard) 1 else 0) +
         (if (streamingReasoning.isNotBlank()) 1 else 0) +
-        (if (streamingText.isNotBlank()) 1 else 0) +
+        (answerPages?.size ?: 0) +
         (if (liveStatusStart != null) 1 else 0) +
         (if (showActivity) 1 else 0) +
         (if (state.compacting) 1 else 0) +
@@ -696,7 +713,10 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         (if (state.notice != null) 1 else 0) +
         (if (state.error != null) 1 else 0) +
         (if (state.unsupportedReasoning != null) 1 else 0)
-    var followBottom by rememberSaveable { mutableStateOf(true) }
+    var followBottom by rememberSaveable(pageKey) { mutableStateOf(page == null) }
+    var pagingForward by remember { mutableStateOf(false) }
+    var scrollingToStart by remember(pageKey) { mutableStateOf(false) }
+    val requestOlder by rememberUpdatedState(onLoadOlder)
     var lastAcceptedCount by rememberSaveable { mutableStateOf(state.acceptedMessageCount) }
     var lastCommandCount by rememberSaveable { mutableStateOf(state.commandAckCount) }
     var userScrolling by remember { mutableStateOf(false) }
@@ -704,10 +724,11 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     var pausedTurnStart by rememberSaveable { mutableStateOf<Long?>(null) }
     val liveTurnStart by rememberUpdatedState(state.turnStartedAt.takeIf { streaming })
     val pausedForLiveTurn = liveTurnStart != null && pausedTurnStart == liveTurnStart
-    val transcriptScrollConnection = remember(listState) {
+    val transcriptScrollConnection = remember(listState, pageKey) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    scrollingToStart = available.y > 0f
                     if (available.y > 0f && listState.canScrollBackward) {
                         pausedTurnStart = liveTurnStart
                     }
@@ -718,14 +739,34 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             }
         }
     }
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, pageKey, hasOlder) {
+        if (hasOlder) androidx.compose.runtime.snapshotFlow {
+            scrollingToStart && !listState.canScrollBackward
+        }.collect { atStart ->
+            if (atStart) {
+                scrollingToStart = false
+                pagingForward = false
+                requestOlder()
+            }
+        }
+    }
+    LaunchedEffect(pageKey) {
+        if (page != null && totalItems > 0) {
+            programmaticScroll = true
+            try {
+                if (pagingForward) listState.scrollToItem(0)
+                else scrollToConversationBottom(listState, totalItems - 1)
+            } finally { programmaticScroll = false }
+        }
+    }
+    LaunchedEffect(listState, pageKey) {
         androidx.compose.runtime.snapshotFlow { Triple(listState.isScrollInProgress, programmaticScroll, userScrolling) }
             .collect { (scrolling, programmatic, manual) ->
                 if (scrolling && !programmatic && !manual) {
                     userScrolling = true
                     followBottom = false
                 } else if (!scrolling && manual) {
-                    followBottom = !listState.canScrollForward &&
+                    followBottom = page == null && !listState.canScrollForward &&
                         (liveTurnStart == null || pausedTurnStart != liveTurnStart)
                     userScrolling = false
                 }
@@ -736,7 +777,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     LaunchedEffect(state.acceptedMessageCount, state.commandAckCount) {
         val newReply = lastCommandCount != state.commandAckCount &&
             state.messages.lastOrNull()?.internalContext?.kind == CompactionNotice.COMMAND_KIND
-        if (lastAcceptedCount != state.acceptedMessageCount || newReply) {
+        if (page == null && (lastAcceptedCount != state.acceptedMessageCount || newReply)) {
             pausedTurnStart = null
             followBottom = true
         }
@@ -750,7 +791,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     // the list's edge until the next bucket, or for good if the stream stalled there (device
     // finding, kaiser, 2026-11-02). Growth is followed by the settle effect below; this one only
     // has to handle rows appearing or disappearing, which move everything at once.
-    LaunchedEffect(segmentedTurns.size, streamingReasoning.isNotBlank(), streamingText.isNotBlank(),
+    LaunchedEffect(pageKey, segmentedTurns.size, streamingReasoning.isNotBlank(), textArrived,
         state.streaming, state.activity, state.toolLifecycle, state.interruptedTurn, state.error,
         state.notice, showBrowserCard, state.compacting, totalItems, state.acceptedMessageCount, state.commandAckCount) {
         if (followBottom && totalItems > 0 && !userScrolling && !listState.isScrollInProgress) {
@@ -766,7 +807,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     // bottom padding included — sits below the viewport's end, scroll by that gap. This is what
     // keeps the last row fully visible through a wrap, and it settles exactly on the content's
     // end, so the live-status row keeps the padding under it.
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, pageKey) {
         androidx.compose.runtime.snapshotFlow {
             val layout = listState.layoutInfo
             val last = layout.visibleItemsInfo.lastOrNull() ?: return@snapshotFlow 0
@@ -785,11 +826,15 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     Box(modifier.fillMaxSize()) {
         PlatformSelectionToolbar {
             SelectionContainer {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(transcriptScrollConnection),
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
+                    .onSizeChanged { listWidth = it.width }.nestedScroll(transcriptScrollConnection),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (showInterruptedTurn) item(key = "interrupted-turn") {
+                        start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)) {
+                    val rows = TranscriptRows(this)
+                    if (hasOlder) rows.item(key = "earlier-messages") {
+                        TextButton(onClick = { pagingForward = false; onLoadOlder() }) { Text("Earlier messages") }
+                    }
+                    if (showInterruptedTurn) rows.item(key = "interrupted-turn") {
                         InterruptedTurnRow(
                             recovery = state.runRecovery,
                             spendLabel = state.spendLabel,
@@ -800,7 +845,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     segmentedTurns.forEach { turn ->
                         val isLastTurn = turn.turnIndex == segmentedTurns.lastIndex
                         val isOpen = !turn.spec.canFold || turn.turnIndex in openTurns
-                        item(key = turn.turnIndex) {
+                        rows.item(key = turn.turnIndex) {
                             TurnHeader(
                                 turn = turn,
                                 state = state,
@@ -813,7 +858,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                             )
                         }
                         val firstPart = if (isOpen) 0 else turn.processBodySize
-                        items(
+                        rows.items(
                             count = turn.parts.size - firstPart,
                             key = { index -> "part-${turn.turnIndex}-${firstPart + index}" },
                         ) { row ->
@@ -831,7 +876,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                                 )
                             } else TurnTextPart(part, state)
                         }
-                        items(deliverables[turn.userItem?.messageIndex].orEmpty()) { file ->
+                        rows.items(deliverables[turn.userItem?.messageIndex].orEmpty()) { file ->
                             if (file.inlineImage) {
                                 val links = LocalAssistantFileLinks.current
                                 val image = ChatMarkdownBlock.Image(file.description, file.path)
@@ -846,29 +891,35 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                             }
                         }
                     }
-                    if (showBrowserCard) item(key = "live-browser") {
+                    if (page != null) rows.item(key = "newer-messages") {
+                        TextButton(onClick = { pagingForward = true; onLoadNewer() }) { Text("Newer messages") }
+                    }
+                    if (showBrowserCard) rows.item(key = "live-browser") {
                         LiveBrowserCard(browser, browserState)
                     }
-                    if (streamingReasoning.isNotBlank()) item(key = "streaming-thinking") {
+                    if (streamingReasoning.isNotBlank()) rows.item(key = "streaming-thinking") {
                         ReasoningRow(
                             streamingReasoning, streaming = true, id = "streaming",
                             showWaitFallback = statusLabel == "Thinking" && state.activity == "Working on it…",
                         )
                     }
-                    if (streamingText.isNotBlank()) item(key = "streaming-assistant") {
-                        Box(Modifier.messageEntry(answerProgress)) {
-                            AssistantMessage(displaySafeText(streamingText), streaming = true)
+                    if (answerPages != null) rows.items(answerPages.size,
+                        key = { "streaming-assistant-$it" }, oneMessage = true) { index ->
+                        val answerPage = answerPages[index]
+                        Box(Modifier.fillMaxWidth().messageEntry(answerProgress)) {
+                            Text(answerPage.text, maxLines = answerPage.maxLines,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Default))
                         }
                     }
                     liveStatusStart?.let { start ->
-                        item(key = "live-status") { LiveStatusRow(statusLabel, start) }
+                        rows.item(key = "live-status") { LiveStatusRow(statusLabel, start) }
                     }
-                    if (state.compacting) item(key = "manual-compaction") { CompactingRow() }
+                    if (state.compacting) rows.item(key = "manual-compaction") { CompactingRow() }
                     if (showActivity) state.activity?.let { activity ->
-                        item { Text(activity, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        rows.item { Text(activity, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
-                    state.notice?.let { notice -> item { Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-                    state.error?.let { error -> item {
+                    state.notice?.let { notice -> rows.item { Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+                    state.error?.let { error -> rows.item {
                         ErrorRow(error, onDismissError,
                             when (state.errorAction) {
                                 ChatErrorAction.OpenSettings -> "Open Settings"
@@ -889,16 +940,17 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                                     state.currentSessionWorkspaceId?.let { it != state.projectIdentity } != true
                             })
                     } }
-                    state.unsupportedReasoning?.let { notice -> item(key = "reasoning-choice") {
+                    state.unsupportedReasoning?.let { notice -> rows.item(key = "reasoning-choice") {
                         ReasoningFallbackRow(notice, onChooseReasoning)
                     } }
                 }
             }
         }
-        if (listState.canScrollForward || pausedForLiveTurn) {
+        if (page != null || listState.canScrollForward || pausedForLiveTurn) {
             Surface(
                 onClick = {
-                    jumpScope.launch {
+                    if (page != null) onLatest()
+                    else jumpScope.launch {
                         userScrolling = false
                         pausedTurnStart = null
                         followBottom = true
@@ -1418,7 +1470,7 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
                 }
             }
         } else {
-            AssistantMessage(displaySafeText(message.text), streaming = false)
+            AssistantMessage(displaySafeText(message.text))
         }
     }
 }
@@ -1585,15 +1637,13 @@ private fun MarkdownTable(table: ChatMarkdownBlock.Table) {
 }
 
 @Composable
-private fun AssistantMessage(text: String, streaming: Boolean) {
+private fun AssistantMessage(text: String) {
     val decoded = remember(text) { com.kaiser.rivet.chat.decodeEntities(text) }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (streaming) {
-            Text(streamingAssistantText(decoded), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Default))
-        } else AssistantMarkdown(decoded)
+        AssistantMarkdown(decoded)
     }
 }
 

@@ -14,6 +14,8 @@ interface ContextStore {
         summary: String,
         attempt: ContextAttempt? = null,
         expectedSessionId: String? = null,
+        // Stubs and budget fallbacks can drop input without writing a summary of it.
+        summaryCoversRemoved: Boolean = true,
     ): List<AgentMessage>
 
     suspend fun recordContextFailure(sessionId: String, attempt: ContextAttempt)

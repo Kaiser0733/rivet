@@ -2301,6 +2301,36 @@ class ChatViewModelTest {
         assertFalse(done.streaming)
     }
 
+    @Test fun manualCompactionUnderStoragePressureKeepsSentMessagesAfterReopen() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val sessions = CodingSessions(app).apply { maxEventsPerSession = 3 }
+        val id = sessions.load().id!!
+        val history = (1..10).flatMap {
+            listOf(AgentMessage.user("Inspect file $it"), AgentMessage.assistant("Report $it: " + "y".repeat(4_000)))
+        }
+        sessions.save(history, false, id)
+        val endpoint = "https://example.invalid"
+        val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
+            modelContextLimit = ModelContextLimit("small", endpoint, 16_000))
+        val runtime = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = """{"STATE":["Inspected files"]}"""))))
+        val chat = newChatViewModel(app, sessions, runtime, { _, _ -> provider })
+        awaitProject(chat) { it.ready && !it.projectLoading }
+        chat.compactHistory()
+        val done = awaitProject(chat) { !it.compacting && it.messages.any { m ->
+            m.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
+        } }
+        val users = history.filter { it.role == AgentRole.User }
+        assertEquals(users, done.messages.filter { it.role == AgentRole.User })
+        assertTrue(sessions.fullEventCount(id) < history.size + 1)
+
+        val reopened = newChatViewModel(app, CodingSessions(app), runtime, { _, _ -> provider })
+        val restored = awaitProject(reopened) { it.ready && !it.projectLoading }
+        assertEquals(users, restored.messages.filter { it.role == AgentRole.User })
+        assertTrue(history.last() in restored.messages)
+    }
+
     @Test fun pdfBytesAreRefusedAtShareTimeEvenWhenTaggedAsAnImage() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
@@ -4994,6 +5024,119 @@ class ChatViewModelTest {
         assertFalse(finished.interruptedTurn)
         assertEquals(1, attempts.get())
     }
+    @Test fun midRunUserMessageStillExistsAfterAHundredEventTurnAndReopen() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.load().id)
+        store.rename(id, "Long conversation")
+        val firstStarted = CompletableDeferred<Unit>()
+        val finishFirst = CompletableDeferred<Unit>()
+        val toolsDone = CompletableDeferred<Unit>()
+        val finishSecond = CompletableDeferred<Unit>()
+        var step = 0
+        val provider = object : ProviderClient {
+            override suspend fun listModels(): List<ModelInfo> = emptyList()
+            override suspend fun testConnection() = TestResult(true, "ok")
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                onDelta: (String) -> Unit): AgentResponse {
+                if (firstStarted.complete(Unit)) {
+                    finishFirst.await()
+                    return AgentResponse(text = "Ready")
+                }
+                if (++step <= 55) return AgentResponse(toolCalls = listOf(
+                    AgentToolCall("step-$step", "search_archive", """{"queries":["missing$step"]}""")))
+                toolsDone.complete(Unit)
+                finishSecond.await()
+                return AgentResponse(text = "Finished the long check")
+            }
+        }
+        val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+        val source = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }
+        val vm = newChatViewModel(app, store, source) { _, _ -> provider }
+        awaitProject(vm) { it.ready && !it.projectLoading }
+        val question = AgentMessage.user("Check each step")
+        try {
+            assertTrue(vm.send("Wait here"))
+            withTimeout(15_000) { firstStarted.await() }
+            assertTrue(vm.send(question.text))
+            await(vm) { it.composerAckCount == 2L && it.queuedMessageCount == 1 }
+            finishFirst.complete(Unit)
+            withTimeout(90_000) { toolsDone.await() }
+            val during = vm.uiState.value
+            assertTrue(during.streaming)
+            assertEquals(55, store.recent(id, 200).count { it.role == AgentRole.Tool })
+            assertTrue("The accepted mid-run prompt fell out of the live transcript", question in during.messages)
+            assertTrue(during.messages.size <= 100)
+        } finally {
+            finishFirst.complete(Unit)
+            finishSecond.complete(Unit)
+        }
+        val finished = awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Finished the long check" }
+        assertTrue(question in finished.messages)
+        awaitRunCleanup(vm, id)
+        vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+        val reopened = newChatViewModel(app, CodingSessions(app), source) { _, _ -> provider }
+        val restored = awaitProject(reopened) { it.ready && it.currentSessionId == id && !it.projectLoading }
+        assertTrue("A fresh store and ViewModel must restore the prompt", question in restored.messages)
+        assertTrue(restored.messages.size <= 100)
+    }
+
+    @Test fun stopAndProviderFailureInARefiredGoalKeepTheUsersPrompt() = runBlocking {
+        val human = AgentMessage.user("Keep checking the documents")
+        for (stop in listOf(true, false)) {
+            val store = CodingSessions(app)
+            val id = requireNotNull(store.create(null).id)
+            store.rename(id, "Long goal")
+            store.save(listOf(human) + List(355) { AgentMessage.assistant("Step $it") }, false, id)
+            val roundTwo = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var calls = 0
+            val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Round one")))) {
+                if (++calls == 2) {
+                    roundTwo.complete(Unit)
+                    release.await()
+                    throw ProviderError.Unauthorized()
+                }
+            }
+            val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
+            val source = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }
+            val vm = newChatViewModel(app, store, source) { _, _ -> provider }
+            awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+            try {
+                assertTrue(vm.send("/goal --rounds 2 Check the result"))
+                withTimeout(20_000) { roundTwo.await() }
+                assertTrue(vm.uiState.value.messages.any { it.goalRound?.number == 2 })
+                assertTrue("A goal refire must not replace a real prompt", human in vm.uiState.value.messages)
+                if (stop) {
+                    var first = vm.uiState.value.historyPage
+                    var pages = 0
+                    do {
+                        val previous = first
+                        vm.loadOlderMessages()
+                        first = requireNotNull(awaitProject(vm) { it.historyPage !== previous }.historyPage)
+                        assertTrue(first.messages.size <= 100)
+                        pages++
+                    } while (first.olderCursor != null)
+                    assertTrue(pages >= 3)
+                    assertEquals(human, first.messages.first())
+                    assertTrue(vm.uiState.value.streaming)
+                    val oldest = first
+                    vm.loadNewerMessages()
+                    awaitProject(vm) { it.historyPage != null && it.historyPage !== oldest }
+                    vm.showLatestMessages()
+                    assertTrue(vm.uiState.value.historyPage == null && human in vm.uiState.value.messages)
+                    vm.stop()
+                } else release.complete(Unit)
+                val ended = awaitProject(vm) { !it.streaming && (stop || it.error != null) }
+                awaitRunCleanup(vm, id)
+                assertTrue(human in ended.messages)
+            } finally { release.complete(Unit) }
+            val fresh = newChatViewModel(app, CodingSessions(app), source) { _, _ -> provider }
+            assertTrue(human in awaitProject(fresh) { it.ready && it.currentSessionId == id }.messages)
+        }
+    }
+
     @Test fun busyChatAcknowledgesAndSendsItsDurableInboxInOrder() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()

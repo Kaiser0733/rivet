@@ -167,7 +167,7 @@ class TaskCheckpointTest {
 
     private class ProjectionStore : ContextStore {
         override suspend fun compact(expected: List<AgentMessage>, retained: List<AgentMessage>, summary: String,
-                                     attempt: ContextAttempt?, expectedSessionId: String?) =
+                                     attempt: ContextAttempt?, expectedSessionId: String?, summaryCoversRemoved: Boolean) =
             ProjectContext.projection(expected, retained, summary)
 
         override suspend fun recordContextFailure(sessionId: String, attempt: ContextAttempt) = Unit

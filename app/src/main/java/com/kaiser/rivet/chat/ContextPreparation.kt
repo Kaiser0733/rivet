@@ -249,7 +249,8 @@ internal class ContextPreparation(
             } ?: continue
             val after = ContextBudget.estimateRequestTokens(projectedRequest(messages, plan.retained, state))
             if (projectionCanBeSent(after, baseline, acceptableTokens + 1)) {
-                return commit(durableStore, messages, plan.retained, state, attempt.copy(afterTokens = after))
+                return commit(durableStore, messages, plan.retained, state, attempt.copy(afterTokens = after),
+                    summaryCoversRemoved = true)
             }
         }
 
@@ -293,11 +294,11 @@ internal class ContextPreparation(
 
     private suspend fun commit(store: ContextStore, expected: List<AgentMessage>,
                                retained: List<AgentMessage>, nextSummary: String,
-                               attempt: ContextAttempt): List<AgentMessage> = withContext(NonCancellable) {
+                               attempt: ContextAttempt, summaryCoversRemoved: Boolean = false): List<AgentMessage> = withContext(NonCancellable) {
         if (!compactionGuard.tryCommit()) {
             throw IllegalStateException("compaction_already_committed")
         }
-        val projected = store.compact(expected, retained, nextSummary, attempt, sessionId)
+        val projected = store.compact(expected, retained, nextSummary, attempt, sessionId, summaryCoversRemoved)
         summary = nextSummary
         projected
     }

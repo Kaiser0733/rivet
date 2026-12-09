@@ -380,8 +380,96 @@ class CodingSessionsTest {
 
         val projected = sessions.compact(history, history.takeLast(1), "Kept summary", null, id)
 
+        val reopened = CodingSessions(app)
         assertTrue(sessions.fullEventCount(id) <= 3)
-        assertEquals(projected, CodingSessions(app).load().messages)
+        assertEquals(projected, reopened.load().messages)
+        assertEquals(listOf(history[0], history[2], history[3]), reopened.recent(id))
+    }
+
+    @Test fun laterSavesTrimOnlySummarizedRowsAndReplayOnlyNewEvents() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = listOf(AgentMessage.user("old"), AgentMessage.assistant("old answer"),
+            AgentMessage.user("current"), AgentMessage.assistant("current answer"))
+        sessions.save(history, false)
+        val retained = sessions.compact(history, history.takeLast(2), "Old question answered", null, id)
+        assertEquals(history, sessions.recent(id))
+
+        val reopened = CodingSessions(app).apply { maxEventsPerSession = 4 }
+        val followUp = AgentMessage.user("one more thing")
+        reopened.save(retained + followUp, true, id)
+        val restored = CodingSessions(app)
+        assertEquals(retained + followUp, restored.load(id).messages)
+        assertEquals(listOf(history.first()) + history.takeLast(2) + followUp, restored.recent(id))
+    }
+
+    @Test fun successiveCompactionsKeepBothNoticesAndUserRowsInOrder() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val firstTurn = listOf(AgentMessage.user("one"), AgentMessage.assistant("one answer"))
+        val secondTurn = listOf(AgentMessage.user("two"), AgentMessage.assistant("two answer"))
+        val thirdTurn = listOf(AgentMessage.user("three"), AgentMessage.assistant("three answer"))
+        val attempt = ContextAttempt("manual", "estimated", 8_000, 2_000, "provider", "model")
+        val notice = InternalContext.compactionNotice(null, 2_000)
+        sessions.save(firstTurn + secondTurn, false)
+        val first = sessions.compact(firstTurn + secondTurn, secondTurn, "First turn", attempt, id)
+        sessions.save(first + thirdTurn, false, id)
+        sessions.maxEventsPerSession = 3
+        val second = sessions.compact(first + thirdTurn, thirdTurn, "First two turns", attempt, id)
+
+        val reopened = CodingSessions(app)
+        assertEquals(second, reopened.load(id).messages)
+        assertEquals(listOf(firstTurn.first(), secondTurn.first(), notice) + thirdTurn + notice, reopened.recent(id))
+    }
+
+    @Test fun rewritingAnExistingSummaryDoesNotEraseUncoveredHistory() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val history = listOf(AgentMessage.user("first"), AgentMessage.assistant("long answer"),
+            AgentMessage.user("current"))
+        sessions.save(history, false)
+        val projected = sessions.compact(history, history, "Existing summary")
+        sessions.maxEventsPerSession = 1
+        val fallback = sessions.compact(projected, history.takeLast(1), "Existing summary")
+
+        val reopened = CodingSessions(app)
+        assertEquals(fallback, reopened.load(id).messages)
+        assertEquals(history, reopened.recent(id))
+    }
+
+    @Test fun ambiguousCopiesInAnImportedProjectionAreNotTrimEvidence() = runBlocking {
+        val sessions = CodingSessions(app)
+        val same = AgentMessage.assistant("done")
+        val history = listOf(AgentMessage.user("first"), same, same, AgentMessage.user("current"))
+        val active = listOf(history.first(), same, history.last())
+        val id = sessions.importSession(null, "Worker", history, active)
+        sessions.maxEventsPerSession = 1
+        val projected = sessions.compact(active, listOf(history.last()), "Earlier worker exchange", null, id)
+
+        val reopened = CodingSessions(app)
+        assertEquals(projected, reopened.load(id).messages)
+        assertEquals(history, reopened.recent(id))
+    }
+
+    @Test fun compactingOverTwoThousandEventsKeepsTheCurrentTurnAndAllUserRows() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = sessions.load().id!!
+        val old = listOf(AgentMessage.user("first question"), AgentMessage.assistant("old answer"))
+        val current = listOf(AgentMessage.user("message sent during work")) +
+            (1..2_000).map { AgentMessage.assistant("event $it") }
+        sessions.save(old + current, false)
+        val projected = sessions.compact(old + current, listOf(current.first(), current.last()), "Old work", null, id)
+
+        val reopened = CodingSessions(app)
+        assertEquals(projected, reopened.load(id).messages)
+        assertEquals(current.size + 1, reopened.fullEventCount(id))
+        assertEquals(current.takeLast(100), reopened.recent(id))
+        app.openOrCreateDatabase("coding-sessions.db", Context.MODE_PRIVATE, null).use { db ->
+            db.rawQuery("SELECT payload FROM events WHERE session_id=? ORDER BY id LIMIT 3", arrayOf(id)).use { c ->
+                val first = buildList { while (c.moveToNext()) add(Json.decodeFromString(AgentMessage.serializer(), c.getString(0))) }
+                assertEquals(listOf(old.first()) + current.take(2), first)
+            }
+        }
     }
 
     @Test fun queuedPromptsSurviveReopenAndConsumeWithTheTranscript() = runBlocking {
@@ -952,7 +1040,7 @@ class CodingSessionsTest {
         }
 
         repeat(2) {
-            val sessions = CodingSessions(app)
+            val sessions = CodingSessions(app).apply { maxEventsPerSession = 1 }
             assertEquals(events.last(), sessions.load().messages.single())
             assertEquals("Original objective remains", sessions.load().summary)
             assertEquals(events, sessions.recent(id))

@@ -1,6 +1,7 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.subagent.WorkerRecord
+import java.util.IdentityHashMap
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -35,17 +36,9 @@ sealed interface AgentConversationItem {
     data class SystemNotice(val text: String, val goalCreated: GoalCreated? = null) : AgentConversationItem
 }
 
-/** Projects correlated transcript events and temporary lifecycle telemetry into display-only activity. */
-object AgentActivityProjection {
-    private val json = Json { ignoreUnknownKeys = true }
-
-    fun conversation(
-        messages: List<AgentMessage>,
-        liveEvents: List<AgentToolLifecycle> = emptyList(),
-        workers: List<WorkerRecord> = emptyList(),
-    ): List<AgentConversationItem> = buildList {
-        forEachItem(messages, liveEvents, workers) { _, item -> add(item) }
-    }
+/** One visible transcript window. Message instances are immutable, but a later receipt can finish a call. */
+class AgentActivityProjection {
+    private var rows = IdentityHashMap<AgentMessage, Row>()
 
     internal fun forEachItem(
         messages: List<AgentMessage>,
@@ -56,45 +49,109 @@ object AgentActivityProjection {
         val live = liveEvents.associateBy { it.correlationKey }
         val workersById = workers.associateBy { it.id }
         val spawnDetails = mutableMapOf<String, String>()
+        val visible = IdentityHashMap<AgentMessage, Row>()
         messages.forEachIndexed { index, message ->
-            if (message.internalContext != null && message.role != AgentRole.Context) return@forEachIndexed
-            when (message.role) {
-                AgentRole.User -> emit(index, AgentConversationItem.Message(message))
-                AgentRole.Assistant -> {
-                    if (message.text.isNotBlank() || message.reasoning != null || message.interrupted) {
-                        emit(index, AgentConversationItem.Message(AgentMessage.assistant(
-                            message.text, reasoning = message.reasoning, interrupted = message.interrupted)))
-                    }
-                    if (message.toolCalls.isNotEmpty()) {
-                        val correlated = messages.receiptsForCallsAt(index)
-                        val operations = message.toolCalls.flatMap { call ->
-                            operations(call, correlated[call.id], live[AgentToolLifecycle.keyFor(call.id)],
-                                workersById, spawnDetails)
-                        }
-                        emit(index, AgentConversationItem.Activity(AgentActivityGroup(
-                            id = AgentToolLifecycle.groupKeyFor(message.toolCalls.asSequence().map { it.id }),
-                            summary = summarize(operations),
-                            operations = operations,
-                        )))
-                    }
-                }
-                AgentRole.Tool -> Unit
-                AgentRole.Context -> {
-                    val context = message.validatedContext()
-                    when {
-                        context?.kind == MemoryProposalDeclined.KIND ->
-                            emit(index, AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE))
-                        context != null && CompactionNotice.isNotice(context.kind) ->
-                            emit(index, AgentConversationItem.SystemNotice(CompactionNotice.display(context.content),
-                                message.goalCreated.takeIf { context.kind == CompactionNotice.COMMAND_KIND }))
-                    }
+            if (message.role == AgentRole.Tool ||
+                message.internalContext != null && message.role != AgentRole.Context) return@forEachIndexed
+            val row = rows[message] ?: Row(message)
+            visible[message] = row
+            row.item?.let { emit(index, it) }
+            row.batch?.let { emit(index, it.project(messages, index, live, workersById, spawnDetails)) }
+        }
+        rows = visible
+    }
+
+    private inner class Row(message: AgentMessage) {
+        val batch = if (message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty())
+            CallBatch(message.toolCalls) else null
+        val item = when (message.role) {
+            AgentRole.User -> AgentConversationItem.Message(message)
+            AgentRole.Assistant -> if (message.text.isNotBlank() || message.reasoning != null || message.interrupted)
+                AgentConversationItem.Message(AgentMessage.assistant(message.text,
+                    reasoning = message.reasoning, interrupted = message.interrupted)) else null
+            AgentRole.Tool -> null
+            AgentRole.Context -> message.validatedContext()?.let { context ->
+                when {
+                    context.kind == MemoryProposalDeclined.KIND ->
+                        AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE)
+                    CompactionNotice.isNotice(context.kind) ->
+                        AgentConversationItem.SystemNotice(CompactionNotice.display(context.content),
+                            message.goalCreated.takeIf { context.kind == CompactionNotice.COMMAND_KIND })
+                    else -> null
                 }
             }
         }
     }
 
+    private inner class CallBatch(private val calls: List<AgentToolCall>) {
+        private val keys = calls.map { AgentToolLifecycle.keyFor(it.id) }
+        private val groupId = AgentToolLifecycle.groupKeyFor(calls.asSequence().map { it.id })
+        private val hasWorkers = calls.any { it.name == "spawn_subagent" || it.name == "await_subagents" }
+        private var receiptRows = emptyList<AgentMessage>()
+        private var allReceiptsFound = false
+        private var stages = emptyList<AgentToolLifecycleStage?>()
+        private var workerInputs = emptyList<WorkerInput>()
+        private var spawns = emptyMap<String, String>()
+        private var last: AgentConversationItem.Activity? = null
+
+        fun project(
+            messages: List<AgentMessage>, index: Int, live: Map<String, AgentToolLifecycle>,
+            workers: Map<String, WorkerRecord>, spawnDetails: MutableMap<String, String>,
+        ): AgentConversationItem.Activity {
+            val cached = last
+            if (cached != null && sameReceiptRun(messages, index + 1) &&
+                keys.indices.all { stages[it] == live[keys[it]]?.stage } &&
+                workerInputs.all { it.matches(workers[it.id], spawnDetails[it.id]) }) {
+                spawnDetails.putAll(spawns)
+                return cached
+            }
+
+            val earlierSpawns = if (hasWorkers) spawnDetails.toMap() else emptyMap()
+            val receipts = messages.receiptsForCallsAt(index)
+            val ops = calls.flatMapIndexed { i, call ->
+                operations(call, keys[i], receipts[call.id], live[keys[i]], workers, spawnDetails)
+            }
+            allReceiptsFound = calls.all { it.id in receipts }
+            // Never keep a subList: it would retain the old transcript after paging.
+            receiptRows = buildList {
+                for (i in index + 1 until messages.size) {
+                    val row = messages[i]
+                    if (row.endsReceiptRun()) break
+                    add(row)
+                }
+            }
+            stages = keys.map { live[it]?.stage }
+            if (hasWorkers) {
+                workerInputs = ops.mapNotNull { it.workerId }.distinct().map { id ->
+                    WorkerInput(id, workers[id]?.job, workers[id]?.modelLabel, earlierSpawns[id])
+                }
+                spawns = buildMap {
+                    for (op in ops) if (op.toolName == "spawn_subagent" && op.workerId != null) put(op.workerId, op.detail)
+                }
+            }
+            return AgentConversationItem.Activity(AgentActivityGroup(groupId, summarize(ops), ops)).also { last = it }
+        }
+
+        private fun sameReceiptRun(messages: List<AgentMessage>, start: Int): Boolean {
+            if (messages.size - start < receiptRows.size ||
+                receiptRows.indices.any { receiptRows[it] !== messages[start + it] }) return false
+            // receiptsForCallsAt takes the first match. Rows after a complete batch can't change it.
+            val next = messages.getOrNull(start + receiptRows.size)
+            return allReceiptsFound || next == null || next.endsReceiptRun()
+        }
+
+        private fun AgentMessage.endsReceiptRun() =
+            internalContext == null && role != AgentRole.Tool && role != AgentRole.Context
+    }
+
+    private data class WorkerInput(val id: String, val job: String?, val model: String?, val spawn: String?) {
+        fun matches(worker: WorkerRecord?, previousSpawn: String?) =
+            job == worker?.job && model == worker?.modelLabel && spawn == previousSpawn
+    }
+
     private fun operations(
         call: AgentToolCall,
+        key: String,
         result: AgentToolResult?,
         live: AgentToolLifecycle?,
         workers: Map<String, WorkerRecord>,
@@ -120,7 +177,7 @@ object AgentActivityProjection {
         }
         // Correlation keys are hashes — the projection never carries raw call ids.
         val base = AgentActivityOperation(
-            id = AgentToolLifecycle.keyFor(call.id),
+            id = key,
             title = title(call.name),
             detail = detail(call.name, args, value),
             outcome = outcome,
@@ -356,6 +413,17 @@ object AgentActivityProjection {
         return sanitized.take(limit).dropLastWhile { it.isHighSurrogate() }
     }
 
-    private const val MAX_DETAIL_CHARS = 180
-    private const val MAX_COMMAND_DISPLAY_CHARS = 260
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+        private const val MAX_DETAIL_CHARS = 180
+        private const val MAX_COMMAND_DISPLAY_CHARS = 260
+
+        fun conversation(
+            messages: List<AgentMessage>,
+            liveEvents: List<AgentToolLifecycle> = emptyList(),
+            workers: List<WorkerRecord> = emptyList(),
+        ): List<AgentConversationItem> = buildList {
+            AgentActivityProjection().forEachItem(messages, liveEvents, workers) { _, item -> add(item) }
+        }
+    }
 }

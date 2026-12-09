@@ -424,6 +424,7 @@ internal class WorkerSessionStore internal constructor(
         summary: String,
         attempt: ContextAttempt?,
         expectedSessionId: String?,
+        summaryCoversRemoved: Boolean,
     ): List<AgentMessage> = withContext(Dispatchers.IO) {
         val workerId = requireNotNull(expectedSessionId) { "workerId is required for worker compaction" }
         require(summary.toByteArray(Charsets.UTF_8).size <= CodingSessions.MAX_SUMMARY_BYTES)
