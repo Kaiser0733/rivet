@@ -10,6 +10,8 @@ internal data class BrowserNoticeCopy(val text: String, val retry: Boolean)
 internal fun browserNoticeCopy(code: String?, message: String): BrowserNoticeCopy = when (code) {
     "browser_renderer_died" -> BrowserNoticeCopy(
         "The page renderer stopped. Open the page again.", retry = true)
+    "browser_renderer_blocked" -> BrowserNoticeCopy(
+        "There isn't enough memory for the page view. Use reader mode or close another app.", retry = true)
     "browser_renderer_unavailable" -> BrowserNoticeCopy(
         "The page view didn't start. Try again.", retry = true)
     "browser_renderer_lost" -> BrowserNoticeCopy(

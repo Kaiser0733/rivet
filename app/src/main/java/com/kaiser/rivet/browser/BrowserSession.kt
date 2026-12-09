@@ -989,15 +989,15 @@ class BrowserSession(
                 alive -> "renderer"
                 else -> "none"
             },
-            url = _state.value.url.ifBlank { activeUrl },
-            title = _state.value.title.ifBlank { activeTitle },
+            url = textPage?.document?.url ?: _state.value.url.ifBlank { activeUrl },
+            title = textPage?.document?.title ?: _state.value.title.ifBlank { activeTitle },
             tier = budget.tier,
             capMb = budget.capMb,
             loopbackExempt = loopback,
             tierAllows = guide.summary,
             viewportWidth = width,
             viewportHeight = height,
-            pageReady = _state.value.pageReady,
+            pageReady = textPage != null || _state.value.pageReady,
             allowJs = _state.value.allowJs,
             userDriving = _state.value.driving == BrowserDriving.User,
             jsErrors = consoleBuffer.errorCount(),

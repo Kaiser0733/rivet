@@ -123,8 +123,12 @@ class BrowserEngineRegressionTest {
             val text = "  val answer = 42\n"
             server.enqueue(MockResponse().setHeader("Content-Type", "text/plain").setBody(text))
             val view = attach()
-            val result = open(server.url("/source.txt").toString(), "auto")
+            val url = server.url("/source.txt").toString()
+            val result = open(url, "auto")
             assertEquals(text, result.optString("text"))
+            val status = session.status()
+            assertEquals(url, status.url)
+            assertTrue(status.pageReady)
             assertEquals(text, session.read().text)
             assertEquals(text, session.read(visibleOnly = false).text)
             assertEquals(0, view.loads)
