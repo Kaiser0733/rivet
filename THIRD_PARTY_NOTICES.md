@@ -417,12 +417,19 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## Model limit data
+## Model catalogue data
 
-Rivet bundles a trimmed snapshot of [models.dev](https://models.dev) model
-limits (`app/src/main/resources/model-limits.tsv`). The snapshot is generated
-by `scripts/generate_model_limits.py`; it ships offline and is not fetched at
-runtime. models.dev is MIT-licensed; the full text is in
-`licenses/models.dev-MIT.txt`.
+Rivet ships model IDs, token limits, input capabilities and USD token rates
+from [models.dev](https://models.dev) under the [MIT license](licenses/models.dev-MIT.txt).
+The offline snapshots are `model-limits.tsv` and `model-prices.tsv` in
+`app/src/main/resources`. Their headers identify the sources and snapshot dates.
 
-Snapshot: 2026-11-25. Fields used: model id, context window, max output.
+OpenRouter windows and rates come from [its model list](https://openrouter.ai/api/v1/models).
+River publishes [its own windows and rates](https://docs.river.ai/guides/inference-models/).
+Sarvam publishes [its context window](https://docs.sarvam.ai/api/token-factory/models/deepseek-v4.1-flash-1017);
+its rupee prices are not recorded as USD.
+
+DeepSeek's [direct rates](https://api-docs.deepseek.com/quick_start/pricing/)
+vary by UTC hour and Chinese public holidays. The [2026](https://english.beijing.gov.cn/workinginbeijing/laborrights/publicholidays/index.html)
+and [2027](https://english.www.gov.cn/policies/latestreleases/202611/06/content_WS6aed74dcc6d00ca5f9a0e22e.html)
+calendars cover weekday peak periods; no peak price is assumed for an unlisted year.
