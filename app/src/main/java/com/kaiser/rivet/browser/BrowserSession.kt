@@ -266,6 +266,8 @@ class BrowserSession(
 ) : ComponentCallbacks2 {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val actionLock = BrowserActionLock()
+    private val uploads = BrowserUploads(SystemClock::elapsedRealtime)
+    internal var userFilePicker: ((UploadInput, (Array<Uri>?) -> Unit) -> Boolean)? = null
     private val prefs = app.getSharedPreferences("browser", Context.MODE_PRIVATE)
     private val memorySettings = BrowserMemorySettings(app)
     private var sessionMemoryLimit: BrowserMemoryLimit? = null
@@ -389,12 +391,20 @@ class BrowserSession(
         }
     }
 
-    fun beginAgentRun(sessionId: String? = null) {
+    fun beginAgentRun(sessionId: String? = null) = beginAgentRun(sessionId, UUID.randomUUID().toString())
+
+    @Synchronized fun beginAgentRun(sessionId: String?, runId: String) {
+        uploads.bind(runId)
+        if (_state.value.driving == BrowserDriving.User) {
+            releaseJob?.cancel()
+            releaseJob = null
+        }
         runProgress.value = BrowserRunProgress(nextRunMarker.incrementAndGet())
-        _state.update { it.copy(agentRunActive = true, agentRendererUse = false,
+        _state.update { it.copy(agentRunActive = true,
+            agentRendererUse = it.driving == BrowserDriving.User && it.rendererVisible,
             watchVisible = it.watchVisible && it.watchSessionId == sessionId, watchSessionId = sessionId,
             chatPage = if (it.watchSessionId == sessionId) it.chatPage else null,
-            chatBrowserWorking = false, driving = BrowserDriving.Agent) }
+            chatBrowserWorking = false) }
     }
 
     internal fun dismissChatPreview() {
@@ -414,12 +424,17 @@ class BrowserSession(
         _state.update { it.copy(chatBrowserWorking = false) }
     }
 
-    fun endAgentRun() {
+    @Synchronized fun endAgentRun(runId: String) {
+        if (uploads.owns(runId)) endAgentRun()
+    }
+
+    @Synchronized fun endAgentRun() {
+        uploads.bind(null)
         runProgress.value = null
         releaseJob?.cancel()
         releaseJob = null
         _state.update { it.copy(agentRunActive = false, agentRendererUse = false,
-            chatBrowserWorking = false, driving = BrowserDriving.Agent) }
+            chatBrowserWorking = false) }
     }
 
     private val nextRunMarker = java.util.concurrent.atomic.AtomicLong()
@@ -533,6 +548,7 @@ class BrowserSession(
 
     /** The visible Close control and browser_close: save, destroy, free, clear the card. */
     fun endSession() {
+        uploads.invalidate(BrowserUploads.pageChanged())
         unreportedDeath.set(null)
         textPage = null
         sessionMemoryLimit = null
@@ -2027,6 +2043,7 @@ class BrowserSession(
             resetNativeHistoryOnFinish = false
         }
         if (renderer === view) return
+        uploads.invalidate(BrowserUploads.pageChanged())
         if (BrowserAttachPolicy.onAttach(renderer != null) == BrowserAttachAction.ReleaseFieldOnly) {
             android.util.Log.w("BrowserHost",
                 "Replacing a renderer field; the old view's onRelease owns cleanup")
@@ -2185,7 +2202,90 @@ class BrowserSession(
 
     private data class PendingModal(val state: BrowserModalState, val result: JsResult)
 
+    internal suspend fun uploadTarget(runId: String): BrowserUploadTarget = withContext(Dispatchers.Main.immediate) {
+        currentUploadTarget(runId)
+    }
+
+    private fun currentUploadTarget(runId: String?): BrowserUploadTarget {
+        if (runId == null || !uploads.owns(runId)) throw BrowserUploads.pageChanged()
+        val state = _state.value
+        if (state.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
+        requireNoPageModal()
+        val view = renderer
+        if (!state.agentRunActive || view == null || !state.pageReady || state.teardownRequested ||
+            state.readerMode || textPage != null || pageLoading || !state.allowJs) {
+            throw BrowserFailure("browser_upload_page", "Open the upload page in visual mode with JavaScript enabled first.")
+        }
+        requireRenderer(view)
+        return uploads.target(view.url.orEmpty()).takeIf { it.runId == runId } ?: throw BrowserUploads.pageChanged()
+    }
+
+    internal suspend fun upload(target: BrowserUploadTarget, selector: String, files: List<BrowserUploadFile>,
+                                onHandoff: () -> Unit = {}): List<BrowserUploadFile> = actionLock.withLock {
+        withContext(Dispatchers.Main.immediate) {
+            if (selector.isBlank() || selector.length > 1024) throw BrowserFailure("invalid_arguments",
+                "Use a file input selector of 1 to 1024 characters.")
+            if (currentUploadTarget(target.runId) != target) throw BrowserUploads.pageChanged()
+            val view = checkNotNull(renderer)
+            _state.update { it.copy(agentRendererUse = true) }
+            var pending: BrowserUploads.Pending? = null
+            withTimeoutOrNull(BrowserUploads.TIMEOUT_MS) {
+                val job = checkNotNull(coroutineContext[kotlinx.coroutines.Job])
+                val p = uploads.stage(target, files, { job.isActive }, onHandoff)
+                pending = p
+                try {
+                    val raw = evalScript(view, BrowserUploadInput.arm(target, selector, p.marker))
+                    BrowserUploadInput.parse(raw).check(p.files)
+                    if (currentUploadTarget(target.runId) != target) throw BrowserUploads.pageChanged()
+                    if (!p.reply.isCompleted) {
+                        uploads.dispatch(p)
+                        BrowserUploadInput.activate(view)
+                    }
+                    p.reply.await().also { readerDirty = true }
+                } finally {
+                    uploads.forget(p)
+                    if (renderer === view && !_state.value.teardownRequested) {
+                        runCatching { BrowserUploadInput.disarm(view, p.marker) }
+                    }
+                }
+            } ?: pending?.outcomeAtTimeout() ?: throw BrowserUploads.expired()
+        }
+    }
+
+    private fun showFileChooser(view: WebView, callback: android.webkit.ValueCallback<Array<Uri>>,
+                                params: WebChromeClient.FileChooserParams): Boolean {
+        val state = _state.value
+        if (view !== renderer || state.teardownRequested) {
+            callback.onReceiveValue(null)
+            return true
+        }
+        val live = runCatching { uploads.target(view.url.orEmpty()) }.getOrNull()
+        val user = state.visible && (!state.agentRunActive || state.driving == BrowserDriving.User || !state.agentVisualActive)
+        val spec = UploadInput(params.mode, params.isCaptureEnabled, params.acceptTypes.orEmpty().toList())
+        if (uploads.chooser(live, user, spec, callback::onReceiveValue)) return true
+        if (live == null || spec.capture || spec.mode !in setOf(WebChromeClient.FileChooserParams.MODE_OPEN,
+                WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)) {
+            _state.update { it.copy(notice = "This browser can pick files, not capture media or open folders.") }
+            callback.onReceiveValue(null)
+            return true
+        }
+        val document = uploads.documentId
+        val launched = userFilePicker?.invoke(spec) { selection ->
+            val here = renderer === view && !_state.value.teardownRequested &&
+                uploads.documentId == document && view.url == live.url
+            callback.onReceiveValue(selection.takeIf { here })
+        } == true
+        if (!launched) {
+            _state.update { it.copy(notice = "The file picker could not open.") }
+            callback.onReceiveValue(null)
+        }
+        return true
+    }
+
     private fun chromeClientFor(view: WebView): WebChromeClient = object : WebChromeClient() {
+        override fun onShowFileChooser(webView: WebView, callback: android.webkit.ValueCallback<Array<Uri>>,
+                                       params: FileChooserParams): Boolean = showFileChooser(webView, callback, params)
+
         override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
             beginPageModal(BrowserModalKind.Alert, message.orEmpty(), result)
             return true
@@ -2280,6 +2380,7 @@ class BrowserSession(
     }
 
     fun clearBrowserData() {
+        uploads.invalidate(BrowserUploads.pageChanged())
         dismissChatPreview()
         resolvePageModal()
         CookieManager.getInstance().removeAllCookies(null)
@@ -2325,6 +2426,7 @@ class BrowserSession(
 
     fun takeControl() {
         if (!_state.value.agentRunActive || !_state.value.agentVisualActive) return
+        uploads.invalidate(BrowserUploads.userDriving(), documentChanged = false)
         lastActivityAt = System.currentTimeMillis()
         userControlAt = lastActivityAt
         _state.update { it.copy(driving = BrowserDriving.User) }
@@ -2358,6 +2460,7 @@ class BrowserSession(
     fun selectWindow(id: String) {
         if (id == activeWindowId) return
         val target = windows[id] ?: snapshots.load(id) ?: return
+        uploads.invalidate(BrowserUploads.pageChanged())
         historyView = null
         textPage = null
         windows[id] = target
@@ -2414,6 +2517,7 @@ class BrowserSession(
             id,
         )
         if (wasActive) {
+            uploads.invalidate(BrowserUploads.pageChanged())
             textPage = null
             readerSampleJob?.cancel()
             readerSampleJob = null
@@ -2621,12 +2725,14 @@ class BrowserSession(
     private fun clientFor(view: WebView): WebViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val target = request.url.toString()
+            if (view === renderer && request.isForMainFrame) uploads.invalidate(BrowserUploads.pageChanged())
             if (request.isForMainFrame && request.hasGesture() && !request.isRedirect) historyView = null
             if (target.startsWith("http://") || target.startsWith("https://")) return false
             return true
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            if (view === renderer) uploads.invalidate(BrowserUploads.pageChanged())
             if (view !== renderer || view !== historyView || _state.value.teardownRequested || url == null) return
             navigateReader()
             activeUrl = url
@@ -2638,6 +2744,7 @@ class BrowserSession(
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             if (view !== renderer || _state.value.teardownRequested) return
+            uploads.invalidate(BrowserUploads.pageChanged())
             navigateReader()
             recordRenderProcess(view)
             resolvePageModal()
@@ -3180,6 +3287,7 @@ class BrowserSession(
      * calls onRendererReleased with the actual cleanup lambda.
      */
     fun requestRendererTeardown() {
+        uploads.invalidate(rendererFailure ?: BrowserUploads.pageChanged())
         resolvePageModal()
         periodic?.cancel()
         periodic = null
@@ -3306,6 +3414,7 @@ class BrowserSession(
     }
 
     private fun finishRendererTeardown(failure: Throwable?) {
+        uploads.invalidate(rendererFailure ?: BrowserUploads.pageChanged())
         historyView = null
         teardownWatchdog?.cancel()
         teardownWatchdog = null
@@ -3336,7 +3445,7 @@ class BrowserSession(
         val message = failure?.let { "The browser view could not be closed cleanly." }
         _state.update {
             val combined = listOfNotNull(it.error, message).distinct().joinToString(" ")
-            it.copy(teardownRequested = false, rendererVisible = false, watchVisible = false,
+            it.copy(teardownRequested = false, rendererVisible = false, watchVisible = false, driving = BrowserDriving.Agent,
                 pageReady = false, mode = BrowserMode.Reader, budgetCloseAction = false,
                 agentRendererUse = false, error = if (combined.isBlank()) null else combined)
         }

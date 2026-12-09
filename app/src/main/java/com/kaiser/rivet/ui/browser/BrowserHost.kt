@@ -30,6 +30,7 @@ fun BrowserHost(
     val state by session.state.collectAsState()
     if (!state.rendererVisible || state.teardownRequested) return
     key(session, state.rendererGeneration) {
+        BrowserFilePicker(session)
         val held = remember { HeldWebView() }
         AndroidView(
             factory = { context ->
