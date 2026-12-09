@@ -314,11 +314,9 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         private const val OUTPUT_BYTES = AgentLoop.MAX_TOOL_RESULT_BYTES / 4
         val definition = AgentToolDefinition(
             "termux_command",
-            "Run a shell command with the Termux user's permissions outside Rivet's sandbox. " +
-                "Omit cwd to use the selected local project. In Termux, \$RIVET_WORKSPACE is its root; " +
-                "Project file tools use the same relative names. For cwd=grants/<id>, file tools use grants/<id>/name. " +
-                "An absolute cwd outside the project, or no selected project, is Termux-only. " +
-                "Wait up to two minutes. A timeout ends Rivet's wait. The command may keep running in Termux. This command has no Rivet Undo.",
+            "Run as Termux, outside Rivet's sandbox; no Undo. Default cwd is the selected local project. " +
+                "\$RIVET_WORKSPACE is the shared root; file tools use relative paths or grants/<id>/name. " +
+                "Absolute cwd outside the project or no project is Termux-only. On timeout the command may keep running.",
             buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {

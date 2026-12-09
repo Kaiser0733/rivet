@@ -627,14 +627,14 @@ class BrowserTools(private val session: BrowserSession) {
 
         val definitions = listOf(
             AgentToolDefinition("browser_open",
-                "Open an address or search Google in the current tab. Auto reads public text and renders local previews. Use visual for signed-in or interactive pages; raw text always uses the reader. Set new_window=true only to open another tab.",
+                "Open a URL or search Google in this tab; new_window opens another. Auto reads public pages and renders previews. Use visual for logins/JS. Raw text uses reader.",
                 schema(emptyList(), "url" to string, "mode" to buildJsonObject {
                     put("type", "string"); put("enum", JsonArray(listOf("auto", "reader", "visual").map(::JsonPrimitive)))
                 }, "new_window" to buildJsonObject { put("type", "boolean"); put("default", false) },
                     "preview_root" to string, "preview_entry" to string),
                 guidance = com.kaiser.rivet.agent.ToolGuidance.UNTRUSTED_WEB),
             AgentToolDefinition("browser_eval",
-                "Run one synchronous same-origin JS expression or function body. Use browser_wait_for for async state. Auth pages are blocked.",
+                "Run synchronous same-origin JS. Use browser_wait_for for async state.",
                 schema(listOf("expression"), "expression" to string,
                     "expected_origin" to string,
                     "timeout_ms" to buildJsonObject {
@@ -657,7 +657,7 @@ class BrowserTools(private val session: BrowserSession) {
                         put("type", "integer"); put("minimum", 0); put("maximum", 2000)
                     })),
             AgentToolDefinition("browser_wait_for",
-                "Wait for all supplied conditions in the current tab: visible selector/text (gone checks absence), exact URL, 500 ms network idle, or a JS predicate. Default 30 s, maximum 120 s. Use instead of run_command sleep polling.",
+                "Wait for all in this tab: visible selector/text (gone: absent), exact URL, 500 ms network idle, JS. Default 30 s, max 120 s. No run_command polling.",
                 schema(emptyList(), "selector" to string, "text" to string, "url" to string, "gone" to boolean,
                     "network_idle" to boolean, "js" to string,
                     "timeout_ms" to buildJsonObject {
