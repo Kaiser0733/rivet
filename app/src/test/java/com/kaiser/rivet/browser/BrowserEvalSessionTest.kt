@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.resetMain
@@ -158,6 +159,15 @@ class BrowserEvalSessionTest {
         assertEquals("browser_origin_mismatch", reply.getString("error"))
         assertEquals(destination, reply.getString("url"))
         assertTrue(reply.getString("detail").contains(start))
+    }
+
+    @Test fun loopbackBudgetProbeCanRunOffTheUiThread() = runTest {
+        val (session, _) = readySession()
+        session.endSession()
+        withContext(Dispatchers.Default) {
+            session.refreshBudget(publish = false)
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 
     @Test fun evalTimeoutAndExpectedOriginMismatchAreNamed() = runTest {

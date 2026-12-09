@@ -289,6 +289,7 @@ class BrowserSession(
     private var readerSampleJob: kotlinx.coroutines.Job? = null
     private val paintWatchdog = PaintWatchdog()
     private val hangValve = BrowserHangValve()
+    private val hangRequests = java.util.concurrent.atomic.AtomicLong()
     private var hangArmed = false
     private var hangCallback: Choreographer.FrameCallback? = null
     private var paintWatchdogJob: kotlinx.coroutines.Job? = null
@@ -564,7 +565,7 @@ class BrowserSession(
                 agentRendererUse = false, budgetCloseAction = false,
                 downloadPrompt = null, loadValveNotice = null)
         }
-        disarmHangValve()
+        setHangValveArmed(false)
         consoleBuffer.clear()
         shotStore.cleanSession()
         requestRendererTeardown()
@@ -619,10 +620,10 @@ class BrowserSession(
                         budgetCloseAction = false)
                 }
             }
-            armHangValve()
+            setHangValveArmed(true)
             return
         }
-        disarmHangValve()
+        setHangValveArmed(false)
         if (baselineAvailMem > 0L) {
             observedBrowserBytes = BrowserObservedCost.bytes(
                 lastOwnGrowthBytes, baselineAvailMem, info.availMem)
@@ -812,7 +813,7 @@ class BrowserSession(
             }
             val view = ensureRenderer(showWatch = !userInitiated,
                 allowUserDriving = userInitiated, agentAction = agentAction)
-            loadForInteraction(view, url)
+            loadForInteraction(view, url, waitForExistingLoad = true)
             awaitLaidOut(view)
             pendingMainFrameError?.let { throw it }
             schedulePostLoadBudgetChecks()
@@ -873,29 +874,35 @@ class BrowserSession(
         val view = ensureRenderer()
         loadInteraction(view)
         awaitLaidOut(view)
-        val liveUrl = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-        val actualOrigin = BrowserEvalPolicy.originOf(liveUrl)
-            ?: throw BrowserFailure("browser_origin_mismatch",
-                "The live page has no http(s) origin. browser_eval only runs on http(s) pages; use browser_read.")
-        if (expected != null && BrowserEvalPolicy.originOf(expected) != actualOrigin) {
-            throw BrowserFailure("browser_origin_mismatch",
-                "Expected origin $expected but the live page is $actualOrigin. Re-open the expected page with browser_open.")
+        val (raw, actualOrigin) = withContext(Dispatchers.Main.immediate) {
+            requireRenderer(view)
+            val liveUrl = view.url ?: activeUrl
+            val currentOrigin = BrowserEvalPolicy.originOf(liveUrl)
+                ?: throw BrowserFailure("browser_origin_mismatch",
+                    "The live page has no http(s) origin. browser_eval only runs on http(s) pages; use browser_read.")
+            if (expected != null && BrowserEvalPolicy.originOf(expected) != currentOrigin) {
+                throw BrowserFailure("browser_origin_mismatch",
+                    "Expected origin $expected but the live page is $currentOrigin. Re-open the expected page with browser_open.")
+            }
+            val wrapped = try {
+                BrowserEvalPolicy.wrapScript(expression, maxChars = BrowserEvalPolicy.MAX_SCRIPT_CHARS)
+            } catch (e: IllegalArgumentException) {
+                throw BrowserFailure("invalid_arguments", e.message ?: "The JS expression is invalid or too large.")
+            }
+            val timeout = timeoutMs.coerceIn(100L, 5_000L)
+            readerDirty = true
+            val reply = withTimeoutOrNull(timeout) { evalScript(view, wrapped) }
+            val afterUrl = renderer?.takeIf { it === view && !_state.value.teardownRequested }?.url ?: activeUrl
+            val afterOrigin = BrowserEvalPolicy.originOf(afterUrl)
+            if (afterOrigin != currentOrigin) {
+                throw BrowserFailure("browser_origin_mismatch",
+                    "The page navigated to ${afterOrigin ?: "an unknown origin"} during evaluation. Re-open $liveUrl and check the page before retrying.")
+            }
+            requireRenderer(view)
+            if (reply == null) throw BrowserFailure("browser_eval_timeout",
+                "Script evaluation timed out after ${timeout}ms. Simplify the expression or call browser_reset(reopen=true) if page JS hung.")
+            reply to currentOrigin
         }
-        val wrapped = try {
-            BrowserEvalPolicy.wrapScript(expression, maxChars = BrowserEvalPolicy.MAX_SCRIPT_CHARS)
-        } catch (e: IllegalArgumentException) {
-            throw BrowserFailure("invalid_arguments", e.message ?: "The JS expression is invalid or too large.")
-        }
-        val timeout = timeoutMs.coerceIn(100L, 5_000L)
-        readerDirty = true
-        val raw = withTimeoutOrNull(timeout) { evalScript(view, wrapped) }
-        val afterUrl = withContext(Dispatchers.Main) { view.url } ?: activeUrl
-        if (BrowserEvalPolicy.originOf(afterUrl) != actualOrigin) {
-            throw BrowserFailure("browser_origin_mismatch",
-                "The page navigated to ${BrowserEvalPolicy.originOf(afterUrl) ?: "an unknown origin"} during evaluation. Re-open $liveUrl and check the page before retrying.")
-        }
-        if (raw == null) throw BrowserFailure("browser_eval_timeout",
-            "Script evaluation timed out after ${timeout}ms. Simplify the expression or call browser_reset(reopen=true) if page JS hung.")
         val clean = BrowserElementRefs.unwrapJsResult(raw)
         val bounded = BrowserEvalPolicy.boundJson(clean)
         val payload = runCatching { org.json.JSONObject(bounded.json) }.getOrElse {
@@ -2880,12 +2887,16 @@ class BrowserSession(
         }
     }
 
-    private suspend fun loadForInteraction(view: WebView, url: String) = withContext(Dispatchers.Main.immediate) {
+    private suspend fun loadForInteraction(
+        view: WebView,
+        url: String,
+        waitForExistingLoad: Boolean = false,
+    ) = withContext(Dispatchers.Main.immediate) {
         requireRenderer(view)
         if (_state.value.readerMode) unparkRenderer()
         if (url.isBlank()) throw BrowserFailure("browser_not_open", "Open a page first.")
         val alreadyHere = view.url == url
-        if (alreadyHere && !pageLoading) return@withContext
+        if (alreadyHere && (!waitForExistingLoad || !pageLoading)) return@withContext
         val ready = CompletableDeferred<Unit>()
         pageFinished = ready
         try {
@@ -3194,8 +3205,19 @@ class BrowserSession(
         android.util.Log.d("BrowserHost", "teardownRequested published state=${teardown.state}")
     }
 
+    private fun setHangValveArmed(armed: Boolean) {
+        val request = hangRequests.incrementAndGet()
+        val main = Looper.getMainLooper()
+        val apply = Runnable {
+            if (request != hangRequests.get()) return@Runnable
+            if (armed) armHangValve() else disarmHangValve()
+        }
+        if (Looper.myLooper() === main) apply.run() else Handler(main).post(apply)
+    }
+
     private fun armHangValve() {
         if (hangArmed) return
+        val choreographer = Choreographer.getInstance()
         hangArmed = true
         hangValve.reset()
         val callback = object : Choreographer.FrameCallback {
@@ -3214,11 +3236,11 @@ class BrowserSession(
                     requestRendererTeardown()
                     return
                 }
-                if (hangArmed) Choreographer.getInstance().postFrameCallback(this)
+                if (hangCallback === this) choreographer.postFrameCallback(this)
             }
         }
         hangCallback = callback
-        Choreographer.getInstance().postFrameCallback(callback)
+        choreographer.postFrameCallback(callback)
     }
 
     private fun disarmHangValve() {
