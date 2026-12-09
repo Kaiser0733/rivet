@@ -615,9 +615,10 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     val browserState by browser.state.collectAsState()
     val showBrowserCard = page == null && browserState.chatPreviewVisible(state.currentSessionId)
     val deliverables = remember(state.messages) { presentedFilesForTurns(state.messages) }
-    val timeline = remember(state.messages, state.toolLifecycle, state.messageReasoning, workers) {
+    val projection = remember(state.currentSessionId) { AgentActivityProjection() }
+    val timeline = remember(projection, state.messages, state.toolLifecycle, state.messageReasoning, workers) {
         buildList {
-            AgentActivityProjection.forEachItem(state.messages, state.toolLifecycle, workers) { index, item ->
+            projection.forEachItem(state.messages, state.toolLifecycle, workers) { index, item ->
                 val message = state.messages[index]
                 val standalone = if (item is AgentConversationItem.Activity) {
                     splitMessageReasoning(message, storedReasoning(message, state.messageReasoning[index])).forActivity
