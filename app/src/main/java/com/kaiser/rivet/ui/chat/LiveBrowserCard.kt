@@ -44,9 +44,10 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
     val page = state.chatPage ?: return
-    val working = state.chatBrowserWorking
+    val error = state.chatBrowserError
+    val working = state.chatBrowserWorking && error == null
     val canPreview = state.url == page.url && state.rendererVisible && state.pageReady &&
-        !state.teardownRequested && state.error == null
+        !state.teardownRequested && state.error == null && error == null
     val configuration = LocalConfiguration.current
     var frame by remember(page.url, state.activeWindowId, canPreview, configuration.orientation) {
         mutableStateOf<ImageBitmap?>(null)
@@ -77,7 +78,7 @@ internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
                 }
                 Column {
                     Text("Browser", style = typography.titleSmall)
-                    Text(if (working) "Working" else "Done", style = typography.bodySmall,
+                    Text(if (error != null) "Stopped" else if (working) "Working" else "Done", style = typography.bodySmall,
                         color = colors.onSurfaceVariant)
                 }
             }
@@ -90,6 +91,8 @@ internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
                 ) {
                     val image = frame
                     when {
+                        error != null -> Text(error, modifier = Modifier.padding(14.dp),
+                            style = typography.bodyMedium, color = colors.onSurface)
                         image != null -> Image(image, contentDescription = "Browser page preview",
                             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter)
