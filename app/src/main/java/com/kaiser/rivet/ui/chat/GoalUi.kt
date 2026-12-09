@@ -3,11 +3,14 @@ package com.kaiser.rivet.ui.chat
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
 import com.kaiser.rivet.agent.GoalCreated
 import com.kaiser.rivet.agent.GoalDocument
+import com.kaiser.rivet.agent.GoalPause
 import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.workspace.sameWorkspaceTree
@@ -63,6 +67,15 @@ internal fun goalBarActions(state: GoalState?): List<GoalBarAction> = when (stat
     GoalState.Active -> listOf(GoalBarAction.Edit, GoalBarAction.Clear, GoalBarAction.Pause)
     GoalState.Paused -> listOf(GoalBarAction.Edit, GoalBarAction.Clear, GoalBarAction.Resume)
     GoalState.Done, GoalState.Dropped, null -> emptyList()
+}
+
+private val whitespace = Regex("\\s+")
+private const val PAUSE_PREVIEW_CHARS = 240
+
+private fun pausePreview(reason: String): String {
+    val prefix = reason.take(PAUSE_PREVIEW_CHARS).dropLastWhile(Char::isHighSurrogate)
+    val text = whitespace.replace(prefix, " ").trim()
+    return if (prefix.length < reason.length) "$text…" else text
 }
 
 private val barRadius = 12.dp
@@ -99,8 +112,15 @@ internal fun GoalBar(
     val actions = goalBarActions(goal?.state)
     if (goal == null || actions.isEmpty()) return
 
+    val paused = goal.state == GoalState.Paused
+    val pause = goal.pause.takeIf { paused }
+    val oldNote = if (paused && pause == null) goal.progress.lastOrNull()?.text else null
+    val userPaused = pause == GoalPause.User || oldNote == "Paused by user"
+    val reason = (pause as? GoalPause.Model)?.reason ?: oldNote?.takeUnless { userPaused || it == "Goal set" }
+    val reasonPreview = remember(reason) { reason?.let(::pausePreview) }
     val editKey = goal.editKey()
     var editing by rememberSaveable(editKey) { mutableStateOf(false) }
+    var editingObjective by rememberSaveable(editKey) { mutableStateOf(false) }
     var draft by rememberSaveable(editKey) { mutableStateOf(goal.text) }
     val colors = MaterialTheme.colorScheme
     Column(modifier) {
@@ -132,7 +152,7 @@ internal fun GoalBar(
                             maxLines = 3,
                         )
                     }
-                    LaunchedEffect(focus) { focus.requestFocus() }
+                    LaunchedEffect(focus) { if (editingObjective) focus.requestFocus() }
                     GoalAction(painterResource(R.drawable.ic_check), "Save goal", ready && draft.isNotBlank()) {
                         val text = draft.trim()
                         if (text == goal.text) editing = false else onEdit(text)
@@ -145,24 +165,45 @@ internal fun GoalBar(
                     Icon(rememberVectorPainter(targetIcon), null,
                         Modifier.padding(start = 6.dp).size(18.dp),
                         tint = if (goal.state == GoalState.Active) colors.primary else colors.onSurfaceVariant)
-                    Text(if (goal.state == GoalState.Active) "Ongoing goal" else "Paused goal",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (goal.state == GoalState.Active) colors.onSurface else colors.onSurfaceVariant)
-                    Text(displaySafeText(goal.text), Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (reasonPreview != null) {
+                        Column(Modifier.weight(1f).clickable(role = Role.Button, onClickLabel = "Show goal details") {
+                            draft = goal.text
+                            editingObjective = false
+                            editing = true
+                        }) {
+                            Text(if (pause is GoalPause.Model) "Agent paused" else "Paused goal",
+                                style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
+                            Text(displaySafeText(reasonPreview), style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    } else {
+                        Text(if (!paused) "Ongoing goal" else if (userPaused) "Paused by you" else "Paused goal",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (!paused) colors.onSurface else colors.onSurfaceVariant)
+                        Text(displaySafeText(goal.text), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     for (action in actions) {
                         when (action) {
                             GoalBarAction.Pause -> GoalAction(rememberVectorPainter(pauseIcon), "Pause goal", ready, onPause)
                             GoalBarAction.Resume -> GoalAction(rememberVectorPainter(resumeIcon), "Resume goal", ready, onResume)
                             GoalBarAction.Edit -> GoalAction(painterResource(R.drawable.ic_edit), "Edit goal", ready) {
                                 draft = goal.text
+                                editingObjective = true
                                 editing = true
                             }
                             GoalBarAction.Clear -> GoalAction(rememberVectorPainter(clearIcon), "Clear goal", ready, onClear)
                         }
                     }
                 }
+            }
+        }
+        if (editing && reason != null) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Text(if (pause is GoalPause.Model) "Why the agent paused" else "Last progress note",
+                    style = MaterialTheme.typography.labelMedium)
+                Text(displaySafeText(reason), style = MaterialTheme.typography.bodyMedium)
             }
         }
         if (attachOffer && !editing) {

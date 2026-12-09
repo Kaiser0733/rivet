@@ -2373,7 +2373,7 @@ class ChatViewModel internal constructor(
         val goal = stored.current?.takeIf { it.state == GoalState.Active } ?: return@withLock false
         if (userCancelled || pauseRequested || pendingGoalChanges > 0 || goalCommandRevision != revision ||
             value.currentSessionId != sessionId) return@withLock false
-        saveGoal(stored, sessionId, goal.copy(state = state).withProgress(reason, sessionId))
+        saveGoal(stored, sessionId, goal.withModelUpdate(state, reason, sessionId))
         appendGoalNotice(sessionId, state, reason, workspaceId)
         true
     }
