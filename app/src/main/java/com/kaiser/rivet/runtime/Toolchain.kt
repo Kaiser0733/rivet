@@ -10,6 +10,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +55,7 @@ internal const val PYTHON_MARKER = ".rivet-python-version"
 internal const val SYSTEM_CA_PATH = "/system/etc/security/cacerts"
 private const val PYTHON_ASSET = "python-stdlib.zip"
 private val toolchainPreparation = Mutex()
+private val pythonSession by lazy { UUID.randomUUID().toString().replace("-", "") }
 
 /** Bumped with the bundled Mozilla extract so an app update refreshes it. */
 internal const val CA_BUNDLE_VERSION = "mozilla-cacert-2026-11-09"
@@ -218,7 +222,7 @@ internal class Toolchain(context: Context) {
     fun commandEnvironment(base: List<String>): List<String> {
         val certificates = caBundle?.takeIf { it.isFile && it.length() > 0 }
         val withPython = if (pythonReady) {
-            pythonEnvironment(base, pythonHome, pythonTmp, certificates)
+            pythonEnvironment(base, pythonHome, pythonTmp, certificates) + "RIVET_PYTHON_SESSION=$pythonSession"
         } else base
         return if (gitReady) {
             gitEnvironment(withPython, gitExecDir, gitTemplateDir, certificates)
@@ -261,11 +265,36 @@ internal class Toolchain(context: Context) {
         val links = pythonLinkTargets(parsePythonManifest(manifest.readText()), native)
         if (!temporary.isDirectory && !temporary.mkdirs()) throw IOException("cannot create the temporary directory")
         syncLinks(home, links)
+        installPythonNetworkModules(checkNotNull(stdlib.parentFile))
         markToolchainExecutables(home)
         if (extract) {
             try { marker.writeText(PYTHON_STDLIB_VERSION) } catch (_: Exception) { }
         }
         pythonReady = true
+    }
+
+    private fun installPythonNetworkModules(stdlib: File) {
+        val failures = File(stdlib, ".rivet-native")
+        if (Files.isSymbolicLink(failures.toPath()) || (!failures.isDirectory && !failures.mkdir())) {
+            throw IOException("cannot create the module status directory")
+        }
+        val marker = Regex("[0-9a-f]{32}-(_ssl|unicodedata)")
+        failures.listFiles().orEmpty().filter { it.name.matches(marker) && !it.name.startsWith("$pythonSession-") }
+            .forEach { it.delete() }
+        for (name in listOf("_rivet_native.py", "_ssl.py", "unicodedata.py")) {
+            val bytes = app.assets.open("python-network/$name").use { it.readBytes() }
+            val target = File(stdlib, name)
+            if (!Files.isSymbolicLink(target.toPath()) && target.isFile &&
+                target.length() == bytes.size.toLong() && target.readBytes().contentEquals(bytes)) continue
+            val pending = File.createTempFile(".rivet-module-", ".tmp", stdlib)
+            try {
+                pending.writeBytes(bytes)
+                Files.move(pending.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                pending.delete()
+            }
+        }
     }
 
     /**
@@ -282,7 +311,7 @@ internal class Toolchain(context: Context) {
         try {
             val base = baseEnvironment(home, path(), temporary, home)
             val env = pythonEnvironment(base, home, temporary,
-                caBundle?.takeIf { it.isFile && it.length() > 0 })
+                caBundle?.takeIf { it.isFile && it.length() > 0 }) + "RIVET_PYTHON_SESSION=$pythonSession"
             val executablePath = "'" + executable.absolutePath.replace("'", "'\\''") + "'"
             val output = CommandProcess().run("exec $executablePath -m ensurepip --default-pip",
                 temporary.absolutePath, env.toTypedArray(), 60_000)
