@@ -16,7 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 // These tools inspect the live target before deciding whether the user must approve it.
-private val browserTargetChecks = setOf("browser_click", "browser_key", "browser_tap")
+private val browserTargetChecks = setOf("browser_click", "browser_key", "browser_tap", "browser_upload")
 
 private val projectTools = setOf(
     "run_command", "termux_command", "start_preview", "spawn_process",

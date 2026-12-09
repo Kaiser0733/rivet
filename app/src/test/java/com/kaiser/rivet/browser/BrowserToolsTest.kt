@@ -17,7 +17,7 @@ class BrowserToolsTest {
     }
 
     @Test fun theDefinitionsCarryEveryTypedAction() {
-        assertEquals(setOf("browser_open", "browser_eval", "browser_console", "browser_key", "browser_wait_for", "browser_reset", "browser_status", "browser_read", "browser_find", "browser_click",
+        assertEquals(setOf("browser_open", "browser_upload", "browser_eval", "browser_console", "browser_key", "browser_wait_for", "browser_reset", "browser_status", "browser_read", "browser_find", "browser_click",
             "browser_type", "browser_scroll", "browser_back", "browser_shot", "browser_close",
             "browser_tap", "browser_swipe"),
             BrowserTools.definitions.map { it.name }.toSet())

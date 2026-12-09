@@ -26,11 +26,11 @@ class CoordinatorBudgetTest {
     }
 
     @Test fun emptyCloudProjectPinsTheDeviceBaseline() {
-        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_897, expectedPercent = 49)
+        assertEmptyCloudProjectBaseline("deepseek-ai/DeepSeek-V4.1-Flash", 7_911, expectedPercent = 49)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProjectBaseline("test-model", 7_883, expectedPercent = 49)
+        assertEmptyCloudProjectBaseline("test-model", 7_897, expectedPercent = 49)
     }
 
     private fun assertEmptyCloudProjectBaseline(model: String, expectedTokens: Long, expectedPercent: Int) {

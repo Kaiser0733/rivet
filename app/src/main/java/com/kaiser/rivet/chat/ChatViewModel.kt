@@ -2728,12 +2728,18 @@ class ChatViewModel internal constructor(
             val projectNotice = localToolBlock ?: if (projectId != null && selectedWorkspace == null) {
                 PROJECT_ACCESS_LOST_MESSAGE
             } else null
+            val externalTurnId = UUID.randomUUID().toString()
             val runBrowser = turnSupport("browser setup") {
                 browserFor(workspaceId ?: current.currentSessionWorkspaceId).also {
                     it.bindProject(workspaceId ?: current.currentSessionWorkspaceId ?: "unbound")
                 }
             }
-            val browserTools = turnSupport("browser tools") { runBrowser?.let(::BrowserTools) }
+            fun browserWithFiles(inbox: File?) = runBrowser?.let {
+                BrowserTools(it, getApplication<Application>(), workspace, inbox, externalTurnId)
+            }
+            val browserTools = turnSupport("browser tools") {
+                browserWithFiles(sessionId?.let { SharedFileCopy.sessionInbox(getApplication<Application>(), it) })
+            }
             val runtime = runtimeController
             val project = workspace?.let { ProjectInstructions(it, java.io.File(getApplication<Application>().filesDir, "AGENTS.md")) }
             val observedPaths = linkedMapOf(WorkspacePath.ROOT to true)
@@ -2823,7 +2829,6 @@ class ChatViewModel internal constructor(
                     }
                 }
             }
-            val externalTurnId = UUID.randomUUID().toString()
             val projectFiles = workspace?.let(::SafAgentWorkspace)
             val coordinatorFiles = RoutedAgentWorkspace(
                 projectFiles,
@@ -2913,7 +2918,7 @@ class ChatViewModel internal constructor(
                         parentSessionId = owner.value.currentSessionId, workerStore = workerStore,
                         providerSource = providerSource, clientFactory = clientFactory, approvals = approvals,
                         checkpointGate = checkpoints, coordinatorConfig = { snapshot.config },
-                        browserTools = browserTools, browserLease = browserLease,
+                        browserTools = requireNotNull(browserWithFiles(null)), browserLease = browserLease,
                         createExecutor = { createExecutor(it) },
                         storeToolResult = { content ->
                             withContext(Dispatchers.IO) {
@@ -3379,7 +3384,7 @@ class ChatViewModel internal constructor(
                 },
             )
             try {
-                turnSupport("browser run") { runBrowser?.beginAgentRun(sessionId) }
+                turnSupport("browser run") { runBrowser?.beginAgentRun(sessionId, externalTurnId) }
                 val runLoop: suspend () -> AgentRunResult = {
                     loop.run(
                         initial = durable,
@@ -3574,7 +3579,7 @@ class ChatViewModel internal constructor(
                     }
                 }
                 activeSupervisor = null
-                turnSupport("browser cleanup") { runBrowser?.endAgentRun() }
+                turnSupport("browser cleanup") { runBrowser?.endAgentRun(externalTurnId) }
                 sealTurnUndo(owner, checkpoints, workspaceId)
                 rehydrateExternalUndo(owner, externalTurnId)
             }

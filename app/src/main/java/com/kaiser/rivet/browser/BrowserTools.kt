@@ -1,5 +1,6 @@
 package com.kaiser.rivet.browser
 
+import android.content.Context
 import com.kaiser.rivet.agent.AgentApprovalRequest
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolDefinition
@@ -10,6 +11,8 @@ import com.kaiser.rivet.agent.BasicAutonomyRisk
 import com.kaiser.rivet.agent.PreparedAgentTool
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
+import com.kaiser.rivet.workspace.SafWorkspace
+import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -25,7 +28,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** Typed browser tools. browser_eval is same-origin, synchronous, and bounded. */
-class BrowserTools(private val session: BrowserSession) {
+class BrowserTools private constructor(private val session: BrowserSession, private val uploads: BrowserUploadTool?) {
+    constructor(session: BrowserSession) : this(session, null)
+    internal constructor(session: BrowserSession, app: Context, workspace: SafWorkspace?, inbox: File?, runId: String) :
+        this(session, BrowserUploadTool(app, BrowserUploadSource(workspace, inbox), runId))
+
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun prepare(
@@ -52,6 +59,8 @@ class BrowserTools(private val session: BrowserSession) {
                 .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
             when (call.name) {
                 "browser_open" -> prepareOpen(call, args)
+                "browser_upload" -> uploads?.prepare(call, args, session)
+                    ?: failed(call, "browser_upload_unavailable", "This browser has no file source.")
                 "browser_eval" -> readOnly(call) { eval(call, args) }
                 "browser_console" -> readOnly(call) { console(call, args) }
                 "browser_key" -> prepareKey(call, args)
@@ -80,7 +89,10 @@ class BrowserTools(private val session: BrowserSession) {
         }
         return prepared?.withExecute {
             session.noteAgentTool(call.name)
-            try { prepared.execute() } finally { session.finishChatBrowserWork() }
+            try { prepared.execute() } catch (e: BrowserFailure) {
+                if (e.code == "browser_user_driving") userDriving(call, e.message)
+                else failure(call, e.code, e.message)
+            } finally { session.finishChatBrowserWork() }
         }
     }
 
@@ -560,7 +572,9 @@ class BrowserTools(private val session: BrowserSession) {
             userDriving(call, message)
         }
 
-    private fun userDriving(call: AgentToolCall, message: String) = AgentToolResult(
+    private fun userDriving(call: AgentToolCall, message: String) = if (call.name == "browser_upload") {
+        failure(call, "browser_user_driving", "You have control of the browser. No files were offered.")
+    } else AgentToolResult(
         call.id, call.name,
         buildJsonObject {
             put("state", "browser_user_driving")
@@ -580,8 +594,12 @@ class BrowserTools(private val session: BrowserSession) {
         val content = buildJsonObject {
             put("error", code)
             put("detail", message)
-            put("url", url)
-            put("title", title)
+            if (call.name == "browser_upload") {
+                BrowserEvalPolicy.originOf(url)?.let { put("origin", it) }
+            } else {
+                put("url", url)
+                put("title", title)
+            }
             requiredAction?.let { put("required_action", it) }
             details()
         }
@@ -607,7 +625,7 @@ class BrowserTools(private val session: BrowserSession) {
         (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
 
     companion object {
-        val NAMES = setOf("browser_open", "browser_eval", "browser_console", "browser_key", "browser_wait_for", "browser_reset", "browser_status", "browser_read", "browser_find", "browser_click",
+        val NAMES = setOf("browser_open", "browser_upload", "browser_eval", "browser_console", "browser_key", "browser_wait_for", "browser_reset", "browser_status", "browser_read", "browser_find", "browser_click",
             "browser_type", "browser_scroll", "browser_back", "browser_shot", "browser_close",
             "browser_tap", "browser_swipe")
 
@@ -627,26 +645,30 @@ class BrowserTools(private val session: BrowserSession) {
 
         val definitions = listOf(
             AgentToolDefinition("browser_open",
-                "Open a URL or search Google in this tab; new_window opens another. Auto reads public pages and renders previews. Use visual for logins/JS. Raw text uses reader.",
+                "Open URL/search in this tab; new_window adds one. Auto reads public pages and renders previews. Visual for JS/logins; reader for raw text.",
                 schema(emptyList(), "url" to string, "mode" to buildJsonObject {
                     put("type", "string"); put("enum", JsonArray(listOf("auto", "reader", "visual").map(::JsonPrimitive)))
                 }, "new_window" to buildJsonObject { put("type", "boolean"); put("default", false) },
                     "preview_root" to string, "preview_entry" to string),
                 guidance = com.kaiser.rivet.agent.ToolGuidance.UNTRUSTED_WEB),
+            AgentToolDefinition("browser_upload", "Offer workspace or inbox files to a file input; read the page to verify.",
+                schema(listOf("selector", "paths"), "selector" to string, "paths" to buildJsonObject {
+                    put("type", "array"); put("items", string)
+                })),
             AgentToolDefinition("browser_eval",
-                "Run synchronous same-origin JS. Use browser_wait_for for async state.",
+                "Run sync same-origin JS; browser_wait_for handles async state.",
                 schema(listOf("expression"), "expression" to string,
                     "expected_origin" to string,
                     "timeout_ms" to buildJsonObject {
                         put("type", "integer"); put("minimum", 100); put("maximum", 5000)
                     })),
             AgentToolDefinition("browser_console",
-                "Read console and network errors; page with next_since_id. clear removes returned entries.",
+                "Read console/errors; page by next_since_id. clear removes returned entries.",
                 schema(emptyList(), "level" to string, "since_id" to integer,
                     "limit" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 100) },
                     "clear" to boolean)),
             AgentToolDefinition("browser_key",
-                "Press a W3C key or combo, optionally on a selector or #ref. Sensitive fields are blocked.",
+                "Press W3C key/combo on focus, selector or #ref. Sensitive fields blocked.",
                 schema(listOf("key"), "key" to string,
                     "modifiers" to buildJsonObject {
                         put("type", "array")
@@ -657,7 +679,7 @@ class BrowserTools(private val session: BrowserSession) {
                         put("type", "integer"); put("minimum", 0); put("maximum", 2000)
                     })),
             AgentToolDefinition("browser_wait_for",
-                "Wait for all in this tab: visible selector/text (gone: absent), exact URL, 500 ms network idle, JS. Default 30 s, max 120 s. No run_command polling.",
+                "Wait for all: visible selector/text (gone: absent), exact URL, 500 ms network idle, JS. 30 s default, 120 max. No run_command polling.",
                 schema(emptyList(), "selector" to string, "text" to string, "url" to string, "gone" to boolean,
                     "network_idle" to boolean, "js" to string,
                     "timeout_ms" to buildJsonObject {
@@ -667,40 +689,40 @@ class BrowserTools(private val session: BrowserSession) {
                         put("type", "integer"); put("minimum", 50); put("maximum", 1000)
                     })),
             AgentToolDefinition("browser_reset",
-                "Rebuild the renderer. reopen restores the URL; clear_storage deletes browser cookies and storage.",
+                "Rebuild renderer. reopen restores URL; clear_storage deletes cookies and storage.",
                 schema(emptyList(), "reopen" to boolean, "clear_storage" to boolean)),
             AgentToolDefinition("browser_status",
-                "Inspect renderer, viewport, and resource tier (normal|strictdiet|readerfirst|norenderer). Use browser_reset on a stuck viewport.",
+                "Viewport, renderer, tier (normal|strictdiet|readerfirst|norenderer). If stuck: browser_reset.",
                 schema(emptyList())),
             AgentToolDefinition("browser_read",
-                "Read page text by chunk (starts at 0). A character offset from browser_find overrides chunk. Only include hidden text when the user asks.",
+                "Read chunk (from 0); browser_find offset overrides it. Hidden text only if the user asks.",
                 schema(emptyList(), "chunk" to integer, "offset" to integer, "visible_only" to boolean)),
             AgentToolDefinition("browser_find",
-                "Find page text and return snippets with offsets.",
+                "Find text; return snippets and offsets.",
                 schema(listOf("text"), "text" to string)),
             AgentToolDefinition("browser_click",
-                "Click by CSS selector, #ref, or visible text. Sensitive actions can require approval.",
+                "Click CSS selector, #ref or visible text. Sensitive actions can require approval.",
                 schema(emptyList(), "selector" to string, "text" to string)),
             AgentToolDefinition("browser_type",
-                "Type into a field by selector or name. The user enters sensitive data.",
+                "Type by selector/name. The user enters sensitive data.",
                 schema(listOf("field", "text"), "field" to string, "text" to string)),
             AgentToolDefinition("browser_scroll",
-                "Scroll the rendered page up or down by one to five viewport heights.",
+                "Scroll up/down 1–5 viewport heights.",
                 schema(emptyList(), "direction" to string, "amount" to integer)),
             AgentToolDefinition("browser_back",
-                "Go back in the current browser window's history.",
+                "Go back in this tab.",
                 schema(emptyList())),
             AgentToolDefinition("browser_shot",
-                "Capture the browser viewport. Vision-capable models get the image; text-only models get vision_attached=false and a note.",
+                "Capture viewport. Vision-capable models get an image; text-only: vision_attached=false.",
                 schema(emptyList())),
             AgentToolDefinition("browser_close",
-                "Close the visual browser and free its renderer.",
+                "Close visual browser and release renderer.",
                 schema(emptyList())),
             AgentToolDefinition("browser_tap",
                 "Tap x,y in 0..1000 viewport coordinates. Sensitive actions can require approval.",
                 schema(listOf("x", "y"), "x" to coordinate, "y" to coordinate)),
             AgentToolDefinition("browser_swipe",
-                "Swipe between points in 0..1000 viewport coordinates.",
+                "Swipe between 0..1000 viewport points.",
                 schema(listOf("x1", "y1", "x2", "y2"), "x1" to coordinate, "y1" to coordinate,
                     "x2" to coordinate, "y2" to coordinate)),
         )
@@ -719,6 +741,7 @@ class BrowserDrivingLease {
     companion object {
         private val DRIVING_TOOLS = setOf(
             "browser_open",
+            "browser_upload",
             "browser_eval",
             "browser_key",
             "browser_wait_for",
