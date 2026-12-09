@@ -2,10 +2,12 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
+import com.kaiser.rivet.agent.isTranscriptEvent
 import com.kaiser.rivet.storage.TRANSCRIPT_PAGE_SIZE
 import com.kaiser.rivet.storage.isComposerPrompt
 
 internal fun ChatUiState.appendTranscript(message: AgentMessage): ChatUiState {
+    if (!message.isTranscriptEvent()) return this
     if (messages.size < TRANSCRIPT_PAGE_SIZE) return copy(messages = messages + message)
     // The anchor and the contiguous tail share one budget. Evict beside the anchor, not through it.
     val keepFirst = messages.first().isComposerPrompt() && !message.isComposerPrompt() &&

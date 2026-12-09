@@ -3453,7 +3453,7 @@ class ChatViewModel internal constructor(
                                 }
                                 owner.update { state ->
                                     val next = state.appendTranscript(message)
-                                    val nextReasoning = if (message.role == AgentRole.Assistant &&
+                                    val nextReasoning = if (next !== state && message.role == AgentRole.Assistant &&
                                         finishedReasoning.isNotBlank()) {
                                         next.messageReasoning + (next.messages.lastIndex to finishedReasoning)
                                     } else next.messageReasoning

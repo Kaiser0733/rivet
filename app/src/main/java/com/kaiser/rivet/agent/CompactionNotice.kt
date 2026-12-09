@@ -29,6 +29,8 @@ internal object CompactionNotice {
         InternalContext(kind = IMAGE_KIND, content = text, digest = InternalContext.digest(text)).event()
 }
 
-internal fun AgentMessage.isTranscriptEvent(): Boolean =
-    if (role == AgentRole.Context) CompactionNotice.isNotice(validatedContext()?.kind)
-    else internalContext == null
+internal fun AgentMessage.isTranscriptEvent(): Boolean {
+    if (role != AgentRole.Context) return internalContext == null
+    val kind = internalContext?.kind
+    return (CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND) && validatedContext() != null
+}

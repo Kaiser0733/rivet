@@ -4,6 +4,8 @@ import android.app.Application
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.InternalContext
+import com.kaiser.rivet.chat.ChatUiState
+import com.kaiser.rivet.chat.appendTranscript
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -28,7 +30,7 @@ class TranscriptPagingTest {
         val hidden = InternalContext.summary("not a transcript row", null)
         val older = List(130) { if (it % 2 == 0) AgentMessage.user("Old $it") else duplicate }
         val raw = older + prompt + List(85) { duplicate } + List(160) { hidden } +
-            goal + List(140) { AgentMessage.assistant("Update $it") }
+            goal + List(140) { AgentMessage.assistant("Update $it") } + List(40) { hidden }
         store.save(raw, false, id)
         val other = requireNotNull(store.create(null).id)
         store.save(listOf(AgentMessage.user("Another conversation")), false, other)
@@ -37,6 +39,8 @@ class TranscriptPagingTest {
         val live = reopened.liveTranscript(id)
         assertEquals(100, live.messages.size)
         assertEquals(prompt, live.messages.first())
+        val streaming = raw.fold(ChatUiState()) { state, row -> state.appendTranscript(row) }
+        assertEquals("Model-only rows must not cut a gap at the page boundary", live.messages, streaming.messages)
         val seen = live.messages.drop(1).toMutableList()
         var cursor = live.olderCursor
         var pages = 0
@@ -44,9 +48,10 @@ class TranscriptPagingTest {
         while (cursor != null) {
             val page = requireNotNull(reopened.olderTranscript(id, cursor))
             assertTrue(page.messages.size in 1..100)
-            assertTrue(page.olderCursor == null || page.olderCursor < cursor)
+            val next = page.olderCursor
+            assertTrue(next == null || next < cursor)
             seen.addAll(0, page.messages)
-            cursor = page.olderCursor
+            cursor = next
             oldest = page
             pages++
         }
