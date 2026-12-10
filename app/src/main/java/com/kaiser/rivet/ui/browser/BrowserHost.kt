@@ -49,10 +49,10 @@ fun BrowserHost(
                     session.attach(web)
                 } catch (failure: RuntimeException) {
                     android.util.Log.w("BrowserHost", "WebView startup failed", failure)
-                    session.rendererStartFailed()
+                    session.rendererStartFailed(failure)
                 } catch (failure: OutOfMemoryError) {
                     android.util.Log.w("BrowserHost", "WebView startup ran out of memory", failure)
-                    session.rendererStartFailed()
+                    session.rendererStartFailed(failure)
                 }
                 frame
             },

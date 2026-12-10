@@ -200,6 +200,9 @@ data class BrowserStatusResult(
     val lastError: String?,
     val hint: String? = null,
     val modal: BrowserModalState? = null,
+    val systemAvailableMiB: Long? = null,
+    val ownPssMiB: Long? = null,
+    val pressureEstimateMiB: Int = 0,
 )
 
 data class BrowserResetResult(
@@ -666,8 +669,8 @@ class BrowserSession(
                 when (action) {
                     BrowserShedAction.TightenDiet -> {
                         _state.update { it.copy(fullPage = false) }
-                        // Reload so the already-loaded page actually gets placeholders.
-                        renderer?.reload()
+                        // Never replay a navigation on a view about to be destroyed.
+                        if (BrowserShedAction.DestroyHiddenRenderer !in actions) renderer?.reload()
                         announcements += "diet tightened"
                     }
                     BrowserShedAction.UnloadFarthestWindow -> {
@@ -678,7 +681,7 @@ class BrowserSession(
                         announcements += "Browser is over its memory budget — switched to reader-first."
                     BrowserShedAction.ShowBudgetCloseAction ->
                         announcements += "Browser is over its memory budget — close the browser to free memory."
-                    BrowserShedAction.DestroyHiddenRenderer -> requestRendererTeardown()
+                    BrowserShedAction.DestroyHiddenRenderer -> Unit // Handled after publishing the new tier.
                 }
             }
             var budgetAction = false
@@ -689,7 +692,7 @@ class BrowserSession(
                 }
             }
             if (budget.tier != BrowserTier.NoRenderer) budgetAction = false
-            val prefix = "Browser memory: ${budget.observedMb}MB used."
+            val prefix = "Estimated browser pressure: ${budget.observedMb} MiB."
             _state.update {
                 it.copy(tier = budget.tier, capMb = budget.capMb, modelLoaded = budget.modelLoaded,
                     budgetLine = BrowserGovernor.contextLine(budget),
@@ -699,8 +702,10 @@ class BrowserSession(
             }
         }
         if (publish && !BrowserGovernor.canOpenRenderer(budget.tier, interaction = true) &&
-            _state.value.rendererVisible && !_state.value.visible) {
-            requestRendererTeardown()
+            _state.value.rendererVisible && !_state.value.visible && !_state.value.teardownRequested) {
+            val reason = BrowserGovernor.refusalReason(budget)
+            failRenderer(BrowserFailure("browser_renderer_blocked",
+                "$reason Inspect the page before repeating any action that may have reached it."))
         }
     }
 
@@ -984,19 +989,21 @@ class BrowserSession(
 
     /** Non-destructive health probe. Never creates or attaches a renderer. */
     suspend fun status(): BrowserStatusResult {
+        val ownPss = withContext(Dispatchers.Default) { runCatching { memoryProbe.ownPssBytes() }.getOrNull() }
+        return withContext(Dispatchers.Main.immediate) { currentStatus(ownPss) }
+    }
+
+    private fun currentStatus(ownPss: Long?): BrowserStatusResult {
         refreshBudget(publish = false)
-        val alive = renderer != null && !_state.value.teardownRequested && rendererFailure == null
-        var width = 0
-        var height = 0
-        if (alive) {
-            withContext(Dispatchers.Main) {
-                width = renderer?.width ?: 0
-                height = renderer?.height ?: 0
-            }
-        }
+        val view = renderer?.takeUnless { _state.value.teardownRequested || rendererFailure != null }
+        val alive = view != null
+        val width = view?.width ?: 0
+        val height = view?.height ?: 0
         val loopback = budget.loopbackExempt || BrowserAuthGuard.isLoopback(activeUrl)
         val guide = BrowserGovernor.tierGuide(budget.tier, loopback)
-        val readerMode = textPage != null || (renderer == null && rendererFailure == null && activeUrl.isNotBlank())
+        val readerMode = textPage != null || (!alive && rendererFailure == null &&
+            readerCache.cached()?.url == activeUrl)
+        val blocked = !alive && !readerMode && activeUrl.isNotBlank() && budget.tier == BrowserTier.NoRenderer
         val healthy = when {
             readerMode -> true
             rendererFailure != null -> false
@@ -1007,7 +1014,8 @@ class BrowserSession(
         val hint = when {
             modal != null -> "page_modal_blocked: a JavaScript ${modal.kind.name.lowercase()} dialog is showing. " +
                 "Call browser_reset(reopen=true) to clear it."
-            rendererFailure != null && !readerMode -> "Open the page again to start a fresh renderer, or use reader mode."
+            rendererFailure != null && !readerMode -> rendererFailure?.message
+            blocked -> BrowserGovernor.refusalReason(budget)
             alive && (width <= 1 || height <= 1) ->
                 "Viewport is degenerate (1x1). Call browser_reset(reopen=true) to rebuild the renderer."
             else -> null
@@ -1028,13 +1036,17 @@ class BrowserSession(
             tierAllows = guide.summary,
             viewportWidth = width,
             viewportHeight = height,
-            pageReady = textPage != null || _state.value.pageReady,
+            pageReady = readerMode || (alive && _state.value.pageReady),
             allowJs = _state.value.allowJs,
             userDriving = _state.value.driving == BrowserDriving.User,
             jsErrors = consoleBuffer.errorCount(),
-            lastError = if (readerMode) consoleBuffer.lastErrorMessage() else rendererFailure?.let(::observed)?.message ?: consoleBuffer.lastErrorMessage(),
+            lastError = if (readerMode) consoleBuffer.lastErrorMessage() else rendererFailure?.message
+                ?: if (blocked) BrowserGovernor.refusalReason(budget) else consoleBuffer.lastErrorMessage(),
             hint = hint,
             modal = modal,
+            systemAvailableMiB = availableMemBytes()?.takeIf { it > 0L }?.div(BrowserGovernor.MIB),
+            ownPssMiB = ownPss?.takeIf { it > 0L }?.div(BrowserGovernor.MIB),
+            pressureEstimateMiB = budget.observedMb,
         )
     }
 
@@ -2923,8 +2935,13 @@ class BrowserSession(
                 return true
             }
             if (!_state.value.teardownRequested) {
+                val reason = when (detail?.didCrash()) {
+                    true -> "The page renderer crashed."
+                    false -> "Android killed the page renderer. Memory pressure is possible. Close an unused app."
+                    null -> "The page renderer stopped; Android did not give a cause."
+                }
                 val failure = BrowserFailure("browser_renderer_died",
-                    "The page renderer died. Inspect the page in a fresh renderer before repeating an action.")
+                    "$reason Reopen and inspect the page before repeating an action. A submission may have gone through.")
                 unreportedDeath.set(failure)
                 failRenderer(failure)
             }
@@ -2937,9 +2954,13 @@ class BrowserSession(
         return failure
     }
 
-    internal fun rendererStartFailed() {
-        failRenderer(BrowserFailure("browser_renderer_unavailable",
-            "The page renderer could not start. Try again or open the page in reader mode."))
+    internal fun rendererStartFailed(cause: Throwable) {
+        // WebView providers sometimes wrap the allocation failure in a RuntimeException.
+        val oom = generateSequence(cause) { it.cause }.take(8).any { it is OutOfMemoryError }
+        failRenderer(if (oom) BrowserFailure("browser_renderer_oom",
+            "Rivet ran out of memory starting the page view. Close an unused app and reopen the page. Reader mode can fetch public text.")
+        else BrowserFailure("browser_renderer_unavailable",
+            "The page renderer could not start. Check the system WebView provider, then reopen the page or use reader mode."))
     }
 
     private fun failRenderer(failure: BrowserFailure) {

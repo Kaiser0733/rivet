@@ -37,6 +37,9 @@ internal class TermuxFolderCopy(context: Context, val workspace: SafWorkspace, p
             "exec ${invoke("run")} ${TermuxCommand.quote(seed.toString())} ${TermuxCommand.quote(command)}"
         if (shell.toByteArray().size > WIRE_BYTES) return failure("termux_copy_not_started", "Folder names exceed the transfer limit.")
         val raw = send(shell)
+        if (raw.error in setOf("termux_missing", "termux_permission_required", "termux_external_apps_off")) {
+            return TermuxRunResult(error = raw.error)
+        }
         if (raw.exitCode == 125 && raw.stdout == noPython) return failure("termux_copy_not_started",
             "A private copy needs Python 3 in Termux, or a directly shared folder.")
         if (raw.error != null || raw.exitCode != 0 || raw.truncated || raw.stdout.toByteArray().size > WIRE_BYTES) {

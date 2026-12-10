@@ -708,8 +708,8 @@ private fun TermuxSettings() {
     }
     UtilityFold(R.drawable.ic_processes, "Termux bridge", if (installed) "Installed" else "Not installed") {
         Text(TermuxCommand.SETUP, style = MaterialTheme.typography.bodyMedium)
-        Text("For shared files, choose a project folder on device storage, such as Documents/MyProject. " +
-            "Termux needs access to that folder too. Cloud folders and Termux HOME are not shared.",
+        Text("To share an existing folder with this conversation, use Projects → Move this chat. Choose the project subfolder on device storage or in the Termux picker. " +
+            "This changes the chat’s folder, not its files. Test bridge checks the service, not shared files.",
             style = MaterialTheme.typography.bodyMedium)
         TextButton(enabled = installed && !testing, onClick = {
             testing = true

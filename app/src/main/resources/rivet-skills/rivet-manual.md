@@ -23,7 +23,11 @@ Open Settings → Autonomy to choose a mode.
 
 ## Commands and browser
 
-Foreground commands have a two-minute limit. Use a background process for longer jobs and open Tools to read its output or stop it. Termux runs in another app. Rivet ends its wait at the foreground limit, and the command can still be running in Termux.
+Foreground commands have a two-minute limit. Use a background process for longer jobs and open Tools to read its output or stop it. Termux runs in another app; its command can continue after Rivet stops waiting.
+
+In Termux, omit `cwd` for this chat’s project, or use a granted folder’s `grants/<id>` path. Use the returned `workspace_path` (`$RIVET_WORKSPACE`) there and `file_tool_root` in file tools, not the sandbox’s private path. A device-storage or Termux HOME project subfolder can be shared directly; cloud folders use a bounded temporary copy. Use an absolute cwd outside the project only for intentional Termux-only work.
+
+For an unbound chat, choose **Projects → Move this chat** and pick the existing project folder with your files. This keeps the conversation; it does not move or merge files.
 
 Open Browser from the sidebar to read or interact with a page. Settings → Browser memory sets how much memory the browser can use. Open a sign-in page in your normal browser if the in-app browser asks you to leave it.
 

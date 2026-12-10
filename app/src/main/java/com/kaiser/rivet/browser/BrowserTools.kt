@@ -470,6 +470,13 @@ class BrowserTools private constructor(
             put("title", result.title)
             put("tier", result.tier.name.lowercase())
             put("cap_mb", result.capMb)
+            put("memory", buildJsonObject {
+                put("system_available_mib", result.systemAvailableMiB)
+                put("rivet_process_pss_mib", result.ownPssMiB)
+                // A same-UID peer or a drop in system headroom is not an identified renderer.
+                put("renderer_pss_mib", JsonNull)
+                put("pressure_estimate_mib", result.pressureEstimateMiB)
+            })
             put("loopback_exempt", result.loopbackExempt)
             put("tier_allows", result.tierAllows)
             put("viewport", buildJsonObject {

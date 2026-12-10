@@ -68,8 +68,9 @@ class PythonNetworkModulesTest(unittest.TestCase):
                 link = dynload / (name + importlib.machinery.EXTENSION_SUFFIXES[0])
             link.symlink_to(filename)
         (stdlib / ".rivet-native").mkdir()
-        for asset in (ASSETS / "python-network").glob("*.py"):
-            shutil.copyfile(asset, stdlib / asset.name)
+        overlays = ASSETS / "python-network"
+        for asset in overlays.rglob("*.py"):
+            shutil.copyfile(asset, stdlib / asset.relative_to(overlays))
         self.dynload = dynload
         self.session, self.owner = self.enterContext(self.native_owner())
 
@@ -138,6 +139,81 @@ urllib.request.build_opener(urllib.request.ProxyHandler({})).open("https://127.0
         self.assertIn("Sandbox Python could not load _ssl:", p.stderr)
         self.assertIn("libpyext__ssl.so", p.stderr)
         self.assertNotIn("unknown url type", p.stderr)
+
+    def test_ascii_network_uses_no_unicode_native_mapping(self):
+        self.break_module(IDNA)
+        trace = self.home / "loads"
+        p = self.run_python("""
+from encodings import idna
+import socket
+assert socket.getaddrinfo("127.0.0.1", 443, type=socket.SOCK_STREAM)
+assert "example.org.".encode("idna") == b"example.org."
+assert b"example.org.".decode("idna") == "example.org."
+for bad in ("x"*64, "a..b"):
+    try:
+        bad.encode("idna")
+    except UnicodeError:
+        continue
+    raise AssertionError("accepted invalid label")
+assert "unicodedata" not in sys.modules
+""", self.session, self.owner, trace)
+        self.assertEqual((0, ""), (p.returncode, p.stdout), p.stderr)
+        self.assertFalse(trace.exists())
+
+    def test_idna_matches_the_shipped_codec_for_unicode_ace_and_invalid_names(self):
+        if IDNA not in self.original:
+            self.skipTest("needs a shared Unicode extension")
+        ref = self.home / "stock_idna.py"
+        with zipfile.ZipFile(ASSETS / "python-stdlib.zip") as z:
+            ref.write_bytes(z.read("lib/python3.12/encodings/idna.py"))
+        p = self.run_python(f"""
+import runpy
+from encodings import idna
+old = runpy.run_path({str(ref)!r})
+def outcome(call, value):
+    try:
+        return call(value)
+    except Exception as exc:
+        return type(exc), str(exc)
+for value in ("example.", "bücher.de", "faß", "a。b", "a"*64, "a..b", "a\\x00",
+              "x\\u202ey", "اx", "a\\u200db"):
+    value = value.encode("ascii").decode("unicode_escape") if value.isascii() else value
+    assert outcome(idna.Codec().encode, value) == outcome(old["Codec"]().encode, value)
+for raw in (b"example", b"xn--bcher-kva", b"xn--fa-hia", b"xn--", b"xn--a", b"xn--invalid--"):
+    assert outcome(idna.Codec().decode, raw) == outcome(old["Codec"]().decode, raw)
+""")
+        self.assertEqual(0, p.returncode, p.stderr)
+
+    def test_old_children_cannot_consume_a_new_command_permit(self):
+        trace = self.home / "stale-loads"
+        with self.native_owner() as (old_session, old_handles):
+            pass
+        with self.native_owner() as (new_session, new_handles):
+            for handles in (old_handles, new_handles):
+                old = self.run_python("import ssl", old_session, handles, trace)
+                self.assertNotEqual(0, old.returncode)
+            self.assertFalse(trace.exists())
+            fresh = self.run_python("import ssl", new_session, new_handles, trace)
+            if TLS in self.original:
+                self.assertEqual(0, fresh.returncode, fresh.stderr)
+            self.assertEqual([TLS], trace.read_text().splitlines())
+
+    def test_reservation_failure_names_the_runtime_and_asks_for_a_fresh_command(self):
+        p = self.run_python("""
+from importlib.machinery import ExtensionFileLoader
+create = ExtensionFileLoader.create_module
+def reserve(loader, spec):
+    if spec.name == "unicodedata":
+        raise ImportError("dlopen failed: couldn't reserve 1175552 bytes of address space")
+    return create(loader, spec)
+ExtensionFileLoader.create_module = reserve
+import unicodedata
+""")
+        self.assertNotEqual(0, p.returncode)
+        self.assertIn("Sandbox Python could not load unicodedata:", p.stderr)
+        self.assertIn("reserve 1175552 bytes of address space", p.stderr)
+        self.assertIn("Close other running tools and start a new command.", p.stderr)
+        self.assertNotIn("Restart Rivet", p.stderr)
 
     def test_broken_unicode_reports_the_loader_error_not_an_unknown_codec(self):
         self.break_module(IDNA)

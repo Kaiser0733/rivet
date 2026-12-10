@@ -306,3 +306,143 @@ Named same-source witnesses include `ScrollResidencyTest.aToolBurstDoesNotEvictT
 - `scripts/test_fix_round.py`
 - `scripts/test_improvements.py`
 - `scripts/test_manual_compact.py`
+
+## KID FIXES
+
+**Scope and provenance.** `fix/kid-field-reports` starts at exact main `6ea8044d0d4d52b030f5cdc16a672b380dedca1c`. Three GPT-6.2 Astra agents at max reasoning wrote the Rivet implementation and tests after the cloud computer was attached; Maki coordinated, reviewed, integrated, and published. No version, updater, APK, release, PR or merge change. The env-pack merge `f307ff79` is in the parent history and its TermuxBridge, Toolchain and native Python loader blobs match the parent. The brief confirms B and D were in the field build; no installed APK hash, original persisted grant data, native load log or handset trace was supplied. [Parent CI #642](https://github.com/Kaiser0733/rivet/actions/runs/48524423809) establishes the parent build, not the installed package fingerprint.
+
+### 1. Shared Termux ground
+
+B did not cover a reopened unbound chat: with no cwd, the parent dispatched into Termux HOME and only afterward said “not shared.” A primary-storage alias such as `/sdcard/…` could bypass the same-folder check, a selected Termux HOME subfolder could fall into the bounded opaque-provider copy path, and a saved result could bypass the return proof. The VM also switched the visible folder after a failed SQLite save. These paths are reproduced, not a reconstruction of the kid’s handset.
+
+The bridge now asks for a real project or explicit grant before relative/default execution; routes selected primary aliases and a verified Termux provider’s picked HOME subfolder through the direct nonce proof; and withholds stale output and “shared” receipts if proof fails. Explicit unrelated absolute paths remain Termux-only; other opaque providers retain their existing limits (32 KiB, 128 entries). Move this chat binds an existing folder, without copying files, moving session rows or merging projects. A failed save retains the previous binding. Permission and setup failures remain explicit. Independent Kotlin/Bash checks: routing 1/5 → 5/5, return proof 1/2 → 2/2; ten two-way writes passed on the fixed fixture.
+
+### 2. Sandbox Python
+
+D could report a native loader failure but its process-wide permit stayed consumed after a failed/killed load, so later commands could not check again until Rivet restarted. It did not create memory for the first import. In addition, even ASCII DNS imported the packaged Unicode tables through IDNA. Fresh commands and interactive shell owners now get isolated permits, still fail closed within their own lifetime, and never auto-replay a command. The stock codec now loads Unicode only when Nameprep needs it. The native binary, memory caps and TLS verification are unchanged. The loader keeps the real module/cause and an actionable retry message.
+
+The stock ARM64 Rivet CPython 3.12.3 ran under Google AOSP API 28 Bionic using QEMU user-mode. Synthetic low address-space headroom reproduced “couldn't reserve 1175552 bytes” on the parent. At +512 KiB and +1 MiB, the same ASCII IDNA operation failed on parent and passed with the fix; both passed at +4 MiB. This is not a physical memory reading or the original handset limit. On fix, 10/10 cold full-import invocations succeeded under the existing 768 MiB virtual backstop; 3/3 local TLS controls accepted the valid fixture and rejected wrong hostname and untrusted CA. A killed loader blocked its own later child but not a separate fresh owner. Exact codec parity checked the shipped stock behavior on ten Unicode/edge and six ACE examples, including errors.
+
+### 3. Browser renderer
+
+The parent discarded startup OOM, confused a cap after reserves with system RAM available, treated a failed URL as a healthy reader, and could consume a pending renderer death with status or reload a hidden page immediately before teardown. The unchanged normal-page governor sets aside 300 MiB plus 150 MiB working room and any local-model footprint, and refuses a visual renderer below 60 MiB effective allowance. With no model and no tighter limit, 509 MiB available leaves 59 MiB; 510 leaves 60 MiB (reader-first may still apply). That is policy arithmetic, not device PSS.
+
+Failures now distinguish memory refusal, known allocation failure, provider failure and renderer death. Status separates system availability, Rivet process PSS and estimated browser pressure; unmeasured renderer PSS stays unknown. No auto-reload before memory teardown or replay of a side effect. Preserve the chat/run and target URL, then inspect the fresh page/server state before retrying. A system kill does not prove OOM, and the fix cannot resurrect unsaved form state or rule out a submission reaching the server.
+
+### Verification
+
+Code commit: [`737b2986`](https://github.com/Kaiser0733/rivet/commit/737b298600e897948719492ccdccc94e493a8aa0); exact tested code tree `095e25dd797a6b06c279e63a49ff8ee7d7f6f39a`. All 30 uploaded code/test blob SHAs and the final GitHub tree matched the tested checkout. This report is a report-only follow-up.
+
+`gradle :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest --offline`, Gradle 8.13, Temurin JDK 21, SDK 35 and verified Robolectric images: **2,407/2,407 app tests (392 XML suites)** and **2/2 terminal tests**, zero failures, errors or skips. The terminal test result was up-to-date on the successful full rerun. Exit 0, BUILD SUCCESSFUL in 5m21s. The earlier full invocation was not clean: 20 unrelated updater cases lacked offline API 26/29 images. Both artifacts were checksum/ZIP verified before the clean rerun. An earlier scope run caught a 6-token estimate increase; tool copy was shortened back to its exact prior byte length. The unchanged coordinator estimates and the hard budget tests passed.
+
+| Android focused fixtures (same test bytes) | Parent passes / run | Parent behavioral failures |
+|---|---:|---:|
+| Shared Termux bridge | 16 / 24 | 8 |
+| Chat move persistence | 0 / 1 | 1 |
+| Python command isolation and install-over | 0 / 2 | 2 |
+| Browser startup, budget, death, recovery | 4 / 15 | 11 |
+| **Total** | **20 / 42** | **22** |
+
+Parent failures above were behavioral assertions, not configuration/compilation errors. No skipped cases. The Python-specific suite also reproduced 2/2 expected red assertions under CPython; the fixed shared-extension CPython scripts suite ran **129/129**, no skips. The default host variant ran 129 with 126 passes and 3 expected shared-extension skips; these are alternate invocations, not additive.
+
+**Fixed comparison: 42/42** of those same Android cases passed in the final app suite (Termux 24/24, saved folder 1/1, Python 2/2, browser 15/15). This includes the exact tests named `TermuxSharedProjectTest`, `ChatViewModelTest.aFailedMoveKeepsTheOldChatFolder`, `PythonCommandIsolationTest`, and the three `KidRenderer*` classes. The scope runs and the final suite overlap; do not add them together.
+
+### Required device check before release
+
+1. Install over the same signed app; do not clear or uninstall it. Reopen the existing kid chat. If unbound, choose **Projects → Move this chat** and pick the folder already holding the files. Use the file tool to write a disposable numbered marker, read it in Termux under returned `$RIVET_WORKSPACE`, write it back there and read the next turn under `file_tool_root`. Repeat #2 and #10 across restart/reopen. Check permission denials on a disposable folder, no new session/copy, and no loss of existing data.
+2. In that same large session, use sandbox Python, not Termux: try plain arithmetic, `import unicodedata, json, sqlite3, ssl`, Unicode normalization and a normal certificate-verified HTTPS request. Repeat ten fresh commands and a stop → fresh command; preserve the first loader message if it fails. No guard changes or credentials in logs.
+3. Run browser status before/open/close in that session; collect scoped main/process memory, current cap, and separate renderer PSS only if the WebView process is identified. A fast actionable refusal is acceptable when the phone cannot start the renderer. Free memory and explicitly reopen; exercise actual renderer death on a harmless page, not a live Kaggle submission. Verify no work is silently replayed. Original physical-phone results, OEM Termux grants, install-over, real renderer PSS and live Kaggle recovery remain unverified here.
+
+## KID FIXES ROUND 2
+
+Base: `f078edce01393802ad785a14235503f3844b8bd5`. Tested code tree: `d9b8dce267e614bdc845bcfece438dbfa2957dfb`. GPT-6.2 Astra subagents at max reasoning wrote the changes and tests on the cloud computer; an Astra reviewer checked the integrated patch. Maki coordinated, ran the combined Gradle verification, and published the report.
+
+### Shared Termux folder identity and locking
+
+Commit `8dde0f5d0eff5d37acd97b121e065ba954807fc3`. Files: `TermuxWorkspace.kt`, `TermuxBridge.kt`, `TermuxCommand.kt`, `AgentToolError.kt`, `LocalTreeForTermux.kt`, `TermuxSharedProjectTest.kt`.
+
+The Termux picker supplied a private lexical document path for the standard `~/storage/shared` shortcut, although the actual folder was under Android primary storage. The bridge compared the lexical root to the device-storage path and therefore missed both the shared receipt for `/sdcard/…` and the overlapping workspace lock. Casting the path to `canonicalFile` in Rivet would still depend on Rivet being able to traverse Termux's private directory, which it cannot reliably do across the Android UID boundary.
+
+Project only Termux's standard `storage/shared` shortcut to Android's actual primary-storage root. Use that identity both for cwd aliases and for overlapping workspace URI locks, including persisted grants when no active project is supplied. In the Termux shell, before executing the user command, verify the picked folder, the supplied cwd if it differs, and the dispatch cwd physically match the expected directory; keep the verified cwd and still require the SAF nonce. A moved shortcut or unrecognized symlink that disagrees with the expected root is refused without a shared receipt. Real private HOME subfolders still work; whole HOME is still not a shared project.
+
+### Safe standalone Termux cwd after project loss
+
+Commit `07b7ef8865a308d31fa51d5175026ef18c7a8a4a`. Files: `TurnRunContext.kt`, `TermuxBridge.kt`, `TermuxPrivateCwd.kt`, `TermuxSharedProjectTest.kt`.
+
+The old turn remembered only that a project once existed, so all absolute paths were rejected together. Keep the original tree ID as a deny witness, not a grant. A deliberately named absolute private Termux directory can run under the original dangerous-action approval only after the Termux shell proves it is physically inside Termux's private data and neither equal to, above, nor below the old physical project. Compare both the projected and picked paths for a Termux shortcut. The command stays Termux-only with no workspace variables, grant recovery, shared receipt or nonce. Unresolved, missing, opaque, retargeted-to-that-directory, overlapping, or non-private paths still fail closed. A real command exiting 125 is not mislabeled as a guard refusal.
+
+### JiT tests and suite results
+
+The same two test source blobs were used on exact `f078edce` and the final code tree: `e7cb641b97d46cc145c8ad89e989976389136cda` (tests), `8ab4ac904a8099a8a9c8fe4a28c41662ea56372a` (provider fixture). Only those two files were overlaid on the parent; its production files were unmodified.
+
+| JiT method | Exact parent failure | Fixed |
+|---|---|---|
+| `aTermuxStorageShortcutAndAndroidCwdAliasesUseTheSameSharedFolder` | `/sdcard` returned a Termux-only receipt with no shared workspace proof | PASS, including the alternate Android path spellings |
+| `aTermuxShortcutGrantCannotWriteDuringADeviceStorageSandboxCommand` | Termux ran the competing writer instead of returning `termux_workspace_busy` | PASS; no dispatch while the real sandbox lease is held, then successful retry and readback |
+| `aRetargetedTermuxStorageShortcutCannotRunTheUserCommand` | The command ran and returned a shared receipt after retargeting | PASS; refused, no payload or shared receipt |
+| `anUnrecognizedTermuxSymlinkRootCannotRunTheUserCommand` | The command ran through an unsupported private symlink | PASS; refused before payload |
+| `lostProjectAllowsExplicitPrivateHomeWithoutRestoringItsGrant` | `workspace_unavailable` instead of exit 0 | PASS; private-only, no grant restored |
+| `lostPrivateProjectAllowsADisjointPrivateSiblingAndPreservesItsOwnExitCode` | `workspace_unavailable` instead of the command's actual exit 125 | PASS; stdout and exit preserved |
+
+- Focused Gradle `TermuxSharedProjectTest`: **27/33 on the exact parent, with the six expected assertion failures, then 33/33 on the fix**. Other controls cover parent/child/project aliases, revoked grants, physically retargeted shortcuts and malformed/opaque paths. Neither run skipped any focused case.
+- Full fixed Gradle tasks `:app:testDebugUnitTest` and `:terminal-emulator:testDebugUnitTest`, offline with Gradle 8.13, Temurin 21, Android SDK 35/NDK r27c and verified Robolectric dependencies: **2,416/2,416 app tests (392 test XML suites), 2/2 terminal, zero failures, errors or skips**. Exit 0, 5m22s.
+- Supplemental actual Kotlin/Bash host checks for root/nonce/write routing: **1/5 parent → 5/5 fixed**; separate fixed private-cwd shell checks: **11/11**. The default Python suite ran **129: 126 passed, 3 expected environment skips**; Python was not changed or rebuilt for this round.
+
+### Gaps and scope
+
+No handset test, signed install-over, or OEM-specific Termux/SAF test was run. On the handset, bind a disposable existing folder through both pickers; check a round trip using `/sdcard/…`, hold a benign sandbox writer and check that the competing Termux writer is refused until release, then retry. Also revoke a disposable project's grant without removing its folder and confirm that explicit disjoint private HOME still works without a shared receipt, while the old folder and its aliases remain blocked.
+
+The lock covers managed in-app commands while the lease is held. It does not serialize independent Termux sessions, detached processes, or a Termux command still live after an unconfirmed timeout or cancellation. No PR, merge, APK, version, updater, schema, manifest, or unrelated product change.
+
+## KID FIXES ROUND 3
+
+Exact re-audit base: `97395664c81e4935ce1a21cb112b59c659360e56`. Code and tests: `17241d3f7233f83db6546b851641a8eb9a6d6817`. Tested code tree: `59a345c2b0e446dc2d66c6e3834b277952bae088`. GPT-6.2 Astra subagents at max reasoning wrote production code and tests on the cloud computer; a separate Astra worker reviewed the integrated diff. Maki coordinated, ran the Gradle verification and published.
+
+### Root cause and fix
+
+Round 2 covered the standard `storage/shared` shortcut and tested unknown symlinks with an omitted cwd. An explicit absolute cwd that missed the lexical root check still went directly to the Termux-only branch. That skipped the physical shell check and the workspace lock. The fallback was wrong in either picker direction; an existing alias binding could also hide a live sandbox writer from an otherwise recognized device-storage route.
+
+There is no unchecked absolute-cwd fallback now. A shared route maps to one workspace identity and takes the workspace locks before dispatch. Termux rechecks the picked folder and the supplied alias where applicable, enters the verified physical cwd and proves the SAF nonce before the user command. Standard `~/storage/downloads/<folder>` projects to `Download/<folder>` on Android primary storage, alongside the existing `storage/shared` mapping. Shared calls conservatively include relevant persisted Termux tree locks even when the picker’s private path cannot be proved different from the device-storage path by Rivet’s UID.
+
+An unmatched absolute cwd can run as Termux-only only after the same Termux shell can prove it is physically disjoint from the selected and relevant persisted local roots. Check both the projected and picked paths and both directions of ancestry, with bounded inode comparisons. An ambiguous or inaccessible witness refuses before the payload and never returns a success receipt. An unresolved or retargeted shortcut can be rebound to its real folder rather than dispatched on a guess. Lost-project handling still requires a proven private cwd and does not restore a grant.
+
+Changed files: `TermuxBridge.kt`, `TermuxWorkspace.kt`, `TermuxCommand.kt`, `TermuxPrivateCwd.kt`, `AgentToolError.kt`, `TermuxSharedProjectTest.kt`.
+
+### Common-sense walk
+
+| Agent request | What the agent should see |
+|---|---|
+| Bound `storage/shared`: no cwd, an ordinary relative path, `/sdcard` or `/storage/self/primary` | Same verified workspace and nonce-backed receipt. The existing routes still work. |
+| Bound `storage/downloads/<folder>`: explicit `/sdcard/Download/<folder>`, alternate public alias, or physical cwd | Same shared receipt and file-tool root; a write is visible through the file tool. |
+| Device-storage binding plus a known Termux Downloads shortcut (both owner path spellings) | Same physically checked workspace, not a private command. |
+| Unknown HOME symlink, a retargeted Downloads link, or an unresolved custom alias in the reverse direction | `termux_workspace_alias_mismatch`, actionable guidance, no payload and no shared or Termux-only receipt. |
+| Either picker holds the same folder’s sandbox writer (including a custom Termux picker binding) | `termux_workspace_busy` when the overlapping route is known; no competing write or workspace proof. Retrying after the writer ends uses the same files. An unverified route refuses instead of trying the write. |
+| No active project but a retained local alias covers that explicit cwd | The same overlap protection applies; no quiet fallback. |
+| Proven unrelated absolute cwd, or independently verified private cwd after project loss | Explicit Termux-only result without a shared receipt or restored grant. |
+
+**Never:** run a shared starting cwd without the project lock, label it Termux-only, run a payload before an alias mismatch is resolved, or infer permission from a saved path.
+
+### JiT results on both exact trees
+
+Only the final `TermuxSharedProjectTest.kt` blob `51d9c6abae33a3d080838f1a46fc89b5a4c20934` was overlaid onto the old code; the same bytes were run on the fix. These are real Gradle/Robolectric tool tests with the actual bridge, sandbox lease and host Bash, not just string matching.
+
+| JiT case | Exact parent failure | Fix |
+|---|---|---|
+| `downloadsShortcutWithExplicitStorageCwdsSharesFilesAndProof` | Returned Termux-only with no shared proof | Pass |
+| `downloadsShortcutCwdCannotWriteDuringDeviceStorageSandboxCommand` | Ran a competing write instead of returning busy | Pass |
+| `deviceStorageBindingSharesAKnownTermuxDownloadAliasWithTheSameLock` | Reverse Downloads route ran the competing write as Termux-only | Pass |
+| `retargetedDownloadsShortcutWithExplicitCwdStopsBeforePayload` | Ran the payload after the shortcut had moved | Pass |
+| `unknownTermuxPickerSymlinkRefusesExplicitPublicAndPhysicalCwds` | Ran through the public path under an unknown picker alias | Pass |
+| `deviceStorageProjectRefusesACustomTermuxAliasToTheSameFolder` | Reverse custom alias ran the payload as Termux-only | Pass |
+| `noActiveProjectDoesNotBypassAStoredTermuxAlias` | Stored alias was ignored and the payload ran | Pass |
+| `deviceStorageCwdCannotWriteDuringSandboxCommandOnItsTermuxAlias` | Returned a shared result but ran the concurrent write without the overlapping alias lock | Pass |
+
+- Focused Gradle class: **34/42 on the exact parent, eight expected behavioral failures; 42/42 on the fix**, zero errors or skips either way. All 33 previous tests and the new legitimate-disjoint-cwd control passed on both.
+- Full fixed Gradle: **2,425/2,425 app tests (392 XML suites), 2/2 terminal**; zero failures, errors or skips. Normal Gradle worker, Gradle 8.13/Temurin 21/SDK 35/NDK r27c, offline after dependency setup. `:app:testDebugUnitTest :terminal-emulator:testDebugUnitTest`; exit 0, 5m57s.
+- Supplementary exact-source Kotlin/Bash checks: **1/7 parent → 7/7 fixed**. Default Python host suite on the fixed tree: **129 run, 126 passed, 3 expected environment skips**; Python was unchanged.
+
+### Limits and handset check
+
+Host fixtures do not verify the actual Termux UID/mount namespace, Android/OEM SAF or a signed install-over. On a handset, bind a disposable Downloads subfolder through both pickers, use explicit public and private-alias cwd, verify a shared receipt and a round trip, then repeat while a sandbox write is holding the folder. Retry only after it releases. Check unknown or retargeted aliases refuse without any marker file. Android’s standard primary aliases remain the supported device-storage projection; exotic mount spellings or unidentified provider aliases are not a verified guarantee.
+
+This is a starting-directory and managed-command guarantee, not a sandbox for a script that intentionally changes directory, a manual Termux session, or a child still running after unconfirmed timeout/cancellation. A missing or unidentifiable relevant root can now conservatively refuse a standalone explicit cwd. No version, schema, updater, merge, PR, release or APK changes.

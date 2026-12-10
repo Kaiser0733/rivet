@@ -12,7 +12,7 @@ internal class TurnRunContext(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<TurnRunContext>
 
-    val startedWithProject = workspaceId != null
+    val initialWorkspaceId = workspaceId
     private val lock = Any()
     private val processes = mutableSetOf<() -> Unit>()
     private var stopped = false

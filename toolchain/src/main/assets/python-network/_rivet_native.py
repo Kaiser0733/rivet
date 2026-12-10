@@ -116,4 +116,9 @@ def load(name):
 
 
 def _message(name, reason):
-    return f"Sandbox Python could not load {name}: {reason}. Restart Rivet to check it again."
+    why = reason.lower()
+    recovery = ("Close other running tools and start a new command."
+                if ("reserve" in why and "address space" in why)
+                or "allocate memory" in why or "map segment" in why or why == "memoryerror"
+                else "Start a new command after correcting the cause.")
+    return f"Sandbox Python could not load {name}: {reason}. {recovery}"

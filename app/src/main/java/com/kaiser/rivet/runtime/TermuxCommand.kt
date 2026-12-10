@@ -33,11 +33,13 @@ internal object TermuxCommand {
         return "unset RIVET_WORKSPACE\n${enter}exec $BASH -c ${quote(command)}"
     }
 
-    fun inSharedDirectory(command: String, root: String, cwd: String, folder: String, token: String, previewBytes: Int): String {
+    fun inSharedDirectory(command: String, root: String, cwd: String, folder: String, token: String, previewBytes: Int,
+                          selection: TermuxWorkspace.Root? = null, aliasCwd: String? = null): String {
         val proof = quote("$folder/access.txt")
-        return """
+        val enter = if (selection == null) "cd -- ${quote(cwd)}" else "true"
+        return selection?.let { verifiedSharedDirectory(it, root, cwd, token, aliasCwd) }.orEmpty() + """
             export RIVET_WORKSPACE=${quote(root)}
-            if ! cd -- ${quote(cwd)} || ! [ -r . ] || ! [ -w . ] || ! [ -x . ] ||
+            if ! $enter || ! [ -r . ] || ! [ -w . ] || ! [ -x . ] ||
                 ! IFS= read -r proof < $proof || [ "${'$'}proof" != ${quote(token)} ] ||
                 ! printf '%s\n' ${quote("seen:$token")} > $proof; then
                 printf '%s\n' ${quote(deniedMessage(token))} >&2
@@ -45,6 +47,33 @@ internal object TermuxCommand {
             fi
         """.trimIndent() + "\n" + withFileOutput(command, folder, previewBytes)
     }
+
+    private fun verifiedSharedDirectory(selection: TermuxWorkspace.Root, root: String, cwd: String,
+                                      token: String, aliasCwd: String?): String {
+        require(cwd == root || cwd.startsWith("$root/"))
+        val suffix = cwd.removePrefix(root)
+        val aliasCheck = aliasCwd?.let { """ ! rivet_check_dir ${quote(it)} "${'$'}rivet_cwd" ||""" }.orEmpty()
+        // Resolve paths in the Termux UID and use the same physically checked cwd
+        // for the nonce proof and user command. Do not follow an in-project escape.
+        return """
+            rivet_check_dir() {
+                cd -Pe -- "${'$'}1" 2>/dev/null && [ "${'$'}PWD" = "${'$'}2" ]
+            }
+            if ! cd -Pe -- ${quote(selection.anchor.path)} 2>/dev/null; then
+                printf '%s\n' ${quote(deniedMessage(token))} >&2
+                exit 125
+            fi
+            rivet_root="${'$'}PWD"/${quote(selection.path.value)}
+            rivet_cwd="${'$'}rivet_root"${quote(suffix)}
+            if ! rivet_check_dir ${quote(selection.selected.path)} "${'$'}rivet_root" ||$aliasCheck
+                ! rivet_check_dir ${quote(cwd)} "${'$'}rivet_cwd"; then
+                printf '%s\n' ${quote(aliasMismatchMessage(token))} >&2
+                exit 125
+            fi
+        """.trimIndent() + "\n"
+    }
+
+    fun aliasMismatchMessage(token: String) = "Termux project shortcut does not match its expected folder. Command not run. [$token]"
 
     fun deniedMessage(token: String) = "Termux could not read and write the shared folder. Command not run. [$token]"
 

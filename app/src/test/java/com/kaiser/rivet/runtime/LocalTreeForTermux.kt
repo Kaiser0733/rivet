@@ -13,6 +13,8 @@ import java.io.File
 class LocalTreeForTermux : DocumentsProvider() {
     private val volume get() = Environment.getExternalStorageDirectory()
     lateinit var root: File
+    var termuxIds = false
+    var termuxDataMount: Pair<String, File>? = null
 
     override fun onCreate() = true
     override fun queryRoots(projection: Array<out String>?): Cursor = MatrixCursor(projection ?: emptyArray())
@@ -45,9 +47,25 @@ class LocalTreeForTermux : DocumentsProvider() {
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?) =
         ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.parseMode(mode))
 
-    fun id(file: File) = "primary:" + file.relativeTo(volume).invariantSeparatorsPath
-    private fun file(id: String): File = volume.resolve(id.removePrefix("primary:")).canonicalFile.also {
-        check(it.toPath().startsWith(root.canonicalFile.toPath()))
+    fun id(file: File): String {
+        if (!termuxIds) return "primary:" + file.relativeTo(volume).invariantSeparatorsPath
+        val (logical, actual) = termuxDataMount ?: return file.absolutePath
+        return "$logical/${file.relativeTo(actual).invariantSeparatorsPath}"
+    }
+
+    private fun file(id: String): File {
+        val mount = termuxDataMount
+        val file = when {
+            mount != null -> {
+                val (logical, actual) = mount
+                require(id.startsWith("$logical/"))
+                actual.resolve(id.removePrefix("$logical/"))
+            }
+            termuxIds -> File(id)
+            else -> volume.resolve(id.removePrefix("primary:"))
+        }
+        check(file.canonicalFile.toPath().startsWith(root.canonicalFile.toPath()))
+        return if (mount != null) file else file.canonicalFile
     }
 
     private fun rows(files: List<File>, projection: Array<out String>?): Cursor {

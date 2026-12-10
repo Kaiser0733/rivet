@@ -19,8 +19,10 @@ class BrowserMemoryProbe(
     },
     private val rendererPss: () -> Long? = { null },
 ) {
+    fun ownPssBytes(): Long = ownPss().coerceAtLeast(0L)
+
     fun sample(): BrowserMemorySample = BrowserMemorySample(
-        ownPssBytes = ownPss().coerceAtLeast(0L),
+        ownPssBytes = ownPssBytes(),
         rendererPssBytes = rendererPss()?.coerceAtLeast(0L),
     )
 

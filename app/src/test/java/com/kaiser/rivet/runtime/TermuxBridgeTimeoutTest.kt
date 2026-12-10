@@ -47,7 +47,7 @@ class TermuxBridgeTimeoutTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val bridge = TermuxBridge(context)
         try {
-            val start = AgentToolCall("start", "termux_command", """{"command":"echo test","timeout_ms":900000}""")
+            val start = AgentToolCall("start", "termux_command", """{"command":"echo test","cwd":"/","timeout_ms":900000}""")
             val result = bridge.prepare(start, null) { error("No grant") }.execute()
             assertTrue(result.error)
             val wire = Json.parseToJsonElement(result.content).jsonObject

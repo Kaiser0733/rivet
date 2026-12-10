@@ -93,7 +93,7 @@ class TermuxAgentResultTest {
         assertFalse(results.last().error)
     }
 
-    private fun args(command: String) = buildJsonObject { put("command", command) }.toString()
+    private fun args(command: String) = buildJsonObject { put("command", command); put("cwd", "/") }.toString()
     private fun AgentToolResult.field(name: String) =
         Json.parseToJsonElement(content).jsonObject[name]?.jsonPrimitive?.content
 

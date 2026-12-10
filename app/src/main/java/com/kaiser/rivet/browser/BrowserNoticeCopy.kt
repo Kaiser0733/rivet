@@ -9,7 +9,9 @@ internal data class BrowserNoticeCopy(val text: String, val retry: Boolean)
 
 internal fun browserNoticeCopy(code: String?, message: String): BrowserNoticeCopy = when (code) {
     "browser_renderer_died" -> BrowserNoticeCopy(
-        "The page renderer stopped. Open the page again.", retry = true)
+        "The page renderer stopped. Reopen it and check what happened before repeating your last action.", retry = true)
+    "browser_renderer_oom" -> BrowserNoticeCopy(
+        "Rivet ran out of memory opening the page. Close an unused app, then reopen the page.", retry = true)
     "browser_renderer_blocked" -> BrowserNoticeCopy(
         "There isn't enough memory for the page view. Use reader mode or close another app.", retry = true)
     "browser_renderer_unavailable" -> BrowserNoticeCopy(

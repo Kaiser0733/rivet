@@ -140,15 +140,18 @@ make install DESTDIR="$ROOT/toolchain/out/python/install"
   Confirm the interpreter uses `$ORIGIN` and extensions resolve their
   dependencies from `libpython3.12.so` and the Android system libraries.
 
-Rivet installs the three files in `src/main/assets/python-network/` into
+Rivet installs the overlays in `src/main/assets/python-network/` into
 `lib/python3.12/` after extraction, including on existing installs. The
 `_ssl` and `unicodedata` entry points load their APK libraries alongside
 the running interpreter, rather than depending on writable extension links.
-They run on first import, not at Python startup. Rivet holds open a
-private FIFO per module for the life of the process. Its single permit
+They run on first import, not at Python startup. The bundled CPython IDNA
+codec's ASCII and label-validation paths are unchanged; it imports its Unicode
+3.2 tables in `nameprep`, only when the original algorithm needs them. Rivet holds open a
+private FIFO per module for the life of each command (or interactive shell). Its single permit
 byte lives in kernel memory, not on disk. Under a per-module lock, a child
 takes the byte before loading and returns it only on success. A failed or
-interrupted load blocks later children even if the disk marker cannot be
-written. If a child cannot check the permit, it does not attempt the load.
+interrupted load blocks later children of that command even if the disk marker
+cannot be written. A newly started command gets distinct permits; the app never
+replays a command. Exiting or stopping it closes the owner handles. If a child cannot check the permit, it does not attempt the load.
 Neither module is required for local arithmetic, and certificate checks
 are unchanged.
