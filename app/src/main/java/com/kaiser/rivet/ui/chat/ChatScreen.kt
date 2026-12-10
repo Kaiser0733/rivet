@@ -697,6 +697,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         (if (state.error != null) 1 else 0) +
         (if (state.unsupportedReasoning != null) 1 else 0)
     var scrollingToStart by remember { mutableStateOf(false) }
+    var lastDragWasOlder by remember { mutableStateOf(false) }
     val requestOlder by rememberUpdatedState(onLoadOlder)
     var lastAcceptedCount by rememberSaveable { mutableStateOf(state.acceptedMessageCount) }
     var lastCommandCount by rememberSaveable { mutableStateOf(state.commandAckCount) }
@@ -709,7 +710,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
-                    scrollingToStart = available.y > 0f
+                    lastDragWasOlder = available.y > 0f
+                    scrollingToStart = lastDragWasOlder
                     if (available.y > 0f && listState.canScrollBackward) {
                         pausedTurnStart = liveTurnStart
                     }
@@ -738,8 +740,10 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     userScrolling = true
                     followBottom = false
                 } else if (!scrolling && manual) {
-                    followBottom = !listState.canScrollForward &&
+                    followBottom = !lastDragWasOlder && !listState.canScrollForward &&
                         (liveTurnStart == null || pausedTurnStart != liveTurnStart)
+                    if (followBottom) readingParts = emptyMap()
+                    lastDragWasOlder = false
                     userScrolling = false
                 }
             }
@@ -822,7 +826,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                                 val id = turn.eventId
                                 val last = turn.turnIndex == segmentedTurns.lastIndex
                                 TurnHeader(turn, state, last, if (last) messageProgress else 1f,
-                                    isOpen = row.open, keepLiveHeader = id in readingParts && !followBottom,
+                                    isOpen = row.open, keepLiveHeader = id in readingParts,
                                     onToggle = {
                                         readingParts = readingParts - id
                                         openTurns = if (row.open) openTurns - id else openTurns + id
@@ -912,7 +916,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                 }
             }
         }
-        if (listState.canScrollForward || pausedForLiveTurn) {
+        if (listState.canScrollForward || pausedForLiveTurn || readingParts.isNotEmpty()) {
             Surface(
                 onClick = {
                     jumpScope.launch {
