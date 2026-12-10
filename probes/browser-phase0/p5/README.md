@@ -2,6 +2,13 @@
 
 **Phone gate:** three independent trials on the target low-RAM handset. A Python cookie jar, an emulator, a fresh app launch without a proven kill, or the one-tab P1 shell does not count. This folder is a disposable diagnostic, not Rivet or the proposed companion. It does not contact Google, use a model, or bind an AIDL service.
 
+**Recorded status (2026-12-10): BLOCKED-ON-DEVICE, 0/3 handset trials attempted.** `adb devices -l` listed none. On the host, 18/18 tests passed: nine real loopback CLI/HTTP tests, six ADB-control tests with a test double, and three evidence-pairing tests. API 37.2, build-tools 36.0.0, JDK 21.0.13.1 and Gradle 9.6.0 built both diagnostic APKs from the same sources, 47 tasks each. `apksigner verify` passed (v2); `aapt` confirmed the intended package and single ABI in each. The following are observed debug artifacts, **not** release or phone-memory measurements; local debug keys can give a different rebuilt hash.
+
+| Debug ABI | Bytes | SHA-256 |
+|---|---:|---|
+| arm64-v8a | 204,309,843 | `3a01003ea311840b90f28388c1baf5d6913355543d6e9b0fedf816216a7b024a` |
+| armeabi-v7a | 163,039,209 | `1c3d42b58fb6b0e42c92fa44c6aa09294d48fed828737d84d0906a545a99a09d` |
+
 ## Prepare once
 
 1. Use one disposable USB-connected Android handset, Android 8 or later, with USB debugging authorized, a default Home launcher, and the screen unlocked. Do not use a personal browser profile or account. Note handset model, Android version, ABI and RAM class in the run notes. Turn on airplane mode and turn **both Wi-Fi and mobile data off**. Leave USB connected. Only the host needs internet to get build dependencies.
