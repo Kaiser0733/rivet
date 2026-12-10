@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from fixture import STEPS
@@ -13,6 +14,14 @@ def read_rows(path):
     return [json.loads(s) for s in path.read_text().splitlines() if s.strip()]
 
 
+def has_page_and_worker(sample):
+    content = re.compile(re.escape(COMPANION) + r':(?:sandboxed_tab|isolatedTab)_disable_art_image_\d+$')
+    renderer = any(COMPANION in p['owners'] and content.fullmatch(p['name']) for p in sample['processes'])
+    worker = any(RIVET in p['owners'] and any((name or '').split('/')[-1] in ('libpython3.so', 'python3', 'python3.12')
+                 for name in (p['name'], p.get('ps_name'))) for p in sample['processes'])
+    return renderer and worker
+
+
 def review(run, events, rows, plan, digest):
     events = [e for e in events if e['run'] == run]
     notes, failures = [], []
@@ -20,6 +29,8 @@ def review(run, events, rows, plan, digest):
         notes.append('missing, incomplete or differently locked recording')
     if [e['event'] for e in events] != list(STEPS) or not all(e['accepted'] for e in events):
         notes.append('workload sequence incomplete/rejected; check unexpected reload, wrong result or setup')
+    if any(e.get('source') != 'adb-foreground' for e in events if e['event'] in ('hidden','shown')):
+        notes.append('missing Android foreground evidence')
     if len({e['page'] for e in events}) != 1 or sum(e['event'] == 'load' for e in events) != 1:
         notes.append('no single uninterrupted page; retain load evidence')
     if events and rows and (rows[0]['t'] > events[0]['t'] or rows[-1]['t'] < events[-1]['t']):
@@ -41,12 +52,14 @@ def review(run, events, rows, plan, digest):
     active = [s for s in samples if times.get('ready', float('inf')) <= s['t'] and s['end'] <= times.get('returned', 0)]
     if not active or any(s not in measured for s in active):
         notes.append('missing two-app coverage or roster changed during the active page')
-    working = [s for s in measured if times.get('start', float('inf')) <= s['t'] and s['end'] <= times.get('done', 0)]
+    working = [s for s in measured if s.get('foreground') == 'companion' and times.get('start', float('inf')) <= s['t'] and s['end'] <= times.get('done', 0)]
+    if not any(s.get('foreground') == 'rivet' and times.get('done', float('inf')) <= s['t'] and s['end'] <= times.get('shown', 0) for s in measured):
+        notes.append('no complete two-app sample during the visit back to Rivet')
+    if not any(times.get('worker-done', float('inf')) <= s['t'] for s in measured):
+        notes.append('no final two-app sample after worker completion')
     if len(working) < 2:
         notes.append('need two complete samples while the sorted inventory is held')
-    if working and not all(any(COMPANION in p['owners'] and p['name'].startswith(COMPANION + ':tab') for p in s['processes'])
-                           and any(RIVET in p['owners'] and p['name'].split('/')[-1] in ('libpython3.so', 'python3', 'python3.12')
-                                   for p in s['processes']) for s in working):
+    if working and not all(has_page_and_worker(s) for s in working):
         notes.append('check renderer/worker names against service records and PPIDs; do not count unknown coverage')
     life = [r for r in rows if r['kind'] == 'lifecycle']
     for pkg in PACKAGES:

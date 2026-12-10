@@ -54,12 +54,12 @@ class Fixture(BaseHTTPRequestHandler):
             return False
         return True
 
-    def record(self, n, event, valid=True):
+    def record(self, n, event, valid=True, source="fixture"):
         run = self.server.runs[n]
         ok = valid and run.accept(event)
         if not ok:
             run.failed = True
-        row = dict(t=time.time(), run=n, page=run.page, event=event, accepted=ok)
+        row = dict(t=time.time(), run=n, page=run.page, event=event, accepted=ok, source=source)
         print(json.dumps(row), file=self.server.events, flush=True)
         print(f"run {n}: {event}" + ("" if ok else " [REJECTED]"), flush=True)
         return ok
@@ -73,7 +73,7 @@ class Fixture(BaseHTTPRequestHandler):
         n = int(m[2])
         run = self.server.runs[n]
         if m[1] == "status":
-            status = "failed" if run.failed else "returned" if run.next >= STEPS.index("worker-done") else "waiting"
+            status = "failed" if run.failed else "returned" if run.next >= STEPS.index("worker-done") else "back" if run.next == STEPS.index("returned") else "waiting"
             return self.reply(status)
         if not self.record(n, "load"):
             return self.reply("Unexpected load or reload. Keep this trial's evidence.", 409)
@@ -82,10 +82,19 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return
+        observation = re.fullmatch(r"/observe/([123])/(rivet|companion)", self.path)
+        if observation:
+            n = int(observation[1]); run = self.server.runs[n]
+            event = 'hidden' if observation[2] == 'rivet' else 'shown'
+            if not run.failed and run.next == STEPS.index(event):
+                self.record(n, event, source='adb-foreground')
+            return self.reply('OK')
         m = re.fullmatch(r"/event/([123])/(worker|[a-f0-9]{12})/([a-z-]+)(?:/(\d+-\d+))?", self.path)
         if not m:
             return self.reply("Not found", 404)
         n, actor, event, result = int(m[1]), m[2], m[3], m[4]
+        if event in ('hidden','shown'):
+            return self.reply('Requires Android foreground observation', 403)
         worker = event in ("worker-start", "worker-done", "worker-timeout")
         if actor != ("worker" if worker else self.server.runs[n].page):
             return self.reply("Wrong page", 403)

@@ -9,7 +9,6 @@ const run = @RUN@, page = '@PAGE@', statusText = document.querySelector('#status
 const sort = document.querySelector('#sort'), keep = document.querySelector('#keep'), finish = document.querySelector('#finish');
 let phase = 'opening', result = '', sent = Promise.resolve();
 function post(event) {
-  // Preserve hide/show order even when the OS freezes a background page.
   sent = sent.then(async () => {
     const response = await fetch(`/event/${run}/${page}/${event}`, {method:'POST', cache:'no-store'});
     if (!response.ok) throw Error(await response.text());
@@ -40,14 +39,19 @@ sort.onclick = async () => {
 };
 keep.onclick=async () => {
   keep.disabled=true; await post(`done/${result}`); phase='done';
-  statusText.textContent=`Result ${result}. Use Recents to visit Rivet, then return to this page.`;
-};
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && phase==='done') {phase='away'; post('hidden');}
-  else if (!document.hidden && phase==='away') {
-    phase='back'; post('shown').then(() => {finish.disabled=false; statusText.textContent=`Back on page ${page}; finish now.`;});
+  statusText.textContent=`Result ${result}. Visit Rivet, wait for a full sample, then return here.`;
+  async function waitForReturn() {
+    try {
+      const reply=await fetch(`/status/${run}`,{cache:'no-store'});
+      if (!reply.ok) throw Error('Fixture unavailable');
+      const state=await reply.text();
+      if (state==='back') {phase='back'; finish.disabled=false; statusText.textContent=`Back on page ${page}; finish now.`;}
+      else if (state==='failed') throw Error('Run rejected. Keep this trial.');
+      else setTimeout(waitForReturn,300);
+    } catch(error) {statusText.textContent=String(error);}
   }
-});
+  waitForReturn();
+};
 finish.onclick=async () => {
   finish.disabled=true; await post('returned'); phase='complete'; statusText.textContent=`Complete: page ${page}, result ${result}.`;
 };

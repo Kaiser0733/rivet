@@ -52,8 +52,21 @@ def owned(tree, linked):
         owners.update(children)
 
 
+def foreground(shell):
+    # Only resumed-activity lines leave dumpsys; unrelated app names are not kept in the record.
+    out = shell("dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity|ResumedActivity)[:=]' | head -30")
+    top = [line for line in out.splitlines() if 'topResumedActivity' in line] or out.splitlines()
+    labels = set()
+    for line in top:
+        m = re.search(r'\bu\d+\s+([a-zA-Z0-9._]+)/', line)
+        if m:
+            labels.add({RIVET:'rivet', COMPANION:'companion'}.get(m[1], 'other'))
+    return next(iter(labels)) if len(labels) == 1 else 'unknown'
+
+
 def sample(shell):
     started = time.time()
+    front = foreground(shell)
     before = roster(shell('ps', '-A', '-o', 'PID,PPID,NAME'))
     measured, linked, sources = {}, {}, {}
     problems = []
@@ -95,7 +108,9 @@ def sample(shell):
         rows.append(dict(pid=pid, name=name, ps_name=before.get(pid, (None, None))[1],
                          ppid=before.get(pid, (None, None))[0], owners=sorted(owners),
                          via=sorted(sources.get(pid, {'ps/parent'})), pss_kib=pss))
+    last_front = foreground(shell)
     return dict(kind='sample', t=started, end=time.time(), processes=rows, issues=problems,
+                foreground=front if front == last_front else 'transition',
                 combined_kib=sum(p['pss_kib'] for p in rows) if rows and not problems else None)
 
 
