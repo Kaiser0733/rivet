@@ -947,8 +947,11 @@ class ChatViewModel internal constructor(
                 if (ticket == generation) owner.update { it.copy(notice = "Couldn't load conversation history.") }
                 return@launch
             }
-            if (ticket == generation && owner === selectedState) owner.update {
-                if (it.currentSessionId == id && it.transcriptCursor == before) it.prependTranscript(page) else it
+            if (ticket == generation && owner === selectedState) {
+                historyPageJob = null
+                owner.update {
+                    if (it.currentSessionId == id && it.transcriptCursor == before) it.prependTranscript(page) else it
+                }
             }
         }
     }

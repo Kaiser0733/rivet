@@ -680,12 +680,10 @@ internal class CodingSessions(
             reverse()
         }
         val beforeOpen = if (cursor == Long.MAX_VALUE && older != null) {
-            db.rawQuery("SELECT payload FROM events WHERE session_id=? AND id<? AND payload GLOB '{\"role\":\"user\"*'",
-                arrayOf(id, first.toString())).use { users ->
-                var count = 0
-                while (users.moveToNext()) if (decode(users.getString(0)).isTranscriptEvent()) count++
-                count
-            }
+            // Session events are written by AgentMessage's serializer (role is the leading field).
+            db.rawQuery("SELECT COUNT(*) FROM events WHERE session_id=? AND id<? " +
+                "AND payload GLOB '{\"role\":\"user\"*' AND instr(payload, '\"internalContext\":')=0",
+                arrayOf(id, first.toString())).use { it.moveToFirst(); it.getInt(0) }
         } else 0
         TranscriptPage(messages, older, latest, beforeOpen)
     }
