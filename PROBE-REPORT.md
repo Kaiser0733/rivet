@@ -8,7 +8,7 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 |---|---|---|
 | **P1** In-companion sign-in | **PASS** | Owner-reported physical run on the hash-matched APK: direct Google login and live signed-in Drive listing in the same shell. Separate fresh-folder control not run. |
 | **P2** AIDL signer check | In progress | Signature-gated heartbeat and negative signer tests are being prepared. No Android verdict yet. |
-| **P3** Semantic snapshots | In progress | A blinded model must complete 6/6 exact synthetic-page outcomes with zero wrong actions, and stale IDs must return a fresh snapshot. No model verdict yet. |
+| **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
 | **P4** Cost on weakest phone | **BLOCKED-ON-DEVICE** | Measurement harness and checklist prepared. No real runs. The owner has not set a numeric combined-memory ceiling or confirmed the weakest supported handset. |
 | **P5** Session survives a kill | **BLOCKED-ON-DEVICE** | Two-tab Gecko diagnostic plus a synthetic-origin witness and three-trial phone checklist. No real kill/relaunch trial ran. |
 | **P6** Whole task and privacy | **BLOCKED-ON-DEVICE** (upstream gates; not started) | Do not build the integrated probe before P1–P5 are reported. Require 2/2 signed-in tasks using real AIDL and the model. Test only with synthetic secrets: fake OTP, recovery code, signed URL and payment-token cookie must stay inside the companion. Takeover revokes queued actions; hand-back changes the token and refreshes the snapshot; the origin confirms a cancelled submit was not sent. No privacy or workflow result yet. |
@@ -30,6 +30,19 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 
 - Both diagnostic debug variants built and passed signature v2 verification: ARM64 204,309,843 bytes, SHA-256 `3a01003ea311840b90f28388c1baf5d6913355543d6e9b0fedf816216a7b024a`; ARMv7 163,039,209 bytes, SHA-256 `1c3d42b58fb6b0e42c92fa44c6aa09294d48fed828737d84d0906a545a99a09d`. Same stock GeckoView coordinate. **18/18 host checks passed**: nine actual synthetic loopback-origin/CLI checks, six handset recorder cases with ADB doubles and three evidence-pairing cases. An optional desktop Firefox smoke was stopped when the browser tried a connectivity check; it was not counted.
 - [P5 build and phone checklist](probes/browser-phase0/p5/README.md) uses an offline handset with ADB loopback, an isolated synthetic account and two saved Gecko sessions. Two planned trials use forced stop and one recoverable process kill. Count only actual death and a new cold PID, both tabs restored, correct selected tab/account, fresh origin markers, no new sign-in and no background UI. The explicit ADB receiver only proves restoration once Android starts the diagnostic; it does not prove an unattended Rivet relaunch is permitted. No live Google profile, production companion, or handset outcome was tested.
+
+## P3 · Semantics-only operability
+
+One separate, no-history GPT-6.2 Astra operator at max reasoning saw only the requests and runtime-issued semantic snapshots/opaque references. The task oracles were committed before the run. Offline Firefox 153.0 with Playwright 1.62.0 rendered the three local fixtures. The operator attempted seven controls: six were applied with six matching browser events; the deliberately stale seventh request was rejected without dispatch, and the replacement snapshot led it to the intended moved link. All **6/6** exact task outcomes passed with **zero wrong actions**, including unchanged table states and distinct save/preview side effects. No screenshot, raw DOM, selector or scripted target ID was sent.
+
+[Driver, evidence and reproduction steps](probes/browser-phase0/p3/README.md) include the [live transcript](probes/browser-phase0/p3/evidence/model/operator.jsonl) and [oracle score](probes/browser-phase0/p3/evidence/model/score.json). **12/12** deterministic controls and a **6/6** fresh Firefox transcript replay are separate checks, not additional live model runs. This does not establish Android WebView/GeckoView parity, real-site reliability, IPC or privacy.
+
+- [`aa4bd176`](https://github.com/Kaiser0733/rivet/commit/aa4bd176b8544d27d06c2555040665ca333e0c57) P3: predeclare six offline semantic trials and browser-state oracles
+  - `probes/browser-phase0/p3/cases.py`, `probes/browser-phase0/p3/driver.py`, `probes/browser-phase0/p3/fixtures/dispatch.html`, `probes/browser-phase0/p3/fixtures/labels.html`, `probes/browser-phase0/p3/fixtures/trails.html`, `probes/browser-phase0/p3/protocol.txt`, `probes/browser-phase0/p3/requirements.txt`, `probes/browser-phase0/p3/run.py`, `probes/browser-phase0/p3/semantic.js`
+- [`bc6a60cb`](https://github.com/Kaiser0733/rivet/commit/bc6a60cbbbc7b8e444d22af9ed477a699068577f) P3: catch decoy clicks, stale handles and false model passes
+  - `probes/browser-phase0/p3/test_probe.py`
+- [`e26ca66f`](https://github.com/Kaiser0733/rivet/commit/e26ca66ff993a18b24c8322de7d7527c44469bec) P3: record the six blind Astra outcomes separately from host controls
+  - `probes/browser-phase0/p3/README.md`, `probes/browser-phase0/p3/evidence/SHA256SUMS`, `probes/browser-phase0/p3/evidence/host-checks.txt`, `probes/browser-phase0/p3/evidence/model/operator.jsonl`, `probes/browser-phase0/p3/evidence/model/score.json`
 
 ## Files and published commits
 
