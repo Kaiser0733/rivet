@@ -178,15 +178,24 @@ class RuntimeController(
         } else execute()
     }
 
-    internal suspend fun withTermuxWorkspace(identity: String, run: suspend () -> TermuxRunResult): TermuxRunResult =
-        projectLock(identity).withLock {
-            if (hasCommandIn(identity) || managedProcesses?.activeForWorkspace(identity).orEmpty()
-                    .any { it.kind != ManagedProcessKind.Preview }) {
-                return@withLock TermuxRunResult(error = "termux_workspace_busy")
+    internal suspend fun withTermuxWorkspaces(
+        identities: List<String>, run: suspend () -> TermuxRunResult,
+    ): TermuxRunResult {
+        val ordered = identities.distinct().sorted()
+        suspend fun lock(index: Int): TermuxRunResult {
+            if (index == ordered.size) return run()
+            val identity = ordered[index]
+            return projectLock(identity).withLock {
+                if (hasCommandIn(identity) || managedProcesses?.activeForWorkspace(identity).orEmpty()
+                        .any { it.kind != ManagedProcessKind.Preview }) {
+                    return@withLock TermuxRunResult(error = "termux_workspace_busy")
+                }
+                val active = mirrorFor(identity) ?: throw MirrorFailure("workspace_unavailable")
+                active.withExternalCommand { lock(index + 1) }
             }
-            val active = mirrorFor(identity) ?: throw MirrorFailure("workspace_unavailable")
-            active.withExternalCommand(run)
         }
+        return lock(0)
+    }
 
     private suspend fun prepareCommandWorktree(active: WorkspaceMirror): MirrorReady {
         val identity = active.workspaceIdentity

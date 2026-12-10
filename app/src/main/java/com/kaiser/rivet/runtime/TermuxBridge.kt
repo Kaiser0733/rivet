@@ -71,7 +71,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         }
         return PreparedAgentTool(call, AgentApprovalRequest(call, "Run in Termux?",
             args.command + (if (args.cwd.isEmpty()) "" else "\nIn folder: ${args.cwd}") +
-                "\nThis command runs with full Termux-user powers, outside Rivet's sandbox.",
+                "\nThis runs with full Termux-user powers, outside Rivet's sandbox. For a cloud folder, Rivet copies the selected cwd into Termux.",
             dangerous = true)) {
             var target: Location? = null
             val result = try {
@@ -80,12 +80,17 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
                     val location = location(args.cwd, project, resolveGrant)
                     target = location
                     val files = location.files
-                    if (files == null) execute(args, location) else {
+                    val copy = location.copy
+                    if (copy != null) {
+                        runtime.withTermuxWorkspaces(identities(copy.workspace, project)) {
+                            copy.run(args.command, OUTPUT_BYTES) { wrapper -> execute(args, location, wrapper) }
+                        }
+                    } else if (files == null) execute(args, location) else {
                         val run: suspend () -> TermuxRunResult = {
                             files.prepare()
                             files.verify(execute(args, location))
                         }
-                        runtime.withTermuxWorkspace(files.workspace.tree.toString(), run)
+                        runtime.withTermuxWorkspaces(identities(files.workspace, project), run)
                     }
                 }
             } catch (e: CancellationException) { throw e }
@@ -127,16 +132,28 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
             if (cwd.isEmpty()) return Location("")
             throw AgentWorkspaceFailure("termux_workspace_not_shared")
         }
-        val root = sharedRoot(workspace) ?: throw AgentWorkspaceFailure("termux_workspace_not_shared")
         val directory = workspace.stat(route.path)
         if (!directory.directory) throw WorkspaceFailure(WorkspaceFailure.Reason.NOT_DIRECTORY)
         if (!directory.capabilities.create) throw AgentWorkspaceFailure("termux_workspace_read_only")
+        val root = sharedRoot(workspace) ?: return Location("", toolRoot = route.qualify(route.path.value).ifEmpty { "." },
+            copy = TermuxFolderCopy(workspace, route.path))
         val local = if (route.path.isRoot) root else File(root, route.path.value)
         val token = UUID.randomUUID().toString()
         val path = route.path.child(".rivet-termux").child(token)
         val folder = File(local, ".rivet-termux/$token")
         val files = OutputFiles(workspace, path, route.qualify(path.value), folder.path, token)
         return Location(local.path, files, root.path, route.prefix ?: ".")
+    }
+
+    private fun identities(workspace: SafWorkspace, project: SafWorkspace?): List<String> {
+        val selected = workspace.tree.toString()
+        if (project == null || workspace.tree == project.tree) return listOf(selected)
+        val grantRoot = sharedRoot(workspace)?.toPath()
+        val projectRoot = sharedRoot(project)?.toPath()
+        // Opaque IDs need not encode ancestry. Don't guess that two grants are disjoint.
+        val overlap = grantRoot == null || projectRoot == null ||
+            grantRoot.startsWith(projectRoot) || projectRoot.startsWith(grantRoot)
+        return if (overlap) listOf(selected, project.tree.toString()) else listOf(selected)
     }
 
     @Suppress("DEPRECATION")
@@ -150,7 +167,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         }
     }
 
-    private suspend fun execute(args: Arguments, location: Location): TermuxRunResult = withContext(Dispatchers.Main.immediate) {
+    private suspend fun execute(args: Arguments, location: Location, wrapper: String? = null): TermuxRunResult = withContext(Dispatchers.Main.immediate) {
         val fallback = location.files
         val returned = CompletableDeferred<TermuxRunResult>()
         val id = UUID.randomUUID().toString()
@@ -164,7 +181,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
             TermuxResultReceiver.register(action) { outcome ->
                 returned.complete(outcome.toResult(fallback != null))
             }
-            val command = fallback?.let {
+            val command = wrapper ?: fallback?.let {
                 TermuxCommand.inSharedDirectory(args.command, requireNotNull(location.root), location.cwd,
                     it.absolute, it.token, OUTPUT_BYTES)
             } ?: TermuxCommand.inTermuxOnlyDirectory(args.command, location.cwd)
@@ -256,6 +273,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
 
     private data class Location(
         val cwd: String, val files: OutputFiles? = null, val root: String? = null, val toolRoot: String? = null,
+        val copy: TermuxFolderCopy? = null,
     )
     private data class Arguments(val command: String, val cwd: String, val timeout: Long)
     private fun TermuxOutcome.toResult(filePreview: Boolean) = TermuxRunResult(
@@ -272,7 +290,13 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         var content: String
         do {
             content = buildJsonObject {
-                if (location != null && location.root == null) {
+                if (location?.copy != null) {
+                    put("workspace", if (result.error == null) "Synced private copy." else "Private copy; see error before retrying.")
+                    put("file_tool_root", location.toolRoot)
+                    if (result.error in setOf("termux_copy_pending", "termux_copy_unconfirmed", "termux_copy_retained")) {
+                        put("recovery_path", location.copy.recoveryPath)
+                    }
+                } else if (location != null && location.root == null) {
                     put("workspace", "Not shared. This command uses a Termux-only directory.")
                 } else if (location?.root != null) {
                     put("workspace_path", location.root)
@@ -314,9 +338,8 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         private const val OUTPUT_BYTES = AgentLoop.MAX_TOOL_RESULT_BYTES / 4
         val definition = AgentToolDefinition(
             "termux_command",
-            "Run as Termux, outside Rivet's sandbox; no Undo. Default cwd is the selected local project. " +
-                "\$RIVET_WORKSPACE is the shared root; file tools use relative paths or grants/<id>/name. " +
-                "Absolute cwd outside the project or no project is Termux-only. On timeout the command may keep running.",
+            "Run as Termux, no Undo. Shared: \$RIVET_WORKSPACE = workspace_path; use file_tool_root in file tools. " +
+                "Cloud cwd uses a temporary copy. Outside the project an absolute cwd is Termux-only. Timeout does not stop Termux.",
             buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {

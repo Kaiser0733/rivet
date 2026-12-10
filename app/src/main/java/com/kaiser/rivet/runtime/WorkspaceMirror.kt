@@ -105,6 +105,7 @@ class WorkspaceMirror(
     private val mutex = mirrorLocks.computeIfAbsent(base.absolutePath) { Mutex() }
     private val localFingerprints = FingerprintIndex(File(base, "local-fingerprints.json"))
     private val safIndexFile = File(base, "saf-fingerprints.json")
+    private val externallyWritable = File(base, "external-writer")
     private val safFingerprints get() = FingerprintIndex(safIndexFile)
     val worktree: File get() = File(current, "worktree")
     val home: File get() = File(base, "home")
@@ -119,17 +120,15 @@ class WorkspaceMirror(
     internal suspend fun <T> withExternalCommand(run: suspend () -> T): T = withContext(Dispatchers.IO) {
         mutex.withLock {
             selected()
-            if (base.exists()) {
-                recover()
-                if (current.exists()) {
-                    val before = baseline()
-                    if (before.excluded.isNotEmpty() || readPartialCreate() != null || localSnapshot() != before.entries) {
-                        throw MirrorFailure("sync_required", before.excluded.firstOrNull())
-                    }
+            recover()
+            if (current.exists()) {
+                val before = baseline()
+                if (before.excluded.isNotEmpty() || readPartialCreate() != null || localSnapshot() != before.entries) {
+                    throw MirrorFailure("sync_required", before.excluded.firstOrNull())
                 }
-                // An external editor can preserve both size and mtime, even across a Rivet restart.
-                Files.deleteIfExists(safIndexFile.toPath())
             }
+            // A Termux child can keep writing after its callback, even across an app restart.
+            externallyWritable.createNewFile()
             run()
         }
     }
@@ -725,6 +724,7 @@ class WorkspaceMirror(
         materializedFingerprints: FingerprintIndex.Scan? = null,
     ): Map<String, MirrorEntry> = checkpointPhase("safSnapshot") {
         val index = safFingerprints.scan()
+        val trustStamps = !externallyWritable.exists()
         val entries = linkedMapOf("" to MirrorEntry(directory = true))
         val root = workspace.stat(WorkspacePath.ROOT)
         val ancestors = mutableSetOf(root.documentId)
@@ -750,7 +750,7 @@ class WorkspaceMirror(
                 } else {
                     documents?.put(path, entry)
                     val stamp = entry.fingerprintStamp()
-                    val cached = index.cached(path, stamp)
+                    val cached = if (trustStamps) index.cached(path, stamp) else null
                     if (cached != null && (dest == null || dest.isFile && dest.length() == cached.size)) {
                         entries[path] = MirrorEntry(false, cached.size, cached.sha256)
                         if (dest != null) materializedFingerprints?.record(path, localFingerprintStamp(dest.toPath()),

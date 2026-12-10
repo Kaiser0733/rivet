@@ -32,6 +32,16 @@ class LocalTreeForTermux : DocumentsProvider() {
         return id(child)
     }
 
+    override fun deleteDocument(documentId: String) { check(file(documentId).delete()) }
+
+    override fun renameDocument(documentId: String, displayName: String): String {
+        require('/' !in displayName)
+        val original = file(documentId)
+        val target = original.resolveSibling(displayName)
+        check(!target.exists() && original.renameTo(target))
+        return id(target)
+    }
+
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?) =
         ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.parseMode(mode))
 
@@ -48,7 +58,8 @@ class LocalTreeForTermux : DocumentsProvider() {
                     Document.COLUMN_DOCUMENT_ID -> id(item)
                     Document.COLUMN_DISPLAY_NAME -> item.name
                     Document.COLUMN_MIME_TYPE -> if (item.isDirectory) Document.MIME_TYPE_DIR else "text/plain"
-                    Document.COLUMN_FLAGS -> if (item.isDirectory) Document.FLAG_DIR_SUPPORTS_CREATE else Document.FLAG_SUPPORTS_WRITE
+                    Document.COLUMN_FLAGS -> Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME or
+                        (if (item.isDirectory) Document.FLAG_DIR_SUPPORTS_CREATE else Document.FLAG_SUPPORTS_WRITE)
                     Document.COLUMN_SIZE -> item.length()
                     Document.COLUMN_LAST_MODIFIED -> item.lastModified()
                     else -> null
