@@ -135,6 +135,7 @@ class RuntimeController(
     private val worktreeCommands = java.util.concurrent.ConcurrentHashMap<String, MutableSet<CompletableDeferred<Unit>>>()
     private val projectLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private fun projectLock(identity: String) = projectLocks.computeIfAbsent(identity) { Mutex() }
+    private val externalRevisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val archiveLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private fun archiveLock(identity: String) = archiveLocks.computeIfAbsent(identity) { Mutex() }
     private val pendingRunArchives = java.util.concurrent.ConcurrentHashMap<String, Deferred<Boolean>>()
@@ -169,9 +170,10 @@ class RuntimeController(
         commandGate(commandTimeout, readings)?.let {
             return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = it)
         }
+        val externalRevision = externalRevisions[active.workspaceIdentity]
         val ready = prepareCommandWorktree(active)
         val execute: suspend () -> RuntimeCommandResult = {
-            runForeground(active, ready, command, cwd, commandTimeout, checkpointId, onOutput)
+            runForeground(active, ready, externalRevision, command, cwd, commandTimeout, checkpointId, onOutput)
         }
         return if (currentCoroutineContext()[com.kaiser.rivet.agent.CommandWorktreeBudget] != null) {
             projectDeadline(COMMAND_COMPLETION_GRACE_MS + commandTimeout, execute)
@@ -191,7 +193,10 @@ class RuntimeController(
                     return@withLock TermuxRunResult(error = "termux_workspace_busy")
                 }
                 val active = mirrorFor(identity) ?: throw MirrorFailure("workspace_unavailable")
-                active.withExternalCommand { lock(index + 1) }
+                active.withExternalCommand {
+                    externalRevisions[identity] = (externalRevisions[identity] ?: 0) + 1
+                    lock(index + 1)
+                }
             }
         }
         return lock(0)
@@ -213,7 +218,7 @@ class RuntimeController(
         return projectLock(identity).withLock { shellWorktree(active, identity, ready) }
     }
 
-    private suspend fun runForeground(active: WorkspaceMirror, ready: MirrorReady, command: String, cwd: String,
+    private suspend fun runForeground(active: WorkspaceMirror, ready: MirrorReady, externalRevision: Long?, command: String, cwd: String,
                                       commandTimeout: Long, checkpointId: String?,
                                       onOutput: ((String, String) -> Unit)?): RuntimeCommandResult {
         val registry = managedProcesses
@@ -233,7 +238,9 @@ class RuntimeController(
             }
             governor.commandStarted()
             val warning = toolchain.ensurePrepared()
-            val directory = runtimeDirectory(ready.worktree, cwd)
+            // A queued Termux writer can slip between preparation and this command's lease.
+            val current = if (externalRevisions[identity] == externalRevision) ready else shellWorktree(active, identity)
+            val directory = runtimeDirectory(current.worktree, cwd)
             val environment = environment(active, directory)
             ForegroundPlan(active, identity, directory, environment, governor.memoryCapBytes(),
                 warning, CompletableDeferred(), checkpointId).also {

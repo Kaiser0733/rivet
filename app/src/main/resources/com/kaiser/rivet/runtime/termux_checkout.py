@@ -56,16 +56,21 @@ def snapshot():
                         before.st_ctime_ns == after.st_ctime_ns)
                 result[path] = base64.b64encode(data).decode("ascii")
 
-    fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+    stage_fd = os.open(stage, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        visit(fd, "", 0)
+        fd = os.open("files", os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=stage_fd)
+        try:
+            identity = (os.fstat(stage_fd).st_ino, os.fstat(fd).st_ino)
+            visit(fd, "", 0)
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
-    return result
+        os.close(stage_fd)
+    return result, identity
 
 
-def checksum(files):
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode("ascii")).hexdigest()
+def checksum(files, identity):
+    return hashlib.sha256(json.dumps((files, identity), sort_keys=True).encode("ascii")).hexdigest()
 
 
 def run_command():
@@ -112,14 +117,18 @@ def reserve():
 phase = "before"
 try:
     if mode == "clean":
-        checked(not os.path.islink(stage) and checksum(snapshot()) == sys.argv[8])
-        shutil.rmtree(stage)
+        checked(checksum(*snapshot()) == sys.argv[8])
+        # The command can also write beside its cwd. Those are not synced project files.
+        checked(os.listdir(stage) == ["files"])
+        shutil.rmtree(root)
+        os.rmdir(stage)
         sys.exit(0)
     seed = json.loads(sys.argv[8])
     if not reserve():
         print(json.dumps(dict(token=token, failure="retained")))
         sys.exit(0)
     os.mkdir(root, 0o700)
+    original = (os.stat(stage).st_ino, os.stat(root).st_ino)
     for name, content in seed.items():
         checked(all(part not in ("", ".", "..") for part in name.split("/")))
         target = os.path.join(root, name)
@@ -130,8 +139,9 @@ try:
                 output.write(base64.b64decode(content, validate=True))
     phase = "after"
     status, out, err, cut = run_command()
-    tree = snapshot()
-    print(json.dumps(dict(token=token, tree=tree, sum=checksum(tree), out=out, err=err,
+    tree, identity = snapshot()
+    checked(identity == original)
+    print(json.dumps(dict(token=token, tree=tree, sum=checksum(tree, identity), out=out, err=err,
                           status=status if status >= 0 else 128-status, cut=cut)))
 except Exception:
     if mode == "clean":

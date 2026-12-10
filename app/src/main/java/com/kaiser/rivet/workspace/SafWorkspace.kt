@@ -463,11 +463,15 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
     suspend fun deleteIfUnchanged(path: WorkspacePath, expected: BinaryFingerprint?) =
         delete(path, expected, true, null)
 
+    internal suspend fun deleteIfUnchanged(path: WorkspacePath, expected: BinaryFingerprint?, documentId: String) =
+        delete(path, expected, true, null, documentId)
+
     private suspend fun delete(path: WorkspacePath, expected: BinaryFingerprint?, requireEmpty: Boolean,
-                               approved: WorkspaceStructuralStamp?) = io {
+                               approved: WorkspaceStructuralStamp?, expectedId: String? = null) = io {
         mutations.withLock {
             requireNonRoot(path)
             val entry = if (approved == null) resolve(path) else requireStructural(path, approved)
+            if (expectedId != null && entry.documentId != expectedId) fail(WorkspaceFailure.Reason.CONFLICT)
             if (!entry.capabilities.delete) fail(WorkspaceFailure.Reason.UNSUPPORTED)
             if (entry.directory) {
                 if (requireEmpty && childQuery(entry, 1).isNotEmpty()) fail(WorkspaceFailure.Reason.CONFLICT)

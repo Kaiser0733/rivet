@@ -147,13 +147,23 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
 
     private fun identities(workspace: SafWorkspace, project: SafWorkspace?): List<String> {
         val selected = workspace.tree.toString()
-        if (project == null || workspace.tree == project.tree) return listOf(selected)
         val grantRoot = sharedRoot(workspace)?.toPath()
-        val projectRoot = sharedRoot(project)?.toPath()
-        // Opaque IDs need not encode ancestry. Don't guess that two grants are disjoint.
-        val overlap = grantRoot == null || projectRoot == null ||
-            grantRoot.startsWith(projectRoot) || projectRoot.startsWith(grantRoot)
-        return if (overlap) listOf(selected, project.tree.toString()) else listOf(selected)
+        fun overlaps(other: java.nio.file.Path) =
+            grantRoot != null && (other.startsWith(grantRoot) || grantRoot.startsWith(other))
+        return buildSet {
+            add(selected)
+            if (project != null) {
+                val other = sharedRoot(project)?.toPath()
+                // Opaque IDs need not encode the relationship to the active project.
+                if (other == null || grantRoot == null || overlaps(other)) add(project.tree.toString())
+            }
+            // A grant can be used without a project, then its parent reopened from another chat.
+            if (grantRoot != null) for (permission in app.contentResolver.persistedUriPermissions) {
+                if (!permission.isReadPermission || permission.uri.toString() in this) continue
+                val other = sharedRoot(SafWorkspace(app.contentResolver, permission.uri))?.toPath() ?: continue
+                if (overlaps(other)) add(permission.uri.toString())
+            }
+        }.toList()
     }
 
     @Suppress("DEPRECATION")

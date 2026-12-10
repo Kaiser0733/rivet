@@ -40,10 +40,11 @@ internal class TermuxFolderCopy(val workspace: SafWorkspace, private val cwd: Wo
             return failure("termux_copy_unconfirmed", raw.error ?: "No complete copy returned.")
         }
         val result = runCatching { Json.parseToJsonElement(raw.stdout).jsonObject }.getOrNull()
-        if (result?.get("token")?.jsonPrimitive?.content != token) return failure("termux_copy_unconfirmed")
-        if (result["failure"]?.jsonPrimitive?.content == "retained") return failure("termux_copy_not_started",
+        if ((result?.get("token") as? JsonPrimitive)?.content != token) return failure("termux_copy_unconfirmed")
+        if ((result["failure"] as? JsonPrimitive)?.content == "retained") return failure("termux_copy_not_started",
             "Three Termux copies remain. Inspect ~/.rivet-sync-*/files and remove only copies you no longer need.")
-        if (result["failure"]?.jsonPrimitive?.content == "before") return failure("termux_copy_not_started", "Termux could not prepare its private copy.")
+        if ((result["failure"] as? JsonPrimitive)?.content == "before") return failure("termux_copy_not_started",
+            "Termux could not prepare its copy. Check $recoveryPath for partial input files.")
         if ("failure" in result) return failure("termux_copy_unconfirmed", "The staged tree exceeds the limits or contains an unsupported entry.")
 
         val tree: Map<String, String?>
@@ -142,7 +143,8 @@ internal class TermuxFolderCopy(val workspace: SafWorkspace, private val cwd: Wo
         }
         fun path(name: String) = WorkspacePath.parse(if (cwd.isRoot) name else "${cwd.value}/$name")
         for (name in pending.filter { it !in changes }.sortedByDescending { it.length }) {
-            workspace.deleteIfUnchanged(path(name), before.getValue(name).hash)
+            val old = before.getValue(name)
+            workspace.deleteIfUnchanged(path(name), old.hash, old.id)
         }
         for (name in pending.filter { it in changes }.sortedBy { it.length }) {
             val dest = path(name)

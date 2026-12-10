@@ -125,7 +125,7 @@ class TermuxSharedProjectTest {
         return SafWorkspace(app.contentResolver, uri)
     }
 
-    private suspend fun executor(active: SafWorkspace, grant: SafWorkspace): AgentToolExecutor {
+    private suspend fun executor(active: SafWorkspace, grant: SafWorkspace, bridgeProject: SafWorkspace? = active): AgentToolExecutor {
         val selection = WorkspaceSelection(app)
         selection.select(active.tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
@@ -143,7 +143,7 @@ class TermuxSharedProjectTest {
         }
         val bridge = TermuxBridge(app, runtime)
         return AgentToolExecutor(SafAgentWorkspace(active), runCommand = runtime::runCommand,
-            prepareTermuxCommand = { call -> bridge.prepare(call, active) { id -> check(id == "data"); grant } })
+            prepareTermuxCommand = { call -> bridge.prepare(call, bridgeProject) { id -> check(id == "data"); grant } })
     }
 
     private suspend fun AgentToolExecutor.call(name: String, command: String, cwd: String? = null): JsonObject {
@@ -172,6 +172,20 @@ class TermuxSharedProjectTest {
         assertEquals("local", tools.call("termux_command", "cat result", "grants/data")["stdout"]?.jsonPrimitive?.content)
     }
 
+    @Test fun aGrantUsedWithoutAProjectStillRefreshesItsCachedLocalParent() = runBlocking {
+        val sub = project.resolve("data").apply { mkdir() }
+        val file = sub.resolve("value").apply { writeText("first") }
+        sub.resolve("stamp").apply { createNewFile(); check(setLastModified(file.lastModified())) }
+        val tools = executor(workspace, grantedTree(workspace.tree.authority!!, sub), bridgeProject = null)
+        fun JsonObject.out() = get("stdout")?.jsonPrimitive?.content
+        assertEquals("first", tools.call("run_command", "cat data/value").out())
+        for (value in listOf("again", "third")) {
+            assertEquals("0", tools.call("termux_command", "printf $value > value; touch -r stamp value", "grants/data")
+                .getValue("exit_code").jsonPrimitive.content)
+            assertEquals(value, tools.call("run_command", "cat data/value").out())
+        }
+    }
+
     @Test fun nestedGrantCannotBypassAPendingProjectEdit() = runBlocking {
         val sub = project.resolve("data").apply { mkdir() }
         val grant = grantedTree(workspace.tree.authority!!, sub)
@@ -195,7 +209,7 @@ class TermuxSharedProjectTest {
         for (value in listOf("one", "two")) {
             tools.call("run_command", "printf $value > scope/input")
             val result = tools.call("termux_command",
-                "test ! -e ../private && cp bytes copied && cp input output && printf done", "scope")
+                "test ! -e private && test ! -e ../private && cp bytes copied && cp input output && printf done", "scope")
             assertEquals(result.toString(), "done", result["stdout"]?.jsonPrimitive?.content)
             assertEquals("scope", result["file_tool_root"]?.jsonPrimitive?.content)
             assertArrayEquals(binary, sub.resolve("copied").readBytes())
@@ -228,6 +242,18 @@ class TermuxSharedProjectTest {
         assertEquals("first", file.readText())
         val recovery = home.resolve(result.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
         assertEquals("local", recovery.resolve("data").readText())
+    }
+
+    @Test fun cleanupNeverDiscardsFilesWrittenBesideThePrivateCheckout() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val result = run("printf saved > project-file; printf keep > ../private-note", tree = tree)
+        assertEquals(result.toString(), "termux_copy_retained", result["error"]?.jsonPrimitive?.content)
+        assertEquals("saved", project.resolve("project-file").readText())
+        assertFalse(project.resolve("private-note").exists())
+        val retained = home.resolve(result.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+        assertEquals("keep", retained.parentFile!!.resolve("private-note").readText())
+        assertEquals("saved", run("cat project-file", tree = tree)["stdout"]?.jsonPrimitive?.content)
+        assertEquals("keep", retained.parentFile!!.resolve("private-note").readText())
     }
 
     @Test fun unrecoveredCopiesBlockTheFourthCloudCommandWithoutDeletingEarlierWork() = runBlocking {
