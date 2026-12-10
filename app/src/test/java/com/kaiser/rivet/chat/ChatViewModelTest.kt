@@ -27,6 +27,7 @@ import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.RunPauseReason
 import com.kaiser.rivet.agent.RunPhase
 import com.kaiser.rivet.storage.AgentSessionCodec
@@ -5036,6 +5037,44 @@ class ChatViewModelTest {
         assertFalse(finished.interruptedTurn)
         assertEquals(1, attempts.get())
     }
+    @Test fun loadingAnEarlierPageKeepsTheRowsAlreadyUnderTheReader() = runBlocking {
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(null).id)
+        val raw = buildList {
+            repeat(100) { turn ->
+                add(AgentMessage.user("Question $turn"))
+                val call = AgentToolCall("c$turn", "read_file", "{}")
+                add(AgentMessage.assistant("", listOf(call)))
+                add(AgentMessage.tools(listOf(AgentToolResult(call.id, call.name, "Same result"))))
+                add(AgentMessage.assistant("Answer $turn " + "long line ".repeat(1400)))
+            }
+        }
+        store.save(raw, false, id)
+        var vm = newChatViewModel(app, store, ProviderRuntimeSource { error("No provider needed") }) { _, _ ->
+            error("Opening history must not call a model")
+        }
+        suspend fun readAll() {
+            var state = awaitProject(vm) { it.ready && !it.projectLoading && it.currentSessionId == id }
+            var loaded = state.messages
+            while (state.hasOlderMessages) {
+                val last = state
+                vm.loadOlderMessages()
+                state = awaitProject(vm) { it != last }
+                val now = state.messages
+                assertTrue("Prepending history discarded the prior ${loaded.size} visible events (${now.size} now)",
+                    now.size > loaded.size && now.takeLast(loaded.size) == loaded)
+                loaded = now
+            }
+            assertEquals(raw, loaded)
+        }
+        readAll()
+        vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+        vm = newChatViewModel(app, CodingSessions(app), ProviderRuntimeSource { error("No provider needed") }) { _, _ ->
+            error("Reopening history must not call a model")
+        }
+        readAll()
+    }
+
     @Test fun midRunUserMessageStillExistsAfterAHundredEventTurnAndReopen() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
@@ -5079,7 +5118,7 @@ class ChatViewModelTest {
             assertTrue(during.streaming)
             assertEquals(55, store.recent(id, 200).count { it.role == AgentRole.Tool })
             assertTrue("The accepted mid-run prompt fell out of the live transcript", question in during.messages)
-            assertTrue(during.messages.size <= 100)
+            assertTrue(during.messages.size > 100)
         } finally {
             finishFirst.complete(Unit)
             finishSecond.complete(Unit)
@@ -5091,7 +5130,7 @@ class ChatViewModelTest {
         val reopened = newChatViewModel(app, CodingSessions(app), source) { _, _ -> provider }
         val restored = awaitProject(reopened) { it.ready && it.currentSessionId == id && !it.projectLoading }
         assertTrue("A fresh store and ViewModel must restore the prompt", question in restored.messages)
-        assertTrue(restored.messages.size <= 100)
+        assertTrue(restored.messages.size > 100)
     }
 
     @Test fun stopAndProviderFailureInARefiredGoalKeepTheUsersPrompt() = runBlocking {
@@ -5100,7 +5139,8 @@ class ChatViewModelTest {
             val store = CodingSessions(app)
             val id = requireNotNull(store.create(null).id)
             store.rename(id, "Long goal")
-            store.save(listOf(human) + List(355) { AgentMessage.assistant("Step $it") }, false, id)
+            val archive = (1..120).flatMap { listOf(AgentMessage.user("Old $it"), AgentMessage.assistant("Done")) }
+            store.save(archive + human + List(355) { AgentMessage.assistant("Step $it") }, false, id)
             val roundTwo = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             var calls = 0
@@ -5121,23 +5161,19 @@ class ChatViewModelTest {
                 assertTrue(vm.uiState.value.messages.any { it.goalRound?.number == 2 })
                 assertTrue("A goal refire must not replace a real prompt", human in vm.uiState.value.messages)
                 if (stop) {
-                    var first = vm.uiState.value.historyPage
+                    var current = vm.uiState.value
                     var pages = 0
-                    do {
-                        val previous = first
+                    while (current.hasOlderMessages) {
+                        val before = current.messages
                         vm.loadOlderMessages()
-                        first = requireNotNull(awaitProject(vm) { it.historyPage !== previous }.historyPage)
-                        assertTrue(first.messages.size <= 100)
+                        current = awaitProject(vm) { it.messages.size > before.size }
+                        assertEquals(before, current.messages.takeLast(before.size))
                         pages++
-                    } while (first.olderCursor != null)
-                    assertTrue(pages >= 3)
-                    assertEquals(human, first.messages.first())
-                    assertTrue(vm.uiState.value.streaming)
-                    val oldest = first
-                    vm.loadNewerMessages()
-                    awaitProject(vm) { it.historyPage != null && it.historyPage !== oldest }
-                    vm.showLatestMessages()
-                    assertTrue(vm.uiState.value.historyPage == null && human in vm.uiState.value.messages)
+                    }
+                    assertTrue(pages >= 2)
+                    assertEquals(archive.first(), current.messages.first())
+                    assertTrue(human in current.messages)
+                    assertTrue(current.streaming)
                     vm.stop()
                 } else release.complete(Unit)
                 val ended = awaitProject(vm) { !it.streaming && (stop || it.error != null) }

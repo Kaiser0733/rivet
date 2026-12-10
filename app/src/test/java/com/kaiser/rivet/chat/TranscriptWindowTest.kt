@@ -2,14 +2,13 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.GoalRoundSource
-import com.kaiser.rivet.storage.anchoredTail
+import com.kaiser.rivet.storage.TranscriptPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscriptWindowTest {
-    @Test fun goalRefiresDoNotReplaceTheHumanPromptOrGrowTheWindow() {
+    @Test fun goalRefiresKeepBothOccurrencesOfTheHumanPrompt() {
         val human = AgentMessage.user("Same question")
         val latest = human.copy()
         val rows = buildList {
@@ -21,23 +20,22 @@ class TranscriptWindowTest {
                 repeat(65) { add(AgentMessage.assistant("After $it")) }
             }
         }
-        var state = ChatUiState()
-        rows.forEachIndexed { index, message ->
-            state = state.appendTranscript(message)
-            assertTrue(state.messages.size <= 100)
-            assertEquals(rows.subList(0, index + 1).anchoredTail(), state.messages)
-        }
-        assertSame(latest, state.messages.first())
-        assertTrue(state.hasOlderMessages)
+        val state = rows.fold(ChatUiState()) { view, event -> view.appendTranscript(event) }
+        assertEquals(rows, state.messages)
+        assertSame(human, state.messages.first())
+        assertSame(latest, state.messages[121])
     }
 
-    @Test fun droppingBesideThePinnedRowMovesReasoningButKeepsItsTurnDuration() {
-        val prompt = AgentMessage.user("Check")
-        val state = ChatUiState(messages = listOf(prompt) + List(99) { AgentMessage.assistant("$it") },
-            messageReasoning = mapOf(1 to "gone", 2 to "moved"), turnDurationsMs = mapOf(0 to 82L))
-        val next = state.appendTranscript(AgentMessage.assistant("done"))
-        assertSame(prompt, next.messages.first())
-        assertEquals(mapOf(1 to "moved"), next.messageReasoning)
-        assertEquals(mapOf(0 to 82L), next.turnDurationsMs)
+    @Test fun prependKeepsExistingRowsReasoningAndTurnDurationTogether() {
+        val question = AgentMessage.user("Check")
+        val answer = AgentMessage.assistant("Same")
+        val state = ChatUiState(messages = listOf(question, answer),
+            messageReasoning = mapOf(1 to "why"), turnDurationsMs = mapOf(0 to 82L))
+        val earlier = listOf(question.copy(), answer.copy())
+        val next = state.prependTranscript(TranscriptPage(earlier, null, 9L))
+        assertSame(question, next.messages[2])
+        assertEquals(1L, next.transcriptStart + 3)
+        assertEquals(mapOf(3 to "why"), next.messageReasoning)
+        assertEquals(mapOf(1 to 82L), next.turnDurationsMs)
     }
 }

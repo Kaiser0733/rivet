@@ -165,8 +165,7 @@ import com.kaiser.rivet.storage.AgentSessionPersistence
 import com.kaiser.rivet.storage.AutonomyStore
 import com.kaiser.rivet.storage.BatteryAskStore
 import com.kaiser.rivet.storage.CodingSessionHeader
-import com.kaiser.rivet.storage.TranscriptPage
-import com.kaiser.rivet.storage.anchoredTail
+import com.kaiser.rivet.agent.isTranscriptEvent
 import com.kaiser.rivet.storage.ComposerInboxItem
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
@@ -238,7 +237,10 @@ private val streamingTextIds = AtomicLong()
 data class ChatUiState(
     val messages: List<AgentMessage> = emptyList(),
     val hasOlderMessages: Boolean = false,
-    val historyPage: TranscriptPage? = null,
+    val transcriptStart: Long = 0,
+    internal val transcriptCursor: Long? = null,
+    internal val transcriptNoticeId: Long = 0,
+    internal val transcriptPriorTurns: Int = 0,
     val ready: Boolean = false,
     val streaming: Boolean = false,
     val compacting: Boolean = false,
@@ -867,8 +869,8 @@ class ChatViewModel internal constructor(
                         owner.activeSummary = restored.summary
                         owner.workers.value = workers
                     }
-                    val page = if (cached == null) restored.id?.let { sessions?.liveTranscript(it) } else null
-                    val visible = page?.messages ?: restored.messages.anchoredTail()
+                    val page = if (cached == null) restored.id?.let { sessions?.transcriptBefore(it) } else null
+                    val visible = page?.messages ?: restored.messages.filter(AgentMessage::isTranscriptEvent)
                     val queued = restored.id?.let { id ->
                         turnSupport("queued messages") { sessions?.composerInboxCount(id) }
                     } ?: 0
@@ -878,6 +880,9 @@ class ChatViewModel internal constructor(
                         state.copy(
                             messages = if (cached == null) visible else state.messages,
                             hasOlderMessages = if (cached == null) page?.olderCursor != null else state.hasOlderMessages,
+                            transcriptCursor = if (cached == null) page?.olderCursor else state.transcriptCursor,
+                            transcriptPriorTurns = if (cached == null) page?.turnsBeforeOpen ?: 0 else state.transcriptPriorTurns,
+                            transcriptNoticeId = if (cached == null) page?.latestId ?: 0 else state.transcriptNoticeId,
                             ready = true,
                             sessions = history,
                             queuedMessageCount = if (cached == null) queued else state.queuedMessageCount,
@@ -889,7 +894,8 @@ class ChatViewModel internal constructor(
                             projectName = if (cached == null) name else state.projectName,
                             projectIdentity = if (cached == null) workspace?.tree?.toString() else state.projectIdentity,
                             projectLoading = false,
-                            turnDurationsMs = if (cached == null) restoredDurations else state.turnDurationsMs,
+                            turnDurationsMs = if (cached == null) restoredDurations.mapKeys { it.key - (page?.turnsBeforeOpen ?: 0) }
+                                else state.turnDurationsMs,
                             interruptedTurn = if (cached == null) interruptedTurn else state.interruptedTurn,
                         )
                     }
@@ -925,42 +931,35 @@ class ChatViewModel internal constructor(
         }
     }
 
-    internal fun loadOlderMessages() = loadTranscriptPage(older = true)
-
-    internal fun loadNewerMessages() = loadTranscriptPage(older = false)
-
-    internal fun showLatestMessages() {
-        historyPageJob?.cancel()
-        selectedState.update { it.copy(historyPage = null) }
-    }
-
-    private fun loadTranscriptPage(older: Boolean) {
+    internal fun loadOlderMessages() {
         val owner = selectedState
         val state = owner.value
         val id = state.currentSessionId ?: return
+        val before = state.transcriptCursor ?: return
         val store = sessions ?: return
-        val from = state.historyPage
-        if (older && !(if (from == null) state.hasOlderMessages else from.olderCursor != null)) return
-        if (!older && from?.newerCursor == null) return showLatestMessages()
         if (historyPageJob?.isActive == true) return
         val ticket = generation
         historyPageJob = viewModelScope.launch {
             val page = try {
-                if (older) store.olderTranscript(id, from?.olderCursor)
-                else store.newerTranscript(id, requireNotNull(from?.newerCursor))
+                store.transcriptBefore(id, before)
             } catch (e: CancellationException) { throw e
             } catch (_: Exception) {
                 if (ticket == generation) owner.update { it.copy(notice = "Couldn't load conversation history.") }
                 return@launch
             }
             if (ticket == generation && owner === selectedState) owner.update {
-                when {
-                    it.historyPage !== from || it.acceptedMessageCount != state.acceptedMessageCount -> it
-                    page != null || !older -> it.copy(historyPage = page)
-                    from != null -> it.copy(historyPage = from.copy(olderCursor = null))
-                    else -> it.copy(hasOlderMessages = false)
-                }
+                if (it.currentSessionId == id && it.transcriptCursor == before) it.prependTranscript(page) else it
             }
+        }
+    }
+
+    private suspend fun SessionRun.publishCompactionNotices() {
+        val id = value.currentSessionId ?: return
+        val notices = sessions?.compactionNoticesSince(id, value.transcriptNoticeId).orEmpty()
+        if (notices.isNotEmpty()) update { state ->
+            val unseen = notices.dropWhile { it.first <= state.transcriptNoticeId }
+            if (unseen.isEmpty() || state.currentSessionId != id) state
+            else state.copy(messages = state.messages + unseen.map { it.second }, transcriptNoticeId = unseen.last().first)
         }
     }
 
@@ -1442,7 +1441,6 @@ class ChatViewModel internal constructor(
     ) {
         owner.update { state ->
             state.appendTranscript(accepted).copy(
-                historyPage = if (goalChain == null) null else state.historyPage,
                 acceptedMessageCount = state.acceptedMessageCount + if (goalChain == null) 1 else 0,
                 composerAckCount = state.composerAckCount + if (acknowledge) 1 else 0,
                 streaming = true,
@@ -1799,25 +1797,13 @@ class ChatViewModel internal constructor(
                 owner.activeMessages = compacted
                 owner.activeSummary = context.summary
                 if (runRegistry.isActive(owner)) {
-                    val page = sql.liveTranscript(sessionId)
-                    val visible = page.messages
+                    owner.publishCompactionNotices()
                     val estimate = try { context.estimate(compacted) }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { ContextEstimate(context.footprint(compacted), "estimated") }
                     val meter = readContextMeter(snapshot.config, context.requestFor(compacted))
                     owner.update { state ->
-                        val remapped = com.kaiser.rivet.ui.chat.remapTurnMetadataAfterVisibilityChange(
-                            oldMessages = state.messages,
-                            newMessages = visible,
-                            oldReasoning = state.messageReasoning,
-                            oldDurations = state.turnDurationsMs,
-                            isInternal = { it.role == AgentRole.Context || it.internalContext != null },
-                            isUser = { it.role == AgentRole.User },
-                            sameMessage = { first, second -> first == second },
-                        )
-                        state.copy(streaming = false, compacting = false, activity = null, messages = visible,
-                            hasOlderMessages = page.olderCursor != null,
-                            messageReasoning = remapped.reasoning, turnDurationsMs = remapped.durations,
+                        state.copy(streaming = false, compacting = false, activity = null,
                             contextEstimate = estimate, contextMeter = meter, error = null)
                     }
                 }
@@ -3391,9 +3377,8 @@ class ChatViewModel internal constructor(
                         activeSummary = context.summary
                         val meter = readContextMeter(snapshot.config, context.requestFor(compacted))
                         if (runRegistry.isActive(owner)) {
-                            val page = turnSupport("compaction transcript") { sessionId?.let { sessions?.liveTranscript(it) } }
-                            owner.update { it.copy(contextMeter = meter, messages = page?.messages ?: it.messages,
-                                hasOlderMessages = if (page == null) it.hasOlderMessages else page.olderCursor != null) }
+                            turnSupport("compaction transcript") { owner.publishCompactionNotices() }
+                            owner.update { it.copy(contextMeter = meter) }
                         }
                     }
                     compacted
@@ -3550,7 +3535,7 @@ class ChatViewModel internal constructor(
                     // The model refused this effort. Offer the way down instead of a
                     // dead end, and keep the prompt so the user never retypes it.
                     releaseTurn()
-                    stableFailure(durable, transcriptSaved, UNSUPPORTED_REASONING_ERROR, null,
+                    stableFailure(durable, UNSUPPORTED_REASONING_ERROR, null,
                         UnsupportedReasoningNotice(snapshot.config.id, requested, recommended,
                             ALL_REASONING_LEVELS.filter { it != requested && it != recommended }))
                     return@launchRun
@@ -3569,11 +3554,11 @@ class ChatViewModel internal constructor(
                     ChatErrorAction.OpenSettings
                 } else ChatErrorAction.RetryTurn
                 releaseTurn()
-                stableFailure(durable, transcriptSaved, message, action)
+                stableFailure(durable, message, action)
             } catch (e: Exception) {
                 Log.w("RivetChat", "agent turn failed: ${e.javaClass.simpleName}")
                 releaseTurn()
-                stableFailure(durable, transcriptSaved,
+                stableFailure(durable,
                     "Rivet couldn't finish this request. Completed project changes remain safe.",
                     ChatErrorAction.RetryTurn)
             } finally {
@@ -3776,37 +3761,23 @@ class ChatViewModel internal constructor(
         val history = turnSupport("conversation list") { sessions?.list() }
         if (renameRevision == titleRenameRevision && history != null) publishHistory(history)
         val usage = turnSupport("conversation usage") { value.currentSessionId?.let { sessions?.usage(it) } }
-        val page = if (transcriptSaved) turnSupport("recent messages") {
-            value.currentSessionId?.let { sessions?.liveTranscript(it) }
-        } else null
-        val visible = page?.messages ?: if (transcriptSaved) durable.anchoredTail() else value.messages
         val errorAction = error?.let { ChatErrorAction.RetryTurn }
         val startedWallClock = value.turnStartedWallClock
         var completedDuration: Long? = null
         var completedTurnIndex: Int? = null
         update { state ->
-            val remapped = com.kaiser.rivet.ui.chat.remapTurnMetadataAfterVisibilityChange(
-                oldMessages = state.messages,
-                newMessages = visible,
-                oldReasoning = state.messageReasoning,
-                oldDurations = state.turnDurationsMs,
-                isInternal = { it.role == AgentRole.Context || it.internalContext != null },
-                isUser = { it.role == AgentRole.User },
-                sameMessage = { a, b -> a.role == b.role && a.text == b.text && a.toolCalls == b.toolCalls },
-            )
             val unchanged = renameRevision == titleRenameRevision
-            val turnIndex = visible.count { it.role == AgentRole.User } - 1
+            val turnIndex = state.messages.count { it.role == AgentRole.User } - 1
             val elapsed = state.turnStartedAt?.let { start ->
                 (SystemClock.elapsedRealtime() - start).coerceAtLeast(0)
             }
             val nextDurations = if (turnIndex >= 0 && elapsed != null && result.stopReason == AgentStopReason.Completed) {
                 completedDuration = elapsed
-                completedTurnIndex = turnIndex
-                remapped.durations + (turnIndex to elapsed)
-            } else remapped.durations
-            state.copy(messages = visible, streaming = false, streamingText = "", streamingReasoning = "",
-                hasOlderMessages = if (page == null) state.hasOlderMessages else page.olderCursor != null,
-                messageReasoning = remapped.reasoning, pendingApproval = null,
+                completedTurnIndex = state.transcriptPriorTurns + turnIndex
+                state.turnDurationsMs + (turnIndex to elapsed)
+            } else state.turnDurationsMs
+            state.copy(streaming = false, streamingText = "", streamingReasoning = "",
+                pendingApproval = null,
                 turnDurationsMs = nextDurations,
                 turnStartedWallClock = null,
                 toolLifecycle = emptyList(), commandRunning = false,
@@ -3946,7 +3917,7 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private suspend fun SessionRun.stableFailure(durable: List<AgentMessage>, transcriptSaved: Boolean, message: String,
+    private suspend fun SessionRun.stableFailure(durable: List<AgentMessage>, message: String,
                                       action: ChatErrorAction? = null,
                                       reasoningNotice: UnsupportedReasoningNotice? = null) {
         val persistenceError = try {
@@ -3955,16 +3926,10 @@ class ChatViewModel internal constructor(
         } catch (e: CancellationException) { throw e }
             catch (_: Exception) { true }
         activeMessages = durable
-        // The session database can still contain a prefix if the initial save failed.
-        val page = if (transcriptSaved) turnSupport("recent messages") {
-            value.currentSessionId?.let { sessions?.liveTranscript(it) }
-        } else null
-        val visible = page?.messages ?: durable.anchoredTail()
         update {
             // The turn is over, so nothing is running: leaving these set shows "a command is
             // running" and disables the Retry button on the row that just appeared.
-            it.copy(messages = visible, streaming = false, streamingText = "", streamingReasoning = "",
-                hasOlderMessages = if (page == null) it.hasOlderMessages else page.olderCursor != null,
+            it.copy(streaming = false, streamingText = "", streamingReasoning = "",
                 pendingApproval = null, activity = null,
                 toolLifecycle = emptyList(), commandRunning = false,
                 error = if (persistenceError) "Could not update conversation storage. Check available space before continuing." else message,
@@ -4409,6 +4374,7 @@ class ChatViewModel internal constructor(
         starterAwaitingOpenFor = null
         if (selectedState.value.undoing || selectedState.value.recoveringProjectChanges) return null
         closeWorker()
+        historyPageJob?.cancel()
         val ticket = ++generation
         sessionLoadJob?.cancel()
         val previous = selectedState
@@ -4430,8 +4396,8 @@ class ChatViewModel internal constructor(
                             (it.value.streaming || it.value.acceptedMessageCount != acceptedAtLoad)
                     }
                 val liveAtLoad = liveOwner()
-                val page = if (liveAtLoad == null) selected.id?.let { store.liveTranscript(it) } else null
-                val visible = page?.messages ?: selected.messages.anchoredTail()
+                val page = if (liveAtLoad == null) selected.id?.let { store.transcriptBefore(it) } else null
+                val visible = page?.messages ?: selected.messages.filter(AgentMessage::isTranscriptEvent)
                 val usage = if (liveAtLoad == null) selected.id?.let { store.usage(it) } else null
                 val durations = if (liveAtLoad == null) selected.id?.let { store.turnDurations(it) }.orEmpty()
                     else emptyMap()
@@ -4456,10 +4422,13 @@ class ChatViewModel internal constructor(
                     val state = if (cached != null) it else it.copy(
                         messages = visible,
                         hasOlderMessages = page?.olderCursor != null,
-                        historyPage = null,
+                        transcriptCursor = page?.olderCursor,
+                        transcriptPriorTurns = page?.turnsBeforeOpen ?: 0,
+                        transcriptStart = 0,
+                        transcriptNoticeId = page?.latestId ?: 0,
                         usage = usage,
                         queuedMessageCount = queued,
-                        turnDurationsMs = durations,
+                        turnDurationsMs = durations.mapKeys { it.key - (page?.turnsBeforeOpen ?: 0) },
                         interruptedTurn = selected.interrupted && selected.messages.isNotEmpty(),
                         currentSessionWorkspaceId = selected.workspaceId,
                         projectName = name, projectIdentity = workspace?.tree?.toString(),
