@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Trail directory</title>
+<main>
+  <h1>Trail maps</h1>
+  <nav aria-label="Maps">
+    <a href="#b">North walk: day map</a>
+    <a href="#g">South walk: night map</a>
+    <a href="#k">North walk: night map</a>
+    <a href="#m">South walk: day map</a>
+  </nav>
+  <p role="status">Choose a map for the station word</p>
+</main>
+<script>
+  const words = {b:"Hazel", g:"Saffron", k:"Opal", m:"Elm"};
+  addEventListener("hashchange", () => {
+    document.querySelector("[role=status]").textContent = words[location.hash.slice(1)];
+  });
+  // Replace every link and put a different destination in each former position.
+  window.refreshDirectory = () => {
+    const old = document.querySelector("nav");
+    const next = old.cloneNode(true);
+    next.prepend(next.lastElementChild);
+    old.replaceWith(next);
+  };
+</script></html>

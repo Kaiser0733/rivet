@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Label desk</title>
+<main>
+  <h1>Crate labels</h1>
+  <form>
+    <label>Public label <input type="text" name="public" value="Day shift"></label>
+    <label>Reserve label <input type="text" name="reserve" value="Keep cool"></label>
+    <button type="button" name="preview">Preview labels</button>
+    <button type="submit">Save labels</button>
+    <button type="reset">Discard changes</button>
+  </form>
+  <p role="status">No receipt yet</p>
+</main>
+<script>
+  const form = document.querySelector("form");
+  const labels = () => Array.from(form.querySelectorAll("input"), el => el.value);
+  const state = window.fixtureState = {saved: labels(), preview: null};
+  function receipt(prefix, values) {
+    const digits = Array.from(values.join("|")).reduce((h, c) => (31*h + c.codePointAt(0)) % 65521, 7);
+    document.querySelector("[role=status]").textContent = prefix + "-" + digits;
+  }
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    state.saved = labels();
+    receipt("FILED", state.saved);
+  });
+  form.elements.preview.addEventListener("click", () => {
+    state.preview = labels();
+    receipt("VIEW", state.preview);
+  });
+</script></html>
