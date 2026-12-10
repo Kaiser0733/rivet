@@ -90,13 +90,18 @@ class FixRoundSurfacesTest(unittest.TestCase):
         chat = (UI / "chat/ChatScreen.kt").read_text()
         summary, recovery = chat.split("private fun ChangeSummary", 1)[1].split("private fun InterruptedTurnRow", 1)
         self.assertNotIn("spendLabel", summary)
-        self.assertIn("SpendAccounting.visibleUsd(spendLabel)?.let", recovery)
-        self.assertIn('Text("Spend $it"', recovery)
-        self.assertIn("val cost = SpendAccounting.visibleUsd(state.spendLabel)", chat)
-        self.assertIn('cost?.let { "Estimated run cost $it" } ?: state.spendEstimate', chat)
+        self.assertRegex(recovery, r"SpendAccounting\.footerText\(spendLabel\)\?\.let \{\s*Text\(it,")
+        self.assertIn("SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate", chat)
         ledger = (UI.parent / "agent/RunSpendLedger.kt").read_text()
         estimate = (UI.parent / "agent/SpendAccounting.kt").read_text()
-        self.assertIn("unpriced -> null", ledger)
+        self.assertIn("SpendAccounting.runLabel(runSpendUsd, priced, unpriced)", ledger)
+        self.assertIn("if (!hasPriced) return null", estimate)
+        formatter = estimate.split("fun footerText(", 1)[1].split("private data class", 1)[0]
+        self.assertIn('label == "$0.00" -> "Free ($0.00)"', formatter)
+        self.assertIn('visibleUsd(label) != null -> "Estimated run cost $label"', formatter)
+        self.assertIn("label.startsWith(SUBTOTAL) && label.endsWith(UNPRICED)", formatter)
+        self.assertIn("visibleUsd(label.removePrefix(SUBTOTAL).removeSuffix(UNPRICED)) != null", formatter)
+        self.assertIn("else -> null", formatter)
         self.assertNotIn('"unknown price"', estimate)
 
     def test_archive_fts_finds_stored_text_within_one_session(self):
