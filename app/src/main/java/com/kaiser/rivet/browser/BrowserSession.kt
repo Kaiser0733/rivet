@@ -1841,6 +1841,19 @@ class BrowserSession(
 
     fun currentUrl(): String = _state.value.url
 
+    internal fun handoffUrl(shown: BrowserUiState, chatCard: Boolean = false): String? {
+        val current = _state.value
+        if (current.activeWindowId != shown.activeWindowId ||
+            (chatCard && current.watchSessionId != shown.watchSessionId)) return null
+        val address = if (chatCard) current.chatPage?.url ?: shown.chatPage?.url else current.url
+        if (address == current.url && current.rendererVisible && !current.readerMode && rendererFailure == null) {
+            if (resetNativeHistoryOnFinish) return null
+            // A history callback can lag the tap. Read the attached view on the UI thread.
+            renderer?.takeUnless { it === forceDestroyed }?.let { return it.url }
+        }
+        return address
+    }
+
     internal fun errorPageIdentity(): Pair<String, String> {
         textPage?.document?.let { return it.url to it.title }
         val state = _state.value
@@ -2734,6 +2747,14 @@ class BrowserSession(
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, !_state.value.blockThirdParty)
     }
 
+    private fun BrowserUiState.chatPageAfterVisit(address: String): BrowserChatPage? = chatPage?.let { page ->
+        when {
+            page.url != url || address == "about:blank" -> page
+            page.url == address -> BrowserChatPage(address, activeTitle.ifBlank { page.title }, page.excerpt)
+            else -> BrowserChatPage(address, activeTitle)
+        }
+    }
+
     private fun clientFor(view: WebView): WebViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val target = request.url.toString()
@@ -2745,13 +2766,19 @@ class BrowserSession(
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             if (view === renderer) uploads.invalidate(BrowserUploads.pageChanged())
-            if (view !== renderer || view !== historyView || _state.value.teardownRequested || url == null) return
+            val state = _state.value
+            if (view !== renderer || state.teardownRequested || url.isNullOrBlank()) return
+            val traversing = view === historyView
+            if (!traversing && (isReload || pageLoading || resetNativeHistoryOnFinish || !state.pageReady || textPage != null ||
+                    view.url != url || activeUrl == url)) return
             navigateReader()
             activeUrl = url
             updateActiveWindow(url, activeTitle, publish = false)
-            _state.update { it.copy(url = url, windows = windowSummaries()) }
-            pageFinished?.complete(Unit)
-            pageFinished = null
+            _state.update { it.copy(url = url, chatPage = it.chatPageAfterVisit(url), windows = windowSummaries()) }
+            if (traversing) {
+                pageFinished?.complete(Unit)
+                pageFinished = null
+            }
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
@@ -2796,12 +2823,7 @@ class BrowserSession(
             pageFinished?.complete(Unit)
             pageFinished = null
             _state.update { it.copy(url = actual, title = activeTitle,
-                chatPage = it.chatPage?.let { page ->
-                    if (page.url == it.url && actual != "about:blank") {
-                        if (actual == page.url) BrowserChatPage(actual, activeTitle.ifBlank { page.title }, page.excerpt)
-                        else BrowserChatPage(actual, activeTitle)
-                    } else page
-                },
+                chatPage = it.chatPageAfterVisit(actual),
                 mode = BrowserMode.Renderer, rendererVisible = true, pageReady = true,
                 fidelity = BrowserFidelity.Reloaded, windows = windowSummaries(), activeWindowId = activeWindowId) }
             refreshBudget()

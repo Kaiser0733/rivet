@@ -170,6 +170,7 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                         BrowserTabStrip(
                             windows = state.windows,
                             url = state.url,
+                            handoffUrl = { session.handoffUrl(state) },
                             onSelect = session::selectWindow,
                             onClose = session::closeWindow,
                             onNewTab = session::newWindow,
@@ -378,7 +379,8 @@ private fun BrowserToolbar(
 }
 
 @Composable
-private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, url: String, onSelect: (String) -> Unit,
+private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, url: String, handoffUrl: () -> String?,
+                            onSelect: (String) -> Unit,
                             onClose: (String) -> Unit, onNewTab: () -> Unit, onBack: () -> Unit) {
     val position = rememberLazyListState()
     val activeIndex = windows.indexOfFirst { it.active }
@@ -418,7 +420,7 @@ private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, url: String, on
                 }
             }
         }
-        OpenInBrowserButton(url, iconOnly = true)
+        OpenInBrowserButton(url, iconOnly = true, currentUrl = handoffUrl)
         IconButton(onClick = onNewTab, modifier = Modifier.size(48.dp)) {
             Icon(painterResource(R.drawable.ic_add), "New tab")
         }
@@ -463,7 +465,7 @@ private fun BrowserOptions(state: BrowserUiState, session: BrowserSession, onBac
                         onBack()
                     }
                 }) { Text(if (state.readerMode) "Page view" else "Reader view") }
-                OpenInBrowserButton(state.url)
+                OpenInBrowserButton(state.url) { session.handoffUrl(state) }
                 TextButton(enabled = state.url.isNotBlank(), onClick = {
                     scope.launch { runCatching { session.bookmark() }; onBack() }
                 }) { Text("Save link") }

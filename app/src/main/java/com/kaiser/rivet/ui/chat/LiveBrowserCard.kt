@@ -126,7 +126,7 @@ internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
                         Text("Open in Rivet", style = typography.titleSmall)
                     }
                 }
-                OpenInBrowserButton(page.url)
+                OpenInBrowserButton(page.url) { browser.handoffUrl(state, chatCard = true) }
             }
         }
     }

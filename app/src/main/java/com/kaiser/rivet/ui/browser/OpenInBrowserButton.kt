@@ -17,12 +17,11 @@ import com.kaiser.rivet.browser.BrowserFailure
 import com.kaiser.rivet.browser.BrowserUrlPolicy
 
 @Composable
-internal fun OpenInBrowserButton(url: String, iconOnly: Boolean = false) {
+internal fun OpenInBrowserButton(url: String, iconOnly: Boolean = false, currentUrl: () -> String?) {
     val context = LocalContext.current
-    val target = remember(url) {
-        try { Uri.parse(BrowserUrlPolicy.validate(url)).normalizeScheme() } catch (_: BrowserFailure) { null }
-    }
+    val enabled = remember(url) { handoffTarget(url) != null }
     val open: () -> Unit = {
+        val target = currentUrl()?.let(::handoffTarget)
         if (target != null) {
             val intent = Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE)
             // Resolve the default web browser, not a native app registered for this page's host.
@@ -37,10 +36,13 @@ internal fun OpenInBrowserButton(url: String, iconOnly: Boolean = false) {
         }
     }
     if (iconOnly) {
-        IconButton(onClick = open, enabled = target != null) {
+        IconButton(onClick = open, enabled = enabled) {
             Icon(painterResource(R.drawable.ic_open_external), "Open in my browser")
         }
     } else {
-        TextButton(onClick = open, enabled = target != null) { Text("Open in my browser") }
+        TextButton(onClick = open, enabled = enabled) { Text("Open in my browser") }
     }
 }
+
+private fun handoffTarget(url: String): Uri? =
+    try { Uri.parse(BrowserUrlPolicy.validate(url)).normalizeScheme() } catch (_: BrowserFailure) { null }
