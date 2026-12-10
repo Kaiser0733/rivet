@@ -177,6 +177,7 @@ import com.kaiser.rivet.agent.ActivityOutcome
 import com.kaiser.rivet.agent.AgentActivityProjection
 import com.kaiser.rivet.agent.AgentToolLifecycleStage
 import com.kaiser.rivet.chat.ChatUiState
+import com.kaiser.rivet.chat.transcriptKey
 import com.kaiser.rivet.chat.ChatErrorAction
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProjectBindingState
@@ -607,7 +608,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                 val standalone = if (item is AgentConversationItem.Activity) {
                     splitMessageReasoning(message, storedReasoning(message, state.messageReasoning[index])).forActivity
                 } else null
-                add(TimelineDisplayEntry(item, index, state.transcriptStart + index, standalone))
+                add(TimelineDisplayEntry(item, index, state.transcriptKey(index), standalone))
             }
         }
     }
