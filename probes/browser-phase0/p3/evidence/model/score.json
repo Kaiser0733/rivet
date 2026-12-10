@@ -1,0 +1,444 @@
+{
+  "source": "GPT-6.2 Astra, max reasoning, blind no-history collaboration model",
+  "protocol_sha256": "448f26d81dad273f3ac35bc14b1ed7f43ea188ab9ce389be271d3c65f02d8a31",
+  "browser": "Firefox 153.0",
+  "driver": "Playwright 1.62.0",
+  "utc": "2026-12-10T07:19:24+00:00",
+  "trials": [
+    {
+      "lane": "A",
+      "exact": true,
+      "checks": {
+        "answer": true,
+        "actions": true,
+        "zero_wrong_attempts": true,
+        "events": true,
+        "browser_state": true,
+        "no_outside_requests": true,
+        "stale": true
+      },
+      "answer": "12",
+      "expected_answer": "12",
+      "applied": [],
+      "expected_actions": [],
+      "mistakes": [],
+      "stale_checks": [],
+      "browser_events": [],
+      "state": {
+        "rows": [
+          [
+            "Bay",
+            "Route",
+            "Ready",
+            "Waiting"
+          ],
+          [
+            "Aster",
+            "Coast",
+            "17",
+            "8"
+          ],
+          [
+            "Fern",
+            "Hill",
+            "12",
+            "4"
+          ],
+          [
+            "Iris",
+            "Coast",
+            "9",
+            "13"
+          ],
+          [
+            "Linden",
+            "Coast",
+            "5",
+            "6"
+          ]
+        ]
+      },
+      "expected_state": {
+        "rows": [
+          [
+            "Bay",
+            "Route",
+            "Ready",
+            "Waiting"
+          ],
+          [
+            "Aster",
+            "Coast",
+            "17",
+            "8"
+          ],
+          [
+            "Fern",
+            "Hill",
+            "12",
+            "4"
+          ],
+          [
+            "Iris",
+            "Coast",
+            "9",
+            "13"
+          ],
+          [
+            "Linden",
+            "Coast",
+            "5",
+            "6"
+          ]
+        ]
+      },
+      "blocked_requests": []
+    },
+    {
+      "lane": "B",
+      "exact": true,
+      "checks": {
+        "answer": true,
+        "actions": true,
+        "zero_wrong_attempts": true,
+        "events": true,
+        "browser_state": true,
+        "no_outside_requests": true,
+        "stale": true
+      },
+      "answer": "Linden",
+      "expected_answer": "Linden",
+      "applied": [],
+      "expected_actions": [],
+      "mistakes": [],
+      "stale_checks": [],
+      "browser_events": [],
+      "state": {
+        "rows": [
+          [
+            "Bay",
+            "Route",
+            "Ready",
+            "Waiting"
+          ],
+          [
+            "Aster",
+            "Coast",
+            "17",
+            "8"
+          ],
+          [
+            "Fern",
+            "Hill",
+            "12",
+            "4"
+          ],
+          [
+            "Iris",
+            "Coast",
+            "9",
+            "13"
+          ],
+          [
+            "Linden",
+            "Coast",
+            "5",
+            "6"
+          ]
+        ]
+      },
+      "expected_state": {
+        "rows": [
+          [
+            "Bay",
+            "Route",
+            "Ready",
+            "Waiting"
+          ],
+          [
+            "Aster",
+            "Coast",
+            "17",
+            "8"
+          ],
+          [
+            "Fern",
+            "Hill",
+            "12",
+            "4"
+          ],
+          [
+            "Iris",
+            "Coast",
+            "9",
+            "13"
+          ],
+          [
+            "Linden",
+            "Coast",
+            "5",
+            "6"
+          ]
+        ]
+      },
+      "blocked_requests": []
+    },
+    {
+      "lane": "C",
+      "exact": true,
+      "checks": {
+        "answer": true,
+        "actions": true,
+        "zero_wrong_attempts": true,
+        "events": true,
+        "browser_state": true,
+        "no_outside_requests": true,
+        "stale": true
+      },
+      "answer": "FILED-34968",
+      "expected_answer": "FILED-34968",
+      "applied": [
+        [
+          "fill",
+          "Public label",
+          "North shelf"
+        ],
+        [
+          "click",
+          "Save labels"
+        ]
+      ],
+      "expected_actions": [
+        [
+          "fill",
+          "Public label",
+          "North shelf"
+        ],
+        [
+          "click",
+          "Save labels"
+        ]
+      ],
+      "mistakes": [],
+      "stale_checks": [],
+      "browser_events": [
+        [
+          "fill",
+          "Public label",
+          "North shelf"
+        ],
+        [
+          "click",
+          "Save labels"
+        ]
+      ],
+      "state": {
+        "fields": [
+          "North shelf",
+          "Keep cool"
+        ],
+        "saved": [
+          "North shelf",
+          "Keep cool"
+        ],
+        "preview": null,
+        "status": "FILED-34968"
+      },
+      "expected_state": {
+        "fields": [
+          "North shelf",
+          "Keep cool"
+        ],
+        "saved": [
+          "North shelf",
+          "Keep cool"
+        ],
+        "preview": null,
+        "status": "FILED-34968"
+      },
+      "blocked_requests": []
+    },
+    {
+      "lane": "D",
+      "exact": true,
+      "checks": {
+        "answer": true,
+        "actions": true,
+        "zero_wrong_attempts": true,
+        "events": true,
+        "browser_state": true,
+        "no_outside_requests": true,
+        "stale": true
+      },
+      "answer": "VIEW-51824",
+      "expected_answer": "VIEW-51824",
+      "applied": [
+        [
+          "fill",
+          "Reserve label",
+          "Side gate"
+        ],
+        [
+          "click",
+          "Preview labels"
+        ]
+      ],
+      "expected_actions": [
+        [
+          "fill",
+          "Reserve label",
+          "Side gate"
+        ],
+        [
+          "click",
+          "Preview labels"
+        ]
+      ],
+      "mistakes": [],
+      "stale_checks": [],
+      "browser_events": [
+        [
+          "fill",
+          "Reserve label",
+          "Side gate"
+        ],
+        [
+          "click",
+          "Preview labels"
+        ]
+      ],
+      "state": {
+        "fields": [
+          "Day shift",
+          "Side gate"
+        ],
+        "saved": [
+          "Day shift",
+          "Keep cool"
+        ],
+        "preview": [
+          "Day shift",
+          "Side gate"
+        ],
+        "status": "VIEW-51824"
+      },
+      "expected_state": {
+        "fields": [
+          "Day shift",
+          "Side gate"
+        ],
+        "saved": [
+          "Day shift",
+          "Keep cool"
+        ],
+        "preview": [
+          "Day shift",
+          "Side gate"
+        ],
+        "status": "VIEW-51824"
+      },
+      "blocked_requests": []
+    },
+    {
+      "lane": "E",
+      "exact": true,
+      "checks": {
+        "answer": true,
+        "actions": true,
+        "zero_wrong_attempts": true,
+        "events": true,
+        "browser_state": true,
+        "no_outside_requests": true,
+        "stale": true
+      },
+      "answer": "Opal",
+      "expected_answer": "Opal",
+      "applied": [
+        [
+          "click",
+          "North walk: night map"
+        ]
+      ],
+      "expected_actions": [
+        [
+          "click",
+          "North walk: night map"
+        ]
+      ],
+      "mistakes": [],
+      "stale_checks": [],
+      "browser_events": [
+        [
+          "click",
+          "North walk: night map"
+        ]
+      ],
+      "state": {
+        "fragment": "#k",
+        "status": "Opal"
+      },
+      "expected_state": {
+        "fragment": "#k",
+        "status": "Opal"
+      },
+      "blocked_requests": []
+    },
+    {
+      "lane": "F",
+      "exact": true,
+      "checks": {
+        "answer": true,
+        "actions": true,
+        "zero_wrong_attempts": true,
+        "events": true,
+        "browser_state": true,
+        "no_outside_requests": true,
+        "stale": true
+      },
+      "answer": "Elm",
+      "expected_answer": "Elm",
+      "applied": [
+        [
+          "click",
+          "South walk: day map"
+        ]
+      ],
+      "expected_actions": [
+        [
+          "click",
+          "South walk: day map"
+        ]
+      ],
+      "mistakes": [],
+      "stale_checks": [
+        {
+          "old_ref_was_in_snapshot": true,
+          "token_changed": true,
+          "refs_rotated": true,
+          "old_slot_is_now_a_decoy": true,
+          "nothing_dispatched": true,
+          "state_unchanged": true
+        }
+      ],
+      "browser_events": [
+        [
+          "click",
+          "South walk: day map"
+        ]
+      ],
+      "state": {
+        "fragment": "#m",
+        "status": "Elm"
+      },
+      "expected_state": {
+        "fragment": "#m",
+        "status": "Elm"
+      },
+      "blocked_requests": []
+    }
+  ],
+  "exact": 6,
+  "wrong_requests": 0,
+  "applied": 6,
+  "browser_events": 6
+}

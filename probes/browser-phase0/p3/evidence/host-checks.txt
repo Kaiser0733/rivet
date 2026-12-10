@@ -1,0 +1,22 @@
+Deterministic host controls only; not model evidence.
+2026-12-10; Playwright 1.62.0, Firefox 153.0 revision 1538.
+python3 -m unittest -v test_probe
+test_atomic_pending_dom_mutation ... ok
+test_changed_label_invalidates_even_connected_node ... ok
+test_exact_answer_cannot_have_extra_words ... ok
+test_guessed_receipt_fails_without_actual_save ... ok
+test_made_up_ref_is_not_an_action ... ok
+test_raw_navigation_is_not_an_allowed_operation ... ok
+test_replay_rejects_changed_semantic_state ... ok
+test_schema_drops_nonsemantic_data ... ok
+test_six_scripted_controls ... ok
+test_spent_token_cannot_dispatch_again ... ok
+test_wrong_action_then_right_destination_still_fails ... ok
+test_wrong_stale_target_does_not_get_a_free_pass ... ok
+Ran 12 tests in 21.432s
+OK
+exit 0
+
+python3 run.py --replay evidence/model/operator.jsonl --out <new directory>
+6/6 exact; 0 wrong requests; 6 applied; 6 recorded events
+exit 0
