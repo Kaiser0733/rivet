@@ -17,6 +17,24 @@ object SpendAccounting {
     private val usdLabel = Regex("""<?\$[0-9]+\.[0-9]{2,4}""")
     fun visibleUsd(label: String?): String? = label?.takeIf(usdLabel::matches)
 
+    private const val SUBTOTAL = "Known subtotal "
+    private const val UNPRICED = " (some calls unpriced)"
+
+    fun runLabel(cost: Double, hasPriced: Boolean, hasUnpriced: Boolean): String? {
+        if (!hasPriced) return null
+        val amount = liveLabel(cost) ?: "$0.00"
+        return if (hasUnpriced) "$SUBTOTAL$amount$UNPRICED" else amount
+    }
+
+    fun footerText(label: String?): String? = when {
+        label == null -> null
+        label == "$0.00" -> "Free ($0.00)"
+        visibleUsd(label) != null -> "Estimated run cost $label"
+        label.startsWith(SUBTOTAL) && label.endsWith(UNPRICED) &&
+            visibleUsd(label.removePrefix(SUBTOTAL).removeSuffix(UNPRICED)) != null -> label
+        else -> null
+    }
+
     private data class Buckets(val input: Long, val read: Long, val write: Long, val output: Long)
 
     private fun buckets(usage: AgentUsage, type: ProviderType): Buckets {
@@ -43,8 +61,9 @@ object SpendAccounting {
         val tokens = buckets(usage, type)
         val p = pricing?.forPrompt(tokens.input + tokens.read + tokens.write)
             ?: userPricePerMillionUsd?.let { ModelPricing(it, it * 2) } ?: return null
-        if ((usage.totalTokens ?: 0L) > 0 && tokens == Buckets(0, 0, 0, 0) &&
-            (p.inputPerMillionUsd > 0 || p.outputPerMillionUsd > 0)) return null
+        if ((usage == AgentUsage() || (usage.totalTokens ?: 0L) > 0) && tokens == Buckets(0, 0, 0, 0) &&
+            (p.inputPerMillionUsd > 0 || p.outputPerMillionUsd > 0 ||
+                p.cacheReadPerMillionUsd > 0 || p.cacheWritePerMillionUsd > 0)) return null
         return (tokens.input * p.inputPerMillionUsd + tokens.read * p.cacheReadPerMillionUsd +
             tokens.write * p.cacheWritePerMillionUsd + tokens.output * p.outputPerMillionUsd) / 1_000_000.0
     }

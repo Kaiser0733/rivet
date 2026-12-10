@@ -430,8 +430,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
                 if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
                     modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
-                val cost = SpendAccounting.visibleUsd(state.spendLabel)
-                (cost?.let { "Estimated run cost $it" } ?: state.spendEstimate)?.let {
+                (SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate)?.let {
                     Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1857,8 +1856,8 @@ private fun InterruptedTurnRow(recovery: String?, spendLabel: String?,
                     Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                SpendAccounting.visibleUsd(spendLabel)?.let {
-                    Text("Spend $it",
+                SpendAccounting.footerText(spendLabel)?.let {
+                    Text(it,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                 }
