@@ -208,10 +208,18 @@ class MonsterViewportTest {
         compose.setContent { Body(state.value, browser) }
         leaveBottom(fast = false)
         scrollList().performScrollToIndex(prior.size + 2)
-        val thoughts = compose.onAllNodesWithText("Think")
-        thoughts[thoughts.fetchSemanticsNodes().lastIndex].performClick()
+        fun toggleThought() {
+            val thoughts = compose.onAllNodesWithText("Think")
+            thoughts[thoughts.fetchSemanticsNodes().lastIndex].performClick()
+        }
+        toggleThought()
         val before = lineY(thought)
         compose.runOnIdle { state.value = state.value.copy(messages = state.value.messages + read("new.txt", "more")) }
+        assertEquals(before, lineY(thought), 0f)
+        toggleThought()
+        compose.onNodeWithText(thought).assertDoesNotExist()
+        compose.onNodeWithText("old.txt").assertExists()
+        toggleThought()
         assertEquals(before, lineY(thought), 0f)
     }
 
