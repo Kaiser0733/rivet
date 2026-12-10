@@ -350,10 +350,10 @@ internal class OpenAiAgentStream(
                 reason = reason ?: "missing finish reason",
                 partialText = text.toString(),
                 truncatedToolCalls = truncatedCalls,
-            )
+            ).also { it.usage = usage }
         }
         if (!completed && text.isEmpty() && tools.isEmpty()) {
-            throw ProviderError.IncompleteGeneration("incomplete stream")
+            throw ProviderError.IncompleteGeneration("incomplete stream").also { it.usage = usage }
         }
         return AgentResponse(
         text = text.toString(),

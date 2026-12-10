@@ -47,7 +47,7 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
 import com.kaiser.rivet.provider.OpenAiCompatibleClient
-import com.kaiser.rivet.agent.SpendAccounting
+import com.kaiser.rivet.provider.metered
 import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.runtime.RunCheckpointGate
@@ -192,10 +192,11 @@ internal class WorkerRunner(
 
         var activeSummary = loadedTranscript?.summary ?: currentWorker.summary
         var browserLine = withContext(coordinatorContext) { services.browserContextLine() }
+        val metered = client.metered { usage, estimated -> services.recordSpend(config, usage, estimated) }
         val context = ContextPreparation(
             store = services.workerStore,
             sessionId = currentWorker.id,
-            client = client,
+            client = metered,
             config = config,
             turnId = "worker-${currentWorker.id}-$turnId",
             initialSummary = activeSummary,
@@ -264,7 +265,7 @@ internal class WorkerRunner(
                 requestModel = { messages, _, onText ->
                     browserLine = withContext(coordinatorContext) { services.browserContextLine() }
                     val request = context.requestFor(messages)
-                    val response = client.streamAgent(
+                    val response = metered.streamAgent(
                         request = request,
                         onReasoning = { onActivity() },
                         onDelta = { delta -> onActivity(); onText(delta) },
@@ -298,21 +299,6 @@ internal class WorkerRunner(
                         throw e
                     } catch (_: Exception) {
                     }
-                    val responseUsage = response.usage ?: SpendAccounting.estimatedUsage(
-                        inputChars = request.messages.sumOf { message ->
-                            message.text.length.toLong() +
-                                message.toolCalls.sumOf { call ->
-                                    call.name.length.toLong() + call.arguments.length
-                                } +
-                                message.toolResults.sumOf { result -> result.content.length.toLong() }
-                        } + request.system.length + request.tools.sumOf { tool ->
-                            tool.name.length.toLong() + tool.description.length +
-                                tool.parameters.toString().length
-                        },
-                        outputChars = response.text.length.toLong() +
-                            response.toolCalls.sumOf { call -> call.arguments.length.toLong() },
-                    )
-                    services.recordSpend(config, responseUsage, response.usage == null)
                     response.usage?.inputTokens?.let { observed ->
                         context.observeReportedUsage(
                             com.kaiser.rivet.agent.ContextBudget.estimateRequestTokens(request), observed)

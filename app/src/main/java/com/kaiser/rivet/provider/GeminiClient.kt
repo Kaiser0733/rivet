@@ -348,10 +348,10 @@ internal class GeminiAgentStream(
                 partialText = text.toString(),
                 truncatedToolCalls = truncatedCalls,
                 transportState = if (truncatedCalls.isNotEmpty()) transportState() else null,
-            )
+            ).also { it.usage = usage }
         }
         if (!completed && text.isEmpty() && calls.isEmpty() && textSignature == null) {
-            throw ProviderError.IncompleteGeneration("incomplete stream")
+            throw ProviderError.IncompleteGeneration("incomplete stream").also { it.usage = usage }
         }
         return AgentResponse(
             text.toString(),

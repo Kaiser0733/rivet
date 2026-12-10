@@ -423,10 +423,10 @@ internal class AnthropicAgentStream(
                 partialText = text.toString(),
                 truncatedToolCalls = truncatedCalls,
                 transportState = if (truncatedCalls.isNotEmpty()) transportState() else null,
-            )
+            ).also { it.usage = usage }
         }
         if (!messageStopped && !completed && text.isEmpty() && tools.isEmpty()) {
-            throw ProviderError.IncompleteGeneration("incomplete stream")
+            throw ProviderError.IncompleteGeneration("incomplete stream").also { it.usage = usage }
         }
         val calls = tools.values.map { tool ->
             val arguments = tool.fragments.toString().ifEmpty { tool.initial.toString() }

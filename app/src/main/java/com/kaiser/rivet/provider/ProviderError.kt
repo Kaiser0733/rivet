@@ -1,6 +1,7 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentUsage
 import kotlin.random.Random
 
 sealed class ProviderError(message: String) : Exception(message) {
@@ -34,6 +35,8 @@ sealed class ProviderError(message: String) : Exception(message) {
         val truncatedToolCalls: List<AgentToolCall> = emptyList(),
         val transportState: String? = null,
     ) : ProviderError("generation incomplete: $reason") {
+        internal var usage: AgentUsage? = null
+
         val isLengthCut: Boolean
             get() = reason in setOf("length", "max_tokens", "MAX_TOKENS", "max_output_tokens")
     }
