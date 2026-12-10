@@ -1,0 +1,78 @@
+# Rivet Browser · Phase 0 probe report
+
+Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`.
+
+**Decision: hold at P1.** The kill test is ready for a handset, but neither a sign-in pass nor a Google policy failure was observed. The cloud Android platform tools reported no target. This is not permission to start the gated probes or to use another browser as a substitute. If a supported, normal sign-in in stock GeckoView is blocked by Google on the handset, stop the Google-led design. If P1 passes, run P2 and P3 in parallel. Schedule the prepared P4 and P5 handset checks before attempting P6.
+
+| Probe | Verdict | Evidence / prerequisite |
+|---|---|---|
+| **P1** In-companion sign-in | **BLOCKED-ON-DEVICE** | ARM64 debug kit and a fresh-server witness protocol are ready. No phone attached, no Google sign-in attempted. |
+| **P2** AIDL signer check | **BLOCKED-ON-DEVICE** (P1 gate; not started) | After P1 passes, build the small signed fixtures. Require heartbeat for correct signer and verified refusals for wrong signer, debug key and third party. The server must validate the signer rather than package name. No AIDL claim yet. |
+| **P3** Semantic snapshots | **BLOCKED-ON-DEVICE** (P1 gate; not started) | P3 itself can run on synthetic pages without a device, but is downstream of the P1 handset verdict. After P1 passes: 6/6 exact outcomes, no wrong actions, and a stale click gets a fresh snapshot, without screenshots, raw DOM or scripted IDs. No model run yet. |
+| **P4** Cost on weakest phone | **BLOCKED-ON-DEVICE** | Measurement harness and checklist prepared. No real runs. The owner has not set a numeric combined-memory ceiling or confirmed the weakest supported handset. |
+| **P5** Session survives a kill | **BLOCKED-ON-DEVICE** | Two-tab Gecko diagnostic plus a synthetic-origin witness and three-trial phone checklist. No real kill/relaunch trial ran. |
+| **P6** Whole task and privacy | **BLOCKED-ON-DEVICE** (upstream gates; not started) | Do not build the integrated probe before P1–P5 are reported. Require 2/2 signed-in tasks using real AIDL and the model. Test only with synthetic secrets: fake OTP, recovery code, signed URL and payment-token cookie must stay inside the companion. Takeover revokes queued actions; hand-back changes the token and refreshes the snapshot; the origin confirms a cancelled submit was not sent. No privacy or workflow result yet. |
+
+## P1 · Stock GeckoView
+
+- Official coordinate: `org.mozilla.geckoview:geckoview:162.0.20261204170453`, Mozilla source revision `9fa68de01c402c443a7c85fd9b4d5f6ca3405a07`. The official AAR has SHA-256 `5ce783e36c790be586759716aa1813050b786710875a880bc2d3e0af4a18ee91`. The one-session shell uses GeckoView's normal identity and has no agent/IPC, cookie extraction or external browser fallback.
+- `./build-debug.sh arm64-v8a` completed with 47 actual Gradle tasks. APK signature v2 verified; all 16 packaged Gecko native files/assets matched the AAR. The debug APK was 204,309,823 bytes, SHA-256 `5fb5ede383a5f45cbd67d6d56feaddfe65d619177d4fcb4749e53761248e3f99`. Host URL/origin checks: **13/13 passed**. These validate the build and routing, not sign-in. No binary or private delivery link is committed.
+- Use the [numbered P1 checklist](probes/browser-phase0/p1/README.md#phone-checklist) and [build receipt](probes/browser-phase0/p1/EVIDENCE.md). Only accept a clean signed-out baseline followed by user-led sign-in and newly created private server content visible online inside the same shell. A cached avatar is not evidence. Record only non-sensitive outcome data. This probes direct Google website sign-in for this handset/account/build, not a third-party OAuth integration or durable policy support.
+
+## P4 · Handset performance prep
+
+- **13/13 host checks passed**, covering the operator entry points, PID grouping of mains/isolated services/native workers, reload failure, and the strict memory ceiling comparison. **3/3 desktop fixture runs passed** with real Chromium interactions and progressing local Python work, using simulated Android foreground transitions. Each table fixture uses 4,096 rows. These were not mobile PSS or survival results.
+- Exact-base Gradle 8.13 exposed `:app:assembleP4Measure` with the measurement init script. For the standalone shell, `:processMeasureMainManifest` passed and `:assembleMeasure` was registered; no production or measurement APK was assembled for P4.
+- The [P4 setup and numbered handset checklist](probes/browser-phase0/p4/README.md) records both packages and their child processes, checks continued workload progress, and rejects resets/reloads. Select the weakest supported phone and set the **combined memory ceiling before the first run**; no approved numeric ceiling was found. Then require three successful trials strictly below it using the release-config fixtures and busy Rivet. Neither the stock shell nor a desktop fixture proves production-companion cost.
+
+## P5 · Session survival prep
+
+- Both diagnostic debug variants built and passed signature v2 verification: ARM64 204,309,843 bytes, SHA-256 `3a01003ea311840b90f28388c1baf5d6913355543d6e9b0fedf816216a7b024a`; ARMv7 163,039,209 bytes, SHA-256 `1c3d42b58fb6b0e42c92fa44c6aa09294d48fed828737d84d0906a545a99a09d`. Same stock GeckoView coordinate. **18/18 host checks passed**: nine actual synthetic loopback-origin/CLI checks, six handset recorder cases with ADB doubles and three evidence-pairing cases. An optional desktop Firefox smoke was stopped when the browser tried a connectivity check; it was not counted.
+- [P5 build and phone checklist](probes/browser-phase0/p5/README.md) uses an offline handset with ADB loopback, an isolated synthetic account and two saved Gecko sessions. Two planned trials use forced stop and one recoverable process kill. Count only actual death and a new cold PID, both tabs restored, correct selected tab/account, fresh origin markers, no new sign-in and no background UI. The explicit ADB receiver only proves restoration once Android starts the diagnostic; it does not prove an unattended Rivet relaunch is permitted. No live Google profile, production companion, or handset outcome was tested.
+
+## Files and published commits
+
+### P1
+
+- [`4a012fe6`](https://github.com/Kaiser0733/rivet/commit/4a012fe6323a018e5797d5096c3541e76937e23c) probe(p1): add a stock GeckoView sign-in shell
+  - `probes/browser-phase0/p1/build-debug.sh`, `probes/browser-phase0/p1/build.gradle`, `probes/browser-phase0/p1/gradle.properties`, `probes/browser-phase0/p1/settings.gradle`, `probes/browser-phase0/p1/src/main/AndroidManifest.xml`, `probes/browser-phase0/p1/src/main/java/online/vastraalabs/rivet/probe/p1/ProbeActivity.java`, `probes/browser-phase0/p1/src/main/java/online/vastraalabs/rivet/probe/p1/ProbeUrls.java`, `probes/browser-phase0/p1/src/main/res/xml/net_policy.xml`, `probes/browser-phase0/p1/tests/ProbeUrlsTest.java`, `probes/browser-phase0/p1/tests/run.sh`, `probes/browser-phase0/p1/verify-apk.py`
+- [`6cde4cbc`](https://github.com/Kaiser0733/rivet/commit/6cde4cbc811e90ccceb8f2b81e5e4dde08396cd8) docs(p1): record the verified debug artifact and handset kill test
+  - `probes/browser-phase0/p1/EVIDENCE.md`, `probes/browser-phase0/p1/README.md`
+
+### P4
+
+- [`52a63517`](https://github.com/Kaiser0733/rivet/commit/52a635175769c441c516594d52572daf2e4310d2) P4: pair a visible browser workload with a live Rivet sandbox worker
+  - `probes/browser-phase0/p4/fixture.py`, `probes/browser-phase0/p4/heavy.html`, `probes/browser-phase0/p4/rivet_work.py`
+- [`bd15a5fd`](https://github.com/Kaiser0733/rivet/commit/bd15a5fdaf1b021714a44890c356b108781adc46) P4: sample isolated services and native descendants once per PID on a locked handset
+  - `probes/browser-phase0/p4/capture.py`, `probes/browser-phase0/p4/sampling.py`
+- [`e4cfec95`](https://github.com/Kaiser0733/rivet/commit/e4cfec95e8dc1e7d77529b8cf2e8bffd40f64b3b) P4: lock release-config measurement and summarize all three trial records
+  - `probes/browser-phase0/p4/rivet-measure.init.gradle`, `probes/browser-phase0/p4/summarize.py`
+- [`381531e8`](https://github.com/Kaiser0733/rivet/commit/381531e8497f75143747ca2c1f7382d1e4b642bf) P4: give the weakest-handset operator a three-run checklist and blank scorecard
+  - `probes/browser-phase0/p4/README.md`, `probes/browser-phase0/p4/RESULT.md`
+- [`506d9fc4`](https://github.com/Kaiser0733/rivet/commit/506d9fc4ae087f149f048051bbed6d47f76a2f4e) P4: require Android foreground evidence for the return to the same page
+  - `probes/browser-phase0/p4/capture.py`, `probes/browser-phase0/p4/fixture.py`, `probes/browser-phase0/p4/heavy.html`, `probes/browser-phase0/p4/sampling.py`, `probes/browser-phase0/p4/summarize.py`
+- [`f963bc35`](https://github.com/Kaiser0733/rivet/commit/f963bc359cd6957752ef9b15c355c20cfb801a74) P4: exercise the handset entry points with synthetic process and desktop UI controls
+  - `probes/browser-phase0/p4/README.md`, `probes/browser-phase0/p4/browser_smoke.py`, `probes/browser-phase0/p4/test_capture_cli.py`, `probes/browser-phase0/p4/test_p4.py`
+- [`2bee115e`](https://github.com/Kaiser0733/rivet/commit/2bee115e72bc2cfd19fb1f8fe00d60ae4a76be7c) P4: witness real Rivet progress during the foreground Gecko workload
+  - `probes/browser-phase0/p4/README.md`, `probes/browser-phase0/p4/RESULT.md`, `probes/browser-phase0/p4/browser_smoke.py`, `probes/browser-phase0/p4/fixture.py`, `probes/browser-phase0/p4/rivet_work.py`, `probes/browser-phase0/p4/summarize.py`, `probes/browser-phase0/p4/test_p4.py`
+
+### P5
+
+- [`4e968610`](https://github.com/Kaiser0733/rivet/commit/4e96861041e0a3c52bd7a886fb9d8bb1db1182f7) P5: serve one synthetic account and record fresh tab markers
+  - `probes/browser-phase0/p5/fixture.py`
+- [`392edd52`](https://github.com/Kaiser0733/rivet/commit/392edd525bd42fa418af953158b84c68a48feaa8) P5: exercise the fixture entry point with positive and negative controls
+  - `probes/browser-phase0/p5/test_fixture.py`
+- [`a24de1d9`](https://github.com/Kaiser0733/rivet/commit/a24de1d948b8a1ac5ce02ced262596c515240bc8) P5: restore two real Gecko sessions in an isolated disposable shell
+  - `probes/browser-phase0/p5/shell/build.gradle`, `probes/browser-phase0/p5/shell/gradle.properties`, `probes/browser-phase0/p5/shell/settings.gradle`, `probes/browser-phase0/p5/shell/src/main/AndroidManifest.xml`, `probes/browser-phase0/p5/shell/src/main/java/online/vastraalabs/rivet/probe/p5/BackgroundRestore.java`, `probes/browser-phase0/p5/shell/src/main/java/online/vastraalabs/rivet/probe/p5/FixtureTabs.java`, `probes/browser-phase0/p5/shell/src/main/java/online/vastraalabs/rivet/probe/p5/ProbeActivity.java`, `probes/browser-phase0/p5/shell/src/main/res/xml/local_fixture.xml`
+- [`0d73090d`](https://github.com/Kaiser0733/rivet/commit/0d73090d1894ae979b561215a16ab51e53ac1b0e) P5: record actual Android process death and background restore receipts
+  - `probes/browser-phase0/p5/handset.py`
+- [`9e3d8e80`](https://github.com/Kaiser0733/rivet/commit/9e3d8e807bed2ea41b210c25c8db2d2b76f411d0) P5: reject missing kills and weak headless restore evidence
+  - `probes/browser-phase0/p5/test_handset.py`
+- [`7593714a`](https://github.com/Kaiser0733/rivet/commit/7593714acce47351239cd65777772034a8c65059) P5: pair independent origin and handset evidence across all three trials
+  - `probes/browser-phase0/p5/score.py`, `probes/browser-phase0/p5/test_score.py`
+- [`bdff5b37`](https://github.com/Kaiser0733/rivet/commit/bdff5b37169ef73512cbc23c96c1705dfbdfcadb) P5: give a tap-by-tap offline phone checklist and scoring limits
+  - `probes/browser-phase0/p5/README.md`
+- [`84773eb1`](https://github.com/Kaiser0733/rivet/commit/84773eb1da8a5e9064d8fda55a37ff34e25f6d0d) P5: record both verified debug builds and the unrun device gate
+  - `probes/browser-phase0/p5/README.md`
+
+Only probe files and this report are changed. No production app, version, updater, PR, merge or release APK. Three GPT-6.2 Astra subagents at max reasoning performed the P1/P4/P5 work after the cloud computer was attached; Maki coordinated, reviewed and published. A physical handset is the next dependency, not a cloud substitute.
