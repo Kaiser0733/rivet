@@ -9,8 +9,8 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 | **P1** In-companion sign-in | **PASS** | Owner-reported physical run on the hash-matched APK: direct Google login and live signed-in Drive listing in the same shell. Separate fresh-folder control not run. |
 | **P2** AIDL signer check | **PASS (Android emulator)** | Live Binder: 7/7 matrix, 2/2 co-installed controls. Correct signer/client got a fresh heartbeat; wrong signer, debug and third-party callers were refused. |
 | **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
-| **P4** Cost on weakest phone | **BLOCKED-ON-DEVICE** | Measurement harness and checklist prepared. No real runs. The owner has not set a numeric combined-memory ceiling or confirmed the weakest supported handset. |
-| **P5** Session survives a kill | **BLOCKED-ON-DEVICE** | Two-tab Gecko diagnostic plus a synthetic-origin witness and three-trial phone checklist. No real kill/relaunch trial ran. |
+| **P4** Cost on weakest phone | **BLOCKED-ON-DEVICE** | Kaiser’s own handset (the P1 phone) is the designated weakest device. Rivet and the companion together must stay strictly under 2 GB during the heavy task. No handset trials yet. |
+| **P5** Session survives a kill | **BLOCKED-ON-DEVICE** | The two-tab diagnostic and three-trial checklist are packaged for the same P1 phone. No kill/relaunch trial has run. |
 | **P6** Whole task and privacy | **BLOCKED-ON-DEVICE (design ready)** | No integrated prototype or live runs yet. P4/P5 handset gates are outstanding. Two signed-in test tasks, leak checks and a pre-dispatch cancellation witness are specified. |
 
 ## P1 · Stock GeckoView
@@ -24,7 +24,7 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 
 - **13/13 host checks passed**, covering the operator entry points, PID grouping of mains/isolated services/native workers, reload failure, and the strict memory ceiling comparison. **3/3 desktop fixture runs passed** with real Chromium interactions and progressing local Python work, using simulated Android foreground transitions. Each table fixture uses 4,096 rows. These were not mobile PSS or survival results.
 - Exact-base Gradle 8.13 exposed `:app:assembleP4Measure` with the measurement init script. For the standalone shell, `:processMeasureMainManifest` passed and `:assembleMeasure` was registered; no production or measurement APK was assembled for P4.
-- The [P4 setup and numbered handset checklist](probes/browser-phase0/p4/README.md) records both packages and their child processes, checks continued workload progress, and rejects resets/reloads. Select the weakest supported phone and set the **combined memory ceiling before the first run**; no approved numeric ceiling was found. Then require three successful trials strictly below it using the release-config fixtures and busy Rivet. Neither the stock shell nor a desktop fixture proves production-companion cost.
+- The [P4 setup and numbered handset checklist](probes/browser-phase0/p4/README.md) records both packages and their child processes, checks continued workload progress, and rejects resets/reloads. Kaiser designated his own P1 handset as the weakest supported phone before any trial. The ceiling is **strictly under 2 GB combined** for Rivet and the companion during the heavy task. Use `1953125` as the strict ceiling in the kit’s KiB field (2 GB = 2,000,000,000 bytes); a sample equal to the ceiling does not pass. Require three successful trials using the release-config fixtures and busy Rivet. Neither the stock shell nor a desktop fixture proves production-companion cost.
 
 ## P5 · Session survival prep
 
@@ -61,7 +61,7 @@ On an official AOSP Android 9 (API 28) x86 emulator, the designated client and s
 
 ## P4/P5 · Packaged phone handoff (Dec 10)
 
-The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) pins the published P4/P5 scripts and checklists. The source-only ZIP delivered in the owner’s chat was **58,579 bytes**, SHA-256 `a9ebb762e8e6b93754642c51416f961f4266e9e6add403a41e69c37a6dafacb5`. All 28 archived checksum entries passed and the 27 P4/P5 files matched the pinned Git bytes. The ZIP contains no APK, account data or build cache. Actual handset verdicts remain **BLOCKED-ON-DEVICE**. Set the weakest handset and a combined-memory ceiling before P4 trial 1; do not infer either phone result from host checks.
+The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) pins the published P4/P5 scripts and checklists. The source-only ZIP delivered in the owner’s chat was **58,579 bytes**, SHA-256 `a9ebb762e8e6b93754642c51416f961f4266e9e6add403a41e69c37a6dafacb5`. All 28 archived checksum entries passed and the 27 P4/P5 files matched the pinned Git bytes. The ZIP contains no APK, account data or build cache. Actual handset verdicts remain **BLOCKED-ON-DEVICE**. Both kits are for Kaiser’s P1 handset when it is free. The P4 combined limit is set above; do not infer either phone result from host checks.
 
 - [`627e0eeb`](https://github.com/Kaiser0733/rivet/commit/627e0eeb31ce80aee1313a843cb2e702b8576329) Document the pinned P4 and P5 phone kit handoff
   - `probes/browser-phase0/phone-kit/README.md`
