@@ -393,3 +393,56 @@ The same two test source blobs were used on exact `f078edce` and the final code 
 No handset test, signed install-over, or OEM-specific Termux/SAF test was run. On the handset, bind a disposable existing folder through both pickers; check a round trip using `/sdcard/…`, hold a benign sandbox writer and check that the competing Termux writer is refused until release, then retry. Also revoke a disposable project's grant without removing its folder and confirm that explicit disjoint private HOME still works without a shared receipt, while the old folder and its aliases remain blocked.
 
 The lock covers managed in-app commands while the lease is held. It does not serialize independent Termux sessions, detached processes, or a Termux command still live after an unconfirmed timeout or cancellation. No PR, merge, APK, version, updater, schema, manifest, or unrelated product change.
+
+## KID FIXES ROUND 3
+
+Exact re-audit base: `97395664c81e4935ce1a21cb112b59c659360e56`. Code and tests: `17241d3f7233f83db6546b851641a8eb9a6d6817`. Tested code tree: `59a345c2b0e446dc2d66c6e3834b277952bae088`. GPT-6.2 Astra subagents at max reasoning wrote production code and tests on the cloud computer; a separate Astra worker reviewed the integrated diff. Maki coordinated, ran the Gradle verification and published.
+
+### Root cause and fix
+
+Round 2 covered the standard `storage/shared` shortcut and tested unknown symlinks with an omitted cwd. An explicit absolute cwd that missed the lexical root check still went directly to the Termux-only branch. That skipped the physical shell check and the workspace lock. The fallback was wrong in either picker direction; an existing alias binding could also hide a live sandbox writer from an otherwise recognized device-storage route.
+
+There is no unchecked absolute-cwd fallback now. A shared route maps to one workspace identity and takes the workspace locks before dispatch. Termux rechecks the picked folder and the supplied alias where applicable, enters the verified physical cwd and proves the SAF nonce before the user command. Standard `~/storage/downloads/<folder>` projects to `Download/<folder>` on Android primary storage, alongside the existing `storage/shared` mapping. Shared calls conservatively include relevant persisted Termux tree locks even when the picker’s private path cannot be proved different from the device-storage path by Rivet’s UID.
+
+An unmatched absolute cwd can run as Termux-only only after the same Termux shell can prove it is physically disjoint from the selected and relevant persisted local roots. Check both the projected and picked paths and both directions of ancestry, with bounded inode comparisons. An ambiguous or inaccessible witness refuses before the payload and never returns a success receipt. An unresolved or retargeted shortcut can be rebound to its real folder rather than dispatched on a guess. Lost-project handling still requires a proven private cwd and does not restore a grant.
+
+Changed files: `TermuxBridge.kt`, `TermuxWorkspace.kt`, `TermuxCommand.kt`, `TermuxPrivateCwd.kt`, `AgentToolError.kt`, `TermuxSharedProjectTest.kt`.
+
+### Common-sense walk
+
+| Agent request | What the agent should see |
+|---|---|
+| Bound `storage/shared`: no cwd, an ordinary relative path, `/sdcard` or `/storage/self/primary` | Same verified workspace and nonce-backed receipt. The existing routes still work. |
+| Bound `storage/downloads/<folder>`: explicit `/sdcard/Download/<folder>`, alternate public alias, or physical cwd | Same shared receipt and file-tool root; a write is visible through the file tool. |
+| Device-storage binding plus a known Termux Downloads shortcut (both owner path spellings) | Same physically checked workspace, not a private command. |
+| Unknown HOME symlink, a retargeted Downloads link, or an unresolved custom alias in the reverse direction | `termux_workspace_alias_mismatch`, actionable guidance, no payload and no shared or Termux-only receipt. |
+| Either picker holds the same folder’s sandbox writer (including a custom Termux picker binding) | `termux_workspace_busy` when the overlapping route is known; no competing write or workspace proof. Retrying after the writer ends uses the same files. An unverified route refuses instead of trying the write. |
+| No active project but a retained local alias covers that explicit cwd | The same overlap protection applies; no quiet fallback. |
+| Proven unrelated absolute cwd, or independently verified private cwd after project loss | Explicit Termux-only result without a shared receipt or restored grant. |
+
+**Never:** run a shared starting cwd without the project lock, label it Termux-only, run a payload before an alias mismatch is resolved, or infer permission from a saved path.
+
+### JiT results on both exact trees
+
+Only the final `TermuxSharedProjectTest.kt` blob `51d9c6abae33a3d080838f1a46fc89b5a4c20934` was overlaid onto the old code; the same bytes were run on the fix. These are real Gradle/Robolectric tool tests with the actual bridge, sandbox lease and host Bash, not just string matching.
+
+| JiT case | Exact parent failure | Fix |
+|---|---|---|
+| `downloadsShortcutWithExplicitStorageCwdsSharesFilesAndProof` | Returned Termux-only with no shared proof | Pass |
+| `downloadsShortcutCwdCannotWriteDuringDeviceStorageSandboxCommand` | Ran a competing write instead of returning busy | Pass |
+| `deviceStorageBindingSharesAKnownTermuxDownloadAliasWithTheSameLock` | Reverse Downloads route ran the competing write as Termux-only | Pass |
+| `retargetedDownloadsShortcutWithExplicitCwdStopsBeforePayload` | Ran the payload after the shortcut had moved | Pass |
+| `unknownTermuxPickerSymlinkRefusesExplicitPublicAndPhysicalCwds` | Ran through the public path under an unknown picker alias | Pass |
+| `deviceStorageProjectRefusesACustomTermuxAliasToTheSameFolder` | Reverse custom alias ran the payload as Termux-only | Pass |
+| `noActiveProjectDoesNotBypassAStoredTermuxAlias` | Stored alias was ignored and the payload ran | Pass |
+| `deviceStorageCwdCannotWriteDuringSandboxCommandOnItsTermuxAlias` | Returned a shared result but ran the concurrent write without the overlapping alias lock | Pass |
+
+- Focused Gradle class: **34/42 on the exact parent, eight expected behavioral failures; 42/42 on the fix**, zero errors or skips either way. All 33 previous tests and the new legitimate-disjoint-cwd control passed on both.
+- Full fixed Gradle: **2,425/2,425 app tests (392 XML suites), 2/2 terminal**; zero failures, errors or skips. Normal Gradle worker, Gradle 8.13/Temurin 21/SDK 35/NDK r27c, offline after dependency setup. `:app:testDebugUnitTest :terminal-emulator:testDebugUnitTest`; exit 0, 5m57s.
+- Supplementary exact-source Kotlin/Bash checks: **1/7 parent → 7/7 fixed**. Default Python host suite on the fixed tree: **129 run, 126 passed, 3 expected environment skips**; Python was unchanged.
+
+### Limits and handset check
+
+Host fixtures do not verify the actual Termux UID/mount namespace, Android/OEM SAF or a signed install-over. On a handset, bind a disposable Downloads subfolder through both pickers, use explicit public and private-alias cwd, verify a shared receipt and a round trip, then repeat while a sandbox write is holding the folder. Retry only after it releases. Check unknown or retargeted aliases refuse without any marker file. Android’s standard primary aliases remain the supported device-storage projection; exotic mount spellings or unidentified provider aliases are not a verified guarantee.
+
+This is a starting-directory and managed-command guarantee, not a sandbox for a script that intentionally changes directory, a manual Termux session, or a child still running after unconfirmed timeout/cancellation. A missing or unidentifiable relevant root can now conservatively refuse a standalone explicit cwd. No version, schema, updater, merge, PR, release or APK changes.
