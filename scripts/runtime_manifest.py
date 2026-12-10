@@ -10,6 +10,7 @@ EXISTING_STARTUP_PROVIDER = "androidx.startup.InitializationProvider"
 EXISTING_PROFILE_RECEIVER = "androidx.profileinstaller.ProfileInstallReceiver"
 FILE_PROVIDER = "androidx.core.content.FileProvider"
 SHARED_FILES_SUFFIX = ".shared-files"
+BROWSER_UPLOADS_SUFFIX = ".browser-uploads"
 PHONE_CAPTURE_SERVICE = "com.kaiser.rivet.ui.phone.PhoneCaptureService"
 TERMUX_PACKAGE = "com.termux"
 TERMUX_RECEIVER = "com.kaiser.rivet.runtime.TermuxResultReceiver"
@@ -179,7 +180,7 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     for callback in callbacks:
         assert _is_false(_own_attribute(callback, "android:exported")) and not _elements(callback, "intent-filter"), (
             "the Termux callback must be private and explicit")
-    assert len(providers) in (1, 2), (
+    assert len(providers) in (1, 2, 3), (
         "only the existing AndroidX startup provider may be present"
     )
     startup = [provider for provider in providers if EXISTING_STARTUP_PROVIDER in provider]
@@ -187,11 +188,15 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
         "only the existing AndroidX startup provider may be present"
     )
     optional = [provider for provider in providers if provider != startup[0]]
-    if optional:
-        file_provider = optional[0]
-        name = (_own_attribute(file_provider, "android:name") or "").strip('"')
-        assert name == FILE_PROVIDER, (
-            "only the existing AndroidX startup provider and the AndroidX FileProvider may be present")
+    file_providers = [provider for provider in optional
+                      if (_own_attribute(provider, "android:name") or "").strip('"') == FILE_PROVIDER]
+    upload_providers = [provider for provider in optional
+                        if (_own_attribute(provider, "android:name") or "").strip('"').endswith(
+                            "browser.BrowserUploadProvider")]
+    assert len(file_providers) + len(upload_providers) == len(optional), (
+        "only the existing AndroidX startup provider, the AndroidX FileProvider and the "
+        "browser upload provider may be present")
+    for file_provider in file_providers:
         exported = _own_attribute(file_provider, "android:exported")
         assert _is_false(exported), "AndroidX FileProvider must be non-exported"
         assert _is_true(_own_attribute(file_provider, "android:grantUriPermissions")), (
@@ -199,6 +204,14 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
         authorities = (_own_attribute(file_provider, "android:authorities") or "").strip('"')
         assert authorities.endswith(SHARED_FILES_SUFFIX), (
             "AndroidX FileProvider authorities must end with .shared-files")
+    for upload_provider in upload_providers:
+        assert _is_false(_own_attribute(upload_provider, "android:exported")), (
+            "browser upload provider must be non-exported")
+        assert _is_false(_own_attribute(upload_provider, "android:grantUriPermissions")), (
+            "browser upload provider must set grantUriPermissions=false")
+        authorities = (_own_attribute(upload_provider, "android:authorities") or "").strip('"')
+        assert authorities.endswith(BROWSER_UPLOADS_SUFFIX), (
+            "browser upload provider authorities must end with .browser-uploads")
     queries = _elements(xmltree, "queries")
     assert len(queries) <= 1, "only one queries block may be present"
     packages = [(_own_attribute(item, "android:name") or "").strip('"')
@@ -265,23 +278,35 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     for callback in callbacks:
         assert callback.get(ANDROID + "exported") == "false" and callback.find("intent-filter") is None, (
             "the Termux callback must be private and explicit")
-    assert len(providers) in (1, 2), (
+    assert len(providers) in (1, 2, 3), (
         "release may contain only the existing AndroidX startup provider")
     startup = [provider for provider in providers if provider.get(ANDROID + "name", "").endswith(
         ".startup.InitializationProvider")]
     assert len(startup) == 1, (
         "release may contain only the existing AndroidX startup provider")
     optional = [provider for provider in providers if provider is not startup[0]]
-    if optional:
-        file_provider = optional[0]
-        assert file_provider.get(ANDROID + "name") == FILE_PROVIDER, (
-            "release may contain only the existing AndroidX startup provider and the AndroidX FileProvider")
+    file_providers = [provider for provider in optional
+                      if provider.get(ANDROID + "name") == FILE_PROVIDER]
+    upload_providers = [provider for provider in optional
+                        if (provider.get(ANDROID + "name") or "").endswith(
+                            "browser.BrowserUploadProvider")]
+    assert len(file_providers) + len(upload_providers) == len(optional), (
+        "release may contain only the existing AndroidX startup provider, the AndroidX "
+        "FileProvider and the browser upload provider")
+    for file_provider in file_providers:
         assert file_provider.get(ANDROID + "exported") == "false", (
             "release AndroidX FileProvider must be non-exported")
         assert file_provider.get(ANDROID + "grantUriPermissions") == "true", (
             "release AndroidX FileProvider must set grantUriPermissions=true")
         assert (file_provider.get(ANDROID + "authorities") or "").endswith(SHARED_FILES_SUFFIX), (
             "release AndroidX FileProvider authorities must end with .shared-files")
+    for upload_provider in upload_providers:
+        assert upload_provider.get(ANDROID + "exported") == "false", (
+            "release browser upload provider must be non-exported")
+        assert upload_provider.get(ANDROID + "grantUriPermissions") == "false", (
+            "release browser upload provider must set grantUriPermissions=false")
+        assert (upload_provider.get(ANDROID + "authorities") or "").endswith(BROWSER_UPLOADS_SUFFIX), (
+            "release browser upload provider authorities must end with .browser-uploads")
     queries = manifest.findall("queries")
     assert len(queries) <= 1, "release may contain only one queries block"
     packages = [node.get(ANDROID + "name")

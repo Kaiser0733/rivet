@@ -74,12 +74,28 @@ DEBUG_FILE_PROVIDER_WITH_METADATA = """    E: provider
         A: android:resource(0x01010025)=@xml/shared_file_paths (Raw: "@xml/shared_file_paths")
 """
 
+DEBUG_BROWSER_UPLOAD_PROVIDER = """    E: provider
+      A: android:name(0x01010003)=".browser.BrowserUploadProvider" (Raw: ".browser.BrowserUploadProvider")
+      A: android:exported(0x01010010)=(type 0x12)0x00000000
+      A: android:grantUriPermissions(0x0101001b)=(type 0x12)0x00000000
+      A: android:authorities(0x01010018)="com.kaiser.rivet.browser-uploads" (Raw: "com.kaiser.rivet.browser-uploads")
+"""
+
 RELEASE_STARTUP_PROVIDER = (
     '        <provider android:name="androidx.startup.InitializationProvider" android:exported="false" />'
 )
 RELEASE_FILE_PROVIDER = """        <provider android:name="androidx.core.content.FileProvider"
             android:exported="false" android:grantUriPermissions="true"
             android:authorities="com.kaiser.rivet.shared-files" />"""
+RELEASE_BROWSER_UPLOAD_PROVIDER = """        <provider android:name=".browser.BrowserUploadProvider"
+            android:exported="false" android:grantUriPermissions="false"
+            android:authorities="com.kaiser.rivet.browser-uploads" />"""
+
+
+def release_with_providers(*providers: str) -> str:
+    return RELEASE_MANIFEST.replace(
+        RELEASE_STARTUP_PROVIDER,
+        RELEASE_STARTUP_PROVIDER + "\n" + "\n".join(providers))
 
 
 def release_with_provider(provider: str) -> str:
@@ -196,6 +212,37 @@ class RuntimeManifestTest(unittest.TestCase):
         verify_apk_runtime_manifest(
             DEBUG_TREE + DEBUG_FILE_PROVIDER_WITH_METADATA, ALLOWED_PERMISSIONS)
 
+    def test_debug_apk_allows_locked_down_browser_upload_provider(self):
+        verify_apk_runtime_manifest(
+            DEBUG_TREE + DEBUG_FILE_PROVIDER + DEBUG_BROWSER_UPLOAD_PROVIDER, ALLOWED_PERMISSIONS)
+
+    def test_debug_apk_rejects_browser_upload_provider_regressions(self):
+        exported = DEBUG_BROWSER_UPLOAD_PROVIDER.replace(
+            'A: android:exported(0x01010010)=(type 0x12)0x00000000',
+            'A: android:exported(0x01010010)=(type 0x12)0xffffffff')
+        with self.assertRaisesRegex(AssertionError, "non-exported"):
+            verify_apk_runtime_manifest(
+                DEBUG_TREE + DEBUG_FILE_PROVIDER + exported, ALLOWED_PERMISSIONS)
+
+        wrong_authority = DEBUG_BROWSER_UPLOAD_PROVIDER.replace(
+            ".browser-uploads", ".other-uploads")
+        with self.assertRaisesRegex(AssertionError, "authorities"):
+            verify_apk_runtime_manifest(
+                DEBUG_TREE + DEBUG_FILE_PROVIDER + wrong_authority, ALLOWED_PERMISSIONS)
+
+        grant_true = DEBUG_BROWSER_UPLOAD_PROVIDER.replace(
+            'A: android:grantUriPermissions(0x0101001b)=(type 0x12)0x00000000',
+            'A: android:grantUriPermissions(0x0101001b)=(type 0x12)0xffffffff')
+        with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
+            verify_apk_runtime_manifest(
+                DEBUG_TREE + DEBUG_FILE_PROVIDER + grant_true, ALLOWED_PERMISSIONS)
+
+        no_grant = DEBUG_BROWSER_UPLOAD_PROVIDER.replace(
+            '      A: android:grantUriPermissions(0x0101001b)=(type 0x12)0x00000000\n', "")
+        with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
+            verify_apk_runtime_manifest(
+                DEBUG_TREE + DEBUG_FILE_PROVIDER + no_grant, ALLOWED_PERMISSIONS)
+
     def test_debug_apk_rejects_file_provider_property_regressions(self):
         exported = DEBUG_FILE_PROVIDER_WITH_METADATA.replace(
             'A: android:exported(0x01010010)=(type 0x12)0x00000000',
@@ -238,6 +285,35 @@ class RuntimeManifestTest(unittest.TestCase):
         no_grant = RELEASE_FILE_PROVIDER.replace(' android:grantUriPermissions="true"', "")
         with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
             verify_release_runtime_manifest(release_with_provider(no_grant))
+
+    def test_release_merged_manifest_allows_locked_down_browser_upload_provider(self):
+        verify_release_runtime_manifest(
+            release_with_providers(RELEASE_FILE_PROVIDER, RELEASE_BROWSER_UPLOAD_PROVIDER))
+
+    def test_release_merged_manifest_rejects_browser_upload_provider_regressions(self):
+        exported = RELEASE_BROWSER_UPLOAD_PROVIDER.replace(
+            'android:exported="false"', 'android:exported="true"')
+        with self.assertRaisesRegex(AssertionError, "non-exported"):
+            verify_release_runtime_manifest(
+                release_with_providers(RELEASE_FILE_PROVIDER, exported))
+
+        wrong_authority = RELEASE_BROWSER_UPLOAD_PROVIDER.replace(
+            ".browser-uploads", ".other-uploads")
+        with self.assertRaisesRegex(AssertionError, "authorities"):
+            verify_release_runtime_manifest(
+                release_with_providers(RELEASE_FILE_PROVIDER, wrong_authority))
+
+        grant_true = RELEASE_BROWSER_UPLOAD_PROVIDER.replace(
+            'android:grantUriPermissions="false"', 'android:grantUriPermissions="true"')
+        with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
+            verify_release_runtime_manifest(
+                release_with_providers(RELEASE_FILE_PROVIDER, grant_true))
+
+        no_grant = RELEASE_BROWSER_UPLOAD_PROVIDER.replace(
+            ' android:grantUriPermissions="false"', "")
+        with self.assertRaisesRegex(AssertionError, "grantUriPermissions"):
+            verify_release_runtime_manifest(
+                release_with_providers(RELEASE_FILE_PROVIDER, no_grant))
 
     def test_debug_apk_allows_phone_projection_and_termux_permissions(self):
         self.assertIn("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION", ALLOWED_PERMISSIONS)
