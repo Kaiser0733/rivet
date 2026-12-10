@@ -71,16 +71,17 @@ class FixRoundSurfacesTest(unittest.TestCase):
 
     def test_jump_action_uses_the_real_conversation_list(self):
         chat = (UI / "chat/ChatScreen.kt").read_text()
-        guard = "if (page != null || listState.canScrollForward || pausedForLiveTurn)"
+        guard = "if (listState.canScrollForward || pausedForLiveTurn || readingParts.isNotEmpty())"
+        self.assertIn("LazyColumn(state = listState", chat)
         self.assertIn(guard, chat)
         self.assertIn('Text("Jump to latest"', chat)
         jump = chat.split(guard, 1)[1].split('Text("Jump to latest"', 1)[0]
-        self.assertIn("onLatest = chatViewModel::showLatestMessages", chat)
-        self.assertIn("if (page != null) onLatest()", jump)
-        # Jumping re-attaches follow before it scrolls, so the rest of the reply stays in view.
-        self.assertIn("userScrolling = false", jump)
-        self.assertLess(jump.index("followBottom = true"),
-                        jump.index("scrollToConversationBottom(listState, totalItems - 1)"))
+        self.assertNotIn("historyPage", chat)
+        self.assertNotIn("onLatest()", jump)
+        end = jump.index("scrollToConversationBottom(listState, totalItems - 1)")
+        for resume in ("readingParts = emptyMap()", "userScrolling = false",
+                       "pausedTurnStart = null", "followBottom = true"):
+            self.assertLess(jump.index(resume), end)
 
     def test_landscape_shortcuts_leave_space_for_the_shared_recents(self):
         sidebar = (UI / "history/HistoryScreen.kt").read_text()
