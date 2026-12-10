@@ -21,10 +21,13 @@ import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
@@ -55,6 +58,8 @@ class TermuxSharedProjectTest {
     private var starts = 0
     private var denyTermux = false
     private var beforeCallback: (Bundle) -> Unit = {}
+    private val shellMounts = linkedMapOf<String, String>()
+    private var sandboxCommandStarted: suspend () -> Unit = {}
 
     @Before fun setUp() {
         val base = RuntimeEnvironment.getApplication()
@@ -83,7 +88,10 @@ class TermuxSharedProjectTest {
                 starts++
                 val args = service.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS")!!
                 val cwd = service.getStringExtra("com.termux.RUN_COMMAND_WORKDIR")?.takeIf(String::isNotEmpty)?.let(::File)
-                val process = ProcessBuilder("bash", "-c", args[1].replace(TermuxCommand.BASH, "bash"))
+                val script = shellMounts.entries.fold(args[1].replace(TermuxCommand.BASH, "bash")) { text, (logical, physical) ->
+                    text.replace("$logical/", "$physical/")
+                }
+                val process = ProcessBuilder("bash", "-c", script)
                     .directory(cwd?.takeIf(File::isDirectory) ?: home).apply { environment()["HOME"] = home.path }.start()
                 val out = process.inputStream.bufferedReader().readText()
                 val err = process.errorStream.bufferedReader().readText()
@@ -139,6 +147,7 @@ class TermuxSharedProjectTest {
                 onOutput: ((String, String) -> Unit)?, memoryCapBytes: Long?, onChunk: ((Boolean, ByteArray, Int) -> Unit)?,
                 onStarted: () -> Unit): CommandOutput {
                 onStarted()
+                sandboxCommandStarted()
                 val process = ProcessBuilder("bash", "-c", command).directory(File(cwd)).start()
                 val out = process.inputStream.bufferedReader().readText()
                 val err = process.errorStream.bufferedReader().readText()
@@ -214,9 +223,10 @@ class TermuxSharedProjectTest {
         assertEquals("", receipt.getValue("stdout").jsonPrimitive.content)
     }
 
-    private fun termuxTree(data: File, chosen: File, owner: String = TermuxCommand.PACKAGE): SafWorkspace {
+    private fun termuxTree(data: File, chosen: File, owner: String = TermuxCommand.PACKAGE,
+                           privateMount: String? = null): SafWorkspace {
         val authority = "com.termux.documents"
-        val termux = ApplicationInfo().apply { packageName = owner; dataDir = data.path }
+        val termux = ApplicationInfo().apply { packageName = owner; dataDir = privateMount ?: data.path }
         val info = ProviderInfo().apply {
             this.authority = authority
             packageName = owner
@@ -233,6 +243,10 @@ class TermuxSharedProjectTest {
         val provider = Robolectric.buildContentProvider(LocalTreeForTermux::class.java).create(info).get()
         provider.root = chosen
         provider.termuxIds = true
+        if (privateMount != null) {
+            provider.termuxDataMount = privateMount to data
+            shellMounts[privateMount] = data.path
+        }
         val tree = DocumentsContract.buildTreeDocumentUri(authority, provider.id(chosen))
         app.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         return SafWorkspace(app.contentResolver, tree)
@@ -251,6 +265,82 @@ class TermuxSharedProjectTest {
             assertEquals("value$n", active.readTextFile(WorkspacePath.parse("output")).text)
         }
         assertFalse(home.listFiles().orEmpty().any { it.name.startsWith(".rivet-sync-") })
+    }
+
+    private fun termuxSharedShortcut(target: File = Environment.getExternalStorageDirectory()): SafWorkspace {
+        val data = home.resolve("termux-data")
+        val storage = data.resolve("files/home/storage").apply { mkdirs() }
+        val link = Files.createSymbolicLink(storage.resolve("shared").toPath(), target.toPath()).toFile()
+        val primary = Environment.getExternalStorageDirectory()
+        for (alias in listOf("/sdcard", "/storage/self/primary")) shellMounts[alias] = primary.path
+        val privateMount = "/data/user/0/com.termux"
+        shellMounts["/data/data/com.termux"] = data.path
+        // The provider and Bash can access the selection, while Rivet cannot
+        // canonically resolve its document ID from the app process.
+        assertFalse(File(privateMount).exists())
+        return termuxTree(data, link.resolve(project.name), privateMount = privateMount)
+    }
+
+    @Test fun aTermuxStorageShortcutAndAndroidCwdAliasesUseTheSameSharedFolder() = runBlocking {
+        val shortcut = termuxSharedShortcut()
+        val tools = executor(shortcut, shortcut)
+        val input = WorkspacePath.parse("input")
+        var stamp = shortcut.createToolFile(input, "empty").snapshot!!.sha256
+        val aliases = listOf("/sdcard", "/storage/self/primary", "/data/data/com.termux/files/home/storage/shared")
+        for ((index, alias) in aliases.withIndex()) {
+            val value = "revision-$index"
+            stamp = shortcut.writeTextFile(input, value, stamp).sha256
+            val receipt = tools.call("termux_command", "cat input > reply; pwd -P", "$alias/${project.name}")
+            assertEquals(receipt.toString(), project.path, receipt["workspace_path"]?.jsonPrimitive?.content)
+            assertEquals(".", receipt["file_tool_root"]?.jsonPrimitive?.content)
+            assertEquals(project.canonicalPath, receipt["stdout"]?.jsonPrimitive?.content?.trim())
+            assertEquals(value, workspace.readTextFile(WorkspacePath.parse("reply")).text)
+        }
+    }
+
+    @Test fun aTermuxShortcutGrantCannotWriteDuringADeviceStorageSandboxCommand() = runBlocking {
+        val shortcut = termuxSharedShortcut()
+        // The Termux turn does not supply an active project: the overlapping
+        // external storage URI must be discovered among the persisted grants.
+        val tools = executor(workspace, shortcut, bridgeProject = null)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        sandboxCommandStarted = { entered.complete(Unit); release.await() }
+        val writer = async { tools.call("run_command", "printf sandbox > kept") }
+        val blocked = try {
+            withTimeout(15_000) {
+                entered.await()
+                tools.call("termux_command", "printf wrong > stray", "grants/data")
+            }
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals("0", writer.await()["exit_code"]?.jsonPrimitive?.content)
+        assertEquals(blocked.toString(), "termux_workspace_busy", blocked["error"]?.jsonPrimitive?.content)
+        assertEquals(0, starts)
+        assertFalse(project.resolve("stray").exists())
+        assertEquals("sandbox", project.resolve("kept").readText())
+        val retry = tools.call("termux_command", "printf termux > kept", "grants/data")
+        assertEquals(retry.toString(), project.path, retry["workspace_path"]?.jsonPrimitive?.content)
+        assertEquals("termux", tools.call("run_command", "cat kept")["stdout"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun aRetargetedTermuxStorageShortcutCannotRunTheUserCommand() = runBlocking {
+        val wrongVolume = home.resolve("different-volume").apply { mkdir() }
+        val other = wrongVolume.resolve(project.name).apply { mkdir() }
+        val result = run("touch not-on-either-volume", tree = termuxSharedShortcut(wrongVolume))
+        assertEquals(result.toString(), "termux_workspace_alias_mismatch", result["error"]?.jsonPrimitive?.content)
+        assertFalse("workspace_path" in result || "file_tool_root" in result)
+        assertFalse(other.resolve("not-on-either-volume").exists() || project.resolve("not-on-either-volume").exists())
+    }
+
+    @Test fun anUnrecognizedTermuxSymlinkRootCannotRunTheUserCommand() = runBlocking {
+        val data = home.resolve("termux-data")
+        val other = data.resolve("files/home/other").apply { mkdirs() }
+        val shortcut = Files.createSymbolicLink(other.resolveSibling("shortcut").toPath(), other.toPath()).toFile()
+        val result = run("touch must-not-run", tree = termuxTree(data, shortcut, privateMount = "/data/user/98765/com.termux"))
+        assertEquals(result.toString(), "termux_workspace_alias_mismatch", result["error"]?.jsonPrimitive?.content)
+        assertFalse("workspace_path" in result || other.resolve("must-not-run").exists())
     }
 
     @Test fun aWholeTermuxHomeIsNotAnAutomaticProjectOrCopy() = runBlocking {

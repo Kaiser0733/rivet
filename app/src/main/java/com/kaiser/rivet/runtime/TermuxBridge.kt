@@ -122,8 +122,10 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         val route = if (cwd.startsWith('/')) {
             if (lostProject) throw AgentWorkspaceFailure("workspace_unavailable")
             val root = project?.let(::sharedRoot)
-            val path = root?.let { TermuxWorkspace.relative(it, cwd, Environment.getExternalStorageDirectory()) }
-                ?: return Location(cwd)
+            val path = root?.let {
+                TermuxWorkspace.relative(it.directory, cwd, Environment.getExternalStorageDirectory())
+                    ?: it.termux?.pickerPaths?.firstNotNullOfOrNull { picker -> TermuxWorkspace.relative(picker, cwd) }
+            } ?: return Location(cwd)
             GrantPath(null, path)
         } else GrantPath.parse(if (cwd == ".") "" else cwd.removePrefix("./"))
         if (route.readOnly) throw AgentWorkspaceFailure("termux_workspace_read_only")
@@ -141,51 +143,55 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
             return Location("", toolRoot = route.qualify(route.path.value).ifEmpty { "." },
                 copy = TermuxFolderCopy(app, workspace, route.path))
         }
-        val local = if (route.path.isRoot) root else File(root, route.path.value)
+        val local = if (route.path.isRoot) root.directory else File(root.directory, route.path.value)
         val token = UUID.randomUUID().toString()
         val path = route.path.child(".rivet-termux").child(token)
         val folder = File(local, ".rivet-termux/$token")
         val files = OutputFiles(workspace, path, route.qualify(path.value), folder.path, token)
-        return Location(local.path, files, root.path, route.prefix ?: ".")
+        return Location(local.path, files, root.directory.path, route.prefix ?: ".", termux = root.termux)
     }
 
     private fun identities(workspace: SafWorkspace, project: SafWorkspace?): List<String> {
         val selected = workspace.tree.toString()
-        val grantRoot = sharedRoot(workspace)?.toPath()
+        val grantRoot = sharedRoot(workspace)?.directory?.toPath()
         fun overlaps(other: java.nio.file.Path) =
             grantRoot != null && (other.startsWith(grantRoot) || grantRoot.startsWith(other))
         return buildSet {
             add(selected)
             if (project != null) {
-                val other = sharedRoot(project)?.toPath()
+                val other = sharedRoot(project)?.directory?.toPath()
                 // Opaque IDs need not encode the relationship to the active project.
                 if (other == null || grantRoot == null || overlaps(other)) add(project.tree.toString())
             }
             // A grant can be used without a project, then its parent reopened from another chat.
             if (grantRoot != null) for (permission in app.contentResolver.persistedUriPermissions) {
                 if (!permission.isReadPermission || permission.uri.toString() in this) continue
-                val other = sharedRoot(SafWorkspace(app.contentResolver, permission.uri))?.toPath() ?: continue
+                val other = sharedRoot(SafWorkspace(app.contentResolver, permission.uri))?.directory?.toPath() ?: continue
                 if (overlaps(other)) add(permission.uri.toString())
             }
         }.toList()
     }
 
+    private data class SharedRoot(val directory: File, val termux: TermuxWorkspace.HomeSelection? = null)
+
     @Suppress("DEPRECATION")
-    private fun sharedRoot(workspace: SafWorkspace): File? {
+    private fun sharedRoot(workspace: SafWorkspace): SharedRoot? {
         if (!DocumentsContract.isTreeUri(workspace.tree)) return null
         val treeId = DocumentsContract.getTreeDocumentId(workspace.tree)
         if (workspace.tree.authority == TERMUX_DOCUMENTS) {
             // Only Termux's own DocumentsProvider defines its IDs as absolute paths.
             val provider = app.packageManager.resolveContentProvider(TERMUX_DOCUMENTS, 0) ?: return null
             if (provider.packageName != TermuxCommand.PACKAGE) return null
-            return TermuxWorkspace.termuxSubfolder(treeId, provider.applicationInfo?.dataDir ?: return null)
+            val selection = TermuxWorkspace.termuxSubfolder(treeId, provider.applicationInfo?.dataDir ?: return null,
+                Environment.getExternalStorageDirectory()) ?: return null
+            return SharedRoot(selection.directory, selection)
         }
         return TermuxWorkspace.root(workspace.tree.authority, treeId) { id ->
             if (id == "primary") Environment.getExternalStorageDirectory()
             else if (Build.VERSION.SDK_INT >= 30) app.getSystemService(StorageManager::class.java)
                 ?.storageVolumes?.firstOrNull { it.uuid != null && it.uuid.equals(id, ignoreCase = true) }?.directory
             else null
-        }
+        }?.let { SharedRoot(it) }
     }
 
     private suspend fun execute(args: Arguments, location: Location, wrapper: String? = null): TermuxRunResult = withContext(Dispatchers.Main.immediate) {
@@ -204,7 +210,9 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
             }
             val command = wrapper ?: fallback?.let {
                 TermuxCommand.inSharedDirectory(args.command, requireNotNull(location.root), location.cwd,
-                    it.absolute, it.token, OUTPUT_BYTES)
+                    it.absolute, it.token, OUTPUT_BYTES, location.termux, args.cwd.takeIf { cwd ->
+                        cwd.startsWith('/') && cwd != location.cwd
+                    })
             } ?: TermuxCommand.inTermuxOnlyDirectory(args.command, location.cwd)
             // Enter cwd in the shell: a missing workdir must never send a project command to HOME.
             val spec = buildRunCommandIntent(args.command, "")
@@ -255,6 +263,9 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
                 workspace.readProjectInstruction(proof, 128) == "seen:$token\n"
             } catch (_: WorkspaceFailure) { false }
             if (verified) return result
+            if (result.exitCode == 125 && result.stderr.lineSequence().any { it == TermuxCommand.aliasMismatchMessage(token) }) {
+                return TermuxRunResult(error = "termux_workspace_alias_mismatch")
+            }
             if (result.exitCode == 125 && result.stderr.lineSequence().any { it == TermuxCommand.deniedMessage(token) }) {
                 return result.copy(error = "termux_workspace_permission")
             }
@@ -294,7 +305,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
 
     private data class Location(
         val cwd: String, val files: OutputFiles? = null, val root: String? = null, val toolRoot: String? = null,
-        val copy: TermuxFolderCopy? = null,
+        val copy: TermuxFolderCopy? = null, val termux: TermuxWorkspace.HomeSelection? = null,
     )
     private data class Arguments(val command: String, val cwd: String, val timeout: Long)
     private fun TermuxOutcome.toResult(filePreview: Boolean) = TermuxRunResult(

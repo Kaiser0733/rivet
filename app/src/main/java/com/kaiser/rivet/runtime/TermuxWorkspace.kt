@@ -26,14 +26,29 @@ internal object TermuxWorkspace {
         return File(base, path.value)
     }
 
-    fun termuxSubfolder(treeId: String, dataDir: String): File? {
-        val homes = listOf(File(dataDir, "files/home"), File("/data/data/com.termux/files/home"))
-        for (home in homes) {
-            if (!home.isAbsolute || !treeId.startsWith("${home.path}/")) continue
-            val path = try { WorkspacePath.parse(treeId.removePrefix("${home.path}/")) } catch (_: WorkspaceFailure) { return null }
-            if (!path.isRoot) return File(home, path.value)
-        }
-        return null
+    data class HomeSelection(val selected: File, val anchor: File, val path: WorkspacePath, val pickerPaths: List<File>) {
+        val directory: File get() = File(anchor, path.value)
+    }
+
+    fun termuxSubfolder(treeId: String, dataDir: String, primary: File): HomeSelection? {
+        val home = File(dataDir, "files/home")
+        if (!home.isAbsolute) return null
+        val legacy = File("/data/data/com.termux/files/home")
+        val owner = File("/data/user/0/com.termux/files/home")
+        val homes = if (home == legacy || home == owner) listOf(legacy, owner) else listOf(home)
+        val pickedFrom = homes.firstOrNull { treeId.startsWith("${it.path}/") } ?: return null
+        val relative = treeId.removePrefix("${pickedFrom.path}/")
+        val shared = "storage/shared"
+        if (relative == shared) return null
+        val viaShared = relative.startsWith("$shared/")
+        val anchor = if (viaShared) primary else home
+        val path = try {
+            WorkspacePath.parse(if (viaShared) relative.removePrefix("$shared/") else relative)
+        } catch (_: WorkspaceFailure) { return null }
+        if (!anchor.isAbsolute || path.isRoot) return null
+        // Rivet cannot resolve Termux's private path. Project only Termux's
+        // standard shared alias; the shell must verify the projection before use.
+        return HomeSelection(File(treeId), anchor, path, homes.map { File(it, relative) })
     }
 
     fun relative(root: File, absolute: String, primary: File? = null): WorkspacePath? {
