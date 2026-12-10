@@ -306,3 +306,49 @@ Named same-source witnesses include `ScrollResidencyTest.aToolBurstDoesNotEvictT
 - `scripts/test_fix_round.py`
 - `scripts/test_improvements.py`
 - `scripts/test_manual_compact.py`
+
+## KID FIXES
+
+**Scope and provenance.** `fix/kid-field-reports` starts at exact main `6ea8044d0d4d52b030f5cdc16a672b380dedca1c`. Three GPT-6.2 Astra agents at max reasoning wrote the Rivet implementation and tests after the cloud computer was attached; Maki coordinated, reviewed, integrated, and published. No version, updater, APK, release, PR or merge change. The env-pack merge `f307ff79` is in the parent history and its TermuxBridge, Toolchain and native Python loader blobs match the parent. The brief confirms B and D were in the field build; no installed APK hash, original persisted grant data, native load log or handset trace was supplied. [Parent CI #642](https://github.com/Kaiser0733/rivet/actions/runs/48524423809) establishes the parent build, not the installed package fingerprint.
+
+### 1. Shared Termux ground
+
+B did not cover a reopened unbound chat: with no cwd, the parent dispatched into Termux HOME and only afterward said “not shared.” A primary-storage alias such as `/sdcard/…` could bypass the same-folder check, a selected Termux HOME subfolder could fall into the bounded opaque-provider copy path, and a saved result could bypass the return proof. The VM also switched the visible folder after a failed SQLite save. These paths are reproduced, not a reconstruction of the kid’s handset.
+
+The bridge now asks for a real project or explicit grant before relative/default execution; routes selected primary aliases and a verified Termux provider’s picked HOME subfolder through the direct nonce proof; and withholds stale output and “shared” receipts if proof fails. Explicit unrelated absolute paths remain Termux-only; other opaque providers retain their existing limits (32 KiB, 128 entries). Move this chat binds an existing folder, without copying files, moving session rows or merging projects. A failed save retains the previous binding. Permission and setup failures remain explicit. Independent Kotlin/Bash checks: routing 1/5 → 5/5, return proof 1/2 → 2/2; ten two-way writes passed on the fixed fixture.
+
+### 2. Sandbox Python
+
+D could report a native loader failure but its process-wide permit stayed consumed after a failed/killed load, so later commands could not check again until Rivet restarted. It did not create memory for the first import. In addition, even ASCII DNS imported the packaged Unicode tables through IDNA. Fresh commands and interactive shell owners now get isolated permits, still fail closed within their own lifetime, and never auto-replay a command. The stock codec now loads Unicode only when Nameprep needs it. The native binary, memory caps and TLS verification are unchanged. The loader keeps the real module/cause and an actionable retry message.
+
+The stock ARM64 Rivet CPython 3.12.3 ran under Google AOSP API 28 Bionic using QEMU user-mode. Synthetic low address-space headroom reproduced “couldn't reserve 1175552 bytes” on the parent. At +512 KiB and +1 MiB, the same ASCII IDNA operation failed on parent and passed with the fix; both passed at +4 MiB. This is not a physical memory reading or the original handset limit. On fix, 10/10 cold full-import invocations succeeded under the existing 768 MiB virtual backstop; 3/3 local TLS controls accepted the valid fixture and rejected wrong hostname and untrusted CA. A killed loader blocked its own later child but not a separate fresh owner. Exact codec parity checked the shipped stock behavior on ten Unicode/edge and six ACE examples, including errors.
+
+### 3. Browser renderer
+
+The parent discarded startup OOM, confused a cap after reserves with system RAM available, treated a failed URL as a healthy reader, and could consume a pending renderer death with status or reload a hidden page immediately before teardown. The unchanged normal-page governor sets aside 300 MiB plus 150 MiB working room and any local-model footprint, and refuses a visual renderer below 60 MiB effective allowance. With no model and no tighter limit, 509 MiB available leaves 59 MiB; 510 leaves 60 MiB (reader-first may still apply). That is policy arithmetic, not device PSS.
+
+Failures now distinguish memory refusal, known allocation failure, provider failure and renderer death. Status separates system availability, Rivet process PSS and estimated browser pressure; unmeasured renderer PSS stays unknown. No auto-reload before memory teardown or replay of a side effect. Preserve the chat/run and target URL, then inspect the fresh page/server state before retrying. A system kill does not prove OOM, and the fix cannot resurrect unsaved form state or rule out a submission reaching the server.
+
+### Verification
+
+Code commit: [`737b2986`](https://github.com/Kaiser0733/rivet/commit/737b298600e897948719492ccdccc94e493a8aa0); exact tested code tree `095e25dd797a6b06c279e63a49ff8ee7d7f6f39a`. All 30 uploaded code/test blob SHAs and the final GitHub tree matched the tested checkout. This report is a report-only follow-up.
+
+`gradle :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest --offline`, Gradle 8.13, Temurin JDK 21, SDK 35 and verified Robolectric images: **2,407/2,407 app tests (392 XML suites)** and **2/2 terminal tests**, zero failures, errors or skips. The terminal test result was up-to-date on the successful full rerun. Exit 0, BUILD SUCCESSFUL in 5m21s. The earlier full invocation was not clean: 20 unrelated updater cases lacked offline API 26/29 images. Both artifacts were checksum/ZIP verified before the clean rerun. An earlier scope run caught a 6-token estimate increase; tool copy was shortened back to its exact prior byte length. The unchanged coordinator estimates and the hard budget tests passed.
+
+| Android focused fixtures (same test bytes) | Parent passes / run | Parent behavioral failures |
+|---|---:|---:|
+| Shared Termux bridge | 16 / 24 | 8 |
+| Chat move persistence | 0 / 1 | 1 |
+| Python command isolation and install-over | 0 / 2 | 2 |
+| Browser startup, budget, death, recovery | 4 / 15 | 11 |
+| **Total** | **20 / 42** | **22** |
+
+Parent failures above were behavioral assertions, not configuration/compilation errors. No skipped cases. The Python-specific suite also reproduced 2/2 expected red assertions under CPython; the fixed shared-extension CPython scripts suite ran **129/129**, no skips. The default host variant ran 129 with 126 passes and 3 expected shared-extension skips; these are alternate invocations, not additive.
+
+**Fixed comparison: 42/42** of those same Android cases passed in the final app suite (Termux 24/24, saved folder 1/1, Python 2/2, browser 15/15). This includes the exact tests named `TermuxSharedProjectTest`, `ChatViewModelTest.aFailedMoveKeepsTheOldChatFolder`, `PythonCommandIsolationTest`, and the three `KidRenderer*` classes. The scope runs and the final suite overlap; do not add them together.
+
+### Required device check before release
+
+1. Install over the same signed app; do not clear or uninstall it. Reopen the existing kid chat. If unbound, choose **Projects → Move this chat** and pick the folder already holding the files. Use the file tool to write a disposable numbered marker, read it in Termux under returned `$RIVET_WORKSPACE`, write it back there and read the next turn under `file_tool_root`. Repeat #2 and #10 across restart/reopen. Check permission denials on a disposable folder, no new session/copy, and no loss of existing data.
+2. In that same large session, use sandbox Python, not Termux: try plain arithmetic, `import unicodedata, json, sqlite3, ssl`, Unicode normalization and a normal certificate-verified HTTPS request. Repeat ten fresh commands and a stop → fresh command; preserve the first loader message if it fails. No guard changes or credentials in logs.
+3. Run browser status before/open/close in that session; collect scoped main/process memory, current cap, and separate renderer PSS only if the WebView process is identified. A fast actionable refusal is acceptable when the phone cannot start the renderer. Free memory and explicitly reopen; exercise actual renderer death on a harmless page, not a live Kaggle submission. Verify no work is silently replayed. Original physical-phone results, OEM Termux grants, install-over, real renderer PSS and live Kaggle recovery remain unverified here.
