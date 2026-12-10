@@ -59,6 +59,13 @@ On an official AOSP Android 9 (API 28) x86 emulator, the designated client and s
 - [`046263fe`](https://github.com/Kaiser0733/rivet/commit/046263fe949fbe946d2ce2a31b6dcac45103a90c) probe(p2): record seven Android Binder trials and co-installed caller controls
   - `probes/browser-phase0/p2/EVIDENCE.md`, `probes/browser-phase0/p2/android-28-coinstalled.json`, `probes/browser-phase0/p2/android-28-matrix.json`
 
+## P4/P5 · Packaged phone handoff (Dec 10)
+
+The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) pins the published P4/P5 scripts and checklists. The source-only ZIP delivered in the owner’s chat was **58,579 bytes**, SHA-256 `a9ebb762e8e6b93754642c51416f961f4266e9e6add403a41e69c37a6dafacb5`. All 28 archived checksum entries passed and the 27 P4/P5 files matched the pinned Git bytes. The ZIP contains no APK, account data or build cache. Actual handset verdicts remain **BLOCKED-ON-DEVICE**. Set the weakest handset and a combined-memory ceiling before P4 trial 1; do not infer either phone result from host checks.
+
+- [`627e0eeb`](https://github.com/Kaiser0733/rivet/commit/627e0eeb31ce80aee1313a843cb2e702b8576329) Document the pinned P4 and P5 phone kit handoff
+  - `probes/browser-phase0/phone-kit/README.md`
+
 ## Files and published commits
 
 ### P1
