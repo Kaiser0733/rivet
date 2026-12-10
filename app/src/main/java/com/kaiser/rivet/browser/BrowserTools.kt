@@ -143,9 +143,12 @@ class BrowserTools private constructor(
             "visual" -> BrowserOpenMode.Visual
             else -> throw BrowserFailure("invalid_arguments", "mode must be auto, reader, or visual.")
         }
-        val newWindow = args["new_window"]?.let { flag ->
+        if ("new_tab" in args && "new_window" in args) {
+            throw BrowserFailure("invalid_arguments", "Use new_tab without the old new_window flag.")
+        }
+        val newTab = (args["new_tab"] ?: args["new_window"])?.let { flag ->
             (flag as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
-                ?: throw BrowserFailure("invalid_arguments", "new_window must be true or false.")
+                ?: throw BrowserFailure("invalid_arguments", "new_tab must be true or false.")
         } ?: false
         val previewEntry = args.string("preview_entry")
         val url = if (previewEntry.isNotBlank()) {
@@ -158,7 +161,7 @@ class BrowserTools private constructor(
         return readOnly(call) {
             val normalized = BrowserUrlPolicy.normalize(url)
             val preview = previewEntry.isNotBlank() || BrowserAuthGuard.isLoopback(normalized)
-            val result = session.openForAgent(normalized, newWindow, preview, mode)
+            val result = session.openForAgent(normalized, newTab, preview, mode)
             value(call, buildJsonObject {
                 put("url", result.url)
                 put("title", result.title)
@@ -685,10 +688,10 @@ class BrowserTools private constructor(
 
         val definitions = listOf(
             AgentToolDefinition("browser_open",
-                "Open URL/search in this tab; new_window adds one. Auto reads public pages and renders previews. Visual for JS/logins; reader for raw text.",
+                "Open URL/search in this tab; new_tab adds one. Auto reads public pages and renders previews. Visual for JS/logins; reader for raw text.",
                 schema(emptyList(), "url" to string, "mode" to buildJsonObject {
                     put("type", "string"); put("enum", JsonArray(listOf("auto", "reader", "visual").map(::JsonPrimitive)))
-                }, "new_window" to buildJsonObject { put("type", "boolean"); put("default", false) },
+                }, "new_tab" to buildJsonObject { put("type", "boolean"); put("default", false) },
                     "preview_root" to string, "preview_entry" to string),
                 guidance = com.kaiser.rivet.agent.ToolGuidance.UNTRUSTED_WEB),
             AgentToolDefinition("browser_upload", "Offer workspace or inbox files to a file input; read the page to verify.",

@@ -1254,16 +1254,20 @@ class BrowserSession(
             var cs=getComputedStyle(el);
             if(cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'||
               parseFloat(cs.opacity)===0) return false;
+            for(var parent=el.parentElement;parent;parent=parent.parentElement){
+              if(parseFloat(getComputedStyle(parent).opacity)===0) return false;
+            }
             var r=el.getBoundingClientRect();
             return r.width>0&&r.height>0;
           }
           var sel=${jsonString(condition.selector)};
           var txt=${jsonString(condition.text)};
           var gone=${condition.gone};
-          var el;
-          try { el=sel?document.querySelector(sel):null; }
-          catch(e) { return JSON.stringify({invalidSelector:true}); }
-          var selMatch=sel?(gone?!visible(el):visible(el)):true;
+          var selMatch=true;
+          if(sel){
+            try { selMatch=Array.prototype.some.call(document.querySelectorAll(sel),visible)!==gone; }
+            catch(e) { return JSON.stringify({invalidSelector:true}); }
+          }
           var body=txt&&document.body?document.body.innerText:'';
           var textMatch=txt?(gone?body.indexOf(txt)<0:body.indexOf(txt)>=0):true;
           return JSON.stringify({selector:!!selMatch,text:!!textMatch,

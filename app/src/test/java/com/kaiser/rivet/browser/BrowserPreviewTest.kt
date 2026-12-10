@@ -115,22 +115,35 @@ class BrowserPreviewTest {
 
     @Test fun opensReuseTheFirstTabUntilAnotherIsExplicitlyRequested() = runBlocking {
         for (i in 1..4) {
-            val args = if (i % 2 == 0) JSONObject().put("new_window", false) else JSONObject()
+            val args = if (i % 2 == 0) JSONObject().put("new_tab", false) else JSONObject()
             val result = open("/job$i", args)
             assertFalse(result.content, result.error)
         }
         assertEquals(1, tabs.loadAll().size)
         val first = tabs.activeWindow()
-        assertFalse(open("/second", JSONObject().put("new_window", true)).error)
+        assertFalse(open("/second", JSONObject().put("new_tab", true)).error)
         val second = tabs.activeWindow()
         assertTrue(second != null && second != first)
         assertFalse(open("/continued").error)
         assertEquals(second, tabs.activeWindow())
         assertEquals(2, tabs.loadAll().size)
+        assertFalse(open("/third", JSONObject().put("new_tab", true)).error)
+        assertTrue(tabs.activeWindow() != second)
+        assertEquals(3, tabs.loadAll().size)
+    }
+
+    @Test fun conflictingTabFlagsDoNotNavigate() = runBlocking {
+        repeat(2) {
+            val result = open("/ambiguous", JSONObject().put("new_tab", false).put("new_window", true))
+            assertEquals("invalid_arguments", JSONObject(result.content).optString("error"))
+        }
+        assertTrue(tabs.loadAll().isEmpty())
+        assertTrue(rendered.isEmpty())
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun aStringFlagDoesNotOpenATab() = runBlocking {
-        val result = open("/wrong-flag", JSONObject().put("new_window", "true"))
+        val result = open("/wrong-flag", JSONObject().put("new_tab", "true"))
         assertTrue(result.content, result.error)
         assertEquals("invalid_arguments", JSONObject(result.content).getString("error"))
         assertTrue(tabs.loadAll().isEmpty())

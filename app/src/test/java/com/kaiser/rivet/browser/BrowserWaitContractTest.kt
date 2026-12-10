@@ -14,11 +14,13 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +36,7 @@ class BrowserWaitContractTest {
     private var liveUrl = start
     private lateinit var session: BrowserSession
     private var probes = 0
+    private var domProbe: ((String) -> String)? = null
     private var answer: (ValueCallback<String>?) -> Unit = { it?.onReceiveValue("null") }
 
     @Before fun setUp() {
@@ -45,7 +48,8 @@ class BrowserWaitContractTest {
             override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {
                 if (script.contains("var sel=")) {
                     probes++
-                    answer(callback)
+                    val replay = domProbe
+                    if (replay != null) callback?.onReceiveValue(JSONObject.quote(replay(script))) else answer(callback)
                 } else callback?.onReceiveValue("null")
             }
         }
@@ -104,6 +108,39 @@ class BrowserWaitContractTest {
         assertFalse(reply.content, reply.error)
         assertEquals(target, JSONObject(reply.content).getString("url"))
         assertEquals(2, probes)
+    }
+
+    @Test fun aSelectorIsPresentUntilItsLastVisibleMatchDisappears() = runTest {
+        val nodeAvailable = runCatching { ProcessBuilder("node", "--version").start().waitFor() == 0 }.getOrDefault(false)
+        assumeTrue("Node is needed to run the generated WebView script", nodeAvailable)
+        val fixture = requireNotNull(javaClass.getResource("/browser/wait-dom.cjs")).readText()
+        val inputs = listOf(listOf(false, true), listOf(true), listOf(false), emptyList())
+        val wrong = mutableListOf<String>()
+        for (visible in inputs) {
+            domProbe = { script ->
+                val process = ProcessBuilder("node", "-e", fixture, visible.joinToString(","))
+                    .redirectErrorStream(true).start()
+                process.outputStream.bufferedWriter().use { it.write(script) }
+                try {
+                    assertTrue("DOM replay stalled", process.waitFor(5, TimeUnit.SECONDS))
+                    val output = process.inputStream.bufferedReader().readText().trim()
+                    assertEquals(output, 0, process.exitValue())
+                    output
+                } finally { process.destroyForcibly() }
+            }
+            for (gone in listOf(false, true)) {
+                val args = JSONObject().put("selector", ".ready").put("url", start).put("gone", gone).put("timeout_ms", 100)
+                val expected = visible.any { it } != gone
+                for (withText in listOf(false, true)) {
+                    if (withText) args.put("text", "Job finished")
+                    val reply = JSONObject(wait(args.toString()).content)
+                    if (reply.getBoolean("matched") != expected || reply.getBoolean("timed_out") == expected) {
+                        wrong += "visible=$visible gone=$gone withText=$withText matched=" + reply.getBoolean("matched")
+                    }
+                }
+            }
+        }
+        assertTrue(wrong.joinToString("; "), wrong.isEmpty())
     }
 
     @Test fun stalledWebViewCallbackExpiresInsideTheRequestedBound() = runTest {
