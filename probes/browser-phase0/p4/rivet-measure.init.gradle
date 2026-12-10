@@ -1,0 +1,15 @@
+// Disposable measurement variant, never signed with the owner's release key.
+gradle.beforeProject { p ->
+    if (p.path == ':app') {
+        p.plugins.withId('com.android.application') {
+            p.extensions.getByName('androidComponents').finalizeDsl { android ->
+                android.buildTypes.create('p4Measure') { variant ->
+                    variant.initWith(android.buildTypes.getByName('release'))
+                    variant.debuggable = false
+                    variant.signingConfig = android.signingConfigs.getByName('debug')
+                    variant.matchingFallbacks.add('release')
+                }
+            }
+        }
+    }
+}
