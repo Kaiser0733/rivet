@@ -43,7 +43,7 @@ class ManualCompactTest(unittest.TestCase):
         self.assertIn("owner.publishCompactionNotices()", body)
         self.assertNotIn("messages = visible", body)
         self.assertIn("compactionNoticesSince(id, value.transcriptNoticeId)", model)
-        self.assertIn("messages = state.messages + unseen.map", model)
+        self.assertIn("messages = state.messages.addTranscriptRows(unseen.map", model)
         self.assertIn("activeSummary = context.summary", body)
         store = (SRC / "storage/CodingSessions.kt").read_text()
         self.assertIn("insertTranscriptNotice(db, id, InternalContext.compactionNotice(", store)

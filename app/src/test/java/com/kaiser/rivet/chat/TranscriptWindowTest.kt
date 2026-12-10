@@ -26,6 +26,21 @@ class TranscriptWindowTest {
         assertSame(latest, state.messages[121])
     }
 
+    @Test fun lateNoticeKeepsIdenticalBubblesAndTheirKeysOnEitherSideOfIt() {
+        val first = AgentMessage.user("Check")
+        val same = first.copy()
+        val answer = AgentMessage.assistant("Seen")
+        val start = ChatUiState(messages = listOf(first, same, answer), messageReasoning = mapOf(2 to "why"))
+        val notice = com.kaiser.rivet.agent.CompactionNotice.imageNotice("Image unavailable.")
+        val inserted = start.insertTranscriptBefore(notice, same)
+        assertEquals(listOf(first, notice, same, answer), inserted.messages)
+        assertEquals(listOf(0L, 3L, 1L, 2L), inserted.messages.indices.map(inserted::transcriptKey))
+        assertEquals(mapOf(3 to "why"), inserted.messageReasoning)
+        val extended = inserted.prependTranscript(TranscriptPage(listOf(first.copy()), null, 9L))
+            .appendTranscript(first.copy())
+        assertEquals(listOf(-1L, 0L, 3L, 1L, 2L, 4L), extended.messages.indices.map(extended::transcriptKey))
+    }
+
     @Test fun prependKeepsExistingRowsReasoningAndTurnDurationTogether() {
         val question = AgentMessage.user("Check")
         val answer = AgentMessage.assistant("Same")

@@ -962,7 +962,8 @@ class ChatViewModel internal constructor(
         if (notices.isNotEmpty()) update { state ->
             val unseen = notices.dropWhile { it.first <= state.transcriptNoticeId }
             if (unseen.isEmpty() || state.currentSessionId != id) state
-            else state.copy(messages = state.messages + unseen.map { it.second }, transcriptNoticeId = unseen.last().first)
+            else state.copy(messages = state.messages.addTranscriptRows(unseen.map { it.second }),
+                transcriptNoticeId = unseen.last().first)
         }
     }
 
@@ -2711,13 +2712,16 @@ class ChatViewModel internal constructor(
             }
             // A failed result write can leave a committed mutation without durable
             // outcome evidence. Recover it before a new user event can bury the call.
-            if (activeMessages.lastOrNull()?.let {
-                    it.role == AgentRole.Assistant && it.toolCalls.isNotEmpty()
-                } == true) {
+            val pendingCall = activeMessages.lastOrNull()?.takeIf { it.role == AgentRole.Assistant && it.toolCalls.isNotEmpty() }
+            if (pendingCall != null) {
                 val restored = turnSupport("previous task recovery") { loadRunSession(sessionId) }
                 if (restored != null) {
                     activeMessages = restored.messages
                     activeSummary = restored.summary
+                    val receipt = restored.messages.lastOrNull()?.takeIf { it.role == AgentRole.Tool &&
+                        it.toolResults.map { result -> result.callId to result.name } ==
+                            pendingCall.toolCalls.map { call -> call.id to call.name } }
+                    if (receipt != null) owner.update { it.insertTranscriptBefore(receipt, acceptedUser) }
                 }
             }
             val supportNotice = when (val support = visionSupport()) {
@@ -2737,8 +2741,9 @@ class ChatViewModel internal constructor(
                     } == true
                 }) {
                 val event = CompactionNotice.imageNotice(imageNotice)
+                val nextUser = acceptedUser.takeUnless { activeMessages.lastOrNull() === it }
                 activeMessages = activeMessages + event
-                owner.update { it.appendTranscript(event) }
+                owner.update { it.insertTranscriptBefore(event, nextUser) }
             }
             val projectId = current.currentSessionWorkspaceId
             val selectedWorkspace = accessibleProject(projectId)

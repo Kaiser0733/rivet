@@ -1858,6 +1858,8 @@ class ChatViewModelTest {
             assertTrue(unknown.error)
             assertTrue(unknown.content.contains("outcome is unknown"))
             assertFalse(sessions.list().single().interrupted)
+            assertEquals("The stored unknown outcome must reach its original tool card",
+                listOf(unknown), viewModel.uiState.value.messages.flatMap { it.toolResults })
             val restarted = CodingSessions(app).load()
             assertEquals("Continuing", restarted.messages.last().text)
             assertEquals(1, restarted.messages.flatMap { it.toolResults }.size)
@@ -2414,12 +2416,22 @@ class ChatViewModelTest {
         val base = "https://example.invalid/v1"
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", base, "text-only-model",
             modelContextLimit = ModelContextLimit("text-only-model", base, 32_000, supportsVision = false))
-        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "I can't see it."))))
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "I can't see it.")))) {
+            started.complete(Unit)
+            finish.await()
+        }
         val viewModel = newChatViewModel(app, sessions,
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") }, { _, _ -> provider })
         await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
 
         viewModel.send("as you can see in the screenshot")
+        try {
+            withTimeout(15_000) { started.await() }
+            assertEquals("The warning stays in its own turn while the next reply streams",
+                sessions.recent(id), viewModel.uiState.value.messages)
+        } finally { finish.complete(Unit) }
         val done = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "I can't see it." }
         val stored = requireNotNull(sessions.load(id)).messages.first { message ->
             message.validatedContext()?.kind == "image_notice"
@@ -2427,6 +2439,7 @@ class ChatViewModelTest {
         assertTrue(requireNotNull(stored.validatedContext()).content.contains("text-only"))
         val shown = done.messages.first { message -> message.validatedContext()?.kind == "image_notice" }
         assertTrue(requireNotNull(shown.validatedContext()).content.contains("text-only"))
+        assertEquals("The warning stays with the same turn after reopening", sessions.recent(id), done.messages)
         assertEquals("what is wrong here?", done.messages.first { it.imagePaths.isNotEmpty() }.text)
     }
 
