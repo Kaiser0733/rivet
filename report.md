@@ -228,3 +228,81 @@ The second Python run exercised both skipped shared-extension checks. Do not add
 ### Honest gaps
 
 The installed Termux + OEM storage/SAF walk, real opaque providers and real file transfer/Binder limits need a phone (opaque fallback is specifically not for large datasets). No measured renderer PSS/low-memory survival, native WebView ordering, handset default-browser resolution, Android Python loader/HTTPS under pressure, native upload URI/chooser or live Kaggle acceptance was verified. Provider accounting was tested using fixtures and published rates, not live paid calls or invoices. The checked-in focused red/green runs above and the full-suite totals are distinct and not additive.
+
+## SCROLL FIX · long-session transcript
+
+Branch: `fix/scroll-glitch` from exact `2484796dbdec3f9b52aa95c81c90d1cb394d5e5e`. The actual phone symptom was reported by Kaiser on 2.2.0 / 43. No handset run, version change, APK, release, PR or merge was performed for this fix. GPT-6.2 Astra subagents at max reasoning wrote implementation and tests after the cloud computer was attached. Maki coordinated and reviewed.
+
+### Root cause and proof
+
+This was not a missing SQLite range. The durable timeline could supply the rows, but `ChatViewModel` replaced the display with each capped history page and capped the separate live list as events arrived. `MessageList` replaced its input with a fresh, nonstreaming projection for each page, used page-local identities and jumped to a page edge. A page landing entirely inside a long tool turn had no user prompt and collapsed its tool rows, so there were no message bodies between the paging controls. Separately, new live process data or completing a turn auto-collapsed details above the bottom, shifting content the reader was already looking at. The exact-parent SQL/reducer and Compose tests reproduced these mechanisms. An estimated-height placeholder was not needed to explain the observed blank.
+
+- In the real SQLite → ChatViewModel → Compose walk, the reader's `Move 0` had a measured position of 76 px. On parent it disappeared when the older page arrived; the visible labels were literally **Earlier messages / Tools / Newer messages / Jump to latest**. With the fix the row stayed at exactly 76 px.
+- In the live reducer + Compose check, `Move 9` was at 86 px. Forty below-viewport events on parent removed it from the visible list; with the fix it remained at exactly 86 px. Separately parent kept only 100 of 480 events; the same append test now preserves all 480.
+- At the durable seam parent remained at 100 visible events after an older-page request, swapping instead of extending. The final repro uses 473 distinct persisted messages across long reasoning/answer rows, short turns and a 300-event tool stretch. Resident page-ins are 100 → 401 → 473, in order with no duplicates. The full list was recoverable on reopening, and explicit jump-to-latest showed the bottom.
+- In the Compose process-detail checks a visible `old.txt` detail disappeared on parent both after a new tool below and after completion. The fixed witnesses require the same semantic row, pixel position, key and height. A last-page test found an additional 76→80 px shift on an early candidate when the pager was replaced at the same list index; the final implementation pins the measured position. On exact parent that same row vanished before any post-load pixel could be measured. A separate 210-answer fixture lost its prompt on parent and kept both prompt and open tool detail anchored with the fix. A nested reasoning detail that disappeared as another tool joined the same live group was also stabilized by keeping its fold keyed to a fixed event rather than the changing group content.
+- Manual compaction had also reloaded the capped tail after disk trimming and removed already viewed assistant rows. The view now retains those rows during the current visit, even when already-covered rows may legitimately be purged from disk by existing retention rules. The scroll fix neither changes retention nor recreates entries that were already deleted.
+
+### What changed
+
+The open session has one chronological view. Keyset paging uses the oldest event it actually displays and prepends earlier rows without eviction during reading. A normal request targets 100 rows but extends back to the owning turn instead of orphaning a tool stretch; SQLite reads in bounded 64-record batches. The UI uses stable event identities, preserves measured message/pixel anchors through pagination, and no longer follows the bottom or collapses the reader's tool details just because a run below changes. Users can still explicitly jump to the latest. Visible content is retained during in-view notices/compaction instead of being refreshed from the capped tail. For durable notices discovered after live display starts, the existing event is inserted at its proper transcript position rather than duplicated or silently lost. Real SQLite/VM controls caught a misplaced image warning and a missing uncertain-tool receipt in the first resident candidate; both now match the saved timeline without altering tool recovery or image handling. A sparse alias map preserves row identity only for rows whose display positions change. The storage changes here are the read/cursor/projection path needed for the bug, not the schema or deletion/model context policy.
+
+### Memory and device limits
+
+During one open view the additional retained transcript scales with the distinct rows loaded or appended and their content, rather than copies for each scroll revisit. Compose still composes lazily; an update can temporarily copy lists of references and read a whole enclosing turn. There is no new global cache of every opened session. The existing current/last run owner may stay resident. This is **not a fixed maximum for arbitrarily large histories**.
+
+On the exact synthetic 473-row live ViewModel fixture, JVM graph walking measured **12,504 → 120,640 → 1,463,776 bytes** reachable from the transcript list after page-ins; serialized bytes were **3,581 → 33,894 → 1,365,960**. A separate host model measurement including the decoded rows plus UI projection caches and row metadata was about **1.64 MB** at 473 events. These are host observations, not Android heap, PSS or real-device peak use. They exclude actual Compose/native layout, text/image compilation, ephemeral updates, separate live model context and process overhead.
+
+Kaiser's original low-RAM handset still needs a real slow drag, a fast fling, streaming below, explicit return to bottom, and reopen followed by paging. Check the same visible line, no blank gap or duplicates, and actual memory/frame pacing. The public Compose anchor request can interrupt a fling at a newly loaded boundary; exact host pixel preservation is not a claim of unchanged phone momentum. The separately reported Python `unicodedata` reservation and browser renderer-memory issues are observed only, not fixed here.
+
+### Test receipts
+
+| Run | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| Real Gradle `:app:testDebugUnitTest`, final tree (388 JUnit XML suites) | **2,381** | 0 | 0 |
+| Real Gradle `:terminal-emulator:testDebugUnitTest`, final tree | **2** | 0 | 0 |
+| Python discovery, default host | **123** | 0 | 2 |
+| Python discovery, shared-extension CPython 3.12.16 | **125** | 0 | 0 |
+
+The full offline Android test command exited 0 in 10m57s, with both tasks executed. It used exact code/test tree `26b5b609cd80578fe6e3b49f63dd838bf61bd764`. Both default-host Python skips ran and passed with the shared extensions. These are alternate Python invocations, not additive. No Gradle assemble or physical phone run.
+
+Exact-parent behavioral receipts: the initial parent JUnit batch had **11 run, 9 behavioral failures, 2 passing controls**, no errors or skips. Later, the exact same final `MonsterViewportTest` file on parent and fixed production sources was **2 pass / 5 fail → 7/7 pass**, none skipped. Some of those tests overlap the earlier batch; do not add them to one another or to the full-suite totals. Actual parent assertions failed on missing visible nodes or missing retained messages, not on a compiler/harness failure. Stable/tall answer and explicit bottom controls that already worked on parent were not promoted to parent failures. An interim full app run found one fixture-mount failure (2,377/2,378 passed), and the harness was corrected to mount with the production session key; the corrected parent lost the same visible prompt on a real prepend. The report excludes interrupted runs from totals.
+
+Named same-source witnesses include `ScrollResidencyTest.aToolBurstDoesNotEvictTheRowUnderTheReader`, `ScrollGlitchJiTTest.aSlowDragAcrossAToolOnlyPageKeepsTheSameTextAtTheSamePixel`, `.streamingBelowTheReaderNeitherEvictsTheirTextNorLeavesAGapAtLatest`, and `.reopeningFromHistoryCanReadEveryStoredEventInOrderIncludingIdenticalRows`. `MonsterViewportTest` independently covers both prepends (including the last page), new tool/completion below, and a nested thought whose group grows. Genuine parent failures were re-run on fixed. Existing manual-compaction, stored-warning and uncertain-tool-receipt controls remain exercised; the latter two exposed intermediate failures that did not ship.
+
+### Code/test commits (chronological)
+
+- [`e3bd3e62`](https://github.com/Kaiser0733/rivet/commit/e3bd3e625280d83a2a114b6302d19a812a34ad50) Keep one contiguous transcript as history loads and the run advances
+- [`ec72f60e`](https://github.com/Kaiser0733/rivet/commit/ec72f60ee6a06ee3dab14a2a66fd401bde7ba3b2) Keep the next history request ready and count turn offsets in SQLite
+- [`fd1b2780`](https://github.com/Kaiser0733/rivet/commit/fd1b2780366c1d56dec4698cc00aa28cc41de221) Guard viewed history while compaction prunes durable rows
+- [`39bc7ea1`](https://github.com/Kaiser0733/rivet/commit/39bc7ea180af220df2ac2dc5ae06a9157109813a) Guard additive compaction notices rather than a destructive tail reload
+- [`78cd43d7`](https://github.com/Kaiser0733/rivet/commit/78cd43d73637c6a842b4b61da50facdc3c67ea92) Anchor history to the visible message and preserve a detached reader’s process rows
+- [`2909c3f1`](https://github.com/Kaiser0733/rivet/commit/2909c3f1f8e056746e437666eddda738fe5a2192) Rejoin the live view only on a gesture toward latest or an explicit jump
+- [`4b8c56f9`](https://github.com/Kaiser0733/rivet/commit/4b8c56f9064543997a91c6369e7d7682dc05d03c) Walk a monster transcript through SQLite, reopening and a real Compose viewport
+- [`5bb2f7aa`](https://github.com/Kaiser0733/rivet/commit/5bb2f7aa700acb68d10460af5a9c076e8a4ce9bd) Check timeline notices through the durable cursor reader
+- [`3b8ca39b`](https://github.com/Kaiser0733/rivet/commit/3b8ca39bf1af84a9786e1e5438b15009c9273197) Guard jumping to the last row without swapping history
+- [`9bc0487f`](https://github.com/Kaiser0733/rivet/commit/9bc0487fd35311204aff19aea97b90a43995a320) Keep the reading pixel when the final page replaces its button
+- [`b8f71ec3`](https://github.com/Kaiser0733/rivet/commit/b8f71ec314b82c96dc6ec518d4c2baa48a868482) Keep late stored warnings and receipts at their original turn
+- [`add6583c`](https://github.com/Kaiser0733/rivet/commit/add6583cb50cd251e2ad7b90ee25df2dbdb11788) Retain bubble identities when a stored row arrives before a pending send
+- [`d55273ff`](https://github.com/Kaiser0733/rivet/commit/d55273ff45cda491a17c3f03a72b250b804ec56e) Keep expanded thinking open when its tool group grows
+- [`078c5088`](https://github.com/Kaiser0733/rivet/commit/078c50888aa8676656b6d99882c95ef7a8546d42) Verify the reader can still close and reopen the nested thought
+
+### Changed code and test files
+
+- `app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt`
+- `app/src/main/java/com/kaiser/rivet/chat/SessionRun.kt`
+- `app/src/main/java/com/kaiser/rivet/chat/TranscriptWindow.kt`
+- `app/src/main/java/com/kaiser/rivet/storage/CodingSessions.kt`
+- `app/src/main/java/com/kaiser/rivet/storage/TranscriptPage.kt`
+- `app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt`
+- `app/src/main/java/com/kaiser/rivet/ui/chat/TranscriptBody.kt`
+- `app/src/test/java/com/kaiser/rivet/chat/ChatViewModelTest.kt`
+- `app/src/test/java/com/kaiser/rivet/chat/ScrollResidencyTest.kt`
+- `app/src/test/java/com/kaiser/rivet/chat/TranscriptWindowTest.kt`
+- `app/src/test/java/com/kaiser/rivet/storage/TranscriptPagingTest.kt`
+- `app/src/test/java/com/kaiser/rivet/ui/chat/MonsterViewportTest.kt`
+- `app/src/test/java/com/kaiser/rivet/ui/chat/ScrollGlitchJiTTest.kt`
+- `app/src/test/java/com/kaiser/rivet/ui/chat/TranscriptScrollTest.kt`
+- `scripts/test_fix_round.py`
+- `scripts/test_improvements.py`
+- `scripts/test_manual_compact.py`

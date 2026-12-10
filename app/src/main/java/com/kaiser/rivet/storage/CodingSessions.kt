@@ -191,12 +191,11 @@ internal class CodingSessions(
                 val message = messages[index]
                 recordPresentedFiles(db, id, messages, index)
                 val payload = json.encodeToString(AgentMessage.serializer(), message)
-                val eventId = db.insertOrThrow("events", null, ContentValues().apply {
+                db.insertOrThrow("events", null, ContentValues().apply {
                     put("session_id", id)
                     put("payload", payload)
                     put("created_at", System.currentTimeMillis())
                 })
-                if (message.isComposerPrompt()) putMeta(db, promptAnchorKey(id), eventId.toString())
                 db.insertOrThrow("active_events", null, ContentValues().apply {
                     put("session_id", id); put("payload", payload)
                 })
@@ -296,7 +295,7 @@ internal class CodingSessions(
             db.delete("usage", "session_id=?", arrayOf(id))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
-            db.delete("metadata", "key=?", arrayOf(promptAnchorKey(id)))
+            db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             db.execSQL("UPDATE sessions SET interrupted=0, summary='', active_generation=active_generation+1, updated_at=? WHERE id=?",
                 arrayOf(System.currentTimeMillis(), id))
@@ -507,7 +506,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
-            db.delete("metadata", "key=?", arrayOf(promptAnchorKey(id)))
+            db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             if (db.delete("sessions", "id=?", arrayOf(id)) != 1) throw IllegalArgumentException("Unknown session")
             val next = db.rawQuery("SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 1", null).use {
@@ -650,96 +649,74 @@ internal class CodingSessions(
 
     suspend fun recent(id: String, limit: Int = TRANSCRIPT_PAGE_SIZE): List<AgentMessage> = onDatabase { db ->
         require(limit in 1..500)
-        transcriptRows(db, id, Long.MAX_VALUE, older = true, limit = limit).asReversed().map { it.message }
+        buildList {
+            scanTranscript(db, id, Long.MAX_VALUE) { _, message ->
+                add(message)
+                size < limit
+            }
+            reverse()
+        }
     }
 
-    suspend fun liveTranscript(id: String): TranscriptPage = onDatabase { liveTranscript(it, id) }
-
-    private fun liveTranscript(db: SQLiteDatabase, id: String): TranscriptPage {
-        val rows = transcriptRows(db, id, Long.MAX_VALUE, older = true)
-        val tail = rows.take(TRANSCRIPT_PAGE_SIZE).asReversed()
-        val hasOlder = rows.size > tail.size
-        val anchor = if (hasOlder && tail.none { it.message.isComposerPrompt() })
-            promptBefore(db, id, tail.first().id) else null
-        val start = if (anchor == null) 0 else 1
+    internal suspend fun transcriptBefore(id: String, cursor: Long = Long.MAX_VALUE): TranscriptPage = onDatabase { db ->
+        var older: Long? = null
+        var latest = 0L
+        var first = 0L
+        var atBoundary = false
         val messages = buildList {
-            if (anchor != null) add(anchor)
-            for (i in start until tail.size) add(tail[i].message)
-        }
-        // Page from the contiguous tail, not from a pinned row that might be thousands of events away.
-        return TranscriptPage(messages, if (hasOlder) tail[start].id else null, newerCursor = null)
-    }
-
-    private fun promptAnchorKey(id: String) = "transcript-anchor-$id"
-
-    private fun promptBefore(db: SQLiteDatabase, id: String, before: Long): AgentMessage? {
-        val key = promptAnchorKey(id)
-        meta(db, key)?.let { saved ->
-            if (saved == "0") return null
-            db.rawQuery("SELECT payload FROM events WHERE session_id=? AND id=? AND id<?",
-                arrayOf(id, saved, before.toString())).use {
-                if (it.moveToFirst()) return decode(it.getString(0))
-            }
-        }
-        // Old databases and imported sessions predate the anchor. Backfill it on the first long turn.
-        val row = transcriptRows(db, id, before, older = true, limit = 1, accept = AgentMessage::isComposerPrompt)
-            .firstOrNull()
-        // A second store may already have saved a newer composer row.
-        db.execSQL("INSERT OR IGNORE INTO metadata(key,value) VALUES(?,?)",
-            arrayOf(key, row?.id?.toString() ?: "0"))
-        return row?.message
-    }
-
-    suspend fun olderTranscript(id: String, beforeEventId: Long? = null): TranscriptPage? = onDatabase { db ->
-        val before = beforeEventId ?: liveTranscript(db, id).olderCursor ?: return@onDatabase null
-        val rows = transcriptRows(db, id, before, older = true)
-        val page = rows.take(TRANSCRIPT_PAGE_SIZE).asReversed()
-        if (page.isEmpty()) null else historyPage(db, id, page,
-            page.first().id.takeIf { rows.size > page.size }, page.last().id)
-    }
-
-    suspend fun newerTranscript(id: String, afterEventId: Long): TranscriptPage? = onDatabase { db ->
-        val rows = transcriptRows(db, id, afterEventId, older = false)
-        val page = rows.take(TRANSCRIPT_PAGE_SIZE)
-        if (page.isEmpty()) null else historyPage(db, id, page, page.first().id,
-            page.last().id.takeIf { rows.size > page.size })
-    }
-
-    private fun historyPage(db: SQLiteDatabase, id: String, page: List<TranscriptEvent>,
-                            before: Long?, after: Long?): TranscriptPage {
-        val lastCall = page.lastOrNull { it.message.role != AgentRole.Context }?.message
-        // Tool results don't draw their own row. A call at the seam still needs its receipt.
-        val receipt = if (lastCall != null && lastCall.toolCalls.isNotEmpty()) {
-            transcriptRows(db, id, page.last().id, older = false, limit = 1) {
-                it.role != AgentRole.Context && it.internalContext == null
-            }.firstOrNull()?.message?.takeIf { row ->
-                row.role == AgentRole.Tool && row.toolResults.map { it.callId to it.name } ==
-                    lastCall.toolCalls.map { it.id to it.name }
-            }
-        } else null
-        return TranscriptPage(page.map { it.message }, before, after, receipt)
-    }
-
-    private data class TranscriptEvent(val id: Long, val message: AgentMessage)
-
-    private fun transcriptRows(
-        db: SQLiteDatabase, id: String, boundary: Long, older: Boolean, limit: Int = TRANSCRIPT_PAGE_SIZE + 1,
-        accept: (AgentMessage) -> Boolean = AgentMessage::isTranscriptEvent,
-    ): List<TranscriptEvent> = buildList {
-        val range = if (older) "id<? ORDER BY id DESC" else "id>? ORDER BY id"
-        var cursorId = boundary
-        while (size < limit) {
-            var read = 0
-            db.rawQuery("SELECT id,payload FROM events WHERE session_id=? AND $range LIMIT 64",
-                arrayOf(id, cursorId.toString())).use { cursor ->
-                while (size < limit && cursor.moveToNext()) {
-                    read++
-                    cursorId = cursor.getLong(0)
-                    val message = decode(cursor.getString(1))
-                    if (accept(message)) add(TranscriptEvent(cursorId, message))
+            scanTranscript(db, id, cursor) { eventId, message ->
+                if (atBoundary) {
+                    older = first
+                    false
+                } else {
+                    if (isEmpty()) latest = eventId
+                    first = eventId
+                    add(message)
+                    // Never orphan a turn's tools or separate a pinned prompt from its own history.
+                    atBoundary = size >= TRANSCRIPT_PAGE_SIZE && message.isComposerPrompt()
+                    true
                 }
             }
-            if (read < 64) break
+            reverse()
+        }
+        val beforeOpen = if (cursor == Long.MAX_VALUE && older != null) {
+            // Session events are written by AgentMessage's serializer (role is the leading field).
+            db.rawQuery("SELECT COUNT(*) FROM events WHERE session_id=? AND id<? " +
+                "AND payload GLOB '{\"role\":\"user\"*' AND instr(payload, '\"internalContext\":')=0",
+                arrayOf(id, first.toString())).use { it.moveToFirst(); it.getInt(0) }
+        } else 0
+        TranscriptPage(messages, older, latest, beforeOpen)
+    }
+
+    internal suspend fun compactionNoticesSince(id: String, after: Long): List<Pair<Long, AgentMessage>> = onDatabase { db ->
+        db.rawQuery("SELECT id,payload FROM events WHERE session_id=? AND id>? " +
+            "AND payload GLOB '{\"role\":\"context\"*' ORDER BY id", arrayOf(id, after.toString())).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val message = decode(cursor.getString(1))
+                    if (message.internalContext?.kind == CompactionNotice.KIND && message.isTranscriptEvent())
+                        add(cursor.getLong(0) to message)
+                }
+            }
+        }
+    }
+
+    private inline fun scanTranscript(
+        db: SQLiteDatabase, id: String, before: Long, next: (Long, AgentMessage) -> Boolean,
+    ) {
+        var boundary = before
+        while (true) {
+            var count = 0
+            db.rawQuery("SELECT id,payload FROM events WHERE session_id=? AND id<? ORDER BY id DESC LIMIT 64",
+                arrayOf(id, boundary.toString())).use { cursor ->
+                while (cursor.moveToNext()) {
+                    count++
+                    boundary = cursor.getLong(0)
+                    val message = decode(cursor.getString(1))
+                    if (message.isTranscriptEvent() && !next(boundary, message)) return
+                }
+            }
+            if (count < 64) return
         }
     }
 

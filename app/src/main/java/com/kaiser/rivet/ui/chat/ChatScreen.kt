@@ -177,6 +177,7 @@ import com.kaiser.rivet.agent.ActivityOutcome
 import com.kaiser.rivet.agent.AgentActivityProjection
 import com.kaiser.rivet.agent.AgentToolLifecycleStage
 import com.kaiser.rivet.chat.ChatUiState
+import com.kaiser.rivet.chat.transcriptKey
 import com.kaiser.rivet.chat.ChatErrorAction
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProjectBindingState
@@ -402,11 +403,9 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                 onChooseReasoning = chatViewModel::chooseReasoningLevel,
                                 onOpenPreview = preview::open,
                                 onLoadOlder = chatViewModel::loadOlderMessages,
-                                onLoadNewer = chatViewModel::loadNewerMessages,
-                                onLatest = chatViewModel::showLatestMessages,
                                 missingFiles = preview.missing,
                                 browser = chatViewModel.browser,
-                                workers = if (state.historyPage == null) workers else emptyList(),
+                                workers = workers,
                                 modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally))
                         }
                     }
@@ -582,14 +581,8 @@ private fun ModelSelector(active: ProviderConfig?, onOpen: () -> Unit) {
     }
 }
 
-private data class TimelineDisplayEntry(
-    val item: AgentConversationItem,
-    val messageIndex: Int? = null,
-    val standaloneThinking: String? = null,
-)
-
 @Composable
-internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
+internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         onOpenSettings: () -> Unit, onRetryProjectChanges: () -> Unit,
                         onDiscardProjectChanges: () -> Unit,
                         onRetryInterruptedTurn: () -> Unit,
@@ -602,28 +595,20 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                         modifier: Modifier = Modifier,
                         listState: LazyListState = rememberLazyListState(),
                         workers: List<WorkerRecord> = emptyList(),
-                        onLoadOlder: () -> Unit = {},
-                        onLoadNewer: () -> Unit = {},
-                        onLatest: () -> Unit = {}) {
-    val page = session.historyPage
-    val pageKey = page?.let { it.olderCursor ?: 0L }
-    val hasOlder = if (page == null) session.hasOlderMessages else page.olderCursor != null
-    // The run keeps publishing its live window while the reader stays on this frozen page.
-    val state = if (page == null) session else remember(page) {
-        ChatUiState(messages = page.displayMessages(), currentSessionId = session.currentSessionId)
-    }
+                        onLoadOlder: () -> Unit = {}) {
+    val hasOlder = state.hasOlderMessages
     val browserState by browser.state.collectAsState()
-    val showBrowserCard = page == null && browserState.chatPreviewVisible(state.currentSessionId)
+    val showBrowserCard = browserState.chatPreviewVisible(state.currentSessionId)
     val deliverables = remember(state.messages) { presentedFilesForTurns(state.messages) }
     val projection = remember(state.currentSessionId) { AgentActivityProjection() }
-    val timeline = remember(projection, state.messages, state.toolLifecycle, state.messageReasoning, workers) {
+    val timeline = remember(projection, state.messages, state.transcriptStart, state.toolLifecycle, state.messageReasoning, workers) {
         buildList {
             projection.forEachItem(state.messages, state.toolLifecycle, workers) { index, item ->
                 val message = state.messages[index]
                 val standalone = if (item is AgentConversationItem.Activity) {
                     splitMessageReasoning(message, storedReasoning(message, state.messageReasoning[index])).forActivity
                 } else null
-                add(TimelineDisplayEntry(item, index, standalone))
+                add(TimelineDisplayEntry(item, index, state.transcriptKey(index), standalone))
             }
         }
     }
@@ -687,35 +672,33 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
             hasError = state.error != null,
         )
     }
-    var openTurns by rememberSaveable(pageKey) { mutableStateOf(emptyList<Int>()) }
+    var followBottom by rememberSaveable(state.currentSessionId) { mutableStateOf(true) }
+    var openTurns by rememberSaveable(state.currentSessionId) { mutableStateOf(emptyList<Long>()) }
+    var readingParts by rememberSaveable(state.currentSessionId) { mutableStateOf(emptyMap<Long, Int>()) }
     val liveTurn = segmentedTurns.lastOrNull()?.takeIf { it.spec.isLive }
-    val liveTurnIndex = liveTurn?.turnIndex
+    val liveTurnId = liveTurn?.eventId
     val lastLiveProcess = liveTurn?.parts?.indexOfLast { it is TurnPart.Process } ?: -1
-    var expandedLivePart by rememberSaveable(liveTurnIndex, lastLiveProcess) {
-        mutableStateOf(lastLiveProcess)
+    var expandedLivePart by rememberSaveable(liveTurnId, lastLiveProcess) { mutableStateOf(lastLiveProcess) }
+    if (!followBottom && liveTurnId != null && liveTurnId !in readingParts) {
+        SideEffect { readingParts = readingParts + (liveTurnId to expandedLivePart) }
     }
-    LaunchedEffect(liveTurnIndex) {
-        liveTurnIndex?.let { openTurns = openTurns - it }
+    val bodyRows = remember(segmentedTurns, openTurns, readingParts.keys, deliverables) {
+        transcriptBodyRows(segmentedTurns, openTurns.toSet() + readingParts.keys, deliverables)
     }
-    val transcriptItems = segmentedTurns.sumOf { turn ->
-        val open = !turn.spec.canFold || turn.turnIndex in openTurns
-        val hidden = if (open) 0 else turn.processBodySize
-        1 + turn.parts.size - hidden + deliverables[turn.userItem?.messageIndex].orEmpty().size
-    }
-    val totalItems = transcriptItems + (if (hasOlder) 1 else 0) + (if (page != null) 1 else 0) +
+    val beforeBody = (if (hasOlder) 1 else 0) + (if (showInterruptedTurn) 1 else 0)
+    KeepReadingLine(listState, state.transcriptStart, bodyRows, beforeBody, followBottom)
+    val totalItems = bodyRows.size + beforeBody +
         (if (showBrowserCard) 1 else 0) +
         (if (streamingReasoning.isNotBlank()) 1 else 0) +
         (answerPages?.size ?: 0) +
         (if (liveStatusStart != null) 1 else 0) +
         (if (showActivity) 1 else 0) +
         (if (state.compacting) 1 else 0) +
-        (if (showInterruptedTurn) 1 else 0) +
         (if (state.notice != null) 1 else 0) +
         (if (state.error != null) 1 else 0) +
         (if (state.unsupportedReasoning != null) 1 else 0)
-    var followBottom by rememberSaveable(pageKey) { mutableStateOf(page == null) }
-    var pagingForward by remember { mutableStateOf(false) }
-    var scrollingToStart by remember(pageKey) { mutableStateOf(false) }
+    var scrollingToStart by remember { mutableStateOf(false) }
+    var lastDragWasOlder by remember { mutableStateOf(false) }
     val requestOlder by rememberUpdatedState(onLoadOlder)
     var lastAcceptedCount by rememberSaveable { mutableStateOf(state.acceptedMessageCount) }
     var lastCommandCount by rememberSaveable { mutableStateOf(state.commandAckCount) }
@@ -724,11 +707,12 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     var pausedTurnStart by rememberSaveable { mutableStateOf<Long?>(null) }
     val liveTurnStart by rememberUpdatedState(state.turnStartedAt.takeIf { streaming })
     val pausedForLiveTurn = liveTurnStart != null && pausedTurnStart == liveTurnStart
-    val transcriptScrollConnection = remember(listState, pageKey) {
+    val transcriptScrollConnection = remember(listState) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
-                    scrollingToStart = available.y > 0f
+                    lastDragWasOlder = available.y > 0f
+                    scrollingToStart = lastDragWasOlder
                     if (available.y > 0f && listState.canScrollBackward) {
                         pausedTurnStart = liveTurnStart
                     }
@@ -739,35 +723,28 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
             }
         }
     }
-    LaunchedEffect(listState, pageKey, hasOlder) {
+    LaunchedEffect(listState, hasOlder, state.transcriptStart) {
         if (hasOlder) androidx.compose.runtime.snapshotFlow {
-            scrollingToStart && !listState.canScrollBackward
+            scrollingToStart && listState.firstVisibleItemIndex <= 3
         }.collect { atStart ->
             if (atStart) {
                 scrollingToStart = false
-                pagingForward = false
+                followBottom = false
                 requestOlder()
             }
         }
     }
-    LaunchedEffect(pageKey) {
-        if (page != null && totalItems > 0) {
-            programmaticScroll = true
-            try {
-                if (pagingForward) listState.scrollToItem(0)
-                else scrollToConversationBottom(listState, totalItems - 1)
-            } finally { programmaticScroll = false }
-        }
-    }
-    LaunchedEffect(listState, pageKey) {
+    LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow { Triple(listState.isScrollInProgress, programmaticScroll, userScrolling) }
             .collect { (scrolling, programmatic, manual) ->
                 if (scrolling && !programmatic && !manual) {
                     userScrolling = true
                     followBottom = false
                 } else if (!scrolling && manual) {
-                    followBottom = page == null && !listState.canScrollForward &&
+                    followBottom = !lastDragWasOlder && !listState.canScrollForward &&
                         (liveTurnStart == null || pausedTurnStart != liveTurnStart)
+                    if (followBottom) readingParts = emptyMap()
+                    lastDragWasOlder = false
                     userScrolling = false
                 }
             }
@@ -777,7 +754,8 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     LaunchedEffect(state.acceptedMessageCount, state.commandAckCount) {
         val newReply = lastCommandCount != state.commandAckCount &&
             state.messages.lastOrNull()?.internalContext?.kind == CompactionNotice.COMMAND_KIND
-        if (page == null && (lastAcceptedCount != state.acceptedMessageCount || newReply)) {
+        if (lastAcceptedCount != state.acceptedMessageCount || newReply) {
+            readingParts = emptyMap()
             pausedTurnStart = null
             followBottom = true
         }
@@ -791,7 +769,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     // the list's edge until the next bucket, or for good if the stream stalled there (device
     // finding, kaiser, 2026-11-02). Growth is followed by the settle effect below; this one only
     // has to handle rows appearing or disappearing, which move everything at once.
-    LaunchedEffect(pageKey, segmentedTurns.size, streamingReasoning.isNotBlank(), textArrived,
+    LaunchedEffect(segmentedTurns.size, streamingReasoning.isNotBlank(), textArrived,
         state.streaming, state.activity, state.toolLifecycle, state.interruptedTurn, state.error,
         state.notice, showBrowserCard, state.compacting, totalItems, state.acceptedMessageCount, state.commandAckCount) {
         if (followBottom && totalItems > 0 && !userScrolling && !listState.isScrollInProgress) {
@@ -807,7 +785,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
     // bottom padding included — sits below the viewport's end, scroll by that gap. This is what
     // keeps the last row fully visible through a wrap, and it settles exactly on the content's
     // end, so the live-status row keeps the padding under it.
-    LaunchedEffect(listState, pageKey) {
+    LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow {
             val layout = listState.layoutInfo
             val last = layout.visibleItemsInfo.lastOrNull() ?: return@snapshotFlow 0
@@ -832,7 +810,7 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                         start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)) {
                     val rows = TranscriptRows(this)
                     if (hasOlder) rows.item(key = "earlier-messages") {
-                        TextButton(onClick = { pagingForward = false; onLoadOlder() }) { Text("Earlier messages") }
+                        TextButton(onClick = { followBottom = false; onLoadOlder() }) { Text("Earlier messages") }
                     }
                     if (showInterruptedTurn) rows.item(key = "interrupted-turn") {
                         InterruptedTurnRow(
@@ -842,57 +820,50 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                             onDismiss = onDismissInterruptedTurn,
                         )
                     }
-                    segmentedTurns.forEach { turn ->
-                        val isLastTurn = turn.turnIndex == segmentedTurns.lastIndex
-                        val isOpen = !turn.spec.canFold || turn.turnIndex in openTurns
-                        rows.item(key = turn.turnIndex) {
-                            TurnHeader(
-                                turn = turn,
-                                state = state,
-                                isLastTurn = isLastTurn,
-                                messageProgress = if (isLastTurn) messageProgress else 1f,
-                                isOpen = isOpen,
-                                onToggle = {
-                                    openTurns = if (isOpen) openTurns - turn.turnIndex else openTurns + turn.turnIndex
-                                },
-                            )
-                        }
-                        val firstPart = if (isOpen) 0 else turn.processBodySize
-                        rows.items(
-                            count = turn.parts.size - firstPart,
-                            key = { index -> "part-${turn.turnIndex}-${firstPart + index}" },
-                        ) { row ->
-                            val index = firstPart + row
-                            val part = turn.parts[index]
-                            if (part is TurnPart.Process) {
-                                val isLiveTurn = turn.spec.isLive
-                                TurnActivityPart(
-                                    part,
-                                    isLive = isLiveTurn && index == lastLiveProcess,
-                                    expanded = if (isLiveTurn) expandedLivePart == index else null,
-                                    onToggle = if (isLiveTurn) {
-                                        { expandedLivePart = if (expandedLivePart == index) -1 else index }
-                                    } else null,
-                                )
-                            } else TurnTextPart(part, state)
-                        }
-                        rows.items(deliverables[turn.userItem?.messageIndex].orEmpty()) { file ->
-                            if (file.inlineImage) {
-                                val links = LocalAssistantFileLinks.current
-                                val image = ChatMarkdownBlock.Image(file.description, file.path)
-                                if (isAppChatImagePath(file.path)) {
-                                    BrowserImage(image, "Screenshot unavailable.", inline = true)
-                                } else if (links != null) {
-                                    ProjectInlineImage(image, file.path, links, onOpenPreview)
-                                }
-                            } else {
-                                ProjectFileCard(PresentedFile(file.path, file.description),
+                    rows.items(bodyRows.size, key = { bodyRows[it].key }) { i ->
+                        when (val row = bodyRows[i]) {
+                            is TranscriptBodyRow.Header -> {
+                                val turn = row.turn
+                                val id = turn.eventId
+                                val last = turn.turnIndex == segmentedTurns.lastIndex
+                                TurnHeader(turn, state, last, if (last) messageProgress else 1f,
+                                    isOpen = row.open, keepLiveHeader = id in readingParts,
+                                    onToggle = {
+                                        readingParts = readingParts - id
+                                        openTurns = if (row.open) openTurns - id else openTurns + id
+                                    })
+                            }
+                            is TranscriptBodyRow.Part -> {
+                                val turn = row.turn
+                                val part = turn.parts[row.index]
+                                if (part is TurnPart.Process) {
+                                    val id = turn.eventId
+                                    val reading = readingParts[id]
+                                    val live = turn.spec.isLive
+                                    val choice = reading ?: expandedLivePart
+                                    TurnActivityPart(part, isLive = live && row.index == lastLiveProcess,
+                                        expanded = if (live || reading != null) choice == row.index else null,
+                                        onToggle = if (live || reading != null) ({
+                                            val next = if (choice == row.index) -1 else row.index
+                                            if (reading != null) readingParts = readingParts + (id to next)
+                                            else expandedLivePart = next
+                                        }) else null)
+                                } else TurnTextPart(part, state)
+                            }
+                            is TranscriptBodyRow.File -> {
+                                val file = row.file
+                                if (file.inlineImage) {
+                                    val links = LocalAssistantFileLinks.current
+                                    val image = ChatMarkdownBlock.Image(file.description, file.path)
+                                    if (isAppChatImagePath(file.path)) {
+                                        BrowserImage(image, "Screenshot unavailable.", inline = true)
+                                    } else if (links != null) {
+                                        ProjectInlineImage(image, file.path, links, onOpenPreview)
+                                    }
+                                } else ProjectFileCard(PresentedFile(file.path, file.description),
                                     missing = file.path in missingFiles, onOpen = { onOpenPreview(file.path) })
                             }
                         }
-                    }
-                    if (page != null) rows.item(key = "newer-messages") {
-                        TextButton(onClick = { pagingForward = true; onLoadNewer() }) { Text("Newer messages") }
                     }
                     if (showBrowserCard) rows.item(key = "live-browser") {
                         LiveBrowserCard(browser, browserState)
@@ -946,11 +917,11 @@ internal fun MessageList(session: ChatUiState, onDismissError: () -> Unit,
                 }
             }
         }
-        if (page != null || listState.canScrollForward || pausedForLiveTurn) {
+        if (listState.canScrollForward || pausedForLiveTurn || readingParts.isNotEmpty()) {
             Surface(
                 onClick = {
-                    if (page != null) onLatest()
-                    else jumpScope.launch {
+                    jumpScope.launch {
+                        readingParts = emptyMap()
                         userScrolling = false
                         pausedTurnStart = null
                         followBottom = true
@@ -1111,6 +1082,7 @@ private fun TurnHeader(
     isLastTurn: Boolean,
     messageProgress: Float,
     isOpen: Boolean,
+    keepLiveHeader: Boolean,
     onToggle: () -> Unit,
 ) {
     val lastAnswer = turn.answerItem?.item as? AgentConversationItem.Message
@@ -1150,14 +1122,14 @@ private fun TurnHeader(
                     MessageRow(
                         message = entry.item.message,
                         reasoning = storedReasoning(entry.item.message,
-                            entry.messageIndex?.let { state.messageReasoning[it] }),
-                        messageKey = entry.messageIndex ?: entry.item.message.hashCode(),
+                            state.messageReasoning[entry.messageIndex]),
+                        messageKey = entry.eventId.toInt(),
                     )
                 }
             }
         }
 
-        if (turn.processBodySize > 0 && !turn.spec.isLive) {
+        if (turn.processBodySize > 0 && !turn.spec.isLive && !keepLiveHeader) {
             val stoppedNotice = isLastTurn && (state.notice == "Stopped. Any saved project changes remain." ||
                 state.notice == "Stopped. Any completed changes remain in the project.")
             val label = when {
@@ -1192,7 +1164,7 @@ private fun TurnActivityPart(
     val groups = part.items.mapNotNull { (it.item as? AgentConversationItem.Activity)?.group }
     val thinking = part.items.mapNotNull { it.standaloneThinking }.filter { it.isNotBlank() }
     if (groups.isNotEmpty() || thinking.isNotEmpty()) {
-        ActivityRow(groups, thinking, isLive, expanded, onToggle)
+        ActivityRow(part.firstEventId, groups, thinking, isLive, expanded, onToggle)
     }
 }
 
@@ -1203,11 +1175,11 @@ private fun TurnTextPart(part: TurnPart<TimelineDisplayEntry>, state: ChatUiStat
             val entry = part.item
             val item = entry.item as? AgentConversationItem.Message ?: return
             val owned = splitMessageReasoning(item.message,
-                storedReasoning(item.message, entry.messageIndex?.let { state.messageReasoning[it] }))
+                storedReasoning(item.message, state.messageReasoning[entry.messageIndex]))
             MessageRow(
                 message = item.message,
                 reasoning = owned.forAnswer,
-                messageKey = entry.messageIndex ?: item.message.hashCode(),
+                messageKey = entry.eventId.toInt(),
             )
         }
         is TurnPart.Notice -> (part.item.item as? AgentConversationItem.SystemNotice)?.let {
@@ -1306,16 +1278,14 @@ private fun ProcessGroupHeader(
 
 @Composable
 private fun ActivityRow(
+    processId: Long,
     groups: List<AgentActivityGroup>,
     thinking: List<String>,
     isLive: Boolean,
     expanded: Boolean?,
     onToggle: (() -> Unit)?,
 ) {
-    val groupKey = remember(groups, thinking) {
-        groups.joinToString("|") { it.id } + "#thinking=" + thinking.joinToString("|")
-    }
-    var opened by rememberSaveable(groupKey) { mutableStateOf(false) }
+    var opened by rememberSaveable(processId) { mutableStateOf(false) }
     val isExpanded = expanded ?: opened
 
     val operations = remember(groups) { groups.flatMap { it.operations } }
@@ -1350,7 +1320,7 @@ private fun ActivityRow(
                     ReasoningRow(
                         text,
                         streaming = false,
-                        id = "thinking-$groupKey-$index",
+                        id = "thinking-$processId-$index",
                     )
                 }
                 operations.forEach { operation -> ActivityOperationRow(operation) }

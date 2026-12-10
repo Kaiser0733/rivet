@@ -14,7 +14,6 @@ import com.kaiser.rivet.runtime.TurnRunContext
 import com.kaiser.rivet.storage.CodingSessionHeader
 import com.kaiser.rivet.storage.ContextEstimate
 import com.kaiser.rivet.storage.SessionModelSelection
-import com.kaiser.rivet.storage.TranscriptPage
 import com.kaiser.rivet.storage.SessionUsage
 import com.kaiser.rivet.agent.ProjectStateFiles
 import com.kaiser.rivet.agent.RunJournal
@@ -29,7 +28,10 @@ import kotlinx.coroutines.flow.update
 internal data class SessionRunUi(
     val messages: List<AgentMessage> = emptyList(),
     val hasOlderMessages: Boolean = false,
-    val historyPage: TranscriptPage? = null,
+    val transcriptStart: Long = 0,
+    val transcriptCursor: Long? = null,
+    val transcriptNoticeId: Long = 0,
+    val transcriptPriorTurns: Int = 0,
     val streaming: Boolean = false,
     val compacting: Boolean = false,
     val streamingText: String = "",
@@ -157,7 +159,10 @@ private data class SessionRunSnapshot(
     fun project() = ChatUiState(
         messages = run.messages,
         hasOlderMessages = run.hasOlderMessages,
-        historyPage = run.historyPage,
+        transcriptStart = run.transcriptStart,
+        transcriptCursor = run.transcriptCursor,
+        transcriptNoticeId = run.transcriptNoticeId,
+        transcriptPriorTurns = run.transcriptPriorTurns,
         ready = screen.ready,
         streaming = run.streaming,
         compacting = run.compacting,
@@ -225,7 +230,10 @@ private data class SessionRunSnapshot(
             run = SessionRunUi(
                 messages = state.messages,
                 hasOlderMessages = state.hasOlderMessages,
-                historyPage = state.historyPage,
+                transcriptStart = state.transcriptStart,
+                transcriptCursor = state.transcriptCursor,
+                transcriptNoticeId = state.transcriptNoticeId,
+                transcriptPriorTurns = state.transcriptPriorTurns,
                 streaming = state.streaming,
                 compacting = state.compacting,
                 streamingText = state.streamingText,
