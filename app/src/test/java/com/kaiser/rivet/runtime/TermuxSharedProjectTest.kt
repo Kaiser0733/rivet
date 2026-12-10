@@ -24,6 +24,7 @@ import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -122,7 +123,7 @@ class TermuxSharedProjectTest {
         return Json.parseToJsonElement(result.content).jsonObject
     }
 
-    private fun grantedTree(authority: String, folder: File): SafWorkspace {
+    private fun grantedTree(authority: String, folder: File, providerRoot: File = project): SafWorkspace {
         val info = ProviderInfo().apply {
             this.authority = authority
             exported = true
@@ -131,7 +132,7 @@ class TermuxSharedProjectTest {
             writePermission = "android.permission.MANAGE_DOCUMENTS"
         }
         val provider = Robolectric.buildContentProvider(LocalTreeForTermux::class.java).create(info).get()
-        provider.root = project
+        provider.root = providerRoot
         val uri = DocumentsContract.buildTreeDocumentUri(authority, provider.id(folder))
         app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         return SafWorkspace(app.contentResolver, uri)
@@ -341,6 +342,194 @@ class TermuxSharedProjectTest {
         val result = run("touch must-not-run", tree = termuxTree(data, shortcut, privateMount = "/data/user/98765/com.termux"))
         assertEquals(result.toString(), "termux_workspace_alias_mismatch", result["error"]?.jsonPrimitive?.content)
         assertFalse("workspace_path" in result || other.resolve("must-not-run").exists())
+    }
+
+    private fun mountTermuxAlias(path: String, target: File, subfolder: String? = null): SafWorkspace {
+        val data = home.resolve("alias-data")
+        val shortcut = data.resolve("files/home/$path").also { check(it.parentFile!!.mkdirs()) }
+        Files.createSymbolicLink(shortcut.toPath(), target.toPath())
+        val primary = Environment.getExternalStorageDirectory()
+        for (alias in listOf("/sdcard", "/storage/self/primary")) shellMounts[alias] = primary.path
+        shellMounts["/data/data/com.termux"] = data.path
+        val picked = subfolder?.let(shortcut::resolve) ?: shortcut
+        return termuxTree(data, picked, privateMount = "/data/user/0/com.termux")
+    }
+
+    private suspend fun assertSharedCommand(receipt: JsonObject, folder: File, files: SafWorkspace) {
+        assertEquals(receipt.toString(), folder.path, receipt["workspace_path"]?.jsonPrimitive?.content)
+        assertEquals(receipt.toString(), ".", receipt["file_tool_root"]?.jsonPrimitive?.content)
+        assertEquals(receipt.toString(), "0", receipt["exit_code"]?.jsonPrimitive?.content)
+        assertFalse(receipt.toString(), "workspace" in receipt || "error" in receipt)
+        val output = WorkspacePath.parse(receipt.getValue("output_path").jsonPrimitive.content)
+        assertEquals(receipt["stdout"]?.jsonPrimitive?.content, files.readTextFile(output).text)
+        val token = output.parent()
+        assertEquals("seen:${token.name}\n", files.readTextFile(token.child("access.txt")).text)
+    }
+
+    private fun assertAliasRefusal(receipt: JsonObject) {
+        assertEquals(receipt.toString(), "termux_workspace_alias_mismatch", receipt["error"]?.jsonPrimitive?.content)
+        assertFalse(receipt.toString(), "workspace" in receipt)
+        assertTrue(receipt.toString(), receipt["required_action"]?.jsonPrimitive?.content.orEmpty().isNotBlank())
+        assertNoWorkspaceProof(receipt)
+    }
+
+    private suspend fun whileSandboxWrites(
+        tools: AgentToolExecutor,
+        action: suspend () -> JsonObject,
+    ): JsonObject = coroutineScope {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        sandboxCommandStarted = { entered.complete(Unit); release.await() }
+        val writer = async { tools.call("run_command", "printf sandbox > kept") }
+        val receipt = try {
+            withTimeout(15_000) {
+                entered.await()
+                assertFalse("sandbox command no longer owns the workspace", writer.isCompleted)
+                action()
+            }
+        } finally {
+            release.complete(Unit)
+            sandboxCommandStarted = {}
+        }
+        val finished = writer.await()
+        assertEquals(finished.toString(), "0", finished["exit_code"]?.jsonPrimitive?.content)
+        receipt
+    }
+
+    private data class DownloadProject(val folder: File, val external: SafWorkspace, val picked: SafWorkspace) {
+        val alias get() = "/sdcard/Download/${folder.name}"
+    }
+
+    private fun downloadProject(redirect: File? = null): DownloadProject {
+        val downloads = Environment.getExternalStorageDirectory().resolve("Download").apply { check(isDirectory || mkdirs()) }
+        val folder = downloads.resolve(project.name).apply { check(mkdir()) }
+        val external = grantedTree(workspace.tree.authority!!, folder, providerRoot = folder)
+        val picked = mountTermuxAlias("storage/downloads", downloads, folder.name)
+        if (redirect != null) {
+            check(redirect.resolve(folder.name).mkdir())
+            val link = home.resolve("alias-data/files/home/storage/downloads").toPath()
+            Files.delete(link)
+            Files.createSymbolicLink(link, redirect.toPath())
+        }
+        return DownloadProject(folder, external, picked)
+    }
+
+    @Test fun downloadsShortcutWithExplicitStorageCwdsSharesFilesAndProof() = runBlocking {
+        val (folder, external, picked) = downloadProject()
+        val tools = executor(external, picked, bridgeProject = picked)
+        picked.createToolFile(WorkspacePath.parse("seed"), "hello from SAF")
+        val suffix = "Download/${folder.name}"
+        val paths = listOf("/sdcard/$suffix", "/storage/self/primary/$suffix", folder.path)
+        for ((index, cwd) in paths.withIndex()) {
+            val name = "reply-$index"
+            val receipt = tools.call("termux_command", "cat seed > $name && pwd -P", cwd)
+            assertSharedCommand(receipt, folder, external)
+            assertEquals(folder.canonicalPath, receipt["stdout"]?.jsonPrimitive?.content?.trim())
+            assertEquals("hello from SAF", external.readTextFile(WorkspacePath.parse(name)).text)
+        }
+    }
+
+    @Test fun downloadsShortcutCwdCannotWriteDuringDeviceStorageSandboxCommand() = runBlocking {
+        val (folder, external, picked) = downloadProject()
+        val tools = executor(external, picked, bridgeProject = picked)
+        val cwd = "/sdcard/Download/${folder.name}"
+        val blocked = whileSandboxWrites(tools) {
+            tools.call("termux_command", "touch unguarded-write", cwd)
+        }
+        assertFalse(blocked.toString(), folder.resolve("unguarded-write").exists())
+        assertEquals(blocked.toString(), "termux_workspace_busy", blocked["error"]?.jsonPrimitive?.content)
+        assertNoWorkspaceProof(blocked)
+        assertEquals("sandbox", folder.resolve("kept").readText())
+        val retried = tools.call("termux_command", "printf termux > kept", cwd)
+        assertSharedCommand(retried, folder, external)
+        assertEquals("termux", tools.call("run_command", "cat kept")["stdout"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun deviceStorageBindingSharesAKnownTermuxDownloadAliasWithTheSameLock() = runBlocking {
+        val (folder, external, picked) = downloadProject()
+        val tools = executor(external, picked)
+        val suffix = "files/home/storage/downloads/${folder.name}"
+        val blocked = whileSandboxWrites(tools) {
+            tools.call("termux_command", "touch reverse-download-write", "/data/data/com.termux/$suffix")
+        }
+        assertFalse(blocked.toString(), folder.resolve("reverse-download-write").exists())
+        assertEquals(blocked.toString(), "termux_workspace_busy", blocked["error"]?.jsonPrimitive?.content)
+        assertNoWorkspaceProof(blocked)
+        assertEquals("sandbox", folder.resolve("kept").readText())
+        val cwd = "/data/user/0/com.termux/$suffix"
+        val receipt = tools.call("termux_command", "printf reverse > kept && pwd -P", cwd)
+        assertSharedCommand(receipt, folder, external)
+        assertEquals(folder.canonicalPath, receipt["stdout"]?.jsonPrimitive?.content?.trim())
+        assertEquals("reverse", tools.call("run_command", "cat kept")["stdout"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun retargetedDownloadsShortcutWithExplicitCwdStopsBeforePayload() = runBlocking {
+        val other = home.resolve("different-downloads").apply { check(mkdir()) }
+        val fixture = downloadProject(other)
+        val tools = executor(fixture.external, fixture.picked, bridgeProject = fixture.picked)
+        val receipt = tools.call("termux_command", "touch retargeted-write", fixture.alias)
+        assertFalse(receipt.toString(), fixture.folder.resolve("retargeted-write").exists())
+        assertFalse(receipt.toString(), other.resolve(fixture.folder.name).resolve("retargeted-write").exists())
+        assertAliasRefusal(receipt)
+    }
+
+    @Test fun unknownTermuxPickerSymlinkRefusesExplicitPublicAndPhysicalCwds() = runBlocking {
+        val picked = mountTermuxAlias("projects", project)
+        val tools = executor(workspace, picked, bridgeProject = picked)
+        val paths = listOf("/sdcard/${project.name}", "/storage/self/primary/${project.name}", project.path)
+        val receipts = paths.mapIndexed { index, cwd ->
+            tools.call("termux_command", "touch alias-stray-$index", cwd)
+        }
+        for ((index, receipt) in receipts.withIndex()) {
+            assertFalse("${paths[index]}: $receipt", project.resolve("alias-stray-$index").exists())
+            assertFalse(receipt.toString(), home.resolve("alias-stray-$index").exists())
+            assertAliasRefusal(receipt)
+        }
+    }
+
+    @Test fun deviceStorageProjectRefusesACustomTermuxAliasToTheSameFolder() = runBlocking {
+        val picked = mountTermuxAlias("projects", project)
+        val tools = executor(workspace, picked)
+        val cwd = "/data/user/0/com.termux/files/home/projects"
+        val receipt = tools.call("termux_command", "touch reverse-stray", cwd)
+        assertFalse(receipt.toString(), project.resolve("reverse-stray").exists() || home.resolve("reverse-stray").exists())
+        assertAliasRefusal(receipt)
+    }
+
+    @Test fun noActiveProjectDoesNotBypassAStoredTermuxAlias() = runBlocking {
+        val picked = mountTermuxAlias("projects", project)
+        val tools = executor(workspace, picked, bridgeProject = null)
+        val receipt = tools.call("termux_command", "touch unbound-stray", "/sdcard/${project.name}")
+        assertFalse(receipt.toString(), project.resolve("unbound-stray").exists() || home.resolve("unbound-stray").exists())
+        assertAliasRefusal(receipt)
+    }
+
+    @Test fun deviceStorageCwdCannotWriteDuringSandboxCommandOnItsTermuxAlias() = runBlocking {
+        val picked = mountTermuxAlias("projects", project)
+        val tools = executor(picked, picked, bridgeProject = workspace)
+        val cwd = "/sdcard/${project.name}"
+        val blocked = whileSandboxWrites(tools) {
+            tools.call("termux_command", "touch reverse-concurrent-write", cwd)
+        }
+        assertFalse(blocked.toString(), project.resolve("reverse-concurrent-write").exists())
+        assertEquals(blocked.toString(), "termux_workspace_busy", blocked["error"]?.jsonPrimitive?.content)
+        assertNoWorkspaceProof(blocked)
+        assertEquals("sandbox", project.resolve("kept").readText())
+        val retried = tools.call("termux_command", "printf termux > kept", cwd)
+        assertSharedCommand(retried, project, workspace)
+        assertEquals("termux", tools.call("run_command", "cat kept")["stdout"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun disjointPrivateAbsoluteCwdStillRunsWithoutSharedProof() = runBlocking {
+        val privateDir = lostTermuxData().resolve("files/home/scratch").apply { check(mkdirs()) }
+        val tools = executor(workspace, workspace)
+        val receipt = tools.call("termux_command", "printf private > non-project && pwd -P", privateDir.path)
+        assertEquals(receipt.toString(), "0", receipt["exit_code"]?.jsonPrimitive?.content)
+        assertEquals(privateDir.canonicalPath, receipt["stdout"]?.jsonPrimitive?.content?.trim())
+        assertTrue(receipt.toString(), receipt["workspace"]?.jsonPrimitive?.content.orEmpty().contains("Termux-only"))
+        assertNoWorkspaceProof(receipt)
+        assertEquals("private", privateDir.resolve("non-project").readText())
+        assertFalse(home.resolve("non-project").exists() || project.resolve("non-project").exists())
     }
 
     @Test fun aWholeTermuxHomeIsNotAnAutomaticProjectOrCopy() = runBlocking {

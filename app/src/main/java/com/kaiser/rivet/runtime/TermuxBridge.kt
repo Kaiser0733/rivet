@@ -122,13 +122,20 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         resolveGrant: suspend (String) -> SafWorkspace,
     ): Location {
         val lostProject = currentCoroutineContext()[TurnRunContext]?.initialWorkspaceId.takeIf { project == null }
+        var aliasToVerify: String? = null
         val route = if (cwd.startsWith('/')) {
-            if (lostProject != null) return privateCwdAfterLoss(cwd, lostProject)
+            if (lostProject != null) return guardedPrivateCwd(cwd, Uri.parse(lostProject), afterLoss = true)
             val root = project?.let(::sharedRoot)
+            val primary = Environment.getExternalStorageDirectory()
             val path = root?.let {
-                TermuxWorkspace.relative(it.directory, cwd, Environment.getExternalStorageDirectory())
-                    ?: it.termux?.pickerPaths?.firstNotNullOfOrNull { picker -> TermuxWorkspace.relative(picker, cwd) }
-            } ?: return Location(cwd)
+                val relative = TermuxWorkspace.relative(it.directory, cwd, primary)
+                    ?: it.pickerPaths.firstNotNullOfOrNull { picker -> TermuxWorkspace.relative(picker, cwd) }
+                if (relative != null && it.picked != null) aliasToVerify = cwd
+                relative ?: termuxApp()?.dataDir
+                    ?.let { data -> TermuxWorkspace.termuxSubfolder(cwd.trimEnd('/'), data, primary) }
+                    ?.takeIf { alias -> alias.projectedStorage }
+                    ?.let { alias -> TermuxWorkspace.relative(it.directory, alias.directory.path)?.also { aliasToVerify = cwd } }
+            } ?: return guardedPrivateCwd(cwd, project?.tree)
             GrantPath(null, path)
         } else GrantPath.parse(if (cwd == ".") "" else cwd.removePrefix("./"))
         if (route.readOnly) throw AgentWorkspaceFailure("termux_workspace_read_only")
@@ -151,17 +158,27 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         val path = route.path.child(".rivet-termux").child(token)
         val folder = File(local, ".rivet-termux/$token")
         val files = OutputFiles(workspace, path, route.qualify(path.value), folder.path, token)
-        return Location(local.path, files, root.directory.path, route.prefix ?: ".", termux = root.termux)
+        return Location(local.path, files, root.directory.path, route.prefix ?: ".",
+            sharedRoot = root, aliasCwd = aliasToVerify?.takeUnless { it == local.path })
     }
 
-    private fun privateCwdAfterLoss(cwd: String, original: String): Location {
-        val tree = Uri.parse(original)
-        if (tree.scheme != "content" || tree.pathSegments.size != 2 || !DocumentsContract.isTreeUri(tree) ||
-            tree.encodedQuery != null || tree.encodedFragment != null) throw AgentWorkspaceFailure("workspace_unavailable")
-        val root = sharedRoot(tree) ?: throw AgentWorkspaceFailure("workspace_unavailable")
-        val oldPaths = listOfNotNull(root.directory.path, root.termux?.selected?.path)
-        val privateCwd = TermuxPrivateCwd.outsideProject(cwd, termuxApp()?.dataDir, oldPaths)
-            ?: throw AgentWorkspaceFailure("workspace_unavailable")
+    private fun guardedPrivateCwd(cwd: String, project: Uri?, afterLoss: Boolean = false): Location {
+        val refusal = if (afterLoss) "workspace_unavailable" else "termux_workspace_alias_mismatch"
+        val trees = buildSet {
+            project?.let(::add)
+            for (grant in app.contentResolver.persistedUriPermissions) {
+                if (grant.isReadPermission && grant.uri.authority in LOCAL_TREE_AUTHORITIES) add(grant.uri)
+            }
+        }
+        val paths = trees.flatMap { tree ->
+            val root = sharedRoot(tree) ?: throw AgentWorkspaceFailure(refusal)
+            // Check both the projected path and the actual picker path. The
+            // latter can have been retargeted or physically alias another tree.
+            listOfNotNull(root.directory.path, root.picked?.path)
+        }
+        val privateCwd = if (afterLoss) TermuxPrivateCwd.outsideProject(cwd, termuxApp()?.dataDir, paths)
+            else TermuxPrivateCwd.outsideWorkspaces(cwd, paths)
+        if (privateCwd == null) throw AgentWorkspaceFailure(refusal)
         return Location(privateCwd.path, privateCwd = privateCwd)
     }
 
@@ -175,39 +192,45 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
             if (project != null) {
                 val other = sharedRoot(project)?.directory?.toPath()
                 // Opaque IDs need not encode the relationship to the active project.
-                if (other == null || grantRoot == null || overlaps(other)) add(project.tree.toString())
+                if (project.tree.authority == TERMUX_DOCUMENTS || other == null || grantRoot == null || overlaps(other)) {
+                    add(project.tree.toString())
+                }
             }
             // A grant can be used without a project, then its parent reopened from another chat.
             if (grantRoot != null) for (permission in app.contentResolver.persistedUriPermissions) {
                 if (!permission.isReadPermission || permission.uri.toString() in this) continue
-                val other = sharedRoot(SafWorkspace(app.contentResolver, permission.uri))?.directory?.toPath() ?: continue
+                // An alternate Termux picker URI can already have a live
+                // sandbox writer. Its symlink target is not readable by Rivet.
+                if (permission.uri.authority == TERMUX_DOCUMENTS) {
+                    add(permission.uri.toString())
+                    continue
+                }
+                val other = sharedRoot(permission.uri)?.directory?.toPath() ?: continue
                 if (overlaps(other)) add(permission.uri.toString())
             }
         }.toList()
     }
 
-    private data class SharedRoot(val directory: File, val termux: TermuxWorkspace.HomeSelection? = null)
-
-    private fun sharedRoot(workspace: SafWorkspace): SharedRoot? = sharedRoot(workspace.tree)
+    private fun sharedRoot(workspace: SafWorkspace): TermuxWorkspace.Root? = sharedRoot(workspace.tree)
 
     @Suppress("DEPRECATION")
-    private fun sharedRoot(tree: Uri): SharedRoot? {
-        if (!DocumentsContract.isTreeUri(tree)) return null
+    private fun sharedRoot(tree: Uri): TermuxWorkspace.Root? {
+        if (tree.scheme != "content" || tree.pathSegments.size != 2 || !DocumentsContract.isTreeUri(tree) ||
+            tree.encodedQuery != null || tree.encodedFragment != null) return null
         val treeId = DocumentsContract.getTreeDocumentId(tree)
         if (tree.authority == TERMUX_DOCUMENTS) {
             // Only Termux's own DocumentsProvider defines its IDs as absolute paths.
             val provider = app.packageManager.resolveContentProvider(TERMUX_DOCUMENTS, 0) ?: return null
             if (provider.packageName != TermuxCommand.PACKAGE) return null
-            val selection = TermuxWorkspace.termuxSubfolder(treeId, provider.applicationInfo?.dataDir ?: return null,
-                Environment.getExternalStorageDirectory()) ?: return null
-            return SharedRoot(selection.directory, selection)
+            return TermuxWorkspace.termuxSubfolder(treeId, provider.applicationInfo?.dataDir ?: return null,
+                Environment.getExternalStorageDirectory())
         }
-        return TermuxWorkspace.root(tree.authority, treeId) { id ->
+        return TermuxWorkspace.storageRoot(tree.authority, treeId) { id ->
             if (id == "primary") Environment.getExternalStorageDirectory()
             else if (Build.VERSION.SDK_INT >= 30) app.getSystemService(StorageManager::class.java)
                 ?.storageVolumes?.firstOrNull { it.uuid != null && it.uuid.equals(id, ignoreCase = true) }?.directory
             else null
-        }?.let { SharedRoot(it) }
+        }
     }
 
     private suspend fun execute(args: Arguments, location: Location, wrapper: String? = null): TermuxRunResult = withContext(Dispatchers.Main.immediate) {
@@ -225,14 +248,12 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
             TermuxResultReceiver.register(action) { outcome ->
                 val result = outcome.toResult(fallback != null)
                 returned.complete(if (privateCwd != null && privateCwd.wasRefused(result, id)) {
-                    TermuxRunResult(error = "workspace_unavailable")
+                    TermuxRunResult(error = privateCwd.refusalCode)
                 } else result)
             }
             val command = wrapper ?: fallback?.let {
                 TermuxCommand.inSharedDirectory(args.command, requireNotNull(location.root), location.cwd,
-                    it.absolute, it.token, OUTPUT_BYTES, location.termux, args.cwd.takeIf { cwd ->
-                        cwd.startsWith('/') && cwd != location.cwd
-                    })
+                    it.absolute, it.token, OUTPUT_BYTES, location.sharedRoot, location.aliasCwd)
             } ?: privateCwd?.command(args.command, id) ?: TermuxCommand.inTermuxOnlyDirectory(args.command, location.cwd)
             // Enter cwd in the shell: a missing workdir must never send a project command to HOME.
             val spec = buildRunCommandIntent(args.command, "")
@@ -325,8 +346,8 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
 
     private data class Location(
         val cwd: String, val files: OutputFiles? = null, val root: String? = null, val toolRoot: String? = null,
-        val copy: TermuxFolderCopy? = null, val termux: TermuxWorkspace.HomeSelection? = null,
-        val privateCwd: TermuxPrivateCwd? = null,
+        val copy: TermuxFolderCopy? = null, val sharedRoot: TermuxWorkspace.Root? = null,
+        val aliasCwd: String? = null, val privateCwd: TermuxPrivateCwd? = null,
     )
     private data class Arguments(val command: String, val cwd: String, val timeout: Long)
     private fun TermuxOutcome.toResult(filePreview: Boolean) = TermuxRunResult(
@@ -351,8 +372,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
                     if (result.error in setOf("termux_copy_pending", "termux_copy_unconfirmed", "termux_copy_retained")) {
                         put("recovery_path", location.copy.recoveryPath)
                     }
-                } else if (location != null && location.root == null &&
-                    (location.privateCwd == null || result.error == null && result.exitCode != null)) {
+                } else if (location?.privateCwd != null && result.error == null && result.exitCode != null) {
                     put("workspace", "Not shared. This cwd is Termux-only. For project files, omit cwd or use grants/<id>. " +
                         "If no project is bound, use Projects → Move this chat and select the existing folder.")
                 } else if (location?.root != null && result.exitCode != null && result.error == null) {
@@ -393,6 +413,8 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
 
     companion object {
         private const val TERMUX_DOCUMENTS = "com.termux.documents"
+        private val LOCAL_TREE_AUTHORITIES = setOf(TERMUX_DOCUMENTS,
+            "com.android.externalstorage.documents", "com.android.providers.downloads.documents")
         private const val OUTPUT_BYTES = AgentLoop.MAX_TOOL_RESULT_BYTES / 4
         val definition = AgentToolDefinition(
             "termux_command",

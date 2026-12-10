@@ -34,10 +34,10 @@ internal object TermuxCommand {
     }
 
     fun inSharedDirectory(command: String, root: String, cwd: String, folder: String, token: String, previewBytes: Int,
-                          selection: TermuxWorkspace.HomeSelection? = null, aliasCwd: String? = null): String {
+                          selection: TermuxWorkspace.Root? = null, aliasCwd: String? = null): String {
         val proof = quote("$folder/access.txt")
         val enter = if (selection == null) "cd -- ${quote(cwd)}" else "true"
-        return selection?.let { verifiedHomeDirectory(it, root, cwd, token, aliasCwd) }.orEmpty() + """
+        return selection?.let { verifiedSharedDirectory(it, root, cwd, token, aliasCwd) }.orEmpty() + """
             export RIVET_WORKSPACE=${quote(root)}
             if ! $enter || ! [ -r . ] || ! [ -w . ] || ! [ -x . ] ||
                 ! IFS= read -r proof < $proof || [ "${'$'}proof" != ${quote(token)} ] ||
@@ -48,13 +48,13 @@ internal object TermuxCommand {
         """.trimIndent() + "\n" + withFileOutput(command, folder, previewBytes)
     }
 
-    private fun verifiedHomeDirectory(selection: TermuxWorkspace.HomeSelection, root: String, cwd: String,
+    private fun verifiedSharedDirectory(selection: TermuxWorkspace.Root, root: String, cwd: String,
                                       token: String, aliasCwd: String?): String {
         require(cwd == root || cwd.startsWith("$root/"))
         val suffix = cwd.removePrefix(root)
         val aliasCheck = aliasCwd?.let { """ ! rivet_check_dir ${quote(it)} "${'$'}rivet_cwd" ||""" }.orEmpty()
-        // Resolve private paths in the Termux UID, not in Rivet. Keep the
-        // physically verified cwd open for the user command.
+        // Resolve paths in the Termux UID and use the same physically checked cwd
+        // for the nonce proof and user command. Do not follow an in-project escape.
         return """
             rivet_check_dir() {
                 cd -Pe -- "${'$'}1" 2>/dev/null && [ "${'$'}PWD" = "${'$'}2" ]
