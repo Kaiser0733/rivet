@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import importlib.machinery
 import os
 from pathlib import Path
@@ -5,7 +6,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import uuid
 import zipfile
 
 
@@ -68,12 +71,56 @@ class PythonNetworkModulesTest(unittest.TestCase):
         for asset in (ASSETS / "python-network").glob("*.py"):
             shutil.copyfile(asset, stdlib / asset.name)
         self.dynload = dynload
+        self.session, self.owner = self.enterContext(self.native_owner())
 
-    def run_python(self, body, session="a" * 32):
+    @contextmanager
+    def native_owner(self):
+        import fcntl
+
+        session = uuid.uuid4().hex
+        handles = {}
+        descriptors = []
+        try:
+            for name, key in ((TLS, "RIVET_SSL_PERMIT"), (IDNA, "RIVET_UNICODE_PERMIT")):
+                path = self.home / f"{session}-{name}.pipe"
+                os.mkfifo(path, 0o600)
+                fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+                descriptors.append(fd)
+                fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 1, os.SEEK_SET)
+                os.write(fd, b"Y")
+                info = os.fstat(fd)
+                handles[key] = f"{info.st_dev}:{info.st_ino}:{path}"
+            yield session, handles
+        finally:
+            for fd in descriptors:
+                os.close(fd)
+
+    def start_python(self, body, session=None, owner=None, trace=None):
+        if session is None:
+            session, owner = self.session, self.owner
         env = {**os.environ, "PYTHONHOME": str(self.home), "PYTHONPATH": "",
                "RIVET_PYTHON_SESSION": session}
-        return subprocess.run([self.command, "-B", "-S", "-c", DYNAMIC_IMPORTS + body],
-                              cwd=self.home, env=env, text=True, capture_output=True, timeout=15)
+        if owner is not None:
+            env.update(owner)
+        if trace is not None:
+            body = f"""
+from importlib.machinery import ExtensionFileLoader
+real_create = ExtensionFileLoader.create_module
+def trace_create(loader, spec):
+    if spec.name in ('_ssl', 'unicodedata'):
+        with open({str(trace)!r}, 'a') as log:
+            print(spec.name, file=log)
+    return real_create(loader, spec)
+ExtensionFileLoader.create_module = trace_create
+""" + body
+        return subprocess.Popen([self.command, "-B", "-S", "-c", DYNAMIC_IMPORTS + body],
+                                cwd=self.home, env=env, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+
+    def run_python(self, *args):
+        with self.start_python(*args) as child:
+            out, err = child.communicate(timeout=15)
+            return subprocess.CompletedProcess(child.args, child.returncode, out, err)
 
     def break_module(self, name):
         path = self.native / ("libpyext_" + name + ".so")
@@ -113,11 +160,122 @@ urllib.request.build_opener(urllib.request.ProxyHandler({})).open("https://127.0
             target.symlink_to(self.original[TLS])
             still_broken = self.run_python("import ssl")
             self.assertIn("failed earlier in this Rivet run", still_broken.stderr)
-        new_session = self.run_python("import ssl", "b" * 32)
+        with self.native_owner() as (session, owner):
+            new_session = self.run_python("import ssl", session, owner)
         if TLS in self.original:
             self.assertEqual(0, new_session.returncode, new_session.stderr)
         else:
             self.assertIn("No such file", new_session.stderr)
+
+    def test_unwritable_marker_does_not_let_the_next_child_retry(self):
+        status = self.dynload.parent / ".rivet-native"
+        status.chmod(0o555)
+        if os.access(status, os.W_OK):  # Root can still write a read-only directory.
+            status.rmdir()
+            status.touch()
+        trace = self.home / "loads"
+        with self.native_owner() as (session, owner):
+            target = self.break_module(TLS)
+            first = self.run_python("import ssl", session, owner, trace)
+            self.assertNotEqual(0, first.returncode)
+            self.assertIn("file too short", first.stderr)
+            self.assertIn("Could not record", first.stderr)
+            target.unlink()
+            if TLS in self.original:
+                target.symlink_to(self.original[TLS])
+            for _ in range(2):
+                next_child = self.run_python("import ssl", session, owner, trace)
+                self.assertNotEqual(0, next_child.returncode)
+                self.assertIn("failed earlier in this Rivet run", next_child.stderr)
+                self.assertIn("not be recorded on disk", next_child.stderr)
+            self.assertEqual([TLS], trace.read_text().splitlines())
+            local = self.run_python("print(3 + 4)", session, owner)
+            self.assertEqual((0, "7\n"), (local.returncode, local.stdout))
+        with self.native_owner() as (session, owner):
+            fresh = self.run_python("import ssl", session, owner, trace)
+            if TLS in self.original:
+                self.assertEqual(0, fresh.returncode, fresh.stderr)
+        self.assertEqual([TLS, TLS], trace.read_text().splitlines())
+
+    @contextmanager
+    def stalled_load(self):
+        entered = self.home / "entered"
+        release = self.home / "release"
+        body = f"""
+from importlib.machinery import ExtensionFileLoader
+import os, time
+real_create = ExtensionFileLoader.create_module
+def stall(loader, spec):
+    if spec.name == '_ssl':
+        open({str(entered)!r}, 'w').close()
+        deadline = time.monotonic() + 15
+        while not os.path.exists({str(release)!r}) and time.monotonic() < deadline:
+            time.sleep(.01)
+    return real_create(loader, spec)
+ExtensionFileLoader.create_module = stall
+import ssl
+"""
+        with self.start_python(body) as first:
+            try:
+                deadline = time.monotonic() + 4
+                while not entered.exists() and first.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertTrue(entered.exists())
+                yield first, release
+            finally:
+                release.touch()
+                if first.poll() is None:
+                    first.kill()
+                first.communicate()
+
+    def test_a_child_killed_during_a_load_blocks_waiters_not_other_modules(self):
+        trace = self.home / "loads"
+        with self.stalled_load() as (first, _), self.start_python("import ssl", self.session, self.owner, trace) as waiter:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                waiter.wait(timeout=.25)
+            first.kill()
+            _, err = waiter.communicate(timeout=5)
+            self.assertIn("did not finish", err)
+            self.assertFalse(trace.exists())
+        self.run_python("import unicodedata", self.session, self.owner, trace)
+        self.assertEqual([IDNA], trace.read_text().splitlines())
+
+    def test_successful_children_share_the_permit_and_a_busy_wait_does_not_latch(self):
+        if TLS not in self.original:
+            self.skipTest("requires a shared TLS extension for successful loads")
+        trace = self.home / "loads"
+        with self.stalled_load() as (first, release):
+            busy = self.run_python("import ssl", self.session, self.owner, trace)
+            self.assertIn("another child is still loading", busy.stderr)
+            self.assertNotIn("failed earlier", busy.stderr)
+            self.assertFalse(trace.exists())
+            with self.start_python("import ssl", self.session, self.owner, trace) as second:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    second.wait(timeout=.25)
+                release.touch()
+                _, err = second.communicate(timeout=5)
+                self.assertEqual(0, second.returncode, err)
+            _, err = first.communicate(timeout=5)
+            self.assertEqual(0, first.returncode, err)
+        third = self.run_python("import ssl", self.session, self.owner, trace)
+        self.assertEqual(0, third.returncode, third.stderr)
+        self.assertEqual([TLS, TLS], trace.read_text().splitlines())
+
+    def test_a_closed_owner_or_mismatched_handle_cannot_grant_or_latch(self):
+        trace = self.home / "loads"
+        with self.native_owner() as (session, owner):
+            swapped = {**owner, "RIVET_SSL_PERMIT": owner["RIVET_UNICODE_PERMIT"]}
+            bad_ino = {**owner, "RIVET_SSL_PERMIT": "0:0:" + owner["RIVET_SSL_PERMIT"].split(":", 2)[2]}
+            for handle, permits in ((uuid.uuid4().hex, owner), (session, swapped), (session, bad_ino), (session, {})):
+                result = self.run_python("import ssl", handle, permits, trace)
+                self.assertIn("could not check the load with Rivet", result.stderr)
+            self.assertFalse(trace.exists())
+            self.run_python("import ssl", session, owner, trace)
+            self.assertEqual([TLS], trace.read_text().splitlines())
+        if TLS in self.original:
+            gone = self.run_python("import ssl", session, owner, trace)
+            self.assertIn("the Rivet run ended", gone.stderr)
+            self.assertEqual([TLS], trace.read_text().splitlines())
 
     def test_local_python_still_runs_with_broken_network_modules(self):
         self.break_module(TLS)
@@ -136,7 +294,7 @@ assert any(isinstance(h, urllib.request.HTTPSHandler) for h in urllib.request.bu
 ctx = ssl.create_default_context()
 assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
 assert 'bücher'.encode('idna') == b'xn--bcher-kva'
-""")
+""", "")
         self.assertEqual(0, p.returncode, p.stderr)
 
 

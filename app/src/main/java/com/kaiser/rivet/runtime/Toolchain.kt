@@ -111,6 +111,7 @@ internal class Toolchain(context: Context) {
         writableEntryPoints = entryAudit?.violations?.map { it.name } ?: emptyList(),
     )
 
+    private var pythonRun: List<String> = emptyList()
     @Volatile private var prepared = false
     @Volatile private var pythonReady = false
     @Volatile private var pythonWarning: String? = null
@@ -222,7 +223,7 @@ internal class Toolchain(context: Context) {
     fun commandEnvironment(base: List<String>): List<String> {
         val certificates = caBundle?.takeIf { it.isFile && it.length() > 0 }
         val withPython = if (pythonReady) {
-            pythonEnvironment(base, pythonHome, pythonTmp, certificates) + "RIVET_PYTHON_SESSION=$pythonSession"
+            pythonEnvironment(base, pythonHome, pythonTmp, certificates) + pythonRun
         } else base
         return if (gitReady) {
             gitEnvironment(withPython, gitExecDir, gitTemplateDir, certificates)
@@ -270,14 +271,14 @@ internal class Toolchain(context: Context) {
         if (extract) {
             try { marker.writeText(PYTHON_STDLIB_VERSION) } catch (_: Exception) { }
         }
+        pythonRun = PythonRunPermits.environment(requireNotNull(dataRoot), pythonSession)
         pythonReady = true
     }
 
     private fun installPythonNetworkModules(stdlib: File) {
         val failures = File(stdlib, ".rivet-native")
-        if (Files.isSymbolicLink(failures.toPath()) || (!failures.isDirectory && !failures.mkdir())) {
-            throw IOException("cannot create the module status directory")
-        }
+        if (Files.isSymbolicLink(failures.toPath())) throw IOException("invalid module status directory")
+        if (!failures.exists()) failures.mkdir()
         val marker = Regex("[0-9a-f]{32}-(_ssl|unicodedata)")
         failures.listFiles().orEmpty().filter { it.name.matches(marker) && !it.name.startsWith("$pythonSession-") }
             .forEach { it.delete() }
@@ -311,7 +312,7 @@ internal class Toolchain(context: Context) {
         try {
             val base = baseEnvironment(home, path(), temporary, home)
             val env = pythonEnvironment(base, home, temporary,
-                caBundle?.takeIf { it.isFile && it.length() > 0 }) + "RIVET_PYTHON_SESSION=$pythonSession"
+                caBundle?.takeIf { it.isFile && it.length() > 0 }) + pythonRun
             val executablePath = "'" + executable.absolutePath.replace("'", "'\\''") + "'"
             val output = CommandProcess().run("exec $executablePath -m ensurepip --default-pip",
                 temporary.absolutePath, env.toTypedArray(), 60_000)

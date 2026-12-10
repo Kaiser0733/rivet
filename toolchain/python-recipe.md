@@ -144,6 +144,11 @@ Rivet installs the three files in `src/main/assets/python-network/` into
 `lib/python3.12/` after extraction, including on existing installs. The
 `_ssl` and `unicodedata` entry points load their APK libraries alongside
 the running interpreter, rather than depending on writable extension links.
-They run on first import, not at Python startup. A failed native load
-keeps that module unavailable to subsequent commands until Rivet restarts;
-it doesn't disable local Python or change certificate verification.
+They run on first import, not at Python startup. Rivet holds open a
+private FIFO per module for the life of the process. Its single permit
+byte lives in kernel memory, not on disk. Under a per-module lock, a child
+takes the byte before loading and returns it only on success. A failed or
+interrupted load blocks later children even if the disk marker cannot be
+written. If a child cannot check the permit, it does not attempt the load.
+Neither module is required for local arithmetic, and certificate checks
+are unchanged.
