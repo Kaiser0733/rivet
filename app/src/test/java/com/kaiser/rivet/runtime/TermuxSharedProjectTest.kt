@@ -384,6 +384,124 @@ class TermuxSharedProjectTest {
         assertEquals(0, starts)
     }
 
+    private fun lostTermuxData(): File = home.resolve("Termux's \$data").apply data@{
+        check(mkdir())
+        shadowOf(app.packageManager).installPackage(PackageInfo().also { info ->
+            info.packageName = TermuxCommand.PACKAGE
+            info.applicationInfo = ApplicationInfo().apply {
+                packageName = TermuxCommand.PACKAGE
+                dataDir = this@data.path
+            }
+        })
+    }
+
+    private suspend fun afterProjectLoss(original: SafWorkspace, cwd: String?, command: String): JsonObject {
+        val args = buildJsonObject { put("command", command); cwd?.let { put("cwd", it) } }
+        val call = AgentToolCall("lost", "termux_command", args.toString())
+        val turn = TurnRunContext("old chat", original.tree.toString()).apply { workspaceId = null }
+        val result = withContext(turn) {
+            val prepared = TermuxBridge(app).prepare(call, null) { error("No grants") }
+            assertTrue(prepared.approval?.dangerous == true)
+            prepared.execute()
+        }
+        return Json.parseToJsonElement(result.content).jsonObject
+    }
+
+    private fun revokeTree(workspace: SafWorkspace) {
+        app.contentResolver.releasePersistableUriPermission(workspace.tree,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        assertFalse(app.contentResolver.persistedUriPermissions.any { it.uri == workspace.tree })
+    }
+
+    private fun assertNoWorkspaceProof(receipt: JsonObject) {
+        assertFalse(receipt.toString(), listOf("workspace_path", "file_tool_root", "output_path", "recovery_path")
+            .any(receipt::containsKey))
+    }
+
+    private fun assertLostProjectRefusal(receipt: JsonObject) {
+        assertEquals(receipt.toString(), "workspace_unavailable", receipt["error"]?.jsonPrimitive?.content)
+        assertFalse(receipt.toString(), "workspace" in receipt || "exit_code" in receipt)
+        assertNoWorkspaceProof(receipt)
+    }
+
+    @Test fun lostProjectAllowsExplicitPrivateHomeWithoutRestoringItsGrant() = runBlocking {
+        val privateHome = lostTermuxData().resolve("files/home").apply { check(mkdirs()) }
+        revokeTree(workspace)
+        val receipt = afterProjectLoss(workspace, privateHome.path,
+            "test -z \"\${RIVET_WORKSPACE+x}\" && printf private > result && pwd -P")
+        assertEquals(receipt.toString(), "0", receipt["exit_code"]?.jsonPrimitive?.content)
+        assertEquals(privateHome.canonicalPath, receipt.getValue("stdout").jsonPrimitive.content.trim())
+        assertTrue(receipt.toString(), receipt.getValue("workspace").jsonPrimitive.content.contains("Termux-only"))
+        assertNoWorkspaceProof(receipt)
+        assertEquals("private", privateHome.resolve("result").readText())
+        assertFalse(project.resolve("result").exists() || home.resolve("result").exists())
+        assertFalse(project.resolve(".rivet-termux").exists() || privateHome.resolve(".rivet-termux").exists())
+        assertFalse(app.contentResolver.persistedUriPermissions.any { it.uri == workspace.tree })
+        assertEquals(1, starts)
+    }
+
+    @Test fun lostPrivateProjectAllowsADisjointPrivateSiblingAndPreservesItsOwnExitCode() = runBlocking {
+        val data = lostTermuxData()
+        val lost = data.resolve("files/home/chess").apply { check(mkdirs()) }
+        val sibling = lost.parentFile!!.resolve("scratch").apply { check(mkdir()) }
+        val original = termuxTree(data, lost)
+        revokeTree(original)
+        val receipt = afterProjectLoss(original, sibling.path, "printf ready; exit 125")
+        assertEquals(receipt.toString(), "125", receipt["exit_code"]?.jsonPrimitive?.content)
+        assertEquals("termux_nonzero_exit", receipt["error"]?.jsonPrimitive?.content)
+        assertEquals("ready", receipt["stdout"]?.jsonPrimitive?.content)
+        assertNoWorkspaceProof(receipt)
+        assertEquals(1, starts)
+    }
+
+    @Test fun lostPrivateProjectRejectsParentsChildrenAndPhysicalAliases() = runBlocking {
+        val data = lostTermuxData()
+        val lost = data.resolve("files/home/chess").apply { check(mkdirs()) }
+        val child = lost.resolve("notebooks").apply { check(mkdir()) }
+        val alias = lost.parentFile!!.resolve("chess alias").also {
+            Files.createSymbolicLink(it.toPath(), child.toPath())
+        }
+        val original = termuxTree(data, lost)
+        revokeTree(original)
+        for (directory in listOf(lost, lost.parentFile!!, child, alias)) {
+            assertLostProjectRefusal(afterProjectLoss(original, directory.path, "touch wrong"))
+            assertFalse(directory.resolve("wrong").exists())
+        }
+        assertFalse(home.resolve("wrong").exists())
+    }
+
+    @Test fun lostSharedShortcutThatNowPointsAtPrivateCwdIsStillNotProofOfDisjointness() = runBlocking {
+        val data = lostTermuxData()
+        val candidate = data.resolve("files/home/scratch/${project.name}").apply { check(mkdirs()) }
+        val shortcut = data.resolve("files/home/storage/shared").also { check(it.parentFile!!.mkdirs()) }
+        Files.createSymbolicLink(shortcut.toPath(), Environment.getExternalStorageDirectory().toPath())
+        val original = termuxTree(data, shortcut.resolve(project.name))
+        revokeTree(original)
+        Files.delete(shortcut.toPath())
+        Files.createSymbolicLink(shortcut.toPath(), candidate.parentFile!!.toPath())
+        assertLostProjectRefusal(afterProjectLoss(original, candidate.path, "touch wrong"))
+        assertFalse(candidate.resolve("wrong").exists() || project.resolve("wrong").exists())
+    }
+
+    @Test fun lostProjectRefusesAmbiguousOrNonPrivateLocationsWithoutRun() = runBlocking {
+        val data = lostTermuxData()
+        val elsewhere = home.resolve("not-in-termux").apply { check(mkdir()) }
+        val privateHome = data.resolve("files/home").apply { check(mkdirs()) }
+        val redirect = privateHome.resolve("external link").also {
+            Files.createSymbolicLink(it.toPath(), elsewhere.toPath())
+        }
+        val opaque = grantedTree("rivet.test.lost-opaque", project)
+        revokeTree(opaque)
+        assertLostProjectRefusal(afterProjectLoss(opaque, privateHome.path, "touch wrong"))
+        assertEquals(0, starts)
+        revokeTree(workspace)
+        val paths = listOf(null, ".", "files/home", "/sdcard/unrelated", "${data.path}//files/home",
+            "${privateHome.path}/../home", privateHome.resolve("missing").path, redirect.path)
+        for (cwd in paths) assertLostProjectRefusal(afterProjectLoss(workspace, cwd, "touch wrong"))
+        assertFalse(elsewhere.resolve("wrong").exists() || privateHome.resolve("wrong").exists())
+        assertFalse(home.resolve("wrong").exists() || project.resolve("wrong").exists())
+    }
+
     @Test fun nestedGrantIsFreshForTheNextSandboxCommandEvenOnShellFailure() = runBlocking {
         val sub = project.resolve("datasets").apply { mkdir() }
         val result = sub.resolve("result").apply { writeText("first") }
