@@ -27,7 +27,7 @@ def work(run, port):
         if (count, total) != (16384, 134209536):
             raise RuntimeError("Local inventory checksum mismatch")
         passes += 1
-        state = request(f"/status/{run}")
+        state = request(f"/work/{run}/{passes}/{count}-{total}", post=True)
         if state == 'failed':
             raise RuntimeError("Fixture recorded an unexpected reload, order or result")
         if state == 'returned':

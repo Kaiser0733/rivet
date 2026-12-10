@@ -122,7 +122,8 @@ class EntryPoints(unittest.TestCase):
     def test_cli_worker_and_server_three_runs(self):
         for n in (1,2,3): self.trial(n)
         rows=[json.loads(s) for s in self.events.read_text().splitlines()]
-        self.assertEqual([r['event'] for r in rows],list(STEPS)*3); self.assertTrue(all(r['accepted'] for r in rows))
+        steps=[r for r in rows if r.get('kind') != 'worker-progress']
+        self.assertEqual([r['event'] for r in steps],list(STEPS)*3); self.assertTrue(all(r['accepted'] for r in steps))
         self.assertEqual(len({r['page'] for r in rows}),3)
 
     def test_second_document_load_is_recorded_and_rejected(self):
@@ -137,6 +138,16 @@ class EntryPoints(unittest.TestCase):
         for event in ('ready','start'): self.request(f'/event/1/{key}/{event}',True)
         with self.assertRaises(HTTPError) as e: self.request(f'/event/1/{key}/done/0-0',True)
         self.assertEqual(e.exception.code,409); self.assertEqual(self.request('/status/1'),'failed')
+
+    def test_progress_requires_worker_start_real_checksum_and_increasing_pass(self):
+        good='/work/1/1/16384-134209536'
+        with self.assertRaises(HTTPError): self.request(good,True)
+        self.request('/event/1/worker/worker-start',True)
+        with self.assertRaises(HTTPError): self.request('/work/1/1/16384-0',True)
+        self.assertEqual(self.request(good,True),'waiting')
+        with self.assertRaises(HTTPError): self.request(good,True)
+        self.assertIn('cannot prove Rivet advanced during the foreground companion work',
+                      review(1,[],[],{'limit_kib':None},'')['needs_review'])
 
     def test_other_origin_and_wrong_page_rejected(self):
         with self.assertRaises(HTTPError): self.request('/event/1/worker/worker-start',True,'https://elsewhere.invalid')

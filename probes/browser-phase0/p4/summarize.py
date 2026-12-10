@@ -23,7 +23,8 @@ def has_page_and_worker(sample):
 
 
 def review(run, events, rows, plan, digest):
-    events = [e for e in events if e['run'] == run]
+    pulses = [e for e in events if e['run'] == run and e.get('kind') == 'worker-progress']
+    events = [e for e in events if e['run'] == run and e.get('kind') != 'worker-progress']
     notes, failures = [], []
     if not rows or rows[0].get('plan_sha256') != digest or rows[0]['kind'] != 'begin' or rows[-1]['kind'] != 'end':
         notes.append('missing, incomplete or differently locked recording')
@@ -57,6 +58,9 @@ def review(run, events, rows, plan, digest):
         notes.append('no complete two-app sample during the visit back to Rivet')
     if not any(times.get('worker-done', float('inf')) <= s['t'] for s in measured):
         notes.append('no final two-app sample after worker completion')
+    overlap = [p for p in pulses if working and working[0]['t'] <= p['t'] <= working[-1]['end']]
+    if len(overlap) < 2 or any(b['passes'] <= a['passes'] for a, b in zip(overlap, overlap[1:])):
+        notes.append('cannot prove Rivet advanced during the foreground companion work')
     if len(working) < 2:
         notes.append('need two complete samples while the sorted inventory is held')
     if working and not all(has_page_and_worker(s) for s in working):
@@ -77,7 +81,7 @@ def review(run, events, rows, plan, digest):
         else:
             notes.append(f"inspect {r['event']} for child PID {r['pid']} ({r['name']})")
     return dict(run=run, combined_sampled_peak_kib=peak, complete_two_app_samples=len(measured),
-                during_sort_hold=len(working), failure_evidence=failures, needs_review=notes)
+                during_sort_hold=len(working), overlapping_worker_pulses=len(overlap), failure_evidence=failures, needs_review=notes)
 
 
 def main():

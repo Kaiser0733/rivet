@@ -24,6 +24,7 @@ class Run:
         self.page = secrets.token_hex(6)
         self.next = 0
         self.failed = False
+        self.last_pass = self.last_pulse = 0
 
     def accept(self, event):
         if self.failed or self.next == len(STEPS) or event != STEPS[self.next]:
@@ -64,6 +65,13 @@ class Fixture(BaseHTTPRequestHandler):
         print(f"run {n}: {event}" + ("" if ok else " [REJECTED]"), flush=True)
         return ok
 
+    def status(self, run):
+        if run.failed:
+            return 'failed'
+        if run.next >= STEPS.index('worker-done'):
+            return 'returned'
+        return 'back' if run.next == STEPS.index('returned') else 'waiting'
+
     def do_GET(self):
         if not self.allowed():
             return
@@ -73,8 +81,7 @@ class Fixture(BaseHTTPRequestHandler):
         n = int(m[2])
         run = self.server.runs[n]
         if m[1] == "status":
-            status = "failed" if run.failed else "returned" if run.next >= STEPS.index("worker-done") else "back" if run.next == STEPS.index("returned") else "waiting"
-            return self.reply(status)
+            return self.reply(self.status(run))
         if not self.record(n, "load"):
             return self.reply("Unexpected load or reload. Keep this trial's evidence.", 409)
         self.reply(PAGE.read_text().replace("@RUN@", str(n)).replace("@PAGE@", run.page), mime="text/html")
@@ -82,6 +89,19 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return
+        progress = re.fullmatch(r'/work/([123])/(\d{1,8})/16384-134209536', self.path)
+        if progress:
+            n, passes = int(progress[1]), int(progress[2]); run = self.server.runs[n]
+            if not run.next or passes <= run.last_pass:
+                return self.reply('Unexpected work counter', 409)
+            run.last_pass = passes
+            now = time.time()
+            if not run.failed and run.next == STEPS.index('done') and now - run.last_pulse >= 0.5:
+                run.last_pulse = now
+                row = dict(kind='worker-progress', t=now, run=n, page=run.page, passes=passes)
+                print(json.dumps(row), file=self.server.events, flush=True)
+                print(f'run {n}: Rivet work pass {passes} during inventory', flush=True)
+            return self.reply(self.status(run))
         observation = re.fullmatch(r"/observe/([123])/(rivet|companion)", self.path)
         if observation:
             n = int(observation[1]); run = self.server.runs[n]

@@ -41,6 +41,12 @@ def main():
                             time.sleep(.02)
                         page.goto(f'{base}/run/{n}')
                         page.get_by_role('button', name='Sort inventory').click()
+                        until = time.monotonic()+7
+                        while time.monotonic()<until:
+                            pulses = [json.loads(line) for line in events.read_text().splitlines()]
+                            if sum(r.get('kind')=='worker-progress' and r['run']==n for r in pulses) >= 2:
+                                break
+                            time.sleep(.1)
                         page.get_by_role('button', name='Confirm result').click()
                         page.wait_for_function("document.querySelector('#status').textContent.includes('Visit Rivet')")
                         assert page.get_by_role('row').count() == 4097
@@ -57,7 +63,11 @@ def main():
                         if worker.poll() is None:
                             worker.kill(); worker.communicate()
                 rows = [json.loads(s) for s in events.read_text().splitlines()]
-                assert [r['event'] for r in rows] == list(STEPS)*3 and all(r['accepted'] for r in rows)
+                steps = [r for r in rows if r.get('kind') != 'worker-progress']
+                assert [r['event'] for r in steps] == list(STEPS)*3 and all(r['accepted'] for r in steps)
+                for n in (1,2,3):
+                    counters=[r['passes'] for r in rows if r.get('kind')=='worker-progress' and r['run']==n]
+                    assert len(counters)>=2 and counters==sorted(set(counters))
             finally:
                 browser.close()
         finally:

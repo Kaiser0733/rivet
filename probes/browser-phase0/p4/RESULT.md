@@ -16,7 +16,7 @@
 | Attempt UTC start/end; completed? | not run | not run | not run |
 | Cold activity launch; first usable page latency (measure separately) | | | |
 | Page ID pre/post; one load; correct server result; hide/show/return | | | |
-| Worker-start/end bracket; Rivet command result; same chat | | | |
+| Worker-start/end bracket + increasing counters during foreground Gecko samples; Rivet tool result; same chat | | | |
 | Foreground/background/return timestamps and complete samples | | | |
 | Stable main PIDs; identified active Gecko renderer and Rivet Python PID; other children | | | |
 | Peak combined PSS KiB, sample timestamp/window | | | |
