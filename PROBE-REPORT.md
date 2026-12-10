@@ -11,7 +11,7 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 | **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
 | **P4** Cost on weakest phone | **BLOCKED-ON-DEVICE** | Measurement harness and checklist prepared. No real runs. The owner has not set a numeric combined-memory ceiling or confirmed the weakest supported handset. |
 | **P5** Session survives a kill | **BLOCKED-ON-DEVICE** | Two-tab Gecko diagnostic plus a synthetic-origin witness and three-trial phone checklist. No real kill/relaunch trial ran. |
-| **P6** Whole task and privacy | **BLOCKED-ON-DEVICE** (upstream gates; not started) | Do not build the integrated probe before P1–P5 are reported. Require 2/2 signed-in tasks using real AIDL and the model. Test only with synthetic secrets: fake OTP, recovery code, signed URL and payment-token cookie must stay inside the companion. Takeover revokes queued actions; hand-back changes the token and refreshes the snapshot; the origin confirms a cancelled submit was not sent. No privacy or workflow result yet. |
+| **P6** Whole task and privacy | **BLOCKED-ON-DEVICE (design ready)** | No integrated prototype or live runs yet. P4/P5 handset gates are outstanding. Two signed-in test tasks, leak checks and a pre-dispatch cancellation witness are specified. |
 
 ## P1 · Stock GeckoView
 
@@ -65,6 +65,13 @@ The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) 
 
 - [`627e0eeb`](https://github.com/Kaiser0733/rivet/commit/627e0eeb31ce80aee1313a843cb2e702b8576329) Document the pinned P4 and P5 phone kit handoff
   - `probes/browser-phase0/phone-kit/README.md`
+
+## P6 · Prepared last; no integrated run
+
+[Future checklist](probes/browser-phase0/p6/README.md) and [blank receipt](probes/browser-phase0/p6/RECEIPT.md) specify two offline, real-AIDL model tasks with synthetic sign-in. One requires a real origin receipt after a single save. The second queues a save, takes control at a pre-dispatch checkpoint, then hands back with a new token/snapshot to complete a different task. An independent origin ledger must show **zero submit arrivals**, not just no successful write or no response. An already-dispatched click is uncertain, not an unsubmitted cancellation. The plan checks fake OTP, recovery text, signed-looking URL and payment cookie across serialized IPC, model inputs, logs, captures, and network boundaries. No prototype, device/model attempt or privacy verdict was produced. No production work until P4/P5 pass.
+
+- [`fc4b4471`](https://github.com/Kaiser0733/rivet/commit/fc4b4471dcf1084301be0c8199c75f04f74ad78d) `probes/browser-phase0/p6/README.md`
+- [`e0afbbc0`](https://github.com/Kaiser0733/rivet/commit/e0afbbc0321ecc0303975884e75bad7c67ec4887) `probes/browser-phase0/p6/RECEIPT.md`
 
 ## Files and published commits
 
