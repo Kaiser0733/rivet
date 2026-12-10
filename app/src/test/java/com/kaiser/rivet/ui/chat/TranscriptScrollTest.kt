@@ -24,7 +24,6 @@ import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.chat.ChatUiState
-import com.kaiser.rivet.storage.TranscriptPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,17 +53,18 @@ class TranscriptScrollTest {
                 browser = browser, listState = list, modifier = Modifier.size(340.dp, 360.dp),
                 onLoadOlder = {
                     loads++
-                    state.value = state.value.copy(historyPage =
-                        TranscriptPage(listOf(AgentMessage.user("First question")), null, 1L))
-                }, onLatest = { state.value = state.value.copy(historyPage = null) })
+                    state.value = state.value.copy(messages = listOf(AgentMessage.user("First question")) + live,
+                        transcriptStart = -1, hasOlderMessages = false)
+                })
         }
         compose.runOnIdle { assertEquals(0, loads) }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         drag(direction = 1f, steps = 2)
         compose.runOnIdle { assertEquals(1, loads) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         compose.onNodeWithText("First question").assertExists()
         compose.runOnIdle { state.value = state.value.copy(streaming = true, turnStartedAt = 1L,
-            streamingText = "Live response", messages = live + AgentMessage.user("Latest question")) }
+            streamingText = "Live response", messages = state.value.messages + AgentMessage.user("Latest question")) }
         compose.onNodeWithText("Live response").assertDoesNotExist()
         compose.onNodeWithText("First question").assertExists()
         compose.onNodeWithText("Jump to latest").performClick()
