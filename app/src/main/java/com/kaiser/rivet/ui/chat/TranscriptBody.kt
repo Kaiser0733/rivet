@@ -71,7 +71,7 @@ internal fun KeepReadingLine(
             val index = rows.indexOfFirst { it.key == item.key }
             if (index < 0) continue
             val target = beforeBody + index
-            if (target != item.index) SideEffect { list.requestScrollToItem(target, -item.offset) }
+            SideEffect { list.requestScrollToItem(target, -item.offset) }
             break
         }
     }

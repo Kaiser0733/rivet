@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -91,6 +92,35 @@ class MonsterViewportTest {
             assertEquals("The open tool detail lost its place", detail, lineY("move-105"), 0f)
         } finally {
             vm.viewModelScope.cancel()
+            vm.runRegistry.scope.cancel()
+        }
+    }
+
+    @Test fun lastPageReplacesThePagingButtonWithoutMovingTheNextPrompt() {
+        val store = CodingSessions(app)
+        runBlocking {
+            val id = requireNotNull(store.create(null).id)
+            val turns = (1..50).flatMap { listOf(AgentMessage.user("Board $it"), AgentMessage.assistant("Move $it")) }
+            store.save(listOf(AgentMessage.user("Long opening notes. ".repeat(500))) + turns, false, id)
+        }
+        val vm = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("Offline") },
+            { _, _ -> error("No model needed") }, WorkerSessionStore.inMemory())
+        try {
+            waitFor { vm.uiState.value.ready && vm.uiState.value.hasOlderMessages }
+            compose.setContent {
+                val state by vm.uiState.collectAsState()
+                Body(state, vm.browser, vm::loadOlderMessages)
+            }
+            scrollList().performScrollToIndex(0)
+            val before = lineY("Board 1")
+            val count = list.layoutInfo.totalItemsCount
+            compose.onNodeWithText("Earlier messages").performClick()
+            waitFor { !vm.uiState.value.hasOlderMessages || list.layoutInfo.totalItemsCount != count }
+            assertEquals("One older row and one removed button are not the same height",
+                before, lineY("Board 1"), 0f)
+        } finally {
+            vm.viewModelScope.cancel()
+            vm.runRegistry.scope.cancel()
         }
     }
 
@@ -195,10 +225,12 @@ class MonsterViewportTest {
     }
 
     @androidx.compose.runtime.Composable
-    private fun Body(state: ChatUiState, browser: BrowserSession) {
-        MessageList(state, onDismissError = {}, onOpenSettings = {}, onRetryProjectChanges = {},
-            onDiscardProjectChanges = {}, onRetryInterruptedTurn = {}, onDismissInterruptedTurn = {},
-            onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
-            modifier = Modifier.size(340.dp, 360.dp), listState = list)
+    private fun Body(state: ChatUiState, browser: BrowserSession, older: () -> Unit = {}) {
+        key(state.currentSessionId) {
+            MessageList(state, onDismissError = {}, onOpenSettings = {}, onRetryProjectChanges = {},
+                onDiscardProjectChanges = {}, onRetryInterruptedTurn = {}, onDismissInterruptedTurn = {},
+                onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
+                modifier = Modifier.size(340.dp, 360.dp), listState = list, onLoadOlder = older)
+        }
     }
 }
