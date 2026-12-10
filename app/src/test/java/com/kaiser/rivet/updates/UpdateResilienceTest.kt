@@ -252,11 +252,11 @@ class UpdateResilienceTest {
         }
     }
 
-    @Test fun theBuildDeclaresTwoOneTwoAsVersionCodeFortyOne() {
+    @Test fun theBuildDeclaresTwoTwoZeroAsVersionCodeFortyThree() {
         val build = listOf(File("build.gradle.kts"), File("app/build.gradle.kts"))
             .firstOrNull { it.isFile } ?: throw AssertionError("no build.gradle.kts from ${File(".").absolutePath}")
         val text = build.readText()
-        assertTrue("versionName must be 2.1.3: $build", text.contains("versionName = \"2.1.3\""))
-        assertTrue("versionCode must be 42: $build", text.contains("versionCode = 42"))
+        assertTrue("versionName must be 2.2.0: $build", text.contains("versionName = \"2.2.0\""))
+        assertTrue("versionCode must be 43: $build", text.contains("versionCode = 43"))
     }
 }
