@@ -2,12 +2,12 @@
 
 Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`.
 
-**Decision: P1 passes; proceed to P2 and P3.** The owner reported a successful physical handset run on the hash-matched P1 probe: human sign-in completed inside stock GeckoView, and the live Google Drive listing opened under the test account. No insecure-browser or checkpoint wall appeared. The fresh-folder marker control was not separately run. The owner accepted the completed login and live listing for this gate. P4/P5 still need handset trials; P6 remains downstream.
+**Decision: P1, P2 and P3 passed within their measured scopes.** P1 is owner-reported phone sign-in; P2 used real Android Binder in an emulator; P3 used offline desktop Gecko. P4/P5 still need phone trials, and P6 remains downstream.
 
 | Probe | Verdict | Evidence / prerequisite |
 |---|---|---|
 | **P1** In-companion sign-in | **PASS** | Owner-reported physical run on the hash-matched APK: direct Google login and live signed-in Drive listing in the same shell. Separate fresh-folder control not run. |
-| **P2** AIDL signer check | In progress | Signature-gated heartbeat and negative signer tests are being prepared. No Android verdict yet. |
+| **P2** AIDL signer check | **PASS (Android emulator)** | Live Binder: 7/7 matrix, 2/2 co-installed controls. Correct signer/client got a fresh heartbeat; wrong signer, debug and third-party callers were refused. |
 | **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
 | **P4** Cost on weakest phone | **BLOCKED-ON-DEVICE** | Measurement harness and checklist prepared. No real runs. The owner has not set a numeric combined-memory ceiling or confirmed the weakest supported handset. |
 | **P5** Session survives a kill | **BLOCKED-ON-DEVICE** | Two-tab Gecko diagnostic plus a synthetic-origin witness and three-trial phone checklist. No real kill/relaunch trial ran. |
@@ -43,6 +43,21 @@ One separate, no-history GPT-6.2 Astra operator at max reasoning saw only the re
   - `probes/browser-phase0/p3/test_probe.py`
 - [`e26ca66f`](https://github.com/Kaiser0733/rivet/commit/e26ca66ff993a18b24c8322de7d7527c44469bec) P3: record the six blind Astra outcomes separately from host controls
   - `probes/browser-phase0/p3/README.md`, `probes/browser-phase0/p3/evidence/SHA256SUMS`, `probes/browser-phase0/p3/evidence/host-checks.txt`, `probes/browser-phase0/p3/evidence/model/operator.jsonl`, `probes/browser-phase0/p3/evidence/model/score.json`
+
+## P2 · AIDL signer and caller isolation
+
+On an official AOSP Android 9 (API 28) x86 emulator, the designated client and service exchanged a random nonce over real Binder. **7/7 live matrix cases passed**: a correct client, a restored correct client, three separately rejected wrong-key/debug/unrelated-key cases, a same-signer nonclient rejected by the scoped identity check, and a deliberately wrong certificate pin rejected in the heartbeat method despite reaching Binder. The nonclient was also tested side by side with the correct client in **2/2 live co-install controls**; the signature permission was granted to both, but only the intended UID/certificate/client combination got a heartbeat. Package identity narrows the allowed signer; the package name never substitutes for a certificate check on the actual calling UID.
+
+[Build and rerun guide](probes/browser-phase0/p2/README.md), [evidence notes](probes/browser-phase0/p2/EVIDENCE.md), [main matrix](probes/browser-phase0/p2/android-28-matrix.json), [co-installed control](probes/browser-phase0/p2/android-28-coinstalled.json). Seven diagnostic builds had verified signatures, and **13/13** host receipt/selection controls passed; they are not counted as Android trials. No production signing keys, private test keys, or APKs were committed. This small fixture does not establish behavior on the target OEM/device or the production signature-rotation policy.
+
+- [`6ebe8ae6`](https://github.com/Kaiser0733/rivet/commit/6ebe8ae6c3b1bb6eeb9d2f8bac2d5f820bccc9aa) probe(p2): guard a disposable AIDL heartbeat by calling UID and signer
+  - `probes/browser-phase0/p2/.gitignore`, `probes/browser-phase0/p2/build.py`, `probes/browser-phase0/p2/client/AndroidManifest.xml`, `probes/browser-phase0/p2/client/Trial.java`, `probes/browser-phase0/p2/contract/online/vastraalabs/rivet/probe/p2/IHeartbeat.aidl`, `probes/browser-phase0/p2/server/AndroidManifest.xml`, `probes/browser-phase0/p2/server/HeartbeatService.java`
+- [`29655646`](https://github.com/Kaiser0733/rivet/commit/296556461ea0ed7b0507d38b49f00d1a9154a4d0) probe(p2): exercise signature and caller gates on Android Binder
+  - `probes/browser-phase0/p2/run.py`, `probes/browser-phase0/p2/test_receipts.py`
+- [`1b65eb1b`](https://github.com/Kaiser0733/rivet/commit/1b65eb1b938a5fe13797a096cebb5b4258658116) probe(p2): compare co-installed clients signed by the same fixture key
+  - `probes/browser-phase0/p2/README.md`, `probes/browser-phase0/p2/coexist.py`
+- [`046263fe`](https://github.com/Kaiser0733/rivet/commit/046263fe949fbe946d2ce2a31b6dcac45103a90c) probe(p2): record seven Android Binder trials and co-installed caller controls
+  - `probes/browser-phase0/p2/EVIDENCE.md`, `probes/browser-phase0/p2/android-28-coinstalled.json`, `probes/browser-phase0/p2/android-28-matrix.json`
 
 ## Files and published commits
 
