@@ -1164,7 +1164,7 @@ private fun TurnActivityPart(
     val groups = part.items.mapNotNull { (it.item as? AgentConversationItem.Activity)?.group }
     val thinking = part.items.mapNotNull { it.standaloneThinking }.filter { it.isNotBlank() }
     if (groups.isNotEmpty() || thinking.isNotEmpty()) {
-        ActivityRow(groups, thinking, isLive, expanded, onToggle)
+        ActivityRow(part.firstEventId, groups, thinking, isLive, expanded, onToggle)
     }
 }
 
@@ -1278,16 +1278,14 @@ private fun ProcessGroupHeader(
 
 @Composable
 private fun ActivityRow(
+    processId: Long,
     groups: List<AgentActivityGroup>,
     thinking: List<String>,
     isLive: Boolean,
     expanded: Boolean?,
     onToggle: (() -> Unit)?,
 ) {
-    val groupKey = remember(groups, thinking) {
-        groups.joinToString("|") { it.id } + "#thinking=" + thinking.joinToString("|")
-    }
-    var opened by rememberSaveable(groupKey) { mutableStateOf(false) }
+    var opened by rememberSaveable(processId) { mutableStateOf(false) }
     val isExpanded = expanded ?: opened
 
     val operations = remember(groups) { groups.flatMap { it.operations } }
@@ -1322,7 +1320,7 @@ private fun ActivityRow(
                     ReasoningRow(
                         text,
                         streaming = false,
-                        id = "thinking-$groupKey-$index",
+                        id = "thinking-$processId-$index",
                     )
                 }
                 operations.forEach { operation -> ActivityOperationRow(operation) }

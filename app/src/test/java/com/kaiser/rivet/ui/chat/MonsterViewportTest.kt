@@ -196,6 +196,25 @@ class MonsterViewportTest {
         check()
     }
 
+    @Test fun appendingToAVisibleToolGroupKeepsTheThoughtTheReaderOpened() {
+        val prior = (1..20).flatMap { listOf(AgentMessage.user("Question $it"), AgentMessage.assistant("A$it")) }
+        val thought = "Check the board.\n\nKeep the queenside square."
+        val info = AgentReasoning("fixture", "chess", listOf(AgentReasoningBlock(thought)))
+        val reads = read("old.txt", "file")
+        val state = mutableStateOf(ChatUiState(messages = prior + AgentMessage.user("Examine files") +
+            reads.first().copy(reasoning = info) + reads.last(),
+            streaming = true, turnStartedAt = 1L, streamingText = "Later lines. ".repeat(800)))
+        val browser = BrowserSession(app, models = null)
+        compose.setContent { Body(state.value, browser) }
+        leaveBottom(fast = false)
+        scrollList().performScrollToIndex(prior.size + 2)
+        val thoughts = compose.onAllNodesWithText("Think")
+        thoughts[thoughts.fetchSemanticsNodes().lastIndex].performClick()
+        val before = lineY(thought)
+        compose.runOnIdle { state.value = state.value.copy(messages = state.value.messages + read("new.txt", "more")) }
+        assertEquals(before, lineY(thought), 0f)
+    }
+
     private fun lineY(text: String): Float {
         val nodes = compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals("Expected '$text' to remain rendered; first row is " +
