@@ -2324,6 +2324,8 @@ class ChatViewModelTest {
         val done = awaitProject(chat) { !it.compacting && it.messages.any { m ->
             m.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
         } }
+        assertEquals("A checkpoint may trim disk history, not the transcript being read",
+            history, done.messages.dropLast(1))
         val users = history.filter { it.role == AgentRole.User }
         assertEquals(users, done.messages.filter { it.role == AgentRole.User })
         assertTrue(sessions.fullEventCount(id) < history.size + 1)
