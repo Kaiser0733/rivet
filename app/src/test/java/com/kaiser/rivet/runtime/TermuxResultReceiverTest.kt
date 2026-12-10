@@ -18,7 +18,7 @@ class TermuxResultReceiverTest {
         putString("stderr", "")
         putString("stdout_original_length", "12")
         putString("stderr_original_length", "0")
-        putString("err", "0")
+        putString("err", "-1")
         putString("exitCode", "0")
     }
 

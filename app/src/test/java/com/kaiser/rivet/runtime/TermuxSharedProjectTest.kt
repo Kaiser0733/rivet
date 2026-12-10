@@ -1,0 +1,380 @@
+package com.kaiser.rivet.runtime
+
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.ProviderInfo
+import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
+import com.kaiser.rivet.agent.AgentToolExecutor
+import com.kaiser.rivet.agent.SafAgentWorkspace
+import com.kaiser.rivet.workspace.WorkspaceSelection
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.workspace.SafWorkspace
+import com.kaiser.rivet.workspace.WorkspacePath
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [28])
+@OptIn(ExperimentalCoroutinesApi::class)
+class TermuxSharedProjectTest {
+    private lateinit var project: File
+    private lateinit var home: File
+    private lateinit var app: Context
+    private lateinit var workspace: SafWorkspace
+    private var starts = 0
+    private var beforeCallback: (Bundle) -> Unit = {}
+
+    @Before fun setUp() {
+        val base = RuntimeEnvironment.getApplication()
+        home = Files.createTempDirectory(base.cacheDir.toPath(), "termux-home").toFile()
+        project = Files.createTempDirectory(Environment.getExternalStorageDirectory().apply { mkdirs() }.toPath(), "Project ' ").toFile()
+        val authority = "com.android.externalstorage.documents"
+        val provider = Robolectric.buildContentProvider(LocalTreeForTermux::class.java).create(ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }).get()
+        provider.root = project
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, provider.id(project))
+        base.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        workspace = SafWorkspace(base.contentResolver, tree)
+        shadowOf(base.packageManager).installPackage(PackageInfo().apply {
+            packageName = TermuxCommand.PACKAGE
+            applicationInfo = ApplicationInfo().apply { packageName = TermuxCommand.PACKAGE }
+        })
+        app = object : ContextWrapper(base) {
+            override fun getApplicationContext(): Context = this
+            override fun startForegroundService(service: Intent): ComponentName? {
+                starts++
+                val args = service.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS")!!
+                val cwd = service.getStringExtra("com.termux.RUN_COMMAND_WORKDIR")?.takeIf(String::isNotEmpty)?.let(::File)
+                val process = ProcessBuilder("bash", "-c", args[1].replace(TermuxCommand.BASH, "bash"))
+                    .directory(cwd?.takeIf(File::isDirectory) ?: home).apply { environment()["HOME"] = home.path }.start()
+                val out = process.inputStream.bufferedReader().readText()
+                val err = process.errorStream.bufferedReader().readText()
+                val reply = Bundle().apply {
+                    putInt("exitCode", process.waitFor())
+                    putString("stdout", out)
+                    putString("stderr", err)
+                }
+                beforeCallback(reply)
+                val receipt = service.getParcelableExtra<PendingIntent>("com.termux.RUN_COMMAND_PENDING_INTENT")!!
+                TermuxResultReceiver().onReceive(this, Intent(shadowOf(receipt).savedIntent).putExtra("result", reply))
+                return service.component
+            }
+        }
+        Dispatchers.setMain(Dispatchers.Unconfined)
+    }
+
+    @After fun tearDown() {
+        Dispatchers.resetMain()
+        project.deleteRecursively()
+        home.deleteRecursively()
+    }
+
+    private suspend fun run(command: String, cwd: String? = null, tree: SafWorkspace = workspace): JsonObject {
+        val args = buildJsonObject { put("command", command); put("timeout_ms", 2500); cwd?.let { put("cwd", it) } }
+        val call = AgentToolCall("id", "termux_command", args.toString())
+        val result = TermuxBridge(app).prepare(call, tree) { error("No other grants") }.execute()
+        return Json.parseToJsonElement(result.content).jsonObject
+    }
+
+    private fun grantedTree(authority: String, folder: File): SafWorkspace {
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = "android.permission.MANAGE_DOCUMENTS"
+        }
+        val provider = Robolectric.buildContentProvider(LocalTreeForTermux::class.java).create(info).get()
+        provider.root = project
+        val uri = DocumentsContract.buildTreeDocumentUri(authority, provider.id(folder))
+        app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        return SafWorkspace(app.contentResolver, uri)
+    }
+
+    private suspend fun executor(active: SafWorkspace, grant: SafWorkspace, bridgeProject: SafWorkspace? = active): AgentToolExecutor {
+        val selection = WorkspaceSelection(app)
+        selection.select(active.tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val runtime = RuntimeController(app, selection)
+        runtime.commandProcess = object : CommandProcess() {
+            override suspend fun run(command: String, cwd: String, environment: Array<String>, timeoutMs: Long?,
+                onOutput: ((String, String) -> Unit)?, memoryCapBytes: Long?, onChunk: ((Boolean, ByteArray, Int) -> Unit)?,
+                onStarted: () -> Unit): CommandOutput {
+                onStarted()
+                val process = ProcessBuilder("bash", "-c", command).directory(File(cwd)).start()
+                val out = process.inputStream.bufferedReader().readText()
+                val err = process.errorStream.bufferedReader().readText()
+                return CommandOutput(process.waitFor(), out, err, false, false, false)
+            }
+        }
+        val bridge = TermuxBridge(app, runtime)
+        return AgentToolExecutor(SafAgentWorkspace(active), runCommand = runtime::runCommand,
+            prepareTermuxCommand = { call -> bridge.prepare(call, bridgeProject) { id -> check(id == "data"); grant } })
+    }
+
+    private suspend fun AgentToolExecutor.call(name: String, command: String, cwd: String? = null): JsonObject {
+        val args = buildJsonObject { put("command", command); cwd?.let { put("cwd", it) } }
+        val result = prepare(AgentToolCall("id", name, args.toString())).execute()
+        return Json.parseToJsonElement(result.content).jsonObject
+    }
+
+    @Test fun nestedGrantIsFreshForTheNextSandboxCommandEvenOnShellFailure() = runBlocking {
+        val sub = project.resolve("datasets").apply { mkdir() }
+        val result = sub.resolve("result").apply { writeText("first") }
+        val stamp = sub.resolve("stamp").apply { createNewFile(); check(setLastModified(result.lastModified())) }
+        val grant = grantedTree(workspace.tree.authority!!, sub)
+        val tools = executor(workspace, grant)
+        suspend fun read() = tools.call("run_command", "cat datasets/result")["stdout"]?.jsonPrimitive?.content
+        assertEquals("first", read())
+        for ((value, exit) in listOf("again" to 0, "third" to 7)) {
+            val receipt = tools.call("termux_command", "printf $value > result && touch -r stamp result; exit $exit", "grants/data")
+            assertEquals(receipt.toString(), sub.path, receipt["workspace_path"]?.jsonPrimitive?.content)
+            assertEquals(exit.toString(), receipt["exit_code"]?.jsonPrimitive?.content)
+            assertEquals(stamp.lastModified(), result.lastModified())
+            assertEquals(value, workspace.readTextFile(WorkspacePath.parse("datasets/result")).text)
+            assertEquals("next sandbox bytes", value, read())
+        }
+        tools.call("run_command", "printf local > datasets/result && touch -r datasets/stamp datasets/result")
+        assertEquals("local", tools.call("termux_command", "cat result", "grants/data")["stdout"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun aGrantUsedWithoutAProjectStillRefreshesItsCachedLocalParent() = runBlocking {
+        val sub = project.resolve("data").apply { mkdir() }
+        val file = sub.resolve("value").apply { writeText("first") }
+        sub.resolve("stamp").apply { createNewFile(); check(setLastModified(file.lastModified())) }
+        val tools = executor(workspace, grantedTree(workspace.tree.authority!!, sub), bridgeProject = null)
+        fun JsonObject.out() = get("stdout")?.jsonPrimitive?.content
+        assertEquals("first", tools.call("run_command", "cat data/value").out())
+        for (value in listOf("again", "third")) {
+            assertEquals("0", tools.call("termux_command", "printf $value > value; touch -r stamp value", "grants/data")
+                .getValue("exit_code").jsonPrimitive.content)
+            assertEquals(value, tools.call("run_command", "cat data/value").out())
+        }
+    }
+
+    @Test fun nestedGrantCannotBypassAPendingProjectEdit() = runBlocking {
+        val sub = project.resolve("data").apply { mkdir() }
+        val grant = grantedTree(workspace.tree.authority!!, sub)
+        val tools = executor(workspace, grant)
+        val mirrorFile = WorkspaceMirror(app, workspace) { true }.prepare().worktree.resolve("data/kept")
+        mirrorFile.writeText("sandbox copy")
+        val result = tools.call("termux_command", "echo wrong > kept", "grants/data")
+        assertEquals(result.toString(), "sync_required", result["error"]?.jsonPrimitive?.content)
+        assertEquals(0, starts)
+        assertFalse(sub.resolve("kept").exists())
+        assertEquals("sandbox copy", mirrorFile.readText())
+    }
+
+    @Test fun cloudCopyUsesOnlyTheRequestedFolderAndSyncsBothWaysOnTheSecondCall() = runBlocking {
+        val sub = project.resolve("scope").apply { mkdir() }
+        project.resolve("private").writeText("do not stage")
+        val binary = byteArrayOf(0, -1, 39, 10)
+        sub.resolve("bytes").writeBytes(binary)
+        val tree = grantedTree("rivet.test.cloud", project)
+        val tools = executor(tree, tree)
+        for (value in listOf("one", "two")) {
+            tools.call("run_command", "printf $value > scope/input")
+            val result = tools.call("termux_command",
+                "test ! -e private && test ! -e ../private && cp bytes copied && cp input output && printf done", "scope")
+            assertEquals(result.toString(), "done", result["stdout"]?.jsonPrimitive?.content)
+            assertEquals("scope", result["file_tool_root"]?.jsonPrimitive?.content)
+            assertArrayEquals(binary, sub.resolve("copied").readBytes())
+            assertEquals(value, tools.call("run_command", "cat scope/output")["stdout"]?.jsonPrimitive?.content)
+        }
+        assertTrue(home.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun aCopiedOpaqueAliasRefreshesTheCachedProjectEvenWithoutAnActiveProject() = runBlocking {
+        val sub = project.resolve("data").apply { mkdir() }
+        val file = sub.resolve("value").apply { writeText("first") }
+        val originalTime = file.lastModified()
+        val active = grantedTree("rivet.test.cloud.parent", project)
+        val grant = grantedTree("rivet.test.cloud.alias", sub)
+        val tools = executor(active, grant, bridgeProject = null)
+        fun JsonObject.out() = get("stdout")?.jsonPrimitive?.content
+        assertEquals("first", tools.call("run_command", "cat data/value").out())
+        beforeCallback = { if (starts % 2 == 0) check(file.setLastModified(originalTime)) }
+        for (value in listOf("again", "third")) {
+            val receipt = tools.call("termux_command", "printf $value > value", "grants/data")
+            assertEquals(receipt.toString(), "0", receipt["exit_code"]?.jsonPrimitive?.content)
+            assertEquals(originalTime, file.lastModified())
+            assertEquals(value, tools.call("run_command", "cat data/value").out())
+        }
+    }
+
+    @Test fun cloudConflictRetainsTheTermuxCopyWithoutOverwritingTheNewProviderBytes() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val file = project.resolve("data").apply { writeText("first") }
+        beforeCallback = { file.writeText("other") }
+        val result = run("printf local > data", tree = tree)
+        assertEquals(result.toString(), "termux_copy_pending", result["error"]?.jsonPrimitive?.content)
+        assertEquals("other", file.readText())
+        val recovery = home.resolve(result.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+        assertEquals("local", recovery.resolve("data").readText())
+        beforeCallback = {}
+        assertEquals("other", run("cat data", tree = tree)["stdout"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun anIncompleteCloudReturnIsNotAnEmptyProjectOrToolOutput() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val file = project.resolve("data").apply { writeText("first") }
+        beforeCallback = { it.putString("stdout", "private transfer fragment") }
+        val result = run("printf local > data", tree = tree)
+        assertEquals(result.toString(), "termux_copy_unconfirmed", result["error"]?.jsonPrimitive?.content)
+        assertEquals("", result["stdout"]?.jsonPrimitive?.content)
+        assertFalse(result.toString().contains("private transfer fragment"))
+        assertEquals("first", file.readText())
+        val recovery = home.resolve(result.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+        assertEquals("local", recovery.resolve("data").readText())
+    }
+
+    @Test fun cleanupNeverDiscardsFilesWrittenBesideThePrivateCheckout() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val result = run("printf saved > project-file; printf keep > ../private-note", tree = tree)
+        assertEquals(result.toString(), "termux_copy_retained", result["error"]?.jsonPrimitive?.content)
+        assertEquals("saved", project.resolve("project-file").readText())
+        assertFalse(project.resolve("private-note").exists())
+        val retained = home.resolve(result.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+        assertEquals("keep", retained.parentFile!!.resolve("private-note").readText())
+        assertEquals("saved", run("cat project-file", tree = tree)["stdout"]?.jsonPrimitive?.content)
+        assertEquals("keep", retained.parentFile!!.resolve("private-note").readText())
+    }
+
+    @Test fun unrecoveredCopiesBlockTheFourthCloudCommandWithoutDeletingEarlierWork() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        repeat(3) { n ->
+            val result = run("echo $n > only-in-termux; ln -s absent blocked", tree = tree)
+            assertEquals(result.toString(), "termux_copy_unconfirmed", result["error"]?.jsonPrimitive?.content)
+        }
+        val fourth = run("touch ../ran-again", tree = tree)
+        assertEquals(fourth.toString(), "termux_copy_not_started", fourth["error"]?.jsonPrimitive?.content)
+        assertTrue(fourth.getValue("detail").jsonPrimitive.content.contains("Three Termux copies remain"))
+        val copies = home.listFiles().orEmpty()
+        assertEquals(setOf("0", "1", "2"), copies.map { it.resolve("files/only-in-termux").readText().trim() }.toSet())
+        assertFalse(copies.any { it.resolve("ran-again").exists() })
+    }
+
+    @Test fun anOversizeOrReadOnlyCloudTreeDoesNotDispatch() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        project.resolve("big").writeBytes(ByteArray(32 * 1024 + 1))
+        val result = run("touch wrong", tree = tree)
+        assertEquals(result.toString(), "termux_copy_not_started", result["error"]?.jsonPrimitive?.content)
+        app.contentResolver.releasePersistableUriPermission(tree.tree, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        assertEquals("termux_workspace_read_only", run("touch wrong", tree = tree)["error"]?.jsonPrimitive?.content)
+        assertEquals(0, starts)
+        assertFalse(project.resolve("wrong").exists())
+    }
+
+    @Test fun aCloudShellFailureStillReturnsItsFilesButASymlinkIsNeverCopiedBack() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val result = run("printf saved > first; printf problem >&2; exit 7", tree = tree)
+        assertEquals(result.toString(), "termux_nonzero_exit", result["error"]?.jsonPrimitive?.content)
+        assertEquals("problem", result["stderr"]?.jsonPrimitive?.content)
+        assertEquals("saved", project.resolve("first").readText())
+        val link = run("ln -s /etc/hosts linked", tree = tree)
+        assertEquals(link.toString(), "termux_copy_unconfirmed", link["error"]?.jsonPrimitive?.content)
+        assertFalse(project.resolve("linked").exists())
+        assertTrue(home.resolve(link.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/")).resolve("linked").let {
+            Files.isSymbolicLink(it.toPath()) })
+    }
+
+    @Test fun fromSandboxToTermuxAndBackIncludingSameSizeEdits() = runBlocking {
+        val output = WorkspacePath.parse("out.txt")
+        workspace.createToolFile(WorkspacePath.parse("job.sh"),
+            "cat \"\$RIVET_WORKSPACE/input.txt\" > out.txt && touch -r stamp out.txt")
+        val input = WorkspacePath.parse("input.txt")
+        val source = workspace.createToolFile(input, "first").snapshot!!
+        workspace.createToolFile(output, "stale")
+        project.resolve("stamp").createNewFile()
+        val time = project.resolve("out.txt").lastModified()
+        assertTrue(project.resolve("stamp").setLastModified(time))
+        val mirror = WorkspaceMirror(app, workspace) { true }
+        val local = mirror.prepare().worktree.resolve("out.txt")
+        assertEquals("stale", local.readText())
+
+        suspend fun step(expected: String) {
+            val result = run("bash \"\$RIVET_WORKSPACE/job.sh\"")
+            assertEquals(result.toString(), "0", result["exit_code"]?.jsonPrimitive?.content)
+            assertEquals(project.path, result["workspace_path"]?.jsonPrimitive?.content)
+            assertEquals(expected, workspace.readTextFile(output).text)
+            assertEquals(time, project.resolve("out.txt").lastModified())
+            mirror.prepare()
+            assertEquals(expected, local.readText())
+        }
+        step("first")
+        workspace.writeTextFile(input, "again", source.sha256)
+        step("again")
+        assertEquals(2, starts)
+        assertFalse(home.resolve("out.txt").exists())
+    }
+
+    @Test fun aReadOnlyGrantDoesNotRunTheCommandWithTermuxWriteAccess() = runBlocking {
+        app.contentResolver.releasePersistableUriPermission(workspace.tree, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val result = run("touch unauthorized")
+        assertEquals(result.toString(), "termux_workspace_read_only", result["error"]?.jsonPrimitive?.content)
+        assertEquals(0, starts)
+        assertFalse(project.resolve("unauthorized").exists())
+    }
+
+    @Test fun privateAbsoluteCwdIsNotReportedAsTheProject() = runBlocking {
+        val result = run("printf note > private.txt", home.path)
+        assertTrue(result.toString(), result["workspace"]?.jsonPrimitive?.content.orEmpty().contains("Not shared"))
+        assertEquals("note", home.resolve("private.txt").readText())
+        assertFalse(project.resolve("private.txt").exists() || project.resolve(".rivet-termux").exists())
+    }
+
+    @Test fun losingTheSessionProjectDoesNotRunInHome() = runBlocking {
+        val turn = TurnRunContext("session", workspace.tree.toString()).apply { workspaceId = null }
+        val call = AgentToolCall("lost", "termux_command", """{"command":"touch wrong-folder","timeout_ms":2500}""")
+        val result = withContext(turn) {
+            TermuxBridge(app).prepare(call, null) { error("No grants") }.execute()
+        }
+        assertEquals(result.content, "workspace_unavailable",
+            Json.parseToJsonElement(result.content).jsonObject["error"]?.jsonPrimitive?.content)
+        assertEquals(0, starts)
+        assertFalse(home.resolve("wrong-folder").exists())
+    }
+
+    @Test fun aDirtySandboxIsNotPassedOffAsACurrentWorkspace() = runBlocking {
+        val mirror = WorkspaceMirror(app, workspace) { true }
+        mirror.prepare().worktree.resolve("pending").writeText("not yet synced")
+        val result = run("touch too-early")
+        assertEquals(result.toString(), "sync_required", result["error"]?.jsonPrimitive?.content)
+        assertEquals(0, starts)
+        assertFalse(project.resolve("too-early").exists())
+    }
+}

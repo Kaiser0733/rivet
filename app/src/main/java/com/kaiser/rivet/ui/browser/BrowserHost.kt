@@ -29,22 +29,31 @@ fun BrowserHost(
 ) {
     val state by session.state.collectAsState()
     if (!state.rendererVisible || state.teardownRequested) return
-    key(session) {
+    key(session, state.rendererGeneration) {
+        BrowserFilePicker(session)
         val held = remember { HeldWebView() }
         AndroidView(
             factory = { context ->
                 val frame = FrameLayout(context)
-                val web = WebView(context)
-                held.view = web
-                web.setOnTouchListener { view, event ->
-                    if (event.actionMasked == MotionEvent.ACTION_DOWN && !view.hasFocus()) {
-                        view.requestFocus()
+                try {
+                    val web = WebView(context)
+                    held.view = web
+                    web.setOnTouchListener { view, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN && !view.hasFocus()) {
+                            view.requestFocus()
+                        }
+                        false
                     }
-                    false
+                    frame.addView(web, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    session.attach(web)
+                } catch (failure: RuntimeException) {
+                    android.util.Log.w("BrowserHost", "WebView startup failed", failure)
+                    session.rendererStartFailed()
+                } catch (failure: OutOfMemoryError) {
+                    android.util.Log.w("BrowserHost", "WebView startup ran out of memory", failure)
+                    session.rendererStartFailed()
                 }
-                frame.addView(web, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                session.attach(web)
                 frame
             },
             modifier = modifier,

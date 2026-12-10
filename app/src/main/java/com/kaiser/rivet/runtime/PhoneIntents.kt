@@ -186,9 +186,8 @@ internal class PhoneIntents(
         val definitions = listOf(
             AgentToolDefinition("open_app", "Open a phone app by package ID or common name.",
                 schema(emptyList(), "package" to string, "alias" to string)),
-            AgentToolDefinition("open_url", "Hand a page to the user: opens an HTTPS URL in the user's own browser app so they can view it. Not for web tasks you perform yourself — opening, searching, reading or clicking pages is done with the browser_* tools in Rivet's built-in browser.",
-                schema(listOf("url"), "url" to string),
-                guidance = com.kaiser.rivet.agent.ToolGuidance.BROWSER_ROUTING),
+            AgentToolDefinition("open_url", "Open HTTPS in the user's browser for them to view. Use browser_* for agent web work.",
+                schema(listOf("url"), "url" to string)),
             AgentToolDefinition("open_file", "Open a project or inbox file in an Android app.",
                 schema(listOf("path"), "path" to string)),
             AgentToolDefinition("share_out", "Show Android's share sheet for one text or project/inbox file.",

@@ -39,14 +39,16 @@ import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserUiState
+import com.kaiser.rivet.ui.browser.OpenInBrowserButton
 import kotlinx.coroutines.delay
 
 @Composable
 internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
     val page = state.chatPage ?: return
-    val working = state.chatBrowserWorking
+    val error = state.chatBrowserError
+    val working = state.chatBrowserWorking && error == null
     val canPreview = state.url == page.url && state.rendererVisible && state.pageReady &&
-        !state.teardownRequested && state.error == null
+        !state.teardownRequested && state.error == null && error == null
     val configuration = LocalConfiguration.current
     var frame by remember(page.url, state.activeWindowId, canPreview, configuration.orientation) {
         mutableStateOf<ImageBitmap?>(null)
@@ -77,7 +79,7 @@ internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
                 }
                 Column {
                     Text("Browser", style = typography.titleSmall)
-                    Text(if (working) "Working" else "Done", style = typography.bodySmall,
+                    Text(if (error != null) "Stopped" else if (working) "Working" else "Done", style = typography.bodySmall,
                         color = colors.onSurfaceVariant)
                 }
             }
@@ -90,6 +92,8 @@ internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
                 ) {
                     val image = frame
                     when {
+                        error != null -> Text(error, modifier = Modifier.padding(14.dp),
+                            style = typography.bodyMedium, color = colors.onSurface)
                         image != null -> Image(image, contentDescription = "Browser page preview",
                             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter)
@@ -109,17 +113,20 @@ internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
                     }
                 }
             }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.small,
-                color = colors.surfaceContainerHigh,
-            ) {
-                Box(
-                    Modifier.heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.surfaceContainerHigh,
                 ) {
-                    Text("Open browser", style = typography.titleSmall)
+                    Box(
+                        Modifier.heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Open in Rivet", style = typography.titleSmall)
+                    }
                 }
+                OpenInBrowserButton(page.url) { browser.handoffUrl(state, chatCard = true) }
             }
         }
     }

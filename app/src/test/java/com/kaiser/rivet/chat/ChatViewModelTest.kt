@@ -94,6 +94,8 @@ import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 import java.io.File
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -4668,7 +4670,10 @@ class ChatViewModelTest {
     }
 
     private suspend fun modelGoalUpdateStopsRounds(action: String, expected: GoalState) {
-        val call = AgentToolCall("goal", "update_goal", """{"action":"$action","reason":"Checked the docs build."}""")
+        val reason = if (expected == GoalState.Paused)
+            "Sign in to Kaggle. " + "Check the account and project. ".repeat(14) + "Then resume."
+        else "Checked the docs build."
+        val call = AgentToolCall("goal", "update_goal", """{"action":"$action","reason":${JsonPrimitive(reason)}}""")
         val provider = QueueProvider(ArrayDeque(listOf(
             AgentResponse(text = "Initial turn"),
             AgentResponse(toolCalls = listOf(call)),
@@ -4681,13 +4686,20 @@ class ChatViewModelTest {
             val viewModel = startGoalTest(provider)
             val ended = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Reported the outcome" }
             assertEquals(expected, ended.goal?.state)
-            assertEquals("Checked the docs build.", ended.goal?.progress?.lastOrNull()?.text)
+            assertEquals(reason.take(240), ended.goal?.progress?.lastOrNull()?.text)
+            val saved = requireNotNull(com.kaiser.rivet.storage.SessionGoalStore(app).load(ended.currentSessionId))
+            val fields = Json.encodeToJsonElement(GoalDocument.serializer(), saved) as JsonObject
+            val pause = fields["pause"] as? JsonObject
+            if (expected == GoalState.Paused) {
+                assertEquals("model", pause?.get("type")?.jsonPrimitive?.content)
+                assertEquals(reason, pause?.get("reason")?.jsonPrimitive?.content)
+            } else assertNull(pause)
             assertEquals(1, ended.goal?.roundsStarted)
             assertEquals(3, provider.requests.size)
             val notice = ended.messages.lastOrNull { it.internalContext?.kind == "goal_update" }
             val expectedNotice = if (expected == GoalState.Done)
-                "Goal marked complete by the model: Checked the docs build."
-            else "Goal paused by the model: Checked the docs build."
+                "Goal marked complete by the model: ${reason.take(400)}"
+            else "Goal paused by the model: ${reason.take(400)}"
             assertEquals(expectedNotice, notice?.validatedContext()?.content)
         } finally {
             autonomy.setMode(previous)
@@ -4832,7 +4844,7 @@ class ChatViewModelTest {
                 }
             }
             val config = ProviderConfig(id = "test", type = ProviderType.OpenAi, name = "Test",
-                baseUrl = "https://example.invalid/v1", model = "gpt-4o")
+                baseUrl = ProviderType.OpenAi.defaultBaseUrl, model = "gpt-4o")
             val viewModel = newChatViewModel(app, RejectingPersistence(),
                 ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "key") },
                 { _, _ -> provider })

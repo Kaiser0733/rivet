@@ -1,5 +1,7 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.provider.EndpointCatalog
+import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -7,14 +9,23 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SpendAccountingTest {
-    @Test fun unknownCostUsesTheSameLabelAsWorkerPrices() {
-        assertEquals("unknown price", SpendAccounting.estimateRange(null, 1L..2L, 1L..2L))
+    private fun price(model: String) = EndpointCatalog.lookup(
+        ProviderConfig("test", ProviderType.OpenAi, "OpenAI", ProviderType.OpenAi.defaultBaseUrl, model)
+    )?.pricing
+
+    @Test fun noRangeForAnUnpricedModel() {
+        assertNull(SpendAccounting.estimateRange(null, 1L..2L, 1L..2L))
+    }
+
+    @Test fun presentAndRecoveredLabelsMustBeDollarAmounts() {
+        for (label in listOf("$1.23", "<$0.0001", "$0.00")) assertEquals(label, SpendAccounting.visibleUsd(label))
+        for (label in listOf(null, "Unpriced model", "unknown price", "$?", "$-2.00")) assertNull(SpendAccounting.visibleUsd(label))
     }
 
     @Test fun knownAndUnknownPricingDegradeHonestly() {
         val usage = AgentUsage(inputTokens = 10_000, outputTokens = 2_000)
-        assertNotNull(SpendAccounting.cost(usage, PricingTable.price("gpt-4o"), ProviderType.OpenAi))
-        assertNull(SpendAccounting.cost(usage, PricingTable.price("unknown"), ProviderType.OpenAiCompatible))
+        assertNotNull(SpendAccounting.cost(usage, price("gpt-4o"), ProviderType.OpenAi))
+        assertNull(SpendAccounting.cost(usage, price("unknown"), ProviderType.OpenAiCompatible))
         assertEquals(0.014, SpendAccounting.cost(usage, null, ProviderType.OpenAiCompatible, 1.0)!!, 1e-9)
         assertEquals("$1.23", SpendAccounting.liveLabel(1.23))
         assertNull(SpendAccounting.liveLabel(0.0))
@@ -47,6 +58,6 @@ class SpendAccountingTest {
         assertEquals(1_001L, usage.inputTokens)
         assertEquals(1L, usage.outputTokens)
         assertEquals(1_002L, SpendAccounting.tokens(usage, ProviderType.OpenAi))
-        assertNotNull(SpendAccounting.cost(usage, PricingTable.price("gpt-4o"), ProviderType.OpenAi))
+        assertNotNull(SpendAccounting.cost(usage, price("gpt-4o"), ProviderType.OpenAi))
     }
 }

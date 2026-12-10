@@ -185,7 +185,7 @@ class BrowserSourceSafetyTest {
 
     @Test fun liveRendererReadsCheckCacheFreshnessAndVisibility() {
         val session = source("BrowserSession.kt")
-        val read = session.substringAfter("suspend fun read(").substringBefore("suspend fun find(")
+        val read = session.substringAfter("private suspend fun documentForRead(").substringBefore("suspend fun escalateForRead(")
         assertTrue(read.contains("renderedReaderDocument(visibleOnly)"))
         val cache = session.substringAfter("private suspend fun renderedReaderDocument(")
             .substringBefore("private suspend fun readRenderedDocument(")

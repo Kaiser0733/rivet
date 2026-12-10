@@ -136,10 +136,9 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
     }
     val navigate: (String) -> Unit = { input ->
         clearUrlFocus()
-        val target = BrowserUrlPolicy.addressTarget(input)
-        if (target != null) scope.launch {
+        if (!BrowserUrlPolicy.isBlankTab(input.trim())) scope.launch {
             try {
-                session.openVisual(target, userInitiated = true)
+                session.openVisual(input, userInitiated = true)
             } catch (error: BrowserFailure) {
                 session.showError(error)
             }
@@ -170,6 +169,8 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                     leading = {
                         BrowserTabStrip(
                             windows = state.windows,
+                            url = state.url,
+                            handoffUrl = { session.handoffUrl(state) },
                             onSelect = session::selectWindow,
                             onClose = session::closeWindow,
                             onNewTab = session::newWindow,
@@ -378,7 +379,8 @@ private fun BrowserToolbar(
 }
 
 @Composable
-private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, onSelect: (String) -> Unit,
+private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, url: String, handoffUrl: () -> String?,
+                            onSelect: (String) -> Unit,
                             onClose: (String) -> Unit, onNewTab: () -> Unit, onBack: () -> Unit) {
     val position = rememberLazyListState()
     val activeIndex = windows.indexOfFirst { it.active }
@@ -418,6 +420,7 @@ private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, onSelect: (Stri
                 }
             }
         }
+        OpenInBrowserButton(url, iconOnly = true, currentUrl = handoffUrl)
         IconButton(onClick = onNewTab, modifier = Modifier.size(48.dp)) {
             Icon(painterResource(R.drawable.ic_add), "New tab")
         }
@@ -462,9 +465,7 @@ private fun BrowserOptions(state: BrowserUiState, session: BrowserSession, onBac
                         onBack()
                     }
                 }) { Text(if (state.readerMode) "Page view" else "Reader view") }
-                TextButton(enabled = state.url.isNotBlank(), onClick = { session.openExternal(state.url) }) {
-                    Text("Open in my browser")
-                }
+                OpenInBrowserButton(state.url) { session.handoffUrl(state) }
                 TextButton(enabled = state.url.isNotBlank(), onClick = {
                     scope.launch { runCatching { session.bookmark() }; onBack() }
                 }) { Text("Save link") }

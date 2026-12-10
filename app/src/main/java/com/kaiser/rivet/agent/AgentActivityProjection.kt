@@ -275,6 +275,7 @@ class AgentActivityProjection {
             "process_output" -> arg("process_id").orEmpty()
             "start_preview" -> output("entry") ?: arg("entry").orEmpty()
             "list_processes" -> result["processes"]?.let { "${runCatching { it.jsonArray.size }.getOrDefault(0)} active" }.orEmpty()
+            "browser_upload" -> output("origin").orEmpty()
             "browser_open" -> arg("url") ?: arg("preview_entry") ?: ""
             "browser_eval" -> arg("expression").orEmpty()
             "browser_key" -> arg("key").orEmpty()
@@ -313,6 +314,7 @@ class AgentActivityProjection {
         "browser_open", "browser_read", "browser_find", "browser_click",
         "browser_type", "browser_scroll", "browser_back", "browser_shot",
         "browser_close", "browser_tap", "browser_swipe" -> "Browser"
+        "browser_upload" -> "Offer files"
         "browser_eval" -> "Evaluate browser JS"
         "browser_console" -> "Read browser console"
         "browser_key" -> "Press browser key"

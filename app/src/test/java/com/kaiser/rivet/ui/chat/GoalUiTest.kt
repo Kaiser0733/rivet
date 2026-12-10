@@ -2,18 +2,25 @@ package com.kaiser.rivet.ui.chat
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import com.kaiser.rivet.agent.GoalCreated
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalRoundSource
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.ui.RivetTheme
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Rule
@@ -35,6 +42,45 @@ class GoalUiTest {
         for (hidden in listOf(null, GoalState.Done, GoalState.Dropped)) {
             assertEquals(emptyList<GoalBarAction>(), goalBarActions(hidden))
         }
+    }
+
+    @Test fun modelBlockerIsVisibleOnTheBarAndReadableInFullWithOneTap() {
+        val reason = "Sign in to Kaggle in the browser. " +
+            "Open the account menu and check which account owns this project. ".repeat(8) + "Then resume."
+        val saved = """{"text":"Train the model","state":"Paused","setOn":"today",
+            "pause":{"type":"model","reason":${JsonPrimitive(reason)}}}"""
+        val goal = Json { ignoreUnknownKeys = true }.decodeFromString(GoalDocument.serializer(), saved)
+        compose.setContent { RivetTheme { GoalBar(goal, true, false, {}, {}, {}, {}, {}) } }
+        compose.onNodeWithText("Agent paused").assertExists()
+        val compact = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(reason).assertDoesNotExist()
+        compose.onNodeWithText("Sign in to Kaggle", substring = true, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(compact) }
+        assertTrue(compact.single().lineCount <= 2)
+        assertTrue(compact.single().layoutInput.text.text.endsWith("…"))
+        compose.onNodeWithText("Sign in to Kaggle", substring = true).performClick()
+        compose.onNodeWithText("Why the agent paused").assertExists()
+        compose.onNodeWithContentDescription("Goal objective").assertExists()
+        val full = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(reason).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(full) }
+        assertFalse(full.single().isLineEllipsized(full.single().lineCount - 1))
+        assertEquals(reason.length, full.single().getLineEnd(full.single().lineCount - 1))
+    }
+
+    @Test fun userPauseIsDistinctAndResumeStillUsesTheExistingAction() {
+        val initial = GoalDocument.newGoal("Train the model", "session")
+        val goal = mutableStateOf(initial.withState(GoalState.Paused, "session"))
+        compose.setContent {
+            RivetTheme {
+                GoalBar(goal.value, true, false, {}, { goal.value = goal.value.withState(GoalState.Active, "session") },
+                    {}, {}, {})
+            }
+        }
+        compose.onNodeWithText("Paused by you").assertExists()
+        compose.onNodeWithText("Agent paused").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Resume goal").performClick()
+        compose.onNodeWithText("Ongoing goal").assertExists()
+        compose.onNodeWithText("Paused by you").assertDoesNotExist()
     }
 
     @Test fun replacingTheGoalClosesItsInlineEditor() {

@@ -453,7 +453,12 @@ class AgentLoop(
             private fun recordToolOutcome(call: AgentToolCall, result: AgentToolResult): AgentToolResult {
                 val error = AgentToolError.details(result)
                 val code = (error?.get("error") as? JsonPrimitive)?.content
-                val failure = code?.let { call.name to it }
+                val failure = when {
+                    code == null -> null
+                    call.name != "termux_command" -> call.name to code
+                    code in TERMUX_RUN_FAILURES -> call.name to "Termux"
+                    else -> null
+                }
                 consecutiveFailures = when {
                     failure == null -> 0
                     failure == lastFailure -> consecutiveFailures + 1
@@ -505,6 +510,10 @@ class AgentLoop(
                 }
                 val prepared = try {
                     call.withProjectDeadline { prepareTool(call) }
+                } catch (e: BrowserToolDeadline) {
+                    lifecycle(call, AgentToolLifecycleStage.Failed)
+                    results += e.result
+                    return null
                 } catch (_: ProjectDeadlineExceeded) {
                     lifecycle(call, AgentToolLifecycleStage.Failed)
                     results += stopped(call, "project_timeout")
@@ -628,6 +637,8 @@ class AgentLoop(
                         call.withProjectDeadline(execution = prepared.effect) {
                             prepared.execute().also(executedResult::set)
                         }
+                    } catch (e: BrowserToolDeadline) {
+                        e.result
                     } catch (_: ProjectDeadlineExceeded) {
                         val code = when {
                             prepared.effect != AgentToolEffect.ForegroundCommand -> "project_timeout"
@@ -707,6 +718,11 @@ class AgentLoop(
     private class WorkspaceChangedDuringRetry : Exception()
 
     companion object {
+        private val TERMUX_RUN_FAILURES = setOf(
+            "termux_nonzero_exit", "termux_command_failed", "termux_timeout", "termux_no_result",
+            "termux_output_missing", "termux_missing", "termux_unavailable", "termux_permission_required",
+            "termux_external_apps_off",
+        )
         // dsh-repeat-tool-reminder thresholds. Advisory only.
         private val REPEAT_REMINDER_THRESHOLDS = setOf(3, 5, 8)
         // UTF-8 bytes of structured result content after tool JSON encoding.

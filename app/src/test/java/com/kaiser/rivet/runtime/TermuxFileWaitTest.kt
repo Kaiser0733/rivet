@@ -54,6 +54,12 @@ class TermuxFileWaitTest {
         assertEquals(broadcast, wait.await(CompletableDeferred(broadcast), 10_000))
     }
 
+    @Test fun aSilentNonzeroExitSurvivesUnavailableFiles() = runTest {
+        val callback = TermuxRunResult(exitCode = 15)
+        val wait = TermuxFileWait(outputPath, read = { TermuxFileRead.Failed(WorkspaceFailure.Reason.PERMISSION) })
+        assertEquals(callback, wait.await(CompletableDeferred(callback), 10_000))
+    }
+
     @Test fun errorOnlyBroadcastDoesNotShortenTheFileDeadline() = runTest {
         val output = TermuxRunResult(stderr = "saved failure", exitCode = 2)
         var reads = 0

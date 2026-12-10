@@ -91,6 +91,20 @@ class BrowserUrlFieldUiTest {
         assertWebViewLoads(root, next, "https://www.google.com/search?q=rivet+browser")
     }
 
+    @Test fun theAddressBarLoadsASiteSearchAfterSubmit() {
+        lateinit var root: View
+        val session = sessionAt("", rendererVisible = true)
+        compose.setContent {
+            root = LocalView.current
+            BrowserScreen(session = session, onClose = {})
+        }
+        tapUrl()
+        compose.onNode(hasSetTextAction()).performTextInput("site:kaggle.com chess openings")
+        compose.onNode(hasSetTextAction()).performImeAction()
+
+        assertWebViewLoads(root, session, "https://www.google.com/search?q=site%3Akaggle.com+chess+openings")
+    }
+
     private fun assertWebViewLoads(root: View, session: BrowserSession, url: String) {
         fun loadedUrl() = findWebView(root)?.let { shadowOf(it).lastLoadedUrl }
         compose.waitForIdle()

@@ -17,12 +17,11 @@ data class LoopbackProbe(
  * fix here is much cheaper than a dead ERR_CLEARTEXT page the agent cannot inspect.
  */
 object BrowserOpenPreflight {
-    private val hasScheme = Regex("^[A-Za-z][A-Za-z0-9+.-]*://")
     private val typedLoopback = Regex(
-        "^(localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d+)?(?:/|$)",
+        "^(localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d+)?(?:[/?#]|$)",
         RegexOption.IGNORE_CASE,
     )
-    private val wildcard = Regex("^0\\.0\\.0\\.0(?::\\d+)?(?:/|$)", RegexOption.IGNORE_CASE)
+    private val wildcard = Regex("^0\\.0\\.0\\.0(?::\\d+)?(?:[/?#]|$)", RegexOption.IGNORE_CASE)
 
     fun normalize(raw: String): String {
         val input = raw.trim()
@@ -38,7 +37,7 @@ object BrowserOpenPreflight {
             )
         }
         val httpCandidate = when {
-            hasScheme.containsMatchIn(input) -> input
+            BrowserUrlPolicy.explicitScheme(input) != null -> input
             typedLoopback.containsMatchIn(input) -> "http://$input"
             else -> "https://$input"
         }

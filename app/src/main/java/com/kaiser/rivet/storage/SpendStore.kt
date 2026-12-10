@@ -54,19 +54,27 @@ class SpendStore(context: Context) {
     fun runTotals(runId: String): Pair<Double, Long> =
         (decimal("run_usd_$runId") ?: 0.0) to (nonNegativeLong("run_tokens_$runId") ?: 0L)
 
-    suspend fun saveRunTotals(runId: String, costUsd: Double, tokens: Long): Unit = withContext(Dispatchers.IO) {
+    fun runHasPrice(runId: String): Boolean = preferences.getBoolean("run_priced_$runId", false) || runTotals(runId).first > 0
+
+    fun runContainsUnpriced(runId: String): Boolean = preferences.getBoolean("run_unpriced_$runId", false)
+
+    suspend fun saveRunTotals(runId: String, costUsd: Double, tokens: Long, containsUnpriced: Boolean = false,
+                              hasPrice: Boolean = costUsd > 0.0): Unit = withContext(Dispatchers.IO) {
         runWrites.withLock {
             val current = runTotals(runId)
             preferences.edit()
                 .putString("run_usd_$runId", maxOf(current.first, costUsd).toString())
                 .putString("run_tokens_$runId", maxOf(current.second, tokens).toString())
+                .apply { if (hasPrice) putBoolean("run_priced_$runId", true) }
+                .apply { if (containsUnpriced) putBoolean("run_unpriced_$runId", true) }
                 .commit()
         }
     }
 
     suspend fun clearRunTotals(runId: String) = withContext(Dispatchers.IO) {
         runWrites.withLock {
-            preferences.edit().remove("run_usd_$runId").remove("run_tokens_$runId").apply()
+            preferences.edit().remove("run_usd_$runId").remove("run_tokens_$runId")
+                .remove("run_unpriced_$runId").remove("run_priced_$runId").apply()
         }
     }
 

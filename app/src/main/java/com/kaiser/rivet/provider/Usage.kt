@@ -4,21 +4,26 @@ import com.kaiser.rivet.agent.AgentUsage
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
 private fun JsonElement?.count(): Long? =
     (this as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }
 
-internal fun openAiUsage(root: JsonObject, documentedCacheWrites: Boolean = false): AgentUsage? {
+internal fun openAiUsage(root: JsonObject, documentedCacheWrites: Boolean = false,
+                         billingScope: String? = null): AgentUsage? {
     val usage = root["usage"]?.obj() ?: return null
     val input = usage["prompt_tokens"].count()
     val output = usage["completion_tokens"].count()
     val total = usage["total_tokens"].count()
     val cache = usage["prompt_tokens_details"]?.obj()?.get("cached_tokens").count()
+        ?: usage["prompt_cache_hit_tokens"].count().takeIf { billingScope == "deepseek" }
     val reasoning = usage["completion_tokens_details"]?.obj()?.get("reasoning_tokens").count()
     val creation = if (documentedCacheWrites) usage["prompt_tokens_details"]?.obj()?.get("cache_write_tokens").count() else null
-    if (listOf(input, output, total, cache, reasoning, creation).all { it == null }) return null
-    return AgentUsage(input, output, cache, reasoning, total, cacheCreationTokens = creation)
+    val cost = if (billingScope == "openrouter") (usage["cost"] as? JsonPrimitive)?.doubleOrNull
+        ?.takeIf { it.isFinite() && it >= 0.0 } else null
+    if (listOf(input, output, total, cache, reasoning, creation).all { it == null } && cost == null) return null
+    return AgentUsage(input, output, cache, reasoning, total, cacheCreationTokens = creation, reportedCostUsd = cost)
 }
 
 internal fun anthropicUsage(root: JsonObject): AgentUsage? {

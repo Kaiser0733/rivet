@@ -1,9 +1,18 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentUsage
 import kotlin.random.Random
 
 sealed class ProviderError(message: String) : Exception(message) {
+    internal var billedUsage: AgentUsage? = null
+        private set
+
+    internal fun retainUsage(usage: AgentUsage?) {
+        // EmptyResponse is shared across requests.
+        if (this !== EmptyResponse && usage != null) billedUsage = usage
+    }
+
     class Unauthorized(val detail: String? = null) : ProviderError("unauthorized")
     class Forbidden(val detail: String? = null) : ProviderError("forbidden")
     class RateLimited(val retryAfterMs: Long? = null) : ProviderError("rate limited")
@@ -96,4 +105,11 @@ internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
     if (retryAfter != null && retryAfter > 0) return retryAfter.takeIf { it <= 10_000 }
     val delay = 500L shl retries
     return (delay * Random.nextDouble(0.9, 1.1)).toLong().coerceAtMost(10_000)
+}
+
+internal inline fun <T> withFinalUsage(readUsage: () -> AgentUsage?, body: () -> T): T = try {
+    body()
+} catch (error: ProviderError) {
+    error.retainUsage(readUsage())
+    throw error
 }

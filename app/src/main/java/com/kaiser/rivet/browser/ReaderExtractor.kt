@@ -31,8 +31,10 @@ object ReaderExtractor {
         "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "br", "li")
     private val TABLE_BLOCKS = setOf("table", "tr", "td", "th", "caption", "figcaption")
 
-    fun extract(html: String, url: String, visibleOnly: Boolean = true): ReaderDocument {
-        val doc = Jsoup.parse(html, url)
+    fun extract(html: String, url: String, visibleOnly: Boolean = true): ReaderDocument =
+        extract(Jsoup.parse(html, url), html, url, visibleOnly)
+
+    internal fun extract(doc: org.jsoup.nodes.Document, html: String, url: String, visibleOnly: Boolean): ReaderDocument {
         doc.select("[aria-hidden=true]").remove()
         if (visibleOnly) removeHidden(doc)
         val firstHeading = doc.selectFirst("h1")
@@ -73,8 +75,8 @@ object ReaderExtractor {
     fun chunkIndexForOffset(textLength: Int, offset: Int): Int =
         offset.coerceIn(0, (textLength - 1).coerceAtLeast(0)) / CHUNK_CHARS
 
-    fun chunk(text: String, title: String = "", size: Int = CHUNK_CHARS): List<ReaderChunk> {
-        if (text.isBlank()) return emptyList()
+    fun chunk(text: String, title: String = "", size: Int = CHUNK_CHARS, source: Boolean = false): List<ReaderChunk> {
+        if (!source && text.isBlank()) return emptyList()
         val total = ((text.length + size - 1) / size).coerceAtLeast(1)
         return (0 until total).map { index ->
             val start = index * size

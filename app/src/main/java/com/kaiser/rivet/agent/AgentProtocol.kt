@@ -149,6 +149,7 @@ data class AgentUsage(
     val reasoningTokens: Long? = null,
     val totalTokens: Long? = null,
     val cacheCreationTokens: Long? = null,
+    val reportedCostUsd: Double? = null,
 )
 
 data class AgentApprovalRequest(
@@ -253,7 +254,7 @@ internal fun defaultEffect(name: String): AgentToolEffect = when (name) {
     "download_file" -> AgentToolEffect.Download
     "start_preview" -> AgentToolEffect.Preview
     "spawn_process", "stop_process" -> AgentToolEffect.PersistentProcess
-    "open_app", "open_url", "open_file", "compose_intent" -> AgentToolEffect.BrowserAction
+    "open_app", "open_url", "open_file", "compose_intent", "browser_upload" -> AgentToolEffect.BrowserAction
     "spawn_subagent" -> AgentToolEffect.Delegation
     "update_goal" -> AgentToolEffect.GoalStateChange
     else -> AgentToolEffect.ReadOnly

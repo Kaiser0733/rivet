@@ -14,7 +14,7 @@ class SubagentPoolTest {
         id = id,
         type = ProviderType.OpenAi,
         name = name,
-        baseUrl = "https://example.invalid/v1",
+        baseUrl = ProviderType.OpenAi.defaultBaseUrl,
         model = model,
     )
 
@@ -122,6 +122,6 @@ class SubagentPoolTest {
             listOf(cloud("c1", "made-up-model")),
         )
         assertEquals(PriceTier.Unknown, resolved.entries.single().priceTier)
-        assertTrue(resolved.entries.single().label.contains("unknown price"))
+        assertEquals("OpenAI · made-up-model", resolved.entries.single().label)
     }
 }

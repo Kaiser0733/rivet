@@ -32,7 +32,6 @@ class TermuxBridgeTest {
     @Test fun fileFallbackQuotesShellInputAndPublishesTheExitStatusLast() {
         val wrapped = TermuxCommand.withFileOutput("echo '\$VALUE'; exit 17", "/sdcard/a b/job")
         assertTrue(wrapped.contains("folder='/sdcard/a b/job'"))
-        assertTrue(wrapped.contains("exec"))
         assertTrue(wrapped.contains("exit 17"))
         assertTrue(wrapped.contains("\\''"))
         assertTrue(wrapped.contains("> \"\$folder/out.txt\" 2> \"\$folder/err.txt\""))
@@ -57,10 +56,11 @@ class TermuxBridgeTest {
 
     @Test fun successfulResultKeepsStdoutStderrAndExitCode() {
         val outcome = parseTermuxResult(TermuxResultBundle(
-            err = 0, errmsg = null, stdout = "bridge ok 42\n", stderr = "",
-            exitCode = 0, stdoutOriginalLength = "13", stderrOriginalLength = "0",
+            err = -1, errmsg = null, stdout = "bridge ok 42\n", stderr = "warning\n",
+            exitCode = 0, stdoutOriginalLength = "13", stderrOriginalLength = "8",
         ))
         assertEquals("bridge ok 42\n", outcome.stdout)
+        assertEquals("warning\n", outcome.stderr)
         assertEquals(0, outcome.exitCode)
         assertNull(outcome.error)
         assertFalse(outcome.truncated)
@@ -70,7 +70,7 @@ class TermuxBridgeTest {
         // Termux puts these in the bundle as strings; reading them as ints always
         // produced 0 and a Bundle type warning, so truncation was never reported.
         val outcome = parseTermuxResult(TermuxResultBundle(
-            err = 0, stdout = "short", exitCode = 0,
+            err = -1, stdout = "short", exitCode = 0,
             stdoutOriginalLength = "9000", stderrOriginalLength = "0",
         ))
         assertTrue(outcome.truncated)
@@ -92,8 +92,22 @@ class TermuxBridgeTest {
     }
 
     @Test fun missingOriginalLengthsDoNotClaimTruncation() {
-        val outcome = parseTermuxResult(TermuxResultBundle(err = 0, stdout = "full", stderr = "warn"))
+        val outcome = parseTermuxResult(TermuxResultBundle(err = -1, exitCode = 0, stdout = "full", stderr = "warn"))
         assertFalse(outcome.truncated)
+    }
+
+    @Test fun cancelledTransportIsNotAZeroExitSuccess() {
+        val outcome = parseTermuxResult(TermuxResultBundle(err = 0, errmsg = "Cancelled", exitCode = 0))
+        assertEquals("termux_command_failed", outcome.error)
+        assertEquals("Cancelled", outcome.detail)
+    }
+
+    @Test fun aMalformedExitDoesNotTurnOutputIntoSuccess() {
+        for (code in listOf(null, "no status", 4294967296L, 0.25)) {
+            val outcome = parseTermuxResult(TermuxResultBundle(err = -1, stdout = "partial", exitCode = code))
+            assertEquals(TERMUX_NO_RESULT, outcome.error)
+            assertEquals("partial", outcome.stdout)
+        }
     }
 
     @Test fun errStoredAsTextStillCountsAsAFailure() {

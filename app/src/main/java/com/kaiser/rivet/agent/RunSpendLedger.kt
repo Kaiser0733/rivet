@@ -1,6 +1,8 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.SpendStore
 
 data class RunSpendUpdate(
@@ -8,6 +10,7 @@ data class RunSpendUpdate(
     val spendFromEstimate: Boolean,
     val runSpendUsd: Double,
     val runSpendTokens: Long,
+    val containsUnpriced: Boolean,
 )
 
 /** Synchronized usage accounting shared by the coordinator and workers in one run. */
@@ -24,30 +27,37 @@ class RunSpendLedger(
     private val lock = Any()
     private var runSpendUsd = 0.0
     private var runSpendTokens = 0L
+    private var priced = false
+    private var unpriced = false
+    val containsUnpriced: Boolean get() = synchronized(lock) { unpriced }
 
-    fun resetRun(totals: Pair<Double, Long> = 0.0 to 0L) = synchronized(lock) {
+    fun resetRun(totals: Pair<Double, Long> = 0.0 to 0L, containsUnpriced: Boolean = false,
+                 hasPriced: Boolean = totals.first > 0.0) = synchronized(lock) {
         runSpendUsd = totals.first
         runSpendTokens = totals.second
+        unpriced = containsUnpriced
+        priced = hasPriced
     }
 
     fun record(config: ProviderConfig, usage: AgentUsage, estimated: Boolean): RunSpendUpdate {
         val tokens = SpendAccounting.tokens(usage, config.type)
-        val local = isLocalEndpoint(config.baseUrl)
-        val cost = if (local) null else SpendAccounting.cost(
-            usage, PricingTable.price(config.model), config.type, readUserPricePerMillionUsd(),
+        val unmetered = isLocalEndpoint(config.baseUrl) || config.type == ProviderType.ChatGptPlan
+        val reported = usage.reportedCostUsd?.takeIf { EndpointCatalog.scope(config) == "openrouter" && it.isFinite() && it >= 0 }
+        val cost = if (unmetered) null else reported ?: SpendAccounting.cost(
+            usage, EndpointCatalog.lookup(config)?.pricing, config.type, readUserPricePerMillionUsd(),
         )
         return synchronized(lock) {
+            if (cost != null) priced = true
+            if (cost == null && !unmetered) unpriced = true
             runSpendTokens += tokens
             runSpendUsd += cost ?: 0.0
             addMonthlySpend(cost ?: 0.0, tokens)
             RunSpendUpdate(
-                label = when {
-                    local || cost != null -> SpendAccounting.liveLabel(runSpendUsd)
-                    else -> SpendAccounting.UNPRICED
-                },
-                spendFromEstimate = estimated && cost != null,
+                label = SpendAccounting.runLabel(runSpendUsd, priced, unpriced),
+                spendFromEstimate = estimated && cost != null && !unpriced,
                 runSpendUsd = runSpendUsd,
                 runSpendTokens = runSpendTokens,
+                containsUnpriced = unpriced,
             )
         }
     }

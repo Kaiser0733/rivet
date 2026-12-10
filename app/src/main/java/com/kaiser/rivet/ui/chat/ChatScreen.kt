@@ -157,6 +157,7 @@ import com.kaiser.rivet.chat.withDraft
 import com.kaiser.rivet.chat.liveStatusLine
 import com.kaiser.rivet.chat.selectSessionModel
 import com.kaiser.rivet.agent.RunPhase
+import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.AgentApprovalRequest
 import com.kaiser.rivet.agent.Skill
@@ -433,8 +434,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
                 if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
                     modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
-                val cost = state.spendLabel?.takeIf { it.startsWith("$") }
-                (cost?.let { "Estimated run cost $it" } ?: state.spendEstimate)?.let {
+                (SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate)?.let {
                     Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1906,8 +1906,8 @@ private fun InterruptedTurnRow(recovery: String?, spendLabel: String?,
                     Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                spendLabel?.takeUnless { it.startsWith("Unpriced model") }?.let {
-                    Text("Spend $it",
+                SpendAccounting.footerText(spendLabel)?.let {
+                    Text(it,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                 }

@@ -8,10 +8,16 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** The PATH a command gets today; the toolchain farm, when present, is prepended to it. */
@@ -48,6 +54,8 @@ internal const val PYTHON_STDLIB_VERSION = "3.12.3-rivet1"
 internal const val PYTHON_MARKER = ".rivet-python-version"
 internal const val SYSTEM_CA_PATH = "/system/etc/security/cacerts"
 private const val PYTHON_ASSET = "python-stdlib.zip"
+private val toolchainPreparation = Mutex()
+private val pythonSession by lazy { UUID.randomUUID().toString().replace("-", "") }
 
 /** Bumped with the bundled Mozilla extract so an app update refreshes it. */
 internal const val CA_BUNDLE_VERSION = "mozilla-cacert-2026-11-09"
@@ -98,13 +106,15 @@ internal class Toolchain(context: Context) {
      * copy are composed from this rather than from what the app intended to ship. */
     fun availability(): ToolchainAvailability = ToolchainAvailability(
         busybox = busybox?.isFile == true,
-        python = pythonExecutable?.isFile == true,
+        python = pythonWarning == null && pythonExecutable?.isFile == true,
         git = git?.isFile == true,
         writableEntryPoints = entryAudit?.violations?.map { it.name } ?: emptyList(),
     )
 
+    private var pythonRun: List<String> = emptyList()
     @Volatile private var prepared = false
     @Volatile private var pythonReady = false
+    @Volatile private var pythonWarning: String? = null
     @Volatile private var entryAudit: ToolchainEntryAuditReport? = null
 
     /** True once the git binary was present and its farm/templates were prepared. */
@@ -117,7 +127,12 @@ internal class Toolchain(context: Context) {
      * [path] plus the command environment stay exactly as they are today.
      */
     suspend fun ensurePrepared(): String? {
-        if (prepared) return null
+        if (prepared) return pythonWarning
+        return toolchainPreparation.withLock { prepareLocked() }
+    }
+
+    private suspend fun prepareLocked(): String? {
+        if (prepared) return pythonWarning
         val farm = binDir
         if (farm == null) {
             prepared = true
@@ -150,15 +165,14 @@ internal class Toolchain(context: Context) {
                     prepared = true
                     return@withContext null
                 }
-                if (python != null) {
-                    // A broken stdlib must not cost the BusyBox farm or the legacy PATH;
-                    // it only keeps the Python environment off for this process.
+                if (python != null && pythonWarning == null) {
                     try {
                         preparePython()
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        pythonReady = false
+                    } catch (e: Exception) {
+                        pythonWarning = "Sandbox Python is unavailable: " +
+                            (e.message ?: e.javaClass.simpleName) + ". Restart Rivet to check it again."
                     }
                 }
                 if (gitBinary != null) {
@@ -175,7 +189,8 @@ internal class Toolchain(context: Context) {
                 }
                 val pipBinary = pip?.takeIf { it.isFile }
                 syncLinks(farm, farmTargets(BUSYBOX_APPLETS, binary?.absolutePath,
-                    python?.absolutePath, gitBinary?.absolutePath, pipBinary?.absolutePath))
+                    python?.takeIf { pythonReady }?.absolutePath, gitBinary?.absolutePath,
+                    pipBinary?.takeIf { pythonReady }?.absolutePath), pruneEmpty = true)
                 if (pythonReady) preparePip()
                 entryAudit = ToolchainEntryAudit.audit(
                     farmLinks = publishedLinks(farm),
@@ -194,7 +209,7 @@ internal class Toolchain(context: Context) {
             } catch (_: Exception) {
                 // A farm that cannot be built leaves PATH alone; commands still run.
             }
-            null
+            pythonWarning
         }
     }
 
@@ -208,7 +223,7 @@ internal class Toolchain(context: Context) {
     fun commandEnvironment(base: List<String>): List<String> {
         val certificates = caBundle?.takeIf { it.isFile && it.length() > 0 }
         val withPython = if (pythonReady) {
-            pythonEnvironment(base, pythonHome, pythonTmp, certificates)
+            pythonEnvironment(base, pythonHome, pythonTmp, certificates) + pythonRun
         } else base
         return if (gitReady) {
             gitEnvironment(withPython, gitExecDir, gitTemplateDir, certificates)
@@ -234,28 +249,53 @@ internal class Toolchain(context: Context) {
      * partial tree is retried on the next launch instead of being trusted.
      */
     private fun preparePython() {
-        val home = pythonHome ?: return
-        val executable = pythonExecutable ?: return
-        val native = executable.parentFile ?: return
-        val temporary = pythonTmp ?: return
+        val home = requireNotNull(pythonHome)
+        val native = requireNotNull(nativeDir)
+        val temporary = requireNotNull(pythonTmp)
         val marker = File(home, PYTHON_MARKER)
         val manifest = File(home, "SYMLINKS.manifest")
         val stdlib = File(home, "lib/python3.12/os.py")
         val extract = versionedExtraction(readMarker(marker), PYTHON_STDLIB_VERSION,
             stdlib.isFile && manifest.isFile) == VersionedExtraction.Extract
         if (extract) {
-            if (!home.deleteRecursively() && home.exists()) return
-            if (!extractZipAsset(PYTHON_ASSET, home)) return
-            if (!manifest.isFile) return
+            if (!home.deleteRecursively() && home.exists()) throw IOException("cannot replace the standard library")
+            if (!extractZipAsset(PYTHON_ASSET, home) || !manifest.isFile || !stdlib.isFile) {
+                throw IOException("cannot unpack the standard library")
+            }
         }
         val links = pythonLinkTargets(parsePythonManifest(manifest.readText()), native)
-        if (!temporary.isDirectory && !temporary.mkdirs()) return
+        if (!temporary.isDirectory && !temporary.mkdirs()) throw IOException("cannot create the temporary directory")
         syncLinks(home, links)
+        installPythonNetworkModules(checkNotNull(stdlib.parentFile))
         markToolchainExecutables(home)
         if (extract) {
             try { marker.writeText(PYTHON_STDLIB_VERSION) } catch (_: Exception) { }
         }
+        pythonRun = PythonRunPermits.environment(requireNotNull(dataRoot), pythonSession)
         pythonReady = true
+    }
+
+    private fun installPythonNetworkModules(stdlib: File) {
+        val failures = File(stdlib, ".rivet-native")
+        if (Files.isSymbolicLink(failures.toPath())) throw IOException("invalid module status directory")
+        if (!failures.exists()) failures.mkdir()
+        val marker = Regex("[0-9a-f]{32}-(_ssl|unicodedata)")
+        failures.listFiles().orEmpty().filter { it.name.matches(marker) && !it.name.startsWith("$pythonSession-") }
+            .forEach { it.delete() }
+        for (name in listOf("_rivet_native.py", "_ssl.py", "unicodedata.py")) {
+            val bytes = app.assets.open("python-network/$name").use { it.readBytes() }
+            val target = File(stdlib, name)
+            if (!Files.isSymbolicLink(target.toPath()) && target.isFile &&
+                target.length() == bytes.size.toLong() && target.readBytes().contentEquals(bytes)) continue
+            val pending = File.createTempFile(".rivet-module-", ".tmp", stdlib)
+            try {
+                pending.writeBytes(bytes)
+                Files.move(pending.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                pending.delete()
+            }
+        }
     }
 
     /**
@@ -272,7 +312,7 @@ internal class Toolchain(context: Context) {
         try {
             val base = baseEnvironment(home, path(), temporary, home)
             val env = pythonEnvironment(base, home, temporary,
-                caBundle?.takeIf { it.isFile && it.length() > 0 })
+                caBundle?.takeIf { it.isFile && it.length() > 0 }) + pythonRun
             val executablePath = "'" + executable.absolutePath.replace("'", "'\\''") + "'"
             val output = CommandProcess().run("exec $executablePath -m ensurepip --default-pip",
                 temporary.absolutePath, env.toTypedArray(), 60_000)
@@ -478,11 +518,11 @@ private fun publishedLinks(root: File?): Map<String, String> {
 }
 
 /** Applies a link plan to [root]; only links are ours to remove, other entries stay. */
-private fun syncLinks(root: File, wanted: Map<String, String>) {
-    if (wanted.isEmpty()) return
+private fun syncLinks(root: File, wanted: Map<String, String>, pruneEmpty: Boolean = false) {
+    if (wanted.isEmpty() && !pruneEmpty) return
     if (!root.isDirectory && !root.mkdirs()) return
     val existing = LinkedHashMap<String, String>()
-    val directories = wanted.keys.mapNotNull { File(root, it).parentFile }.toSet()
+    val directories = wanted.keys.mapNotNull { File(root, it).parentFile }.toSet().ifEmpty { setOf(root) }
     for (directory in directories) {
         directory.listFiles()?.forEach { child ->
             try {

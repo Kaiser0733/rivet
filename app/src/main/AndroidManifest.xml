@@ -83,6 +83,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_file_paths" />
         </provider>
+        <provider
+            android:name=".browser.BrowserUploadProvider"
+            android:authorities="${applicationId}.browser-uploads"
+            android:exported="false"
+            android:grantUriPermissions="false" />
         <receiver
             android:name=".runtime.TermuxResultReceiver"
             android:exported="false" />

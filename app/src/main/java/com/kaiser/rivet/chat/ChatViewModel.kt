@@ -72,7 +72,7 @@ import com.kaiser.rivet.browser.BrowserBookmarkPath
 import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserTools
-import com.kaiser.rivet.agent.PricingTable
+import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.agent.SlashCommands
 import com.kaiser.rivet.agent.BuiltInSlash
@@ -111,6 +111,7 @@ import com.kaiser.rivet.provider.ALL_REASONING_LEVELS
 import com.kaiser.rivet.provider.ModelLimitLearningPolicy
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderClient
+import com.kaiser.rivet.provider.metered
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
@@ -699,12 +700,12 @@ class ChatViewModel internal constructor(
     @Volatile private var userCancelledTicket = 0L
     @Volatile private var pauseRequestedTicket = 0L
     @Volatile private var pauseReason: RunPauseReason = RunPauseReason.User
-    private val termuxBridge = TermuxBridge(app)
     private var sessionLoadJob: Job? = null
     private var historyPageJob: Job? = null
     private val runtimeController = RuntimeController(app, workspaceSelection, managedProcesses) {
         (activeRun ?: selectedState).value.projectName
     }
+    private val termuxBridge = TermuxBridge(app, runtimeController)
 
     // ONE interactive terminal. It lives in the view model, so closing the slide or
     // rotating keeps the PTY and its scrollback; a project switch closes it explicitly.
@@ -911,7 +912,7 @@ class ChatViewModel internal constructor(
                             }?.text?.trim()
                             val answer = ConversationTitle.completedAnswer(restored.messages)
                             if (!firstUser.isNullOrEmpty() && answer != null) {
-                                generateTitle(restoredId, UUID.randomUUID().toString(), firstUser, answer)
+                                owner.generateTitle(restoredId, UUID.randomUUID().toString(), firstUser, answer)
                             }
                         }
                     }
@@ -1636,10 +1637,6 @@ class ChatViewModel internal constructor(
                 request.messages, request.system, request.tools, config.baseUrl, config.type, request.reasoning)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { }
-        val usage = response.usage ?: SpendAccounting.estimatedUsage(inputChars =
-            request.system.length.toLong() + request.messages.single().text.length,
-            outputChars = response.text.length.toLong())
-        recordSpend(config, usage, estimated = response.usage == null)
         return (baseline + response.text.lineSequence().map { it.trim().take(120) }
             .filter(String::isNotBlank).take(4).toList()).distinct().take(6)
     }
@@ -1780,8 +1777,13 @@ class ChatViewModel internal constructor(
                 store = sql
                 val workspaceId = owner.value.currentSessionWorkspaceId
                 val pinnedArchive = sql.archiveTail(sessionId)
+                if (owner.currentSessionRun()?.resumable != true) owner.resetSpend()
+                val record = owner.spendRecorder()
+                val client = clientFactory(snapshot.config, snapshot.apiKey).metered { usage, estimated ->
+                    record(snapshot.config, usage, estimated)
+                }
                 val context = ContextPreparation(sql, sessionId,
-                    clientFactory(snapshot.config, snapshot.apiKey), snapshot.config,
+                    client, snapshot.config,
                     UUID.randomUUID().toString(), owner.activeSummary, workspaceId,
                     savedGoal = { owner.value.goal.ownedBy(sessionId)?.text },
                     useRequestEstimate = true, redactions = secrets.sensitiveValues().toList()) { messages, _ ->
@@ -2058,13 +2060,8 @@ class ChatViewModel internal constructor(
             managedProcesses.updateRunStatus(sessionDisplayName, "Getting ready…", next.startedAt)
         }
         turnSupport("run spend") {
-            if (resumed == null) {
-                spendLedger.resetRun(previous?.let { spendStore.runTotals(it.id) } ?: (0.0 to 0L))
-                update { it.copy(spendLabel = null, spendEstimate = null, runSpendUsd = 0.0) }
-            } else if (spendRunId != next.id) {
-                val totals = spendStore.runTotals(next.id)
-                spendLedger.resetRun(totals)
-                update { it.copy(runSpendUsd = totals.first, spendLabel = SpendAccounting.liveLabel(totals.first)) }
+            if (resumed == null || spendRunId != next.id) {
+                resetSpend(previous?.id)
             }
             spendRunId = next.id
         }
@@ -2159,19 +2156,40 @@ class ChatViewModel internal constructor(
         } ?: false
     }
 
-    private suspend fun SessionRun.recordSpend(config: ProviderConfig, usage: AgentUsage, estimated: Boolean) {
-        withContext(Dispatchers.Main.immediate) {
-            turnSupport("spend accounting") {
-                val result = spendLedger.record(config, usage, estimated)
-                update { it.copy(spendLabel = result.label, spendFromEstimate = result.spendFromEstimate,
-                    runSpendUsd = result.runSpendUsd) }
-                spendRunId?.let { spendStore.saveRunTotals(it, result.runSpendUsd, result.runSpendTokens) }
+    private fun SessionRun.resetSpend(restore: String? = null) {
+        ledger = null
+        spendRunId = restore
+        val totals = restore?.let(spendStore::runTotals) ?: (0.0 to 0L)
+        val unpriced = restore?.let(spendStore::runContainsUnpriced) == true
+        val priced = restore?.let(spendStore::runHasPrice) == true
+        spendLedger.resetRun(totals, unpriced, priced)
+        update { it.copy(runSpendUsd = totals.first, spendLabel = SpendAccounting.runLabel(totals.first, priced, unpriced),
+            spendEstimate = null, spendFromEstimate = false) }
+    }
+
+    private fun SessionRun.spendRecorder(): suspend (ProviderConfig, AgentUsage, Boolean) -> Unit {
+        val target = spendLedger
+        val id = spendRunId
+        return { config, usage, estimated ->
+            withContext(Dispatchers.Main.immediate) {
+                turnSupport("spend accounting") {
+                    val result = target.record(config, usage, estimated)
+                    // A delayed title or worker still belongs to the run that requested it.
+                    if (ledger === target) {
+                        update { it.copy(spendLabel = result.label, spendFromEstimate = result.spendFromEstimate,
+                            spendEstimate = it.spendEstimate.takeUnless { result.containsUnpriced }, runSpendUsd = result.runSpendUsd) }
+                        if (id != null && currentRun?.phase !in setOf(RunPhase.Done, RunPhase.Stopped)) {
+                            spendStore.saveRunTotals(id, result.runSpendUsd, result.runSpendTokens,
+                                result.containsUnpriced, result.label != null)
+                        }
+                    }
+                }
             }
         }
     }
 
     private fun SessionRun.updateSpendEstimate(config: ProviderConfig) {
-        if (SpendStore.isLocal(config.baseUrl)) {
+        if (spendLedger.containsUnpriced || SpendStore.isLocal(config.baseUrl) || config.type == ProviderType.ChatGptPlan) {
             update { it.copy(spendEstimate = null) }
             return
         }
@@ -2180,7 +2198,7 @@ class ChatViewModel internal constructor(
             update { it.copy(spendEstimate = null) }
             return
         }
-        val label = SpendAccounting.estimateRange(PricingTable.price(config.model),
+        val label = SpendAccounting.estimateRange(EndpointCatalog.lookup(config)?.pricing,
             (tokens / 2)..(tokens + 8_000L), 500L..8_000L,
             value.userPricePerMillionUsd)
         update { it.copy(spendEstimate = label) }
@@ -2398,7 +2416,7 @@ class ChatViewModel internal constructor(
         val goal = stored.current?.takeIf { it.state == GoalState.Active } ?: return@withLock false
         if (userCancelled || pauseRequested || pendingGoalChanges > 0 || goalCommandRevision != revision ||
             value.currentSessionId != sessionId) return@withLock false
-        saveGoal(stored, sessionId, goal.copy(state = state).withProgress(reason, sessionId))
+        saveGoal(stored, sessionId, goal.withModelUpdate(state, reason, sessionId))
         appendGoalNotice(sessionId, state, reason, workspaceId)
         true
     }
@@ -2751,12 +2769,18 @@ class ChatViewModel internal constructor(
             val projectNotice = localToolBlock ?: if (projectId != null && selectedWorkspace == null) {
                 PROJECT_ACCESS_LOST_MESSAGE
             } else null
+            val externalTurnId = UUID.randomUUID().toString()
             val runBrowser = turnSupport("browser setup") {
                 browserFor(workspaceId ?: current.currentSessionWorkspaceId).also {
                     it.bindProject(workspaceId ?: current.currentSessionWorkspaceId ?: "unbound")
                 }
             }
-            val browserTools = turnSupport("browser tools") { runBrowser?.let(::BrowserTools) }
+            fun browserWithFiles(inbox: File?) = runBrowser?.let {
+                BrowserTools(it, getApplication<Application>(), workspace, inbox, externalTurnId)
+            }
+            val browserTools = turnSupport("browser tools") {
+                browserWithFiles(sessionId?.let { SharedFileCopy.sessionInbox(getApplication<Application>(), it) })
+            }
             val runtime = runtimeController
             val project = workspace?.let { ProjectInstructions(it, java.io.File(getApplication<Application>().filesDir, "AGENTS.md")) }
             val observedPaths = linkedMapOf(WorkspacePath.ROOT to true)
@@ -2791,13 +2815,14 @@ class ChatViewModel internal constructor(
                     if (!retryingInterrupted) {
                         currentRun = null
                         runResumeContext = false
-                        spendRunId = null
-                        spendLedger.resetRun()
-                        update { it.copy(run = null, spendLabel = null, spendEstimate = null, runSpendUsd = 0.0) }
+                        resetSpend()
+                        update { it.copy(run = null) }
                     }
                     null
                 }
             }
+            val record = owner.spendRecorder()
+            val metered = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
             turnSupport("spend estimate") { updateSpendEstimate(snapshot.config) }
             val checkpoints = turnSupport("turn Undo setup") {
                 checkpointGate.also {
@@ -2821,7 +2846,7 @@ class ChatViewModel internal constructor(
                 return grantedFolders.resolve(id, write, expected)
             }
             val prepareTermux = phone?.let {
-                { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id) } }
+                { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
             }
             val capture = if (phone == null) null else turnSupport("phone capture") {
                 (getApplication<Application>() as? RivetApplication)?.phoneCapture
@@ -2846,7 +2871,6 @@ class ChatViewModel internal constructor(
                     }
                 }
             }
-            val externalTurnId = UUID.randomUUID().toString()
             val projectFiles = workspace?.let(::SafAgentWorkspace)
             val coordinatorFiles = RoutedAgentWorkspace(
                 projectFiles,
@@ -2936,7 +2960,7 @@ class ChatViewModel internal constructor(
                         parentSessionId = owner.value.currentSessionId, workerStore = workerStore,
                         providerSource = providerSource, clientFactory = clientFactory, approvals = approvals,
                         checkpointGate = checkpoints, coordinatorConfig = { snapshot.config },
-                        browserTools = browserTools, browserLease = browserLease,
+                        browserTools = requireNotNull(browserWithFiles(null)), browserLease = browserLease,
                         createExecutor = { createExecutor(it) },
                         storeToolResult = { content ->
                             withContext(Dispatchers.IO) {
@@ -2947,7 +2971,7 @@ class ChatViewModel internal constructor(
                         managedProcesses = managedProcesses, browser = requireNotNull(runBrowser), workspaceSelection = workspaceSelection,
                         secretValues = { secrets.sensitiveValues().toList() },
                         turnSessionId = { sessionId }, sessions = { sessions },
-                        recordSpend = { config, usage, estimated -> owner.recordSpend(config, usage, estimated) },
+                        recordSpend = record,
                         readAutonomyMode = ::turnApprovalMode,
                         systemInstruction = { hasWorkspace, model ->
                             systemInstruction(hasWorkspace, model, phoneAccess = false)
@@ -3035,7 +3059,7 @@ class ChatViewModel internal constructor(
                 } == true
             val recallQueries = if (recalling && archive != null && sessionId != null) {
                 turnSupport("archive queries") {
-                    expandArchiveQueries(client, snapshot.config, prompt, sessionId, turnId)
+                    expandArchiveQueries(metered, snapshot.config, prompt, sessionId, turnId)
                 }.orEmpty()
             } else emptyList()
             val recallWindows = if (recalling && archive != null && sessionId != null) {
@@ -3049,7 +3073,7 @@ class ChatViewModel internal constructor(
             val recalledAnswer = ArchiveRecall.exactAnswer(prompt, recallWindows)
             val redactions = turnSupport("redactions") { secrets.sensitiveValues().toList() }.orEmpty()
             var prefix = goalChain?.prefix
-            val context = ContextPreparation(sessions, sessionId, client, snapshot.config,
+            val context = ContextPreparation(sessions, sessionId, metered, snapshot.config,
                 turnId, owner.activeSummary, workspaceId, currentRequest = acceptedUser?.text,
                 savedGoal = { owner.value.goal.ownedBy(sessionId)?.text }, useRequestEstimate = true,
                 redactions = redactions,
@@ -3173,7 +3197,7 @@ class ChatViewModel internal constructor(
                     }
                     runtimePhase?.log("model request start")
                     requestStarted = true
-                    suspend fun stream(active: AgentRequest) = client.streamAgent(
+                    suspend fun stream(active: AgentRequest) = metered.streamAgent(
                         request = active,
                         onReasoning = { delta ->
                             firstToken(delta)
@@ -3225,24 +3249,6 @@ class ChatViewModel internal constructor(
                         val meter = readContextMeter(snapshot.config, request)
                         owner.update { it.copy(contextMeter = meter) }
                     }
-                    // Some OpenAI-compatible providers omit usage entirely. Estimate
-                    // from the exact text sent and received so the cap still bites and
-                    // the footer never lies by omission.
-                    val responseUsage = response.usage ?: SpendAccounting.estimatedUsage(
-                        inputChars = request.messages.sumOf { message ->
-                            message.text.length.toLong() +
-                                message.toolCalls.sumOf { call ->
-                                    call.name.length.toLong() + call.arguments.length
-                                } +
-                                message.toolResults.sumOf { result -> result.content.length.toLong() }
-                        } + request.system.length + request.tools.sumOf { tool ->
-                            tool.name.length.toLong() + tool.description.length +
-                                tool.parameters.toString().length
-                        },
-                        outputChars = response.text.length.toLong() +
-                            response.toolCalls.sumOf { call -> call.arguments.length.toLong() },
-                    )
-                    recordSpend(snapshot.config, responseUsage, estimated = response.usage == null)
                     response.usage?.inputTokens?.let { observed ->
                         context.observeReportedUsage(ContextBudget.estimateRequestTokens(request), observed)
                         ModelLimitLearningPolicy.observeUsage(
@@ -3405,7 +3411,7 @@ class ChatViewModel internal constructor(
                 },
             )
             try {
-                turnSupport("browser run") { runBrowser?.beginAgentRun(sessionId) }
+                turnSupport("browser run") { runBrowser?.beginAgentRun(sessionId, externalTurnId) }
                 val runLoop: suspend () -> AgentRunResult = {
                     loop.run(
                         initial = durable,
@@ -3429,6 +3435,7 @@ class ChatViewModel internal constructor(
                             }
                         },
                         onMessage = { message ->
+                            browserTools?.noteTurnResults(message.toolResults)
                             if (message.toolResults.any {
                                     it.name == "delete_path" && !it.error && it.content.contains("\"undo_available\":true")
                                 }) {
@@ -3585,7 +3592,7 @@ class ChatViewModel internal constructor(
                     }
                 }
                 activeSupervisor = null
-                turnSupport("browser cleanup") { runBrowser?.endAgentRun() }
+                turnSupport("browser cleanup") { runBrowser?.endAgentRun(externalTurnId) }
                 sealTurnUndo(owner, checkpoints, workspaceId)
                 rehydrateExternalUndo(owner, externalTurnId)
             }
@@ -3673,10 +3680,11 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private fun generateTitle(sessionId: String, turnId: String, firstUser: String, answer: String) {
+    private fun SessionRun.generateTitle(sessionId: String, turnId: String, firstUser: String, answer: String) {
         val store = sessions ?: return
         if (!runRegistry.titleRequests.add(sessionId)) return
         val renameRevision = titleRenameRevision
+        val record = spendRecorder()
         runRegistry.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 if (!store.hasPendingAutoTitle(sessionId)) return@launch
@@ -3687,7 +3695,9 @@ class ChatViewModel internal constructor(
                 val request = ConversationTitle.request(config.model, firstUser, answer)
                 val response = try {
                     kotlinx.coroutines.withTimeout(30_000) {
-                        clientFactory(config, snapshot.apiKey).streamAgent(request) {}
+                        clientFactory(config, snapshot.apiKey).metered { usage, estimated ->
+                            record(config, usage, estimated)
+                        }.streamAgent(request) {}
                     }
                 } catch (e: ProviderError.IncompleteGeneration) {
                     if (e.partialText.isNotBlank()) com.kaiser.rivet.agent.AgentResponse(text = e.partialText)

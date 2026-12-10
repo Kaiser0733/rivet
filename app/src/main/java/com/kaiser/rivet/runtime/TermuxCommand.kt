@@ -28,10 +28,31 @@ internal object TermuxCommand {
     const val SETUP = "In Android Settings → Apps → Rivet → Permissions → Additional permissions, allow Run commands in Termux environment. " +
         "In Termux, set allow-external-apps=true in ~/.termux/termux.properties, then run termux-reload-settings."
 
+    fun inTermuxOnlyDirectory(command: String, cwd: String): String {
+        val enter = if (cwd.isEmpty()) "" else "cd -- ${quote(cwd)} || exit 125\n"
+        return "unset RIVET_WORKSPACE\n${enter}exec $BASH -c ${quote(command)}"
+    }
+
+    fun inSharedDirectory(command: String, root: String, cwd: String, folder: String, token: String, previewBytes: Int): String {
+        val proof = quote("$folder/access.txt")
+        return """
+            export RIVET_WORKSPACE=${quote(root)}
+            if ! cd -- ${quote(cwd)} || ! [ -r . ] || ! [ -w . ] || ! [ -x . ] ||
+                ! IFS= read -r proof < $proof || [ "${'$'}proof" != ${quote(token)} ] ||
+                ! printf '%s\n' ${quote("seen:$token")} > $proof; then
+                printf '%s\n' ${quote(deniedMessage(token))} >&2
+                exit 125
+            fi
+        """.trimIndent() + "\n" + withFileOutput(command, folder, previewBytes)
+    }
+
+    fun deniedMessage(token: String) = "Termux could not read and write the shared folder. Command not run. [$token]"
+
     fun withFileOutput(command: String, folder: String, previewBytes: Int = 6 * 1024): String = """
         folder=${quote(folder)}
         if ! mkdir -p -- "${'$'}folder" || ! { : > "${'$'}folder/out.txt" && : > "${'$'}folder/err.txt"; }; then
-            exec $BASH -c ${quote(command)}
+            printf '%s\n' 'Termux cannot write to the shared output folder. Command not run.' >&2
+            exit 125
         fi
         $BASH -c ${quote(command)} > "${'$'}folder/out.txt" 2> "${'$'}folder/err.txt"
         code=${'$'}?
@@ -41,5 +62,5 @@ internal object TermuxCommand {
         exit "${'$'}code"
     """.trimIndent()
 
-    private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+    fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 }

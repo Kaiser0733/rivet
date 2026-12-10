@@ -14,8 +14,20 @@ internal data class TermuxRunResult(
     val detail: String? = null,
     val outputPath: String? = null,
     val truncated: Boolean = false,
-)
+    val capturedBothStreams: Boolean = false,
+) {
+    val failureCode: String? get() = error ?: when (exitCode) {
+        0 -> null
+        null -> TERMUX_NO_RESULT
+        else -> "termux_nonzero_exit"
+    }
 
+    fun canUseCallback(): Boolean {
+        if (error == TERMUX_NO_RESULT) return false
+        if (stdout.isNotEmpty() || stderr.isNotEmpty()) return true
+        return error == null && exitCode != null && (capturedBothStreams || exitCode != 0)
+    }
+}
 
 internal sealed interface TermuxFileRead {
     data object Missing : TermuxFileRead
@@ -39,9 +51,7 @@ internal class TermuxFileWait(
                 if (saved != null) return@withTimeoutOrNull saved.result
                 if (returned.isCompleted) {
                     val callback = returned.await()
-                    if (callback.stdout.isNotEmpty() || callback.stderr.isNotEmpty()) {
-                        return@withTimeoutOrNull callback
-                    }
+                    if (callback.canUseCallback()) return@withTimeoutOrNull callback
                 }
                 delay(pollMillis)
             }

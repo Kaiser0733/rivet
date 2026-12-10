@@ -4,7 +4,9 @@ import java.time.LocalDateTime
 import com.kaiser.rivet.workspace.sameWorkspaceTree
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 @Serializable
 enum class GoalState(val wire: String) {
@@ -23,6 +25,12 @@ data class GoalProgress(
 )
 
 @Serializable
+sealed interface GoalPause {
+    @Serializable @SerialName("user") data object User : GoalPause
+    @Serializable @SerialName("model") data class Model(val reason: String) : GoalPause
+}
+
+@Serializable
 data class GoalDocument(
     val text: String,
     val state: GoalState,
@@ -33,6 +41,7 @@ data class GoalDocument(
     val maxRounds: Int = DEFAULT_MAX_ROUNDS,
     val id: String? = null,
     val workspaceId: String? = null,
+    val pause: GoalPause? = null,
 ) {
     internal fun editKey() = GoalEditKey(id, sessionId, setOn, text, state, workspaceId)
 
@@ -44,14 +53,20 @@ data class GoalDocument(
         return "Goal: ${text.take(160)} · last progress: $last"
     }
 
-    fun withState(next: GoalState, sessionId: String?, at: String = goalTimestamp()): GoalDocument =
-        copy(state = next, progress = progress + GoalProgress(at,
-            when (next) {
-                GoalState.Active -> "Resumed"
-                GoalState.Paused -> "Paused by user"
-                GoalState.Done -> "Marked done by user"
-                GoalState.Dropped -> "Cleared by user"
-            }, sessionId))
+    fun withState(next: GoalState, sessionId: String?, at: String = goalTimestamp()): GoalDocument {
+        val note = when (next) {
+            GoalState.Active -> "Resumed"
+            GoalState.Paused -> "Paused by user"
+            GoalState.Done -> "Marked done by user"
+            GoalState.Dropped -> "Cleared by user"
+        }
+        return copy(state = next, pause = if (next == GoalState.Paused) GoalPause.User else null,
+            progress = progress + GoalProgress(at, note, sessionId))
+    }
+
+    fun withModelUpdate(next: GoalState, reason: String, sessionId: String?): GoalDocument =
+        copy(state = next, pause = if (next == GoalState.Paused) GoalPause.Model(reason) else null)
+            .withProgress(reason, sessionId)
 
     fun withProgress(note: String, sessionId: String?): GoalDocument {
         val clean = note.replace(Regex("\\s+"), " ").trim().take(240)
@@ -63,6 +78,7 @@ data class GoalDocument(
         const val PATH = ".rivet/goal.md"
         const val DEFAULT_MAX_ROUNDS = 50
         const val MAX_ROUNDS = 200
+        private const val PAUSE_FIELD = "Pause details:"
         private val STATE = Regex("(?i)\\b(active|paused|done|dropped)\\b" +
             "(?:\\s*[·|]\\s*set\\s+(\\S+))?(?:\\s*[·|]\\s*session\\s+(\\S+))?")
         private val DATE = Regex("\\d{4}-\\d{2}-\\d{2}(?:[ T][0-9:]{5})?")
@@ -90,7 +106,8 @@ data class GoalDocument(
                     ?.substringAfter(':')?.trim()?.takeIf { it.isNotEmpty() }
             }
             val stateLine = stateLines.firstOrNull {
-                it.isNotBlank() && !ROUND_FIELD.matches(it) && !it.trim().startsWith("Goal ID:", ignoreCase = true)
+                it.isNotBlank() && !ROUND_FIELD.matches(it) && !it.trim().startsWith("Goal ID:", ignoreCase = true) &&
+                    !it.trim().startsWith(PAUSE_FIELD, ignoreCase = true)
             }.orEmpty()
             val roundFields = stateLines.mapNotNull { line ->
                 val (_, key, value) = ROUND_FIELD.matchEntire(line)?.groupValues ?: return@mapNotNull null
@@ -119,7 +136,12 @@ data class GoalDocument(
                         else GoalProgress("", withoutSession, session)
                     }
                 }.takeLast(200) else emptyList()
-            return GoalDocument(text, state, setOn, session, progress, roundsStarted, maxRounds, goalId, null)
+            val pause = if (state == GoalState.Paused) stateLines.firstNotNullOfOrNull { line ->
+                if (!line.trimStart().startsWith(PAUSE_FIELD, ignoreCase = true)) return@firstNotNullOfOrNull null
+                try { Json.decodeFromString(GoalPause.serializer(), line.substringAfter(':').trim()) }
+                catch (_: IllegalArgumentException) { null }
+            } else null
+            return GoalDocument(text, state, setOn, session, progress, roundsStarted, maxRounds, goalId, pause = pause)
         }
 
         fun render(goal: GoalDocument): String = buildString {
@@ -131,6 +153,9 @@ data class GoalDocument(
             append("\nRounds started: ").append(goal.roundsStarted)
             append("\nMax rounds: ").append(goal.maxRounds)
             goal.id?.let { append("\nGoal ID: ").append(it) }
+            goal.pause?.takeIf { goal.state == GoalState.Paused }?.let {
+                append('\n').append(PAUSE_FIELD).append(' ').append(Json.encodeToString(GoalPause.serializer(), it))
+            }
             append("\n\n## Progress log\n")
             goal.progress.forEach { entry ->
                 append("- ")
