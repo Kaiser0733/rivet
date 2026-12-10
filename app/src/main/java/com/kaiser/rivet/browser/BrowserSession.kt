@@ -745,7 +745,7 @@ class BrowserSession(
         try {
             unreportedDeath.getAndSet(null)?.let { throw it }
             val result = when (mode.surface(url, projectPreview)) {
-                BrowserSurface.Text -> openText(url, newWindow, projectPreview)
+                BrowserSurface.Text -> openText(url, newWindow, projectPreview, sourceText = mode == BrowserOpenMode.Reader)
                 BrowserSurface.Visual -> openVisual(url, userInitiated = false, newWindow = newWindow,
                     projectPreview = projectPreview, agentAction = true)
             }
@@ -773,10 +773,11 @@ class BrowserSession(
         openText(rawUrl, newWindow, projectPreview)
 
     /** Invisible AI text path: fetch and parse without touching screen state. */
-    suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false): BrowserOpenResult =
+    suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false,
+                         sourceText: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
             val url = BrowserUrlPolicy.normalize(rawUrl)
-            val page = readerService.fetchPage(url, visibleOnly = true)
+            val page = readerService.fetchPage(url, visibleOnly = true, sourceText = sourceText)
             val document = page.document
             withContext(Dispatchers.Main.immediate) {
                 if (renderer != null && !_state.value.visible && !_state.value.teardownRequested &&

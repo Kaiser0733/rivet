@@ -23,7 +23,7 @@ data class ReaderPage(
 class ReaderService(private val client: OkHttpClient = defaultClient()) {
     suspend fun fetch(url: String): ReaderDocument = fetchPage(url).document
 
-    suspend fun fetchPage(url: String, visibleOnly: Boolean = true): ReaderPage =
+    suspend fun fetchPage(url: String, visibleOnly: Boolean = true, sourceText: Boolean = false): ReaderPage =
         withTimeoutOrNull(20_000L) {
             var target = url
             repeat(MAX_REDIRECTS) {
@@ -32,7 +32,7 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
                     .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1")
                     .header("User-Agent", BrowserDesktopMode.READER_USER_AGENT)
                     .get().build()
-                when (val hop = fetch(request, visibleOnly)) {
+                when (val hop = fetch(request, visibleOnly, sourceText)) {
                     is Hop.Page -> return@withTimeoutOrNull hop.page
                     is Hop.Redirect -> target = hop.url
                 }
@@ -46,7 +46,7 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
         data class Redirect(val url: String) : Hop
     }
 
-    private suspend fun fetch(request: Request, visibleOnly: Boolean): Hop =
+    private suspend fun fetch(request: Request, visibleOnly: Boolean, sourceText: Boolean): Hop =
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -57,7 +57,7 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
 
                 override fun onResponse(call: Call, response: Response) {
                     val result = try {
-                        response.use { readResponse(it, visibleOnly) }
+                        response.use { readResponse(it, visibleOnly, sourceText) }
                     } catch (failure: IOException) {
                         continuation.resumeWith(Result.failure(networkFailure(failure)))
                         return
@@ -70,7 +70,7 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
             })
         }
 
-    private fun readResponse(response: Response, visibleOnly: Boolean): Hop {
+    private fun readResponse(response: Response, visibleOnly: Boolean, sourceText: Boolean): Hop {
         if (response.code in 300..399) {
             val location = response.header("Location")
                 ?: throw BrowserFailure("browser_http", "The page redirected without a target.")
@@ -88,9 +88,10 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
         val type = body.contentType()
         val text = source.readString(type?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
         val subtype = type?.subtype.orEmpty()
-        if (response.request.url.host == "raw.githubusercontent.com" || ("html" !in subtype && "xml" !in subtype)) {
+        val textSource = type?.type == "text" && (sourceText || subtype != "html")
+        if (textSource || response.request.url.host == "raw.githubusercontent.com" || ("html" !in subtype && "xml" !in subtype)) {
             val doc = ReaderDocument(url, response.request.url.pathSegments.lastOrNull().orEmpty(), text,
-                ReaderExtractor.chunk(text), needsRenderer = false)
+                ReaderExtractor.chunk(text, source = true), needsRenderer = false)
             return Hop.Page(ReaderPage(doc, null, response.code, 0, false))
         }
         val parsed = Jsoup.parse(text, url)

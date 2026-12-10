@@ -167,6 +167,40 @@ class BrowserEngineRegressionTest {
         assertEquals(1, gets)
     }
 
+    @Test fun rawWhitespaceAndZeroBytesAreBothReadableChunks() = runBlocking {
+        MockWebServer().use { server ->
+            for (body in listOf(" \t\n", "")) {
+                server.enqueue(MockResponse().setHeader("Content-Type", "text/plain").setBody(body))
+                val result = open(server.url("/blank.txt").toString(), "auto")
+                assertEquals("Missing source chunk in $result", 1, result.getInt("chunks"))
+                assertEquals(body, result.getString("text"))
+                assertTrue(result.getBoolean("is_last"))
+                repeat(2) { assertEquals(body, tool("browser_read").getString("text")) }
+                assertEquals("browser_chunk_out_of_range",
+                    tool("browser_read", JSONObject().put("chunk", 1)).getString("error"))
+            }
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test fun anExplicitTextReaderReturnsSourceRatherThanArticleText() = runBlocking {
+        MockWebServer().use { server ->
+            val source = "<state status=\"running\"><name>Job</name></state>\n"
+            for (type in listOf("text/xml", "text/vnd.fixture+xml", "text/html")) {
+                server.enqueue(MockResponse().setHeader("Content-Type", "$type; charset=UTF-8").setBody(source))
+                val result = open(server.url("/job").toString(), "reader")
+                assertEquals("$type: $result", source, result.optString("text"))
+                assertFalse(result.getBoolean("needs_renderer"))
+                repeat(2) { assertEquals(source, tool("browser_read").getString("text")) }
+            }
+            server.enqueue(MockResponse().setResponseCode(404).setBody(source))
+            val failure = open(server.url("/missing.xml").toString(), "reader")
+            assertEquals("browser_http", failure.getString("error"))
+            assertFalse(failure.has("text"))
+            assertEquals(4, server.requestCount)
+        }
+    }
+
     @Test fun loadTimeoutStopsNavigationAndNamesTheDeadline() = runTest {
         val view = attach().apply { onLoad = {} }
         val failure = runCatching { session.openVisual("https://example.test/stuck", false) }.exceptionOrNull()
