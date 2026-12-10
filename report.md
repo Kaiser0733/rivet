@@ -352,3 +352,44 @@ Parent failures above were behavioral assertions, not configuration/compilation 
 1. Install over the same signed app; do not clear or uninstall it. Reopen the existing kid chat. If unbound, choose **Projects → Move this chat** and pick the folder already holding the files. Use the file tool to write a disposable numbered marker, read it in Termux under returned `$RIVET_WORKSPACE`, write it back there and read the next turn under `file_tool_root`. Repeat #2 and #10 across restart/reopen. Check permission denials on a disposable folder, no new session/copy, and no loss of existing data.
 2. In that same large session, use sandbox Python, not Termux: try plain arithmetic, `import unicodedata, json, sqlite3, ssl`, Unicode normalization and a normal certificate-verified HTTPS request. Repeat ten fresh commands and a stop → fresh command; preserve the first loader message if it fails. No guard changes or credentials in logs.
 3. Run browser status before/open/close in that session; collect scoped main/process memory, current cap, and separate renderer PSS only if the WebView process is identified. A fast actionable refusal is acceptable when the phone cannot start the renderer. Free memory and explicitly reopen; exercise actual renderer death on a harmless page, not a live Kaggle submission. Verify no work is silently replayed. Original physical-phone results, OEM Termux grants, install-over, real renderer PSS and live Kaggle recovery remain unverified here.
+
+## KID FIXES ROUND 2
+
+Base: `f078edce01393802ad785a14235503f3844b8bd5`. Tested code tree: `d9b8dce267e614bdc845bcfece438dbfa2957dfb`. GPT-6.2 Astra subagents at max reasoning wrote the changes and tests on the cloud computer; an Astra reviewer checked the integrated patch. Maki coordinated, ran the combined Gradle verification, and published the report.
+
+### Shared Termux folder identity and locking
+
+Commit `8dde0f5d0eff5d37acd97b121e065ba954807fc3`. Files: `TermuxWorkspace.kt`, `TermuxBridge.kt`, `TermuxCommand.kt`, `AgentToolError.kt`, `LocalTreeForTermux.kt`, `TermuxSharedProjectTest.kt`.
+
+The Termux picker supplied a private lexical document path for the standard `~/storage/shared` shortcut, although the actual folder was under Android primary storage. The bridge compared the lexical root to the device-storage path and therefore missed both the shared receipt for `/sdcard/…` and the overlapping workspace lock. Casting the path to `canonicalFile` in Rivet would still depend on Rivet being able to traverse Termux's private directory, which it cannot reliably do across the Android UID boundary.
+
+Project only Termux's standard `storage/shared` shortcut to Android's actual primary-storage root. Use that identity both for cwd aliases and for overlapping workspace URI locks, including persisted grants when no active project is supplied. In the Termux shell, before executing the user command, verify the picked folder, the supplied cwd if it differs, and the dispatch cwd physically match the expected directory; keep the verified cwd and still require the SAF nonce. A moved shortcut or unrecognized symlink that disagrees with the expected root is refused without a shared receipt. Real private HOME subfolders still work; whole HOME is still not a shared project.
+
+### Safe standalone Termux cwd after project loss
+
+Commit `07b7ef8865a308d31fa51d5175026ef18c7a8a4a`. Files: `TurnRunContext.kt`, `TermuxBridge.kt`, `TermuxPrivateCwd.kt`, `TermuxSharedProjectTest.kt`.
+
+The old turn remembered only that a project once existed, so all absolute paths were rejected together. Keep the original tree ID as a deny witness, not a grant. A deliberately named absolute private Termux directory can run under the original dangerous-action approval only after the Termux shell proves it is physically inside Termux's private data and neither equal to, above, nor below the old physical project. Compare both the projected and picked paths for a Termux shortcut. The command stays Termux-only with no workspace variables, grant recovery, shared receipt or nonce. Unresolved, missing, opaque, retargeted-to-that-directory, overlapping, or non-private paths still fail closed. A real command exiting 125 is not mislabeled as a guard refusal.
+
+### JiT tests and suite results
+
+The same two test source blobs were used on exact `f078edce` and the final code tree: `e7cb641b97d46cc145c8ad89e989976389136cda` (tests), `8ab4ac904a8099a8a9c8fe4a28c41662ea56372a` (provider fixture). Only those two files were overlaid on the parent; its production files were unmodified.
+
+| JiT method | Exact parent failure | Fixed |
+|---|---|---|
+| `aTermuxStorageShortcutAndAndroidCwdAliasesUseTheSameSharedFolder` | `/sdcard` returned a Termux-only receipt with no shared workspace proof | PASS, including the alternate Android path spellings |
+| `aTermuxShortcutGrantCannotWriteDuringADeviceStorageSandboxCommand` | Termux ran the competing writer instead of returning `termux_workspace_busy` | PASS; no dispatch while the real sandbox lease is held, then successful retry and readback |
+| `aRetargetedTermuxStorageShortcutCannotRunTheUserCommand` | The command ran and returned a shared receipt after retargeting | PASS; refused, no payload or shared receipt |
+| `anUnrecognizedTermuxSymlinkRootCannotRunTheUserCommand` | The command ran through an unsupported private symlink | PASS; refused before payload |
+| `lostProjectAllowsExplicitPrivateHomeWithoutRestoringItsGrant` | `workspace_unavailable` instead of exit 0 | PASS; private-only, no grant restored |
+| `lostPrivateProjectAllowsADisjointPrivateSiblingAndPreservesItsOwnExitCode` | `workspace_unavailable` instead of the command's actual exit 125 | PASS; stdout and exit preserved |
+
+- Focused Gradle `TermuxSharedProjectTest`: **27/33 on the exact parent, with the six expected assertion failures, then 33/33 on the fix**. Other controls cover parent/child/project aliases, revoked grants, physically retargeted shortcuts and malformed/opaque paths. Neither run skipped any focused case.
+- Full fixed Gradle tasks `:app:testDebugUnitTest` and `:terminal-emulator:testDebugUnitTest`, offline with Gradle 8.13, Temurin 21, Android SDK 35/NDK r27c and verified Robolectric dependencies: **2,416/2,416 app tests (392 test XML suites), 2/2 terminal, zero failures, errors or skips**. Exit 0, 5m22s.
+- Supplemental actual Kotlin/Bash host checks for root/nonce/write routing: **1/5 parent → 5/5 fixed**; separate fixed private-cwd shell checks: **11/11**. The default Python suite ran **129: 126 passed, 3 expected environment skips**; Python was not changed or rebuilt for this round.
+
+### Gaps and scope
+
+No handset test, signed install-over, or OEM-specific Termux/SAF test was run. On the handset, bind a disposable existing folder through both pickers; check a round trip using `/sdcard/…`, hold a benign sandbox writer and check that the competing Termux writer is refused until release, then retry. Also revoke a disposable project's grant without removing its folder and confirm that explicit disjoint private HOME still works without a shared receipt, while the old folder and its aliases remain blocked.
+
+The lock covers managed in-app commands while the lease is held. It does not serialize independent Termux sessions, detached processes, or a Termux command still live after an unconfirmed timeout or cancellation. No PR, merge, APK, version, updater, schema, manifest, or unrelated product change.
