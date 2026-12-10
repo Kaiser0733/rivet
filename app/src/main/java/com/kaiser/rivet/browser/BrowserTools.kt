@@ -28,10 +28,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** Typed browser tools. browser_eval is same-origin, synchronous, and bounded. */
-class BrowserTools private constructor(private val session: BrowserSession, private val uploads: BrowserUploadTool?) {
-    constructor(session: BrowserSession) : this(session, null)
+class BrowserTools private constructor(
+    private val session: BrowserSession,
+    private val uploads: BrowserUploadTool?,
+    private val runId: String?,
+) {
+    constructor(session: BrowserSession) : this(session, null, null)
     internal constructor(session: BrowserSession, app: Context, workspace: SafWorkspace?, inbox: File?, runId: String) :
-        this(session, BrowserUploadTool(app, BrowserUploadSource(workspace, inbox), runId))
+        this(session, BrowserUploadTool(app, BrowserUploadSource(workspace, inbox), runId), runId)
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -89,11 +93,44 @@ class BrowserTools private constructor(private val session: BrowserSession, priv
         }
         return prepared?.withExecute {
             session.noteAgentTool(call.name)
-            try { prepared.execute() } catch (e: BrowserFailure) {
+            val result = try { prepared.execute() } catch (e: BrowserFailure) {
                 if (e.code == "browser_user_driving") userDriving(call, e.message)
                 else failure(call, e.code, e.message)
-            } finally { session.finishChatBrowserWork() }
+            } catch (cancelled: CancellationException) {
+                session.finishChatBrowserWork(runId, keepError = true)
+                throw cancelled
+            } catch (_: Exception) {
+                failure(call, "browser_error", "The browser action could not finish.")
+            }
+            updateCard(result)
+            result
         }
+    }
+
+    // Deadlines and declined approvals can return from the agent loop without entering execute.
+    internal fun noteTurnResults(results: List<AgentToolResult>) {
+        results.lastOrNull { it.name in NAMES && (it.error || it.name !in cardObservers) }
+            ?.takeIf { it.error || it.summary == "Stopped  ${it.name}" }?.let(::updateCard)
+    }
+
+    private fun updateCard(result: AgentToolResult) {
+        if (!result.error && result.name in cardObservers) return
+        val reason = when {
+            result.summary == USER_DRIVING_SUMMARY -> "You have control of the browser."
+            result.error -> {
+                val details = AgentToolError.details(result)
+                val code = (details?.get("error") as? JsonPrimitive)?.content
+                val detail = (details?.get("detail") as? JsonPrimitive)?.content ?: when (code) {
+                    "denied" -> "You didn’t approve this browser action."
+                    else -> (details?.get("required_action") as? JsonPrimitive)?.content
+                        ?: "The browser action could not finish."
+                }
+                browserNoticeCopy(code, detail).text
+            }
+            result.summary == "Stopped  ${result.name}" -> "The browser action stopped after repeated failures."
+            else -> null
+        }
+        session.finishChatBrowserWork(runId, reason)
     }
 
     private suspend fun prepareOpen(
@@ -580,7 +617,7 @@ class BrowserTools private constructor(private val session: BrowserSession, priv
             put("state", "browser_user_driving")
             put("detail", message)
         }.toString(),
-        error = false, summary = "Browser paused: user driving",
+        error = false, summary = USER_DRIVING_SUMMARY,
     )
 
     private fun failure(
@@ -625,6 +662,9 @@ class BrowserTools private constructor(private val session: BrowserSession, priv
         (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
 
     companion object {
+        private const val USER_DRIVING_SUMMARY = "Browser paused: user driving"
+        private val cardObservers = setOf("browser_status", "browser_console")
+
         val NAMES = setOf("browser_open", "browser_upload", "browser_eval", "browser_console", "browser_key", "browser_wait_for", "browser_reset", "browser_status", "browser_read", "browser_find", "browser_click",
             "browser_type", "browser_scroll", "browser_back", "browser_shot", "browser_close",
             "browser_tap", "browser_swipe")

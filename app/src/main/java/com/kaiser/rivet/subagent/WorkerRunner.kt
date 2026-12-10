@@ -459,6 +459,7 @@ internal class WorkerRunner(
                         }
                     },
                     onMessage = { message ->
+                        services.browserTools?.noteTurnResults(message.toolResults)
                         val candidate = durable + message
                         services.workerStore.saveMessages(currentWorker.id, candidate, interrupted = true)
                         durable += message

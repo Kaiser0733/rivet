@@ -404,6 +404,7 @@ class BrowserSession(
             agentRendererUse = it.driving == BrowserDriving.User && it.rendererVisible,
             watchVisible = it.watchVisible && it.watchSessionId == sessionId, watchSessionId = sessionId,
             chatPage = if (it.watchSessionId == sessionId) it.chatPage else null,
+            chatBrowserError = if (it.watchSessionId == sessionId) it.chatBrowserError else null,
             chatBrowserWorking = false) }
     }
 
@@ -420,8 +421,14 @@ class BrowserSession(
         }
     }
 
-    internal fun finishChatBrowserWork() {
-        _state.update { it.copy(chatBrowserWorking = false) }
+    @Synchronized internal fun finishChatBrowserWork(runId: String?, reason: String? = null, keepError: Boolean = false) {
+        if (runId != null && !uploads.owns(runId)) return
+        _state.update { state ->
+            if (!state.agentRunActive || state.watchSessionId == null) state
+            else state.copy(chatBrowserWorking = false,
+                chatBrowserError = if (keepError) state.chatBrowserError else reason,
+                chatPage = state.chatPage ?: reason?.let { BrowserChatPage(state.url, state.title) })
+        }
     }
 
     @Synchronized fun endAgentRun(runId: String) {

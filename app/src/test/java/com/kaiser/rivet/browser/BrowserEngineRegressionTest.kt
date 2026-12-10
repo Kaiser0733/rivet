@@ -136,6 +136,37 @@ class BrowserEngineRegressionTest {
         }
     }
 
+    private suspend fun tool(name: String, args: JSONObject = JSONObject()): JSONObject =
+        JSONObject(tools.prepare(AgentToolCall(name, name, args.toString()))!!.execute().content)
+
+    @Test fun aRefusedActionStopsTheReaderCardUntilTheNextSuccessfulAction() = runBlocking {
+        var gets = 0
+        val body = "<article>" + "ready ".repeat(64) + "</article>"
+        val reader = fixtureReader(body) { gets++ }
+        BrowserSession::class.java.getDeclaredField("readerService").apply { isAccessible = true; set(session, reader) }
+        val url = "https://example.test/job"
+        val text = open(url, "auto").getString("text")
+        val memory = app.getSystemService(ActivityManager::class.java)!!
+        Shadow.extract<ShadowActivityManager>(memory).setMemoryInfo(
+            ActivityManager.MemoryInfo().apply { availMem = 490L shl 20 })
+        repeat(2) {
+            val refused = tool("browser_click", JSONObject().put("selector", "#run"))
+            assertEquals("browser_renderer_blocked", refused.getString("error"))
+            assertEquals(url, session.state.value.chatPage?.url)
+            assertFalse(session.state.value.chatBrowserWorking)
+            assertTrue("The card must explain the memory refusal, not say Done",
+                session.state.value.chatBrowserError.orEmpty().contains("memory"))
+            tool("browser_status")
+            assertNotNull(session.state.value.chatBrowserError)
+        }
+        val badChunk = tool("browser_read", JSONObject().put("chunk", 2))
+        assertEquals("browser_chunk_out_of_range", badChunk.getString("error"))
+        assertEquals(badChunk.getString("detail"), session.state.value.chatBrowserError)
+        assertEquals(text, tool("browser_read").getString("text"))
+        assertNull(session.state.value.chatBrowserError)
+        assertEquals(1, gets)
+    }
+
     @Test fun loadTimeoutStopsNavigationAndNamesTheDeadline() = runTest {
         val view = attach().apply { onLoad = {} }
         val failure = runCatching { session.openVisual("https://example.test/stuck", false) }.exceptionOrNull()

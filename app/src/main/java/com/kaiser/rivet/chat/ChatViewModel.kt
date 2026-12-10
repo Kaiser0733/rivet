@@ -3407,6 +3407,7 @@ class ChatViewModel internal constructor(
                             }
                         },
                         onMessage = { message ->
+                            browserTools?.noteTurnResults(message.toolResults)
                             if (message.toolResults.any {
                                     it.name == "delete_path" && !it.error && it.content.contains("\"undo_available\":true")
                                 }) {
