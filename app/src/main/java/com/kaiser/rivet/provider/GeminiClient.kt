@@ -169,9 +169,7 @@ internal class GeminiClient(
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = GeminiAgentStream(onReasoning, onDelta, request.model)
-        val completed = http.sse(httpRequest) { payload ->
-            stream.accept(payload)
-        }
+        val completed = withFinalUsage({ stream.finalUsage }) { http.sse(httpRequest, onEvent = stream::accept) }
         return stream.response(completed)
     }
 
@@ -283,6 +281,8 @@ internal class GeminiAgentStream(
     private val signatures = linkedMapOf<String, String>()
     private var textSignature: String? = null
     private var usage: com.kaiser.rivet.agent.AgentUsage? = null
+    internal var finalUsage: com.kaiser.rivet.agent.AgentUsage? = null
+        private set
     private var finished = false
     private var finishReason: String? = null
 
@@ -291,12 +291,14 @@ internal class GeminiAgentStream(
         root["error"]?.obj()?.get("message")?.str()?.let {
             throw providerMessage(it, root["error"]?.obj()?.get("status")?.str())
         }
-        geminiUsage(root)?.let { usage = it }
+        val report = geminiUsage(root)
+        if (report != null) usage = report
         val candidate = root["candidates"]?.arr()?.firstOrNull()?.obj()
         candidate?.get("finishReason")?.str()?.let {
             finishReason = it
             finished = true
         }
+        if (finished && report != null) finalUsage = report
         val parts = candidate?.get("content")?.obj()?.get("parts")?.arr() ?: return
         parts.forEach { element ->
             val part = element.obj() ?: throw ProviderError.InvalidResponse("invalid response part")
@@ -338,7 +340,7 @@ internal class GeminiAgentStream(
             }.toString()
         }
 
-    fun response(completed: Boolean = false): AgentResponse {
+    fun response(completed: Boolean = false): AgentResponse = withFinalUsage({ finalUsage }) {
         if (!finished || finishReason != "STOP") {
             val truncatedCalls = if (finishReason == "MAX_TOKENS" && calls.isNotEmpty()) {
                 calls.toList()
@@ -348,12 +350,12 @@ internal class GeminiAgentStream(
                 partialText = text.toString(),
                 truncatedToolCalls = truncatedCalls,
                 transportState = if (truncatedCalls.isNotEmpty()) transportState() else null,
-            ).also { it.usage = usage }
+            )
         }
         if (!completed && text.isEmpty() && calls.isEmpty() && textSignature == null) {
-            throw ProviderError.IncompleteGeneration("incomplete stream").also { it.usage = usage }
+            throw ProviderError.IncompleteGeneration("incomplete stream")
         }
-        return AgentResponse(
+        AgentResponse(
             text.toString(),
             calls.toList(),
             transportState(),

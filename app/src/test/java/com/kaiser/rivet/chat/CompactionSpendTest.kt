@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentUsage
+import com.kaiser.rivet.provider.AnthropicAgentStream
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelContextLimit
 import com.kaiser.rivet.provider.OpenAiAgentStream
@@ -164,6 +165,33 @@ class CompactionSpendTest {
         val state = vm.uiState.first { !it.streaming && (it.error != null || it.interruptedTurn) }
         assertEquals(listOf("summary", "main"), calls.toList())
         assertEquals(rate, state.runSpendUsd, 1e-10)
+        assertEquals("Known subtotal $0.0017 (some calls unpriced)", state.spendLabel)
+        assertEquals(rate, month.month().first, 1e-10)
+    }
+
+    @Test fun invalidToolDataCannotEraseTheProvidersFinalUsage() = exercise(reply = {
+        if (it == "summary") summary else OpenAiAgentStream(onDelta = {}).run {
+            accept("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"arguments":"{}"}}]},"finish_reason":"tool_calls"}]}""")
+            accept("""{"choices":[],"usage":{"prompt_tokens":10000,"completion_tokens":1000}}""")
+            response().text
+        }
+    }) { vm, calls, month ->
+        assertTrue(vm.send("Continue"))
+        val state = vm.uiState.first { !it.streaming && it.error != null }
+        assertEquals(listOf("summary", "main"), calls.toList())
+        assertEquals("$0.0034", state.spendLabel)
+        assertEquals(2 * rate, month.month().first, 1e-10)
+    }
+
+    @Test fun anOpeningTokenCountIsNotTheBillForAnInterruptedReply() = exercise(reply = {
+        if (it == "summary") summary else AnthropicAgentStream(onDelta = {}).run {
+            accept("""{"type":"message_start","message":{"usage":{"input_tokens":10000,"output_tokens":1}}}""")
+            response().text
+        }
+    }) { vm, calls, month ->
+        assertTrue(vm.send("Continue"))
+        val state = vm.uiState.first { !it.streaming && it.error != null }
+        assertEquals(listOf("summary", "main"), calls.toList())
         assertEquals("Known subtotal $0.0017 (some calls unpriced)", state.spendLabel)
         assertEquals(rate, month.month().first, 1e-10)
     }

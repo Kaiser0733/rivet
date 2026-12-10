@@ -201,8 +201,9 @@ internal class OpenAiCompatibleClient(
             provider = reasoningProvider(config.type, request.model, config.baseUrl),
         )
         val completed = try {
-            http.sse(httpRequest) { payload -> stream.accept(payload) }
+            withFinalUsage({ stream.finalUsage }) { http.sse(httpRequest, onEvent = stream::accept) }
         } catch (e: ProviderError) {
+            if (e.billedUsage != null) throw e
             if (VisionCapability.imageCountRejection(e, images.size, videoFrameLimit ?: VisionCapability.RETRY_IMAGE_LIMIT)) {
                 throw ImageInputCountRejected(e, images.size)
             }
@@ -297,15 +298,16 @@ internal class OpenAiAgentStream(
     private val tools = sortedMapOf<Int, Pending>()
     private var usage: com.kaiser.rivet.agent.AgentUsage? = null
     private var finishReason: String? = null
+    internal val finalUsage get() = usage?.takeIf { finishReason != null || it.reportedCostUsd != null }
 
     fun accept(payload: String) {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
+        openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
         root["error"]?.let { error ->
             val message = error.obj()?.get("message")?.str()
                 ?: throw ProviderError.InvalidResponse("invalid stream error")
             throw providerMessage(message, error.obj()?.get("code")?.str())
         }
-        openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
         val choice = root["choices"]?.arr()?.firstOrNull()?.obj() ?: return
         choice["finish_reason"]?.str()?.let { finishReason = it }
         val delta = choice["delta"]?.obj() ?: return
@@ -329,7 +331,7 @@ internal class OpenAiAgentStream(
         }
     }
 
-    fun response(completed: Boolean = true): AgentResponse {
+    fun response(completed: Boolean = true): AgentResponse = withFinalUsage({ finalUsage }) {
         val reason = finishReason
         val expectedReason = if (tools.isEmpty()) "stop" else "tool_calls"
         if (reason != expectedReason) {
@@ -350,27 +352,27 @@ internal class OpenAiAgentStream(
                 reason = reason ?: "missing finish reason",
                 partialText = text.toString(),
                 truncatedToolCalls = truncatedCalls,
-            ).also { it.usage = usage }
+            )
         }
         if (!completed && text.isEmpty() && tools.isEmpty()) {
-            throw ProviderError.IncompleteGeneration("incomplete stream").also { it.usage = usage }
+            throw ProviderError.IncompleteGeneration("incomplete stream")
         }
-        return AgentResponse(
-        text = text.toString(),
-        toolCalls = tools.values.map { pending ->
-            AgentToolCall(
-                pending.id?.takeIf { it.isNotBlank() }
-                    ?: throw ProviderError.InvalidResponse("tool id missing"),
-                pending.name.toString().takeIf { it.isNotBlank() }
-                    ?: throw ProviderError.InvalidResponse("tool name missing"),
-                pending.arguments.toString(),
-            )
-        },
-        usage = usage,
-        reasoning = reasoning.takeIf { it.isNotEmpty() }?.let { text ->
-            AgentReasoning(provider, model,
-                listOf(AgentReasoningBlock(text.toString())))
-        },
+        AgentResponse(
+            text = text.toString(),
+            toolCalls = tools.values.map { pending ->
+                AgentToolCall(
+                    pending.id?.takeIf { it.isNotBlank() }
+                        ?: throw ProviderError.InvalidResponse("tool id missing"),
+                    pending.name.toString().takeIf { it.isNotBlank() }
+                        ?: throw ProviderError.InvalidResponse("tool name missing"),
+                    pending.arguments.toString(),
+                )
+            },
+            usage = usage,
+            reasoning = reasoning.takeIf { it.isNotEmpty() }?.let { text ->
+                AgentReasoning(provider, model,
+                    listOf(AgentReasoningBlock(text.toString())))
+            },
         )
     }
 }

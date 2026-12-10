@@ -113,9 +113,7 @@ internal class AnthropicClient(
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = AnthropicAgentStream(onReasoning, onDelta, request.model)
-        val completed = http.sse(httpRequest) { payload ->
-            stream.accept(payload)
-        }
+        val completed = withFinalUsage({ stream.finalUsage }) { http.sse(httpRequest, onEvent = stream::accept) }
         return stream.response(completed)
     }
 
@@ -312,6 +310,8 @@ internal class AnthropicAgentStream(
     private val tools = sortedMapOf<Int, Tool>()
     private val thinking = sortedMapOf<Int, Thinking>()
     private var usage: com.kaiser.rivet.agent.AgentUsage? = null
+    internal var finalUsage: com.kaiser.rivet.agent.AgentUsage? = null
+        private set
     private var messageStopped = false
     private var stopReason: String? = null
 
@@ -327,6 +327,7 @@ internal class AnthropicAgentStream(
                     usage = delta.copy(inputTokens = delta.inputTokens ?: prior?.inputTokens,
                         cacheReadTokens = delta.cacheReadTokens ?: prior?.cacheReadTokens,
                         cacheCreationTokens = delta.cacheCreationTokens ?: prior?.cacheCreationTokens)
+                    if (stopReason != null && delta.outputTokens != null) finalUsage = usage
                 }
             }
             "error" -> {
@@ -405,7 +406,7 @@ internal class AnthropicAgentStream(
         }.toString() }
     }
 
-    fun response(completed: Boolean = false): AgentResponse {
+    fun response(completed: Boolean = false): AgentResponse = withFinalUsage({ finalUsage }) {
         val reason = stopReason
         if (tools.isNotEmpty() && reason != "tool_use" ||
             tools.isEmpty() && reason !in setOf("end_turn", "stop_sequence", "refusal")) {
@@ -423,10 +424,10 @@ internal class AnthropicAgentStream(
                 partialText = text.toString(),
                 truncatedToolCalls = truncatedCalls,
                 transportState = if (truncatedCalls.isNotEmpty()) transportState() else null,
-            ).also { it.usage = usage }
+            )
         }
         if (!messageStopped && !completed && text.isEmpty() && tools.isEmpty()) {
-            throw ProviderError.IncompleteGeneration("incomplete stream").also { it.usage = usage }
+            throw ProviderError.IncompleteGeneration("incomplete stream")
         }
         val calls = tools.values.map { tool ->
             val arguments = tool.fragments.toString().ifEmpty { tool.initial.toString() }
@@ -435,7 +436,7 @@ internal class AnthropicAgentStream(
             }
             AgentToolCall(tool.id, tool.name, arguments)
         }
-        return AgentResponse(text.toString(), calls, transportState(), usage, reasoning())
+        AgentResponse(text.toString(), calls, transportState(), usage, reasoning())
     }
 }
 

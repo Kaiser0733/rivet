@@ -21,11 +21,12 @@ internal fun ProviderClient.metered(record: suspend (AgentUsage, Boolean) -> Uni
                 client.streamAgent(request, observe(onReasoning), observe(onDelta))
             } catch (e: Exception) {
                 // A rejected prompt didn't run. A broken stream may already have been billed.
-                val cut = e as? ProviderError.IncompleteGeneration
-                if (sawOutput || cut != null || e is ProviderError.Timeout || e is CancellationException ||
+                val receipt = (e as? ProviderError)?.billedUsage
+                if (sawOutput || receipt != null || e is ProviderError.IncompleteGeneration || e is ProviderError.Timeout ||
+                    e is CancellationException || e is ProviderError.Server || e === ProviderError.EmptyResponse ||
                     e is ProviderError.InvalidResponse || e is ProviderError.ResponseTooLarge ||
                     (e is ProviderError.Network && e.reason !in setOf("dns", "connect", "tls", "permission"))) {
-                    withContext(NonCancellable) { record(cut?.usage ?: AgentUsage(), false) }
+                    withContext(NonCancellable) { record(receipt ?: AgentUsage(), false) }
                 }
                 throw e
             }
