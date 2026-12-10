@@ -29,6 +29,39 @@ class BrowserUrlPolicyTest {
         )) assertEquals(input, expected, BrowserUrlPolicy.normalize(input))
     }
 
+    @Test fun aColonInProseSearchesOnEachSubmission() {
+        sameTargetTwice("dataset: chess openings", "https://www.google.com/search?q=dataset%3A+chess+openings")
+        sameTargetTwice("topic:chess openings", "https://www.google.com/search?q=topic%3Achess+openings")
+    }
+
+    @Test fun aSiteQueryIsNotAnAppLink() {
+        sameTargetTwice("site:kaggle.com chess openings", "https://www.google.com/search?q=site%3Akaggle.com+chess+openings")
+        sameTargetTwice("site:kaggle.com", "https://www.google.com/search?q=site%3Akaggle.com")
+    }
+
+    @Test fun permittedCompleteUrlsKeepTheirSpelling() {
+        val url = "HTTPS://EXAMPLE.org:443/A%2Fb?q=a%2Bb&x=1#Frag"
+        sameTargetTwice(url, url)
+    }
+
+    @Test fun malformedAndNonWebAddressesNeverReachSearch() {
+        for (input in listOf(
+            "https://not a host", "http:/private", "private-app://bad host/token",
+            "javascript: alert(1)", "data:text/plain,private note", "mailto: name@example.org",
+            "file:///sdcard/a note", "content://rivet/a note", "private-app:opaque",
+            "tel:911", "https://user:pass@example.org/", "example.org/private note",
+            "https://example.org:99999/private", "site://bad host", "//private.example/notes"
+        )) repeat(2) { assertThrows(input, BrowserFailure::class.java) { BrowserUrlPolicy.normalize(input) } }
+    }
+
+    private fun sameTargetTwice(input: String, expected: String) {
+        repeat(2) {
+            val target = BrowserUrlPolicy.normalize(input)
+            assertEquals(input, expected, target)
+            assertEquals("normalizing the same target for a second open", target, BrowserUrlPolicy.normalize(target))
+        }
+    }
+
     @Test fun aBlockedAddressIsNotSentToSearch() {
         for (input in listOf("file:///sdcard/private", "https://user:pass@example.com",
             "http://example.com", "about:blank", " ", "https://not a host")) {
