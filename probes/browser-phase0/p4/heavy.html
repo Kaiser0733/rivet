@@ -1,0 +1,54 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P4 inventory</title>
+<style>body{font:16px system-ui;margin:12px}header{position:sticky;top:0;background:white;border-bottom:1px solid;padding:6px}td{padding:2px 6px}button{padding:8px;margin:2px}</style>
+<header><strong>P4 inventory · run @RUN@ · page @PAGE@</strong>
+<p id="status">Opening fixture…</p><button disabled id="sort">Sort inventory</button><button disabled id="keep">Confirm result</button><button disabled id="finish">Finish after return</button></header>
+<table><caption>Fixture stock list</caption><thead><tr><th>SKU<th>Group<th>Units<th>Pick</thead><tbody></tbody></table>
+<script>
+const run = @RUN@, page = '@PAGE@', statusText = document.querySelector('#status');
+const sort = document.querySelector('#sort'), keep = document.querySelector('#keep'), finish = document.querySelector('#finish');
+let phase = 'opening', result = '', sent = Promise.resolve();
+function post(event) {
+  // Preserve hide/show order even when the OS freezes a background page.
+  sent = sent.then(async () => {
+    const response = await fetch(`/event/${run}/${page}/${event}`, {method:'POST', cache:'no-store'});
+    if (!response.ok) throw Error(await response.text());
+  });
+  sent.catch(error => {phase='error'; statusText.textContent=String(error);});
+  return sent;
+}
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+post('ready').then(() => {phase='ready'; sort.disabled=false; statusText.textContent='Ready. Start the inventory task.';});
+sort.onclick = async () => {
+  sort.disabled=true; phase='working'; await post('start');
+  const rows=Array.from({length:4096}, (_,id) => ({id,units:(id*17+run*11)%101}));
+  rows.sort((a,b) => b.units-a.units || a.id-b.id);
+  let matches=0, checksum=0;
+  const table=document.querySelector('tbody');
+  for (let i=0; i<rows.length; i+=256) {
+    const section=document.createDocumentFragment();
+    for (const {id,units} of rows.slice(i,i+256)) {
+      const selected=id%8===3 && units>=50, tr=document.createElement('tr');
+      if (selected) checksum += (++matches)*id;
+      for (const value of [`Item-${id}`,id%8,units,selected?'pick':'']) tr.insertCell().textContent=String(value);
+      section.append(tr);
+    }
+    table.append(section); await frame();
+  }
+  result=`${matches}-${checksum}`; phase='review'; keep.disabled=false;
+  statusText.textContent=`4,096 rows; result ${result}. Wait for two complete memory samples before confirming.`;
+};
+keep.onclick=async () => {
+  keep.disabled=true; await post(`done/${result}`); phase='done';
+  statusText.textContent=`Result ${result}. Use Recents to visit Rivet, then return to this page.`;
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && phase==='done') {phase='away'; post('hidden');}
+  else if (!document.hidden && phase==='away') {
+    phase='back'; post('shown').then(() => {finish.disabled=false; statusText.textContent=`Back on page ${page}; finish now.`;});
+  }
+});
+finish.onclick=async () => {
+  finish.disabled=true; await post('returned'); phase='complete'; statusText.textContent=`Complete: page ${page}, result ${result}.`;
+};
+</script>
