@@ -425,8 +425,10 @@ The offline snapshots are `model-limits.tsv` and `model-prices.tsv` in
 `app/src/main/resources`. Their headers identify the sources and snapshot dates.
 
 OpenRouter windows and rates come from [its model list](https://openrouter.ai/api/v1/models).
-River publishes [its own windows and rates](https://docs.river.ai/guides/inference-models/).
-Sarvam publishes [its context window](https://docs.sarvam.ai/api/token-factory/models/deepseek-v4.1-flash-1017);
+River publishes [deployment windows](https://docs.river.ai/guides/inference-models/) and
+[a separate inference rate card](https://console.river.ai/api/public/pricing).
+[Z.ai's price list](https://docs.z.ai/guides/overview/pricing) identifies its free chat models.
+Sarvam publishes [chat model windows](https://docs.sarvam.ai/api/token-factory/models);
 its rupee prices are not recorded as USD.
 
 DeepSeek's [direct rates](https://api-docs.deepseek.com/quick_start/pricing/)
