@@ -1,5 +1,6 @@
 package com.kaiser.rivet.runtime
 
+import android.content.Context
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
@@ -8,10 +9,13 @@ import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 /** Opaque document IDs never leave Rivet. Only the approved cwd crosses into the Termux UID. */
-internal class TermuxFolderCopy(val workspace: SafWorkspace, private val cwd: WorkspacePath) {
+internal class TermuxFolderCopy(context: Context, val workspace: SafWorkspace, private val cwd: WorkspacePath) {
+    private val revisions = TermuxCopyRevision(context)
     private val token = UUID.randomUUID().toString()
     val recoveryPath = "~/.rivet-sync-$token/files"
     private data class Node(val id: String, val body: String?, val hash: SafWorkspace.BinaryFingerprint?)
@@ -141,24 +145,27 @@ internal class TermuxFolderCopy(val workspace: SafWorkspace, private val cwd: Wo
             if (name !in changes && old?.body == null && live.entries.keys.any {
                     it.startsWith("$name/") && it !in before }) conflict()
         }
-        fun path(name: String) = WorkspacePath.parse(if (cwd.isRoot) name else "${cwd.value}/$name")
-        for (name in pending.filter { it !in changes }.sortedByDescending { it.length }) {
-            val old = before.getValue(name)
-            workspace.deleteIfUnchanged(path(name), old.hash, old.id)
-        }
-        for (name in pending.filter { it in changes }.sortedBy { it.length }) {
-            val dest = path(name)
-            val body = changes[name]
-            if (body == null) {
-                if (workspace.createDirectory(dest).path != dest) conflict()
-            } else {
-                val old = before[name]
-                val id = old?.id ?: workspace.createFile(dest).also { if (it.path != dest) conflict() }.documentId
-                workspace.writeFileFrom(dest, decode(body).inputStream(), old?.hash?.sha256 ?: EMPTY_SHA, id)
+        if (pending.isEmpty()) return
+        revisions.duringWrite {
+            fun path(name: String) = WorkspacePath.parse(if (cwd.isRoot) name else "${cwd.value}/$name")
+            for (name in pending.filter { it !in changes }.sortedByDescending { it.length }) {
+                val old = before.getValue(name)
+                workspace.deleteIfUnchanged(path(name), old.hash, old.id)
             }
+            for (name in pending.filter { it in changes }.sortedBy { it.length }) {
+                val dest = path(name)
+                val body = changes[name]
+                if (body == null) {
+                    if (workspace.createDirectory(dest).path != dest) conflict()
+                } else {
+                    val old = before[name]
+                    val id = old?.id ?: workspace.createFile(dest).also { if (it.path != dest) conflict() }.documentId
+                    workspace.writeFileFrom(dest, decode(body).inputStream(), old?.hash?.sha256 ?: EMPTY_SHA, id)
+                }
+            }
+            val final = snapshot()
+            if (final.rootId != base.rootId || touched.any { !applied(it, final) }) conflict()
         }
-        val final = snapshot()
-        if (final.rootId != base.rootId || touched.any { !applied(it, final) }) conflict()
     }
 
     companion object {
@@ -171,5 +178,25 @@ internal class TermuxFolderCopy(val workspace: SafWorkspace, private val cwd: Wo
         private fun decode(text: String) = Base64.getDecoder().decode(text)
         private fun limited(): Nothing = throw WorkspaceFailure(WorkspaceFailure.Reason.LIMIT)
         private fun conflict(): Nothing = throw WorkspaceFailure(WorkspaceFailure.Reason.CONFLICT)
+    }
+}
+
+// Different providers can expose the same bytes under unrelated document IDs.
+internal class TermuxCopyRevision(context: Context) {
+    private val store = context.getSharedPreferences("termux-copy-revision", Context.MODE_PRIVATE)
+    val value: String get() = store.getString("stamp", "").orEmpty()
+
+    suspend fun duringWrite(block: suspend () -> Unit) = writers.withLock {
+        val stamp = UUID.randomUUID().toString()
+        fun set(value: String) {
+            if (!store.edit().putString("stamp", value).commit()) throw WorkspaceFailure(WorkspaceFailure.Reason.WRITE)
+        }
+        // After an interrupted copy, do not reuse any opaque provider's size/mtime stamps.
+        set("!$stamp")
+        try { block() } finally { set(stamp) }
+    }
+
+    companion object {
+        private val writers = Mutex()
     }
 }

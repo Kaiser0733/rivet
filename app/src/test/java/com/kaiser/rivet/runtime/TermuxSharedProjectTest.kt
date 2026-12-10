@@ -218,6 +218,24 @@ class TermuxSharedProjectTest {
         assertTrue(home.listFiles().orEmpty().isEmpty())
     }
 
+    @Test fun aCopiedOpaqueAliasRefreshesTheCachedProjectEvenWithoutAnActiveProject() = runBlocking {
+        val sub = project.resolve("data").apply { mkdir() }
+        val file = sub.resolve("value").apply { writeText("first") }
+        val originalTime = file.lastModified()
+        val active = grantedTree("rivet.test.cloud.parent", project)
+        val grant = grantedTree("rivet.test.cloud.alias", sub)
+        val tools = executor(active, grant, bridgeProject = null)
+        fun JsonObject.out() = get("stdout")?.jsonPrimitive?.content
+        assertEquals("first", tools.call("run_command", "cat data/value").out())
+        beforeCallback = { if (starts % 2 == 0) check(file.setLastModified(originalTime)) }
+        for (value in listOf("again", "third")) {
+            val receipt = tools.call("termux_command", "printf $value > value", "grants/data")
+            assertEquals(receipt.toString(), "0", receipt["exit_code"]?.jsonPrimitive?.content)
+            assertEquals(originalTime, file.lastModified())
+            assertEquals(value, tools.call("run_command", "cat data/value").out())
+        }
+    }
+
     @Test fun cloudConflictRetainsTheTermuxCopyWithoutOverwritingTheNewProviderBytes() = runBlocking {
         val tree = grantedTree("rivet.test.cloud", project)
         val file = project.resolve("data").apply { writeText("first") }

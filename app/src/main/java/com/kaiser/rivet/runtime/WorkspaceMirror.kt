@@ -105,6 +105,7 @@ class WorkspaceMirror(
     private val mutex = mirrorLocks.computeIfAbsent(base.absolutePath) { Mutex() }
     private val localFingerprints = FingerprintIndex(File(base, "local-fingerprints.json"))
     private val safIndexFile = File(base, "saf-fingerprints.json")
+    private val copyRevision = TermuxCopyRevision(context)
     private val externallyWritable = File(base, "external-writer")
     private val safFingerprints get() = FingerprintIndex(safIndexFile)
     val worktree: File get() = File(current, "worktree")
@@ -724,7 +725,8 @@ class WorkspaceMirror(
         materializedFingerprints: FingerprintIndex.Scan? = null,
     ): Map<String, MirrorEntry> = checkpointPhase("safSnapshot") {
         val index = safFingerprints.scan()
-        val trustStamps = !externallyWritable.exists()
+        val revision = copyRevision.value
+        val trustStamps = !externallyWritable.exists() && !revision.startsWith('!')
         val entries = linkedMapOf("" to MirrorEntry(directory = true))
         val root = workspace.stat(WorkspacePath.ROOT)
         val ancestors = mutableSetOf(root.documentId)
@@ -749,7 +751,7 @@ class WorkspaceMirror(
                     ancestors.remove(entry.documentId)
                 } else {
                     documents?.put(path, entry)
-                    val stamp = entry.fingerprintStamp()
+                    val stamp = entry.fingerprintStamp()?.let { if (revision.isEmpty()) it else "$revision:$it" }
                     val cached = if (trustStamps) index.cached(path, stamp) else null
                     if (cached != null && (dest == null || dest.isFile && dest.length() == cached.size)) {
                         entries[path] = MirrorEntry(false, cached.size, cached.sha256)

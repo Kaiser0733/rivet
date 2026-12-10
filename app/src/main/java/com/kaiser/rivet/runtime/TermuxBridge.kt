@@ -136,7 +136,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         if (!directory.directory) throw WorkspaceFailure(WorkspaceFailure.Reason.NOT_DIRECTORY)
         if (!directory.capabilities.create) throw AgentWorkspaceFailure("termux_workspace_read_only")
         val root = sharedRoot(workspace) ?: return Location("", toolRoot = route.qualify(route.path.value).ifEmpty { "." },
-            copy = TermuxFolderCopy(workspace, route.path))
+            copy = TermuxFolderCopy(app, workspace, route.path))
         val local = if (route.path.isRoot) root else File(root, route.path.value)
         val token = UUID.randomUUID().toString()
         val path = route.path.child(".rivet-termux").child(token)
