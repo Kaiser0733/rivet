@@ -62,5 +62,5 @@ internal object TermuxCommand {
         exit "${'$'}code"
     """.trimIndent()
 
-    private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+    fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 }
