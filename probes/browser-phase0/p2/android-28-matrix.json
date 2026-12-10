@@ -1,0 +1,186 @@
+{
+  "time_utc": "2026-12-10T07:22:43.930880+00:00",
+  "artifacts": {
+    "server": {
+      "package": "online.vastraalabs.rivet.probe.p2.server",
+      "sha256": "fc47ec707e0d7b7ee5478855bd656bc3ec6a325633cce3eabc3e9395cbaea7e4",
+      "cert_sha256": "99560ff04b6e51e3ac6cade1f9f6b15a345cc67e7fae1de8e627a90bc29f116f",
+      "bytes": 12689
+    },
+    "server-mispinned": {
+      "package": "online.vastraalabs.rivet.probe.p2.server",
+      "sha256": "25694299cedb9a40551e67b2bae73f6fec0f890a98de2990a2c7ee12c4eec673",
+      "cert_sha256": "99560ff04b6e51e3ac6cade1f9f6b15a345cc67e7fae1de8e627a90bc29f116f",
+      "bytes": 12689
+    },
+    "client": {
+      "package": "online.vastraalabs.rivet.probe.p2.client",
+      "sha256": "284217a17188a56f8a19ddc847aa9cf81b21ac5317336650d5348e346c9829f7",
+      "cert_sha256": "99560ff04b6e51e3ac6cade1f9f6b15a345cc67e7fae1de8e627a90bc29f116f",
+      "bytes": 12689
+    },
+    "client-wrong": {
+      "package": "online.vastraalabs.rivet.probe.p2.client",
+      "sha256": "31d61bf6bafad725168d0fb597de16727d65e2504e1853dababd31cc0617bdf8",
+      "cert_sha256": "da960f1e5b95212320ce3955513a84b0c6dceb01888e3cd5e63ecb6dcd57c23d",
+      "bytes": 12689
+    },
+    "client-debug": {
+      "package": "online.vastraalabs.rivet.probe.p2.client",
+      "sha256": "a22075415d31dc2b6b7f48a816d3eccec7e2f3984bef809b3f65770b12db08e0",
+      "cert_sha256": "2fda1e37435ceb65ed4f21bfc5cfa8211a6ec05da774cf97384c746df50c7af8",
+      "bytes": 12691
+    },
+    "other": {
+      "package": "online.vastraalabs.rivet.probe.p2.other",
+      "sha256": "0d8dff651671fd9ce919def226c0f5f63d0879ba898c4db731b4bd63cd9def47",
+      "cert_sha256": "5c611d87cd23aace6c7a22f88f1322c89f759d5d3adf62b2e5b5031718e1decf",
+      "bytes": 12689
+    },
+    "other-same-signer": {
+      "package": "online.vastraalabs.rivet.probe.p2.other",
+      "sha256": "539bc51822be04beae7535d65488703a399cee3dbd0a3a90b9bdfcd4b2b66db1",
+      "cert_sha256": "99560ff04b6e51e3ac6cade1f9f6b15a345cc67e7fae1de8e627a90bc29f116f",
+      "bytes": 12689
+    }
+  },
+  "trials": [
+    {
+      "name": "trusted",
+      "client_apk": "client",
+      "server_apk": "server",
+      "nonce": "a0ac7cfcdb5db952d2dfff2d1729f47d",
+      "installed_client_uid": 10068,
+      "installed_server_uid": 10067,
+      "instrumentation": {
+        "nonce": "a0ac7cfcdb5db952d2dfff2d1729f47d",
+        "outcome": "reply",
+        "package": "online.vastraalabs.rivet.probe.p2.client",
+        "permission": "granted",
+        "reply": "pong:a0ac7cfcdb5db952d2dfff2d1729f47d:10068:10067",
+        "uid": "10068"
+      },
+      "service_records": [
+        "a0ac7cfcdb5db952d2dfff2d1729f47d 10068 10067 heartbeat"
+      ],
+      "pass": true
+    },
+    {
+      "name": "wrong_key_same_id",
+      "client_apk": "client-wrong",
+      "server_apk": "server",
+      "nonce": "1f849f2bcd34c79554bbbcc443ca9b19",
+      "installed_client_uid": 10069,
+      "installed_server_uid": 10067,
+      "instrumentation": {
+        "nonce": "1f849f2bcd34c79554bbbcc443ca9b19",
+        "outcome": "bind_denied",
+        "package": "online.vastraalabs.rivet.probe.p2.client",
+        "permission": "denied",
+        "uid": "10069"
+      },
+      "service_records": [],
+      "pass": true
+    },
+    {
+      "name": "debug_key_same_id",
+      "client_apk": "client-debug",
+      "server_apk": "server",
+      "nonce": "2a47954870b017659e328d08e175623d",
+      "installed_client_uid": 10070,
+      "installed_server_uid": 10067,
+      "instrumentation": {
+        "nonce": "2a47954870b017659e328d08e175623d",
+        "outcome": "bind_denied",
+        "package": "online.vastraalabs.rivet.probe.p2.client",
+        "permission": "denied",
+        "uid": "10070"
+      },
+      "service_records": [],
+      "pass": true
+    },
+    {
+      "name": "unrelated_app",
+      "client_apk": "other",
+      "server_apk": "server",
+      "nonce": "486d1310a552756474a60fb418c9fc50",
+      "installed_client_uid": 10071,
+      "installed_server_uid": 10067,
+      "instrumentation": {
+        "nonce": "486d1310a552756474a60fb418c9fc50",
+        "outcome": "bind_denied",
+        "package": "online.vastraalabs.rivet.probe.p2.other",
+        "permission": "denied",
+        "uid": "10071"
+      },
+      "service_records": [],
+      "pass": true
+    },
+    {
+      "name": "unrelated_same_signer",
+      "client_apk": "other-same-signer",
+      "server_apk": "server",
+      "nonce": "e3c01974b83ccd1433a50cb247c23521",
+      "installed_client_uid": 10072,
+      "installed_server_uid": 10067,
+      "instrumentation": {
+        "nonce": "e3c01974b83ccd1433a50cb247c23521",
+        "outcome": "identity_denied",
+        "package": "online.vastraalabs.rivet.probe.p2.other",
+        "permission": "granted",
+        "uid": "10072"
+      },
+      "service_records": [
+        "e3c01974b83ccd1433a50cb247c23521 10072 10067 identity"
+      ],
+      "pass": true
+    },
+    {
+      "name": "mispinned_server",
+      "client_apk": "client",
+      "server_apk": "server-mispinned",
+      "nonce": "a309e338fd3b44bb4706e9b4b4c9c85c",
+      "installed_client_uid": 10073,
+      "installed_server_uid": 10067,
+      "instrumentation": {
+        "nonce": "a309e338fd3b44bb4706e9b4b4c9c85c",
+        "outcome": "signer_denied",
+        "package": "online.vastraalabs.rivet.probe.p2.client",
+        "permission": "granted",
+        "uid": "10073"
+      },
+      "service_records": [
+        "a309e338fd3b44bb4706e9b4b4c9c85c 10073 10067 signer"
+      ],
+      "pass": true
+    },
+    {
+      "name": "restored_trust",
+      "client_apk": "client",
+      "server_apk": "server",
+      "nonce": "c6129641addc6bc8ee73bf2aba9e03a9",
+      "installed_client_uid": 10074,
+      "installed_server_uid": 10067,
+      "instrumentation": {
+        "nonce": "c6129641addc6bc8ee73bf2aba9e03a9",
+        "outcome": "reply",
+        "package": "online.vastraalabs.rivet.probe.p2.client",
+        "permission": "granted",
+        "reply": "pong:c6129641addc6bc8ee73bf2aba9e03a9:10074:10067",
+        "uid": "10074"
+      },
+      "service_records": [
+        "c6129641addc6bc8ee73bf2aba9e03a9 10074 10067 heartbeat"
+      ],
+      "pass": true
+    }
+  ],
+  "verdict": "PASS",
+  "device": {
+    "api": "28",
+    "android": "9",
+    "build": "PSR1.180720.012",
+    "abi": "x86",
+    "qemu": "1"
+  }
+}

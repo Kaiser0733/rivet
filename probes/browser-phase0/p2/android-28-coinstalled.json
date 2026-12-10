@@ -1,0 +1,72 @@
+{
+  "control": "authorized client and same-key other client installed together",
+  "artifacts": {
+    "server": {
+      "package": "online.vastraalabs.rivet.probe.p2.server",
+      "sha256": "fc47ec707e0d7b7ee5478855bd656bc3ec6a325633cce3eabc3e9395cbaea7e4",
+      "cert_sha256": "99560ff04b6e51e3ac6cade1f9f6b15a345cc67e7fae1de8e627a90bc29f116f",
+      "bytes": 12689
+    },
+    "client": {
+      "package": "online.vastraalabs.rivet.probe.p2.client",
+      "sha256": "284217a17188a56f8a19ddc847aa9cf81b21ac5317336650d5348e346c9829f7",
+      "cert_sha256": "99560ff04b6e51e3ac6cade1f9f6b15a345cc67e7fae1de8e627a90bc29f116f",
+      "bytes": 12689
+    },
+    "other-same-signer": {
+      "package": "online.vastraalabs.rivet.probe.p2.other",
+      "sha256": "539bc51822be04beae7535d65488703a399cee3dbd0a3a90b9bdfcd4b2b66db1",
+      "cert_sha256": "99560ff04b6e51e3ac6cade1f9f6b15a345cc67e7fae1de8e627a90bc29f116f",
+      "bytes": 12689
+    }
+  },
+  "trials": [
+    {
+      "name": "trusted",
+      "client_apk": "client",
+      "server_apk": "server",
+      "nonce": "cb6b59ecc29a08a13e6c080dedccc26d",
+      "installed_client_uid": 10076,
+      "installed_server_uid": 10075,
+      "instrumentation": {
+        "nonce": "cb6b59ecc29a08a13e6c080dedccc26d",
+        "outcome": "reply",
+        "package": "online.vastraalabs.rivet.probe.p2.client",
+        "permission": "granted",
+        "reply": "pong:cb6b59ecc29a08a13e6c080dedccc26d:10076:10075",
+        "uid": "10076"
+      },
+      "service_records": [
+        "cb6b59ecc29a08a13e6c080dedccc26d 10076 10075 heartbeat"
+      ],
+      "pass": true
+    },
+    {
+      "name": "unrelated_same_signer",
+      "client_apk": "other-same-signer",
+      "server_apk": "server",
+      "nonce": "548895455bc5f530c4f481da76cb96f2",
+      "installed_client_uid": 10077,
+      "installed_server_uid": 10075,
+      "instrumentation": {
+        "nonce": "548895455bc5f530c4f481da76cb96f2",
+        "outcome": "identity_denied",
+        "package": "online.vastraalabs.rivet.probe.p2.other",
+        "permission": "granted",
+        "uid": "10077"
+      },
+      "service_records": [
+        "548895455bc5f530c4f481da76cb96f2 10077 10075 identity"
+      ],
+      "pass": true
+    }
+  ],
+  "verdict": "CONTROL_PASS",
+  "device": {
+    "api": "28",
+    "android": "9",
+    "build": "PSR1.180720.012",
+    "abi": "x86",
+    "qemu": "1"
+  }
+}
