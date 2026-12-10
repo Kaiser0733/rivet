@@ -13,6 +13,7 @@ import java.io.File
 class LocalTreeForTermux : DocumentsProvider() {
     private val volume get() = Environment.getExternalStorageDirectory()
     lateinit var root: File
+    var termuxIds = false
 
     override fun onCreate() = true
     override fun queryRoots(projection: Array<out String>?): Cursor = MatrixCursor(projection ?: emptyArray())
@@ -45,8 +46,8 @@ class LocalTreeForTermux : DocumentsProvider() {
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?) =
         ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.parseMode(mode))
 
-    fun id(file: File) = "primary:" + file.relativeTo(volume).invariantSeparatorsPath
-    private fun file(id: String): File = volume.resolve(id.removePrefix("primary:")).canonicalFile.also {
+    fun id(file: File) = if (termuxIds) file.absolutePath else "primary:" + file.relativeTo(volume).invariantSeparatorsPath
+    private fun file(id: String): File = (if (termuxIds) File(id) else volume.resolve(id.removePrefix("primary:"))).canonicalFile.also {
         check(it.toPath().startsWith(root.canonicalFile.toPath()))
     }
 

@@ -11,6 +11,8 @@ import android.content.pm.ProviderInfo
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
+import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.SafAgentWorkspace
 import com.kaiser.rivet.workspace.WorkspaceSelection
@@ -51,6 +53,7 @@ class TermuxSharedProjectTest {
     private lateinit var app: Context
     private lateinit var workspace: SafWorkspace
     private var starts = 0
+    private var denyTermux = false
     private var beforeCallback: (Bundle) -> Unit = {}
 
     @Before fun setUp() {
@@ -76,6 +79,7 @@ class TermuxSharedProjectTest {
         app = object : ContextWrapper(base) {
             override fun getApplicationContext(): Context = this
             override fun startForegroundService(service: Intent): ComponentName? {
+                if (denyTermux) throw SecurityException("RUN_COMMAND permission not granted")
                 starts++
                 val args = service.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS")!!
                 val cwd = service.getStringExtra("com.termux.RUN_COMMAND_WORKDIR")?.takeIf(String::isNotEmpty)?.let(::File)
@@ -150,6 +154,144 @@ class TermuxSharedProjectTest {
         val args = buildJsonObject { put("command", command); cwd?.let { put("cwd", it) } }
         val result = prepare(AgentToolCall("id", name, args.toString())).execute()
         return Json.parseToJsonElement(result.content).jsonObject
+    }
+
+    @Test fun reopenedUnboundChatDoesNotWriteToTermuxHomeAndExplainsHowToBindItsOwnFolder() = runBlocking {
+        val db = CodingSessions(app)
+        val id = requireNotNull(db.create(null).id)
+        val history = listOf(AgentMessage.user("keep this conversation"))
+        db.save(history, false, id)
+        val reopened = CodingSessions(app).load(id)
+        assertNull(reopened.workspaceId)
+        val call = AgentToolCall("cmd", "termux_command", """{"command":"echo stray > stray","timeout_ms":2500}""")
+        val result = withContext(TurnRunContext(id, reopened.workspaceId)) {
+            TermuxBridge(app).prepare(call, null) { error("No grants") }.execute()
+        }
+        assertFalse("unbound tool wrote into a different workspace", home.resolve("stray").exists())
+        assertEquals(0, starts)
+        val wire = Json.parseToJsonElement(result.content).jsonObject
+        assertEquals("termux_workspace_not_shared", wire["error"]?.jsonPrimitive?.content)
+        assertTrue(wire.toString(), wire.getValue("required_action").jsonPrimitive.content.contains("Move this chat"))
+        assertEquals(history, CodingSessions(app).load(id).messages)
+    }
+
+    @Test fun sharedStorageAliasRoundTripsTenTimesInTheSameReopenedChat() = runBlocking {
+        val db = CodingSessions(app)
+        val id = requireNotNull(db.create(null).id)
+        val history = listOf(AgentMessage.user("retain me"))
+        db.save(history, false, id)
+        // Projects → Move this chat updates this row, not a newly created conversation.
+        db.setWorkspace(id, workspace.tree.toString())
+        val chatIds = db.list().map { it.id }
+        val file = WorkspacePath.parse("input")
+        var version = workspace.createToolFile(file, "0").snapshot!!.sha256
+        val sub = project.resolve("scripts").apply { mkdir() }
+        val primary = Environment.getExternalStorageDirectory()
+        for (n in 1..10) {
+            val restored = CodingSessions(app).load(id)
+            assertEquals(history, restored.messages)
+            assertEquals(workspace.tree.toString(), restored.workspaceId)
+            val active = WorkspaceSelection(app).openTree(android.net.Uri.parse(restored.workspaceId))
+            version = active.writeTextFile(file, n.toString(), version).sha256
+            val alias = if (n % 2 == 1) "/sdcard" else "/storage/self/primary"
+            val receipt = run("cat \"\$RIVET_WORKSPACE/input\" > reply; pwd", "$alias/${sub.relativeTo(primary).path}", active)
+            assertEquals(receipt.toString(), project.path, receipt["workspace_path"]?.jsonPrimitive?.content)
+            assertEquals(sub.path, receipt.getValue("stdout").jsonPrimitive.content.trim())
+            assertEquals(n.toString(), workspace.readTextFile(WorkspacePath.parse("scripts/reply")).text)
+        }
+        assertEquals(chatIds, CodingSessions(app).list().map { it.id })
+        assertFalse(home.resolve("reply").exists())
+        assertEquals(setOf("reply", ".rivet-termux"), sub.list()!!.toSet())
+    }
+
+    @Test fun aFailedHandshakeNeverAdvertisesTheCandidateAsASharedPath() = runBlocking {
+        beforeCallback = {
+            project.resolve(".rivet-termux").listFiles()!!.single().resolve("access.txt").writeText("not acknowledged")
+        }
+        val receipt = run("printf completed")
+        assertEquals(receipt.toString(), "termux_workspace_unconfirmed", receipt["error"]?.jsonPrimitive?.content)
+        assertFalse(receipt.toString(), listOf("workspace_path", "file_tool_root", "output_path", "exit_code").any(receipt::containsKey))
+        assertEquals("", receipt.getValue("stdout").jsonPrimitive.content)
+    }
+
+    private fun termuxTree(data: File, chosen: File, owner: String = TermuxCommand.PACKAGE): SafWorkspace {
+        val authority = "com.termux.documents"
+        val termux = ApplicationInfo().apply { packageName = owner; dataDir = data.path }
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            packageName = owner
+            applicationInfo = termux
+            name = "com.termux.filepicker.TermuxDocumentsProvider"
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = readPermission
+        }
+        shadowOf(app.packageManager).installPackage(PackageInfo().apply {
+            packageName = owner; applicationInfo = termux; providers = arrayOf(info)
+        })
+        val provider = Robolectric.buildContentProvider(LocalTreeForTermux::class.java).create(info).get()
+        provider.root = chosen
+        provider.termuxIds = true
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, provider.id(chosen))
+        app.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        return SafWorkspace(app.contentResolver, tree)
+    }
+
+    @Test fun aSelectedTermuxHomeSubfolderUsesTheOriginalFilesNotAPrivateCheckout() = runBlocking {
+        val data = project.resolve("termux-app")
+        val chosen = data.resolve("files/home/chess").apply { mkdirs() }
+        val active = termuxTree(data, chosen)
+        chosen.resolve("data").writeBytes(ByteArray(64 * 1024))
+        for (n in 1..2) {
+            active.createToolFile(WorkspacePath.parse("input$n"), "value$n")
+            val receipt = run("cat input$n > output; wc -c < data", tree = active)
+            assertEquals(receipt.toString(), chosen.path, receipt["workspace_path"]?.jsonPrimitive?.content)
+            assertEquals("65536", receipt.getValue("stdout").jsonPrimitive.content.trim())
+            assertEquals("value$n", active.readTextFile(WorkspacePath.parse("output")).text)
+        }
+        assertFalse(home.listFiles().orEmpty().any { it.name.startsWith(".rivet-sync-") })
+    }
+
+    @Test fun aWholeTermuxHomeIsNotAnAutomaticProjectOrCopy() = runBlocking {
+        val data = project.resolve("termux-app")
+        val chosen = data.resolve("files/home").apply { mkdirs() }
+        val receipt = run("echo wrong > touched", tree = termuxTree(data, chosen))
+        assertEquals(receipt.toString(), "termux_project_subfolder_required", receipt["error"]?.jsonPrimitive?.content)
+        assertFalse("workspace_path" in receipt || chosen.resolve("touched").exists())
+        assertEquals(0, starts)
+    }
+
+    @Test fun aProviderNameAloneDoesNotProveTermuxOwnership() = runBlocking {
+        val data = project.resolve("other-app")
+        val chosen = data.resolve("files/home/sub").apply { mkdirs() }
+        val receipt = run("echo wrong > touched", tree = termuxTree(data, chosen, owner = "test.unrelated"))
+        assertEquals(receipt.toString(), "termux_project_subfolder_required", receipt["error"]?.jsonPrimitive?.content)
+        assertFalse("workspace_path" in receipt || chosen.resolve("touched").exists())
+        assertEquals(0, starts)
+    }
+
+    @Test fun androidRunCommandDenialSurfacesBeforeEitherWorkspaceClaimsSuccess() = runBlocking {
+        denyTermux = true
+        val opaque = grantedTree("rivet.test.cloud", project)
+        for (tree in listOf(opaque, workspace)) {
+            val wire = run("touch wrong", tree = tree)
+            assertEquals(wire.toString(), "termux_permission_required", wire["error"]?.jsonPrimitive?.content)
+            assertTrue(wire.getValue("required_action").jsonPrimitive.content.contains("Run commands in Termux"))
+            assertFalse("workspace_path" in wire || "recovery_path" in wire)
+        }
+        assertFalse(project.resolve("wrong").exists())
+        assertEquals(0, starts)
+    }
+
+    @Test fun aLostProjectNeverReclassifiesItsAbsoluteFolderAsTermuxOnly() = runBlocking {
+        val turn = TurnRunContext("old chat", workspace.tree.toString()).apply { workspaceId = null }
+        val args = buildJsonObject { put("cwd", project.path); put("command", "touch stray") }
+        val call = AgentToolCall("lost", "termux_command", args.toString())
+        val result = withContext(turn) { TermuxBridge(app).prepare(call, null) { error("No grants") }.execute() }
+        assertEquals("workspace_unavailable", Json.parseToJsonElement(result.content).jsonObject["error"]?.jsonPrimitive?.content)
+        assertFalse(project.resolve("stray").exists())
+        assertEquals(0, starts)
     }
 
     @Test fun nestedGrantIsFreshForTheNextSandboxCommandEvenOnShellFailure() = runBlocking {

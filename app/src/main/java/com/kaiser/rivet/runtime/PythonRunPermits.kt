@@ -7,28 +7,46 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
 import java.nio.file.Files
+import java.util.UUID
+import kotlinx.coroutines.Job
 
 internal object PythonRunPermits {
     private class Permit(val owner: RandomAccessFile, val lock: FileLock, val handle: String)
 
-    private val open = mutableMapOf<File, Map<String, Permit?>>()
-    private val oldPipe = Regex("[0-9a-f]{32}-(_ssl|unicodedata)\\.pipe")
+    private val runFiles = Regex("[0-9a-f]{32}-(_ssl|unicodedata)(\\.pipe)?")
+    private val preparedRoots = mutableSetOf<File>()
 
-    @Synchronized fun environment(root: File, session: String): List<String> {
+    @Synchronized fun prepare(root: File) {
+        if (!preparedRoots.add(root)) return
+        // Only at process startup: another command may own files in both directories.
+        for (dir in listOf(File(root, ".python-runs"), status(root))) {
+            if (!Files.isSymbolicLink(dir.toPath())) {
+                dir.listFiles().orEmpty().filter { runFiles.matches(it.name) }.forEach { it.delete() }
+            }
+        }
+    }
+
+    fun environment(root: File, owner: Job): List<String> {
+        val session = UUID.randomUUID().toString().replace("-", "")
         val dir = File(root, ".python-runs")
-        val permits = open.getOrPut(dir) {
-            val usable = !Files.isSymbolicLink(dir.toPath()) && (dir.isDirectory || dir.mkdir())
-            if (usable) dir.listFiles().orEmpty().filter {
-                oldPipe.matches(it.name) && !it.name.startsWith("$session-")
-            }.forEach { it.delete() }
-            listOf("_ssl", "unicodedata").associateWith { module ->
-                if (usable) create(File(dir, "$session-$module.pipe")) else null
+        val usable = !Files.isSymbolicLink(dir.toPath()) && (dir.mkdir() || dir.isDirectory)
+        val permits = listOf("_ssl", "unicodedata").associateWith { module ->
+            if (usable) create(File(dir, "$session-$module.pipe")) else null
+        }
+        owner.invokeOnCompletion {
+            for ((name, permit) in permits) {
+                try { permit?.owner?.close() } catch (_: IOException) { }
+                if (usable && !Files.isSymbolicLink(dir.toPath())) File(dir, "$session-$name.pipe").delete()
+                val status = status(root)
+                if (!Files.isSymbolicLink(status.toPath())) File(status, "$session-$name").delete()
             }
         }
         return listOf("RIVET_PYTHON_SESSION=$session",
             "RIVET_SSL_PERMIT=${permits["_ssl"]?.handle ?: "unavailable"}",
             "RIVET_UNICODE_PERMIT=${permits["unicodedata"]?.handle ?: "unavailable"}")
     }
+
+    private fun status(root: File) = File(root, "python/lib/python3.12/.rivet-native")
 
     private fun create(path: File): Permit? {
         var owner: RandomAccessFile? = null

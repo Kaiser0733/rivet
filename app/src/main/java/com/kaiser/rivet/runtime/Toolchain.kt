@@ -12,10 +12,12 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.util.UUID
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -55,7 +57,6 @@ internal const val PYTHON_MARKER = ".rivet-python-version"
 internal const val SYSTEM_CA_PATH = "/system/etc/security/cacerts"
 private const val PYTHON_ASSET = "python-stdlib.zip"
 private val toolchainPreparation = Mutex()
-private val pythonSession by lazy { UUID.randomUUID().toString().replace("-", "") }
 
 /** Bumped with the bundled Mozilla extract so an app update refreshes it. */
 internal const val CA_BUNDLE_VERSION = "mozilla-cacert-2026-11-09"
@@ -111,7 +112,6 @@ internal class Toolchain(context: Context) {
         writableEntryPoints = entryAudit?.violations?.map { it.name } ?: emptyList(),
     )
 
-    private var pythonRun: List<String> = emptyList()
     @Volatile private var prepared = false
     @Volatile private var pythonReady = false
     @Volatile private var pythonWarning: String? = null
@@ -220,10 +220,11 @@ internal class Toolchain(context: Context) {
     }
 
     /** Toolchain environment; the exact input when neither Python nor git is ready. */
-    fun commandEnvironment(base: List<String>): List<String> {
+    fun commandEnvironment(base: List<String>, owner: Job): List<String> {
         val certificates = caBundle?.takeIf { it.isFile && it.length() > 0 }
         val withPython = if (pythonReady) {
-            pythonEnvironment(base, pythonHome, pythonTmp, certificates) + pythonRun
+            pythonEnvironment(base, pythonHome, pythonTmp, certificates) +
+                PythonRunPermits.environment(requireNotNull(dataRoot), owner)
         } else base
         return if (gitReady) {
             gitEnvironment(withPython, gitExecDir, gitTemplateDir, certificates)
@@ -271,7 +272,7 @@ internal class Toolchain(context: Context) {
         if (extract) {
             try { marker.writeText(PYTHON_STDLIB_VERSION) } catch (_: Exception) { }
         }
-        pythonRun = PythonRunPermits.environment(requireNotNull(dataRoot), pythonSession)
+        PythonRunPermits.prepare(requireNotNull(dataRoot))
         pythonReady = true
     }
 
@@ -279,15 +280,15 @@ internal class Toolchain(context: Context) {
         val failures = File(stdlib, ".rivet-native")
         if (Files.isSymbolicLink(failures.toPath())) throw IOException("invalid module status directory")
         if (!failures.exists()) failures.mkdir()
-        val marker = Regex("[0-9a-f]{32}-(_ssl|unicodedata)")
-        failures.listFiles().orEmpty().filter { it.name.matches(marker) && !it.name.startsWith("$pythonSession-") }
-            .forEach { it.delete() }
-        for (name in listOf("_rivet_native.py", "_ssl.py", "unicodedata.py")) {
+        for (name in listOf("_rivet_native.py", "_ssl.py", "unicodedata.py", "encodings/idna.py")) {
             val bytes = app.assets.open("python-network/$name").use { it.readBytes() }
             val target = File(stdlib, name)
+            val parent = requireNotNull(target.parentFile)
+            if (Files.isSymbolicLink(parent.toPath())) throw IOException("invalid standard library directory")
+            if (!parent.isDirectory && !parent.mkdir()) throw IOException("cannot install the standard library patch")
             if (!Files.isSymbolicLink(target.toPath()) && target.isFile &&
                 target.length() == bytes.size.toLong() && target.readBytes().contentEquals(bytes)) continue
-            val pending = File.createTempFile(".rivet-module-", ".tmp", stdlib)
+            val pending = File.createTempFile(".rivet-module-", ".tmp", parent)
             try {
                 pending.writeBytes(bytes)
                 Files.move(pending.toPath(), target.toPath(),
@@ -311,11 +312,12 @@ internal class Toolchain(context: Context) {
         if (File(home, "bin/pip").isFile) return
         try {
             val base = baseEnvironment(home, path(), temporary, home)
-            val env = pythonEnvironment(base, home, temporary,
-                caBundle?.takeIf { it.isFile && it.length() > 0 }) + pythonRun
             val executablePath = "'" + executable.absolutePath.replace("'", "'\\''") + "'"
-            val output = CommandProcess().run("exec $executablePath -m ensurepip --default-pip",
-                temporary.absolutePath, env.toTypedArray(), 60_000)
+            val output = coroutineScope {
+                val env = commandEnvironment(base, coroutineContext.job)
+                CommandProcess().run("exec $executablePath -m ensurepip --default-pip",
+                    temporary.absolutePath, env.toTypedArray(), 60_000)
+            }
             if (output.timedOut) {
                 Log.w("Toolchain", "ensurepip timed out; python has no pip scripts")
             } else if (output.exitCode != 0) {

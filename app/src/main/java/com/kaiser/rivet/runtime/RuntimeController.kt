@@ -10,6 +10,8 @@ import com.kaiser.rivet.workspace.WorkspaceSelection
 import java.io.File
 import com.kaiser.rivet.agent.foregroundCommandTimeout
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -369,9 +371,10 @@ class RuntimeController(
         onOutput: (String, String) -> Unit,
         onChunk: (Boolean, ByteArray, Int) -> Unit,
     ): CommandOutput {
-        suspend fun execute(effective: String) = commandProcess.run(
-            effective, directory, environment, timeoutMs, onOutput, memoryCap, onChunk,
-        )
+        suspend fun execute(effective: String) = coroutineScope {
+            val env = toolchain.commandEnvironment(environment.toList(), coroutineContext.job)
+            commandProcess.run(effective, directory, env.toTypedArray(), timeoutMs, onOutput, memoryCap, onChunk)
+        }
         if (!toolchain.gitReady || !GitCommandAuth.needsAuth(command)) return execute(command)
         return gitCommands.withLock {
             val credential = gitHub.refresh()
@@ -448,7 +451,7 @@ class RuntimeController(
         val toolchainWarning = toolchain.ensurePrepared()
         val directory = try { runtimeDirectory(ready.worktree, "") }
         catch (_: MirrorFailure) { return@run TerminalLaunch(error = "sync_timeout") }
-        val environment = terminalEnvironment(environment(active, directory).toList())
+        val environment = terminalEnvironment(toolchain.commandEnvironment(environment(active, directory).toList(), job))
         val identity = active.workspaceIdentity
         val shell = if (toolchain.availability().busybox) {
             terminalShellPath(toolchain.binDir)
@@ -1144,9 +1147,8 @@ class RuntimeController(
         val home = mirror.home.apply { mkdirs() }
         val temporary = mirror.temporary.apply { mkdirs() }
         if (!home.isDirectory || !temporary.isDirectory) throw MirrorFailure("storage")
-        return toolchain.commandEnvironment(
-            baseEnvironment(home, toolchain.path(), temporary, cwd) + "RIVET_WORKSPACE=${mirror.worktree.absolutePath}",
-        ).toTypedArray()
+        return (baseEnvironment(home, toolchain.path(), temporary, cwd) +
+            "RIVET_WORKSPACE=${mirror.worktree.absolutePath}").toTypedArray()
     }
 
     private fun runtimeDirectory(worktree: File, cwd: String): File {

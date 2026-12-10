@@ -49,6 +49,7 @@ data class BrowserBudget(
     val modelLoaded: Boolean,
     val observedBrowserBytes: Long = 0L,
     val loopbackExempt: Boolean = false,
+    val configuredLimit: BrowserMemoryLimit = BrowserMemoryLimit.Gb2,
 ) {
     val capMb: Int get() = if (loopbackExempt) 0 else (capBytes / BYTES_PER_MIB).toInt()
     val observedMb: Int get() = (observedBrowserBytes / BYTES_PER_MIB).toInt()
@@ -80,7 +81,7 @@ object BrowserGovernor {
         val cap = (headroom - WORKING_MARGIN_BYTES).coerceIn(0L, limit.bytes)
         val observed = signals.observedBrowserBytes.coerceAtLeast(0L)
         val tier = moreSevere(tierFor(cap), observedTier(observed, limit))
-        return BrowserBudget(cap, tier, reserve, headroom, model > 0L, observed)
+        return BrowserBudget(cap, tier, reserve, headroom, model > 0L, observed, configuredLimit = limit)
     }
 
     fun observedTier(bytes: Long, limit: BrowserMemoryLimit): BrowserTier = when {
@@ -175,12 +176,18 @@ object BrowserGovernor {
             BrowserTier.NoRenderer -> "reader-only"
         }
         val suffix = if (budget.modelLoaded) " (local model loaded)" else ""
-        return "Browser: $tier, ${budget.observedMb}MB used, ${budget.capMb}MB cap$suffix."
+        return "Browser: $tier, ${budget.observedMb} MiB pressure estimate, ${budget.capMb} MiB effective cap$suffix."
     }
 
     fun refusalReason(budget: BrowserBudget): String = when (budget.tier) {
-        BrowserTier.NoRenderer ->
-            "The browser renderer is paused: ${budget.capMb}MB is available. Reader mode works; open the page in your browser for interaction."
+        BrowserTier.NoRenderer -> {
+            val reason = if (tierFor(budget.capBytes) == BrowserTier.NoRenderer) {
+                "The renderer needs 60 MiB of allowance; ${budget.capMb} MiB remains after reserves."
+            } else {
+                "The browser pressure estimate (${budget.observedMb} MiB) reached the ${budget.configuredLimit.megabytes} MiB limit."
+            }
+            "$reason Close an unused app, then reopen the page. Reader mode can fetch public text without a renderer."
+        }
         BrowserTier.ReaderFirst ->
             "The browser is in reader-first mode (${budget.capMb}MB). The renderer opens only for a single interaction step."
         else -> "The browser budget is ${budget.capMb}MB."

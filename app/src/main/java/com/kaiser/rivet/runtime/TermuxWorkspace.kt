@@ -26,10 +26,22 @@ internal object TermuxWorkspace {
         return File(base, path.value)
     }
 
-    fun relative(root: File, absolute: String): WorkspacePath? {
-        if (absolute == root.path) return WorkspacePath.ROOT
+    fun termuxSubfolder(treeId: String, dataDir: String): File? {
+        val homes = listOf(File(dataDir, "files/home"), File("/data/data/com.termux/files/home"))
+        for (home in homes) {
+            if (!home.isAbsolute || !treeId.startsWith("${home.path}/")) continue
+            val path = try { WorkspacePath.parse(treeId.removePrefix("${home.path}/")) } catch (_: WorkspaceFailure) { return null }
+            if (!path.isRoot) return File(home, path.value)
+        }
+        return null
+    }
+
+    fun relative(root: File, absolute: String, primary: File? = null): WorkspacePath? {
+        val alias = listOf("/sdcard/", "/storage/self/primary/").firstOrNull(absolute::startsWith)
+        val path = (if (primary != null && alias != null) "${primary.path}/${absolute.removePrefix(alias)}" else absolute).trimEnd('/')
+        if (path == root.path) return WorkspacePath.ROOT
         val prefix = "${root.path}/"
-        if (!absolute.startsWith(prefix)) return null
-        return WorkspacePath.parse(absolute.removePrefix(prefix))
+        if (!path.startsWith(prefix)) return null
+        return WorkspacePath.parse(path.removePrefix(prefix))
     }
 }

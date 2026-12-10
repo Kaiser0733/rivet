@@ -1208,12 +1208,16 @@ class ChatViewModel internal constructor(
                     ?: owner.takeIf { it.value.currentSessionId == id }
                 turnSupport("conversation list") { store?.list() }?.let(::publishHistory)
                 if (target == null) return@launch
+                if (!saved) {
+                    target.update { it.copy(projectLoading = false,
+                        projectError = "Rivet couldn't save this folder. The chat's working folder hasn't changed.") }
+                    return@launch
+                }
                 val changed = !sameWorkspaceTree(target.value.currentSessionWorkspaceId, identity)
                 target.update {
                     val updated = it.copy(currentSessionWorkspaceId = identity, projectName = name,
                         projectIdentity = identity, projectLoading = false, projectError = null,
-                        notice = if (!saved) "Rivet couldn't save this folder. Choose it again after reopening the conversation."
-                        else it.notice?.takeUnless { notice -> notice == PROJECT_ACCESS_LOST_MESSAGE })
+                        notice = it.notice?.takeUnless { notice -> notice == PROJECT_ACCESS_LOST_MESSAGE })
                     if (!changed || it.streaming) updated else updated.copy(
                         lastTurnFiles = emptyList(), lastTurnFileCount = 0, undoCheckpointId = null,
                         run = null, runRecovery = null, runCheckpoints = emptyList(), runCheckpointNotice = null)

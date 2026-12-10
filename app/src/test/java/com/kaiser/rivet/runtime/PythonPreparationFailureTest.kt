@@ -51,7 +51,7 @@ class PythonPreparationFailureTest {
         assertTrue(runtime.availability().busybox)
         assertFalse(File(farm, "python3").exists())
         assertFalse(File(farm, "pip").exists())
-        assertTrue(runtime.commandEnvironment(emptyList()).none { it.startsWith("PYTHONHOME=") })
+        assertTrue(runtime.commandEnvironment(emptyList(), kotlinx.coroutines.Job()).none { it.startsWith("PYTHONHOME=") })
         collision.delete()
         assertEquals(warning, runtime.ensurePrepared())
     }

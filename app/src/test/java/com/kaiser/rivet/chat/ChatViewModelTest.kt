@@ -812,6 +812,39 @@ class ChatViewModelTest {
             saved.messages.filter { it.internalContext == null }.map { it.text })
     }
 
+    @Test fun aFailedMoveKeepsTheOldChatFolderInMemoryAndAfterRestart() = runBlocking {
+        val first = DocumentsContract.buildTreeDocumentUri("com.kaiser.rivet.old-ground", "root")
+        val next = DocumentsContract.buildTreeDocumentUri("com.kaiser.rivet.new-ground", "root")
+        projectDocuments(requireNotNull(first.authority))
+        projectDocuments(requireNotNull(next.authority))
+        WorkspaceSelection(app).select(first, projectGrantFlags)
+        val store = CodingSessions(app)
+        val id = requireNotNull(store.create(first.toString()).id)
+        val messages = listOf(AgentMessage.user("keep the conversation"))
+        store.save(messages, false, id)
+        val viewModel = newChatViewModel(app, store,
+            ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") }, { _, _ -> QueueProvider(ArrayDeque()) })
+        await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == id }
+        app.openOrCreateDatabase("coding-sessions.db", Context.MODE_PRIVATE, null).use { db ->
+            db.execSQL("CREATE TRIGGER fail_move BEFORE UPDATE OF workspace_id ON sessions " +
+                "BEGIN SELECT RAISE(ABORT, 'folder save unavailable'); END")
+            try {
+                viewModel.moveConversationProject(next, projectGrantFlags, id)
+                val result = awaitProject(viewModel) {
+                    !it.projectLoading && (it.projectError != null || it.notice?.contains("couldn't save") == true)
+                }
+                assertEquals(first.toString(), result.currentSessionWorkspaceId)
+                assertEquals(first.toString(), result.projectIdentity)
+                assertNotNull(result.projectError)
+                val reopened = CodingSessions(app).load(id)
+                assertEquals(first.toString(), reopened.workspaceId)
+                assertEquals(messages, reopened.messages)
+            } finally {
+                db.execSQL("DROP TRIGGER fail_move")
+            }
+        }
+    }
+
     @Test fun optionalProjectContextStorageFailureStillSends() = runBlocking {
         val authority = "com.kaiser.rivet.context-capacity"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
