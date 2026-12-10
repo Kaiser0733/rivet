@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="PACKAGE_ID">
+    <uses-permission android:name="online.vastraalabs.rivet.probe.p2.server.BIND" />
+    <queries><package android:name="online.vastraalabs.rivet.probe.p2.server" /></queries>
+    <application android:label="P2 trial client" android:allowBackup="false"
+        android:debuggable="DEBUGGABLE" />
+    <instrumentation android:name="online.vastraalabs.rivet.probe.p2.client.Trial"
+        android:targetPackage="PACKAGE_ID" />
+</manifest>

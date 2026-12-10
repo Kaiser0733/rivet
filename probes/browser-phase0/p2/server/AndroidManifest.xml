@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="online.vastraalabs.rivet.probe.p2.server">
+    <permission android:name="online.vastraalabs.rivet.probe.p2.server.BIND"
+        android:protectionLevel="signature" />
+    <queries>
+        <package android:name="online.vastraalabs.rivet.probe.p2.client" />
+        <package android:name="online.vastraalabs.rivet.probe.p2.other" />
+    </queries>
+    <application android:label="P2 heartbeat" android:allowBackup="false">
+        <service android:name=".HeartbeatService" android:exported="true"
+            android:permission="online.vastraalabs.rivet.probe.p2.server.BIND" />
+    </application>
+</manifest>
