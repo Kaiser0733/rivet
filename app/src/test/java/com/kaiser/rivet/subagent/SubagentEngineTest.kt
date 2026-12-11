@@ -25,6 +25,8 @@ import com.kaiser.rivet.runtime.CheckpointBackend
 import com.kaiser.rivet.runtime.RunCheckpointGate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -333,19 +335,19 @@ class SubagentEngineTest {
     fun twoWorkersPlusCoordinatorRunTogetherAndRecordSpend() = runBlocking {
         val config = cloudConfig("c1")
         val store = WorkerSessionStore.inMemory()
-        var totalPromptTokens = 0L
-        var totalCompletionTokens = 0L
+        val totalPromptTokens = AtomicLong()
+        val totalCompletionTokens = AtomicLong()
+        val usageReceipts = AtomicInteger()
 
         val gate1 = CompletableDeferred<Unit>()
         val gate2 = CompletableDeferred<Unit>()
-        var clientIndex = 0
+        val clientIndex = AtomicInteger()
 
         val services = testServices(
             workerStore = store,
             configs = listOf(config),
             clientFactory = { _, _ ->
-                clientIndex++
-                if (clientIndex == 1) {
+                if (clientIndex.incrementAndGet() == 1) {
                     ControllableClient(gate1, promptTokens = 120L, completionTokens = 40L)
                 } else {
                     ControllableClient(gate2, promptTokens = 200L, completionTokens = 80L)
@@ -353,8 +355,10 @@ class SubagentEngineTest {
             },
             onRecordSpend = { _, usage, _ ->
                 if (usage != null) {
-                    totalPromptTokens += (usage.inputTokens ?: 0L)
-                    totalCompletionTokens += (usage.outputTokens ?: 0L)
+                    // These workers can report together on different dispatcher threads.
+                    totalPromptTokens.addAndGet(usage.inputTokens ?: 0L)
+                    totalCompletionTokens.addAndGet(usage.outputTokens ?: 0L)
+                    usageReceipts.incrementAndGet()
                 }
             },
         )
@@ -388,8 +392,9 @@ class SubagentEngineTest {
         assertEquals(RunPhase.Done, w1?.state)
         assertEquals(RunPhase.Done, w2?.state)
 
-        assertEquals(320L, totalPromptTokens)
-        assertEquals(120L, totalCompletionTokens)
+        assertEquals(2, usageReceipts.get())
+        assertEquals(320L, totalPromptTokens.get())
+        assertEquals(120L, totalCompletionTokens.get())
     }
 
     @Test
