@@ -1,8 +1,8 @@
 # P6 · Two signed-in tasks through the real bridge
 
-**BLOCKED-ON-DEVICE. Design only; 0/2 attempted.** P1 passed on the owner's phone, P2 on an API 28 emulator, P3 in desktop Firefox. P4 and P5 have no phone verdict. Do not build or run this integrated probe until those gates pass. This folder has no APK, model transcript or privacy result.
+**Phone trials pending: 0/2 verified on the target handset.** P1–P5 cleared their stated gates; P4 and P5 passed on the owner’s physical handset as reported December 11. The disposable two-app probe, loopback origin and local-model runner are now implemented. Start with [the handset kit](PHONE-KIT.md), [offline model](model/OFFLINE_MODEL.md), and [blank receipt](RECEIPT.md). The build and host checks are not a privacy or physical-handset pass. The original test gates below still apply.
 
-## What the future test needs
+## Required components
 
 - One disposable physical phone, stock pinned GeckoView, two probe apps with distinct UIDs, and real AIDL using the [P2 signer/caller checks](../p2/README.md). Each model action and each returned snapshot must cross that bridge. No direct test-driver clicks in place of model actions.
 - The [P5 synthetic login and independent loopback origin](../p5/fixture.py), with a separate account/profile and run ID per task. Require an authenticated, uncached server marker. Serve the [P3 table](../p3/fixtures/dispatch.html), [labels](../p3/fixtures/labels.html) and [trail links](../p3/fixtures/trails.html) behind that login. **The existing labels form only changes JavaScript state.** Adapt Save to use one real fixture POST and an origin-minted receipt. The origin counts every arriving attempt *before* validation/deduplication, and accepted writes separately.

@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <permission android:name="online.vastraalabs.rivet.probe.p6.permission.BRIDGE" android:protectionLevel="signature"/>
+  <queries><package android:name="online.vastraalabs.rivet.probe.p6.client"/></queries>
+  <application android:allowBackup="false" android:fullBackupContent="false" android:label="P6 Browser Probe"
+    android:networkSecurityConfig="@xml/loopback" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <activity android:name=".ProbeActivity" android:exported="true" android:excludeFromRecents="false" android:launchMode="singleTask"
+       android:configChanges="keyboardHidden|orientation|screenSize">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    </activity>
+    <service android:name=".BridgeService" android:exported="true" android:permission="online.vastraalabs.rivet.probe.p6.permission.BRIDGE"/>
+  </application>
+</manifest>

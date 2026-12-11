@@ -1,0 +1,12 @@
+{
+  "manifest_version": 2,
+  "name": "P6 disposable fixture bridge",
+  "version": "1.0",
+  "description": "Top-level loopback fixture only. No background page or general browse permission.",
+  "browser_specific_settings": {"gecko": {"id": "p6-probe@rivet.invalid"}},
+  "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"],
+  "content_scripts": [
+    {"matches": ["http://127.0.0.1/p6/*"], "js": ["safe.js"], "all_frames": false, "run_at": "document_idle"},
+    {"matches": ["http://127.0.0.2/private/*"], "js": ["witness.js"], "all_frames": false, "run_at": "document_idle"}
+  ]
+}

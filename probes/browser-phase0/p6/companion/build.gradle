@@ -1,0 +1,22 @@
+plugins { id 'com.android.application' }
+def probeAbi = providers.gradleProperty('probeAbi').getOrElse('arm64-v8a')
+if (!(probeAbi in ['arm64-v8a','armeabi-v7a','x86_64'])) throw new GradleException('Unsupported probe ABI')
+android {
+    namespace = 'online.vastraalabs.rivet.probe.p6.companion'
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
+    buildToolsVersion = '36.0.0'
+    defaultConfig {
+        applicationId = 'online.vastraalabs.rivet.probe.p6.companion'
+        minSdk = 28
+        targetSdk = 35
+        ndk { abiFilters.add(probeAbi) }
+    }
+    buildFeatures { aidl = true; buildConfig = true }
+    sourceSets { main { aidl.srcDir rootProject.file('contract/src/main/aidl') } }
+    buildTypes { debug { debuggable = false } }
+    androidResources { noCompress += 'ja' }
+    packaging { jniLibs { keepDebugSymbols += '**/*.so' } }
+}
+androidComponents { beforeVariants(selector().withBuildType('release')) { it.enable = false } }
+apply from: rootProject.file('pair-signing.gradle')
+dependencies { implementation 'org.mozilla.geckoview:geckoview:162.0.20261204170453' }

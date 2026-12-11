@@ -1,0 +1,11 @@
+.gradle/
+build/
+client/build/
+companion/build/
+__pycache__/
+*.pyc
+*.apk
+*.idsig
+*.p12
+*.gguf
+evidence-*/
