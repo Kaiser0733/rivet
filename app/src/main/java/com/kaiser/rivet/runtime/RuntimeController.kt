@@ -12,6 +12,7 @@ import com.kaiser.rivet.agent.ActionNoLongerAuthorized
 import com.kaiser.rivet.agent.actionDispatchContext
 import com.kaiser.rivet.agent.foregroundCommandTimeout
 import com.kaiser.rivet.agent.requireCurrentAction
+import com.kaiser.rivet.agent.markActionDispatched
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -384,6 +385,7 @@ class RuntimeController(
         suspend fun execute(effective: String) = coroutineScope {
             val env = toolchain.commandEnvironment(environment.toList(), coroutineContext.job)
             requireCurrentAction()
+            markActionDispatched()
             onDispatch()
             commandProcess.run(effective, directory, env.toTypedArray(), timeoutMs, onOutput, memoryCap, onChunk, onStarted)
         }
@@ -1106,6 +1108,7 @@ class RuntimeController(
             stat = workspace::stat,
             copyTo = { path, output, limit -> workspace.copyFileTo(path, output, limit).size },
         )
+        markActionDispatched()
         val url = try { server.start() }
             catch (e: CancellationException) { throw e
             } catch (_: Exception) { throw MirrorFailure("preview_unavailable") }

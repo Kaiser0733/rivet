@@ -24,6 +24,7 @@ import com.kaiser.rivet.agent.AgentWorkspaceFailure
 import com.kaiser.rivet.agent.PreparedAgentTool
 import com.kaiser.rivet.agent.ToolGuidance
 import com.kaiser.rivet.agent.requireCurrentAction
+import com.kaiser.rivet.agent.markActionDispatched
 import com.kaiser.rivet.workspace.GrantPath
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
@@ -292,6 +293,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", callback)
             location.checkAccess()
             requireCurrentAction()
+            markActionDispatched()
             if (app.startForegroundService(intent) == null) return@withContext TermuxRunResult(error = "termux_missing")
 
             if (fallback == null) {
