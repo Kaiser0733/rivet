@@ -48,6 +48,7 @@ internal fun UserPromptSettings(
     // A detached or interrupted editor never becomes an instruction.
     var mode by remember { mutableStateOf<UserPromptMode?>(null) }
     var draft by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -65,6 +66,7 @@ internal fun UserPromptSettings(
             draft = choice.text
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = failed }
+        finally { loading = false }
     }
     LaunchedEffect(sessionId) {
         applied = try { sessionId?.let { loadForChat(it) } }
@@ -78,7 +80,7 @@ internal fun UserPromptSettings(
             for (choice in UserPromptMode.entries) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .selectable(mode == choice, enabled = !busy,
+                        .selectable(mode == choice, enabled = !busy && !loading,
                             role = Role.RadioButton, onClick = {
                             mode = choice
                             status = null
@@ -101,7 +103,7 @@ internal fun UserPromptSettings(
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         status?.let { Text(it) }
-        RivetOutlinedButton(enabled = mode != null && !busy, onClick = {
+        RivetOutlinedButton(enabled = mode != null && !busy && !loading, onClick = {
             val next = try { UserPromptChoice.edited(requireNotNull(mode), draft) }
             catch (_: IllegalArgumentException) { error = invalid; null }
             if (next != null) {

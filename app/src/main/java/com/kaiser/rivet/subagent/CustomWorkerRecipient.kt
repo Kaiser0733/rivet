@@ -15,8 +15,8 @@ internal class CustomWorkerRecipient(
         if (!PromptComposition.sameProvider(parent, candidate)) return false
         val live = providers.attachmentConfig(SessionModelSelection(parent.id, parent.model)) ?: return false
         if (!PromptComposition.sameProvider(parent, live)) return false
-        // The admitted digest includes the parent's effort. A same-account worker need
-        // not copy the parent's effort or model, but the underlying account must still match.
+        // Resolve the admitted parent slot for the account stamp. A same-account
+        // worker can use another model or effort without changing the receiver.
         val route = live.copy(model = parent.model, reasoning = parent.reasoning)
         return providers.composerRoutePin(route)?.transportFingerprint == admittedRecipient
     }

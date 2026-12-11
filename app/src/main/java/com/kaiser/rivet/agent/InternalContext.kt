@@ -47,7 +47,7 @@ data class InternalContext(
         if (kind !in setOf("summary", GoalMemoryContext.KIND, CompactionNotice.KIND,
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
                 CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND, MemoryProposalDeclined.KIND,
-                REPEAT_REMINDER_KIND, RuntimeSnapshot.KIND, SKILL_INVOCATION_KIND, TimeContext.KIND,
+                REPEAT_REMINDER_KIND, RuntimeSnapshot.KIND, SKILL_CATALOG_KIND, SKILL_INVOCATION_KIND, TimeContext.KIND,
                 ArchiveRecall.KIND, TurnContext.ENVIRONMENT_KIND) && workspaceId == null) return false
         if (removed && content.isNotEmpty()) return false
         if (kind == "project_snapshot") {
@@ -208,7 +208,8 @@ internal object StarterBrief {
 internal fun AgentMessage.validatedContext(): InternalContext? = internalContext?.takeIf {
     role == AgentRole.Context && it.valid() && text.isEmpty() && toolCalls.isEmpty() &&
         toolResults.isEmpty() && transportState == null && imagePaths.isEmpty() && mediaInputs.isEmpty() &&
-        videoAttachments.isEmpty() && reasoning == null && goalRound == null && goalCreated == null &&
+        videoAttachments.isEmpty() && reasoning == null && goalRound == null &&
+        (goalCreated == null || it.kind == CompactionNotice.COMMAND_KIND) &&
         provenance == null && !interrupted
 }
 

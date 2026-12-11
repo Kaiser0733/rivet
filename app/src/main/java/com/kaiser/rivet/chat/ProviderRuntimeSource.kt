@@ -80,7 +80,8 @@ private fun pin(config: ProviderConfig, accountRevision: String): ComposerRouteP
     add(accountRevision)
     add(config.type.name)
     add(config.baseUrl.trim().trimEnd('/'))
-    add(config.reasoning.name)
+    // Effort is a generation setting, not the recipient. Choosing a lower effort
+    // after the provider rejects one must not retarget or refuse the same message.
     for (header in config.headers) {
         add(header.name.lowercase(java.util.Locale.ROOT))
         add(header.value)
@@ -151,16 +152,25 @@ internal class StoredProviderRuntimeSource(
 
     override suspend fun configs(): List<ProviderConfig> = providerStore.configSnapshot()
 
-    private suspend fun selectedConfig(selection: SessionModelSelection?): ProviderConfig? =
-        selectSessionModel(selection, providerStore.activeIdSnapshot(), configs())
+    private suspend fun selectedConfig(selection: SessionModelSelection?): ProviderConfig? {
+        val configured = configs()
+        // A saved selection is explicit. Failure to restore it is not approval
+        // to send its context to whichever provider is active elsewhere.
+        return if (selection == null) selectSessionModel(null, providerStore.activeIdSnapshot(), configured)
+        else configured.firstOrNull { it.id == selection.providerId }?.withChatModel(selection.modelId)
+    }
 
     override suspend fun restoreModel(selection: SessionModelSelection?): SessionModelSelection? =
         // Reopen should not silently move a saved chat to another account/model. Keep
         // the old binding visible until the user explicitly chooses a replacement.
         selection ?: selectedConfig(null)?.let { SessionModelSelection(it.id, it.model) }
 
-    override suspend fun load(selection: SessionModelSelection?): ProviderRuntimeResult =
-        selectedConfig(selection)?.let { resolveConfig(it) } ?: load()
+    override suspend fun load(selection: SessionModelSelection?): ProviderRuntimeResult {
+        if (selection == null) return load()
+        val config = selectedConfig(selection)
+            ?: return ProviderRuntimeResult.Failure("This chat's saved model isn't available. Choose a model to continue.")
+        return resolveConfig(config)
+    }
 
     override suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =
         selectedConfig(selection)

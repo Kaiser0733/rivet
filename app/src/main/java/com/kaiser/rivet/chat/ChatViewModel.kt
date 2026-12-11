@@ -789,9 +789,17 @@ class ChatViewModel internal constructor(
             legacyProject = ProjectRunStorage(files),
         )
     }
-    private fun dataEpochs() = ActionDataEpochStore(
-        File(getApplication<Application>().filesDir, "run-journal/model-epochs"),
-    )
+    private fun dataEpochDirectory(sessionId: String) = File(getApplication<Application>().filesDir,
+        "run-journal/model-epochs/${InternalContext.digest(sessionId)}")
+
+    private fun dataEpochs(sessionId: String) = ActionDataEpochStore(dataEpochDirectory(sessionId))
+
+    private fun List<AgentMessage>.lastOtherProject(workspaceId: String?): Int = indexOfLast {
+        it.isHumanUserTurn && it.composerProjectScope == ComposerProjectScope.BoundProject &&
+            it.composerWorkspaceId != workspaceId && !sameWorkspaceTree(it.composerWorkspaceId, workspaceId)
+    }
+
+    private fun scopeKey(workspace: SafWorkspace?): String = workspace?.tree?.toString() ?: "unbound"
 
     private fun dataScope(project: android.content.UriPermission?, folders: List<LiveFolderBinding>): ActionDataScope =
         ActionDataScope.capture(project?.let {
@@ -800,6 +808,19 @@ class ChatViewModel internal constructor(
             val grant = folder.grant
             ActionDataBinding(grant.treeUri, folder.incarnation, grant.read, grant.write)
         })
+
+    private fun SessionRun.canAdoptLegacyDataScope(folders: List<LiveFolderBinding>): Boolean {
+        // A historical reference can disqualify adoption, never grant new authority.
+        val usedExtraFolders = activeMessages.any { row ->
+            row.validatedContext()?.takeIf { it.kind == RuntimeSnapshot.KIND }
+                ?.content?.contains("grants/") == true ||
+                row.toolCalls.any { "grants/" in it.arguments }
+        }
+        val hasHistory = activeSummary.isNotBlank() || activeMessages.any {
+            it.role == AgentRole.Assistant || it.role == AgentRole.Tool
+        }
+        return !usedExtraFolders && (!hasHistory || folders.isEmpty())
+    }
 
     private fun projectGrantMatches(admitted: android.content.UriPermission?, selected: SafWorkspace?,
                                     requireWrite: Boolean = false): Boolean =
@@ -1789,8 +1810,7 @@ class ChatViewModel internal constructor(
             when {
                 tool.name in AgentToolExecutor.phoneOnlyNames -> null
                 hasWorkspace || tool.name in UNBOUND_FILE_TOOLS -> tool
-                tool.name == "skill" && skills?.isEmpty == false ->
-                    tool.copy(guidance = SkillContext.listing(skills))
+                tool.name == "skill" && skills?.isEmpty == false -> tool
                 else -> null
             }
         }
@@ -1876,15 +1896,16 @@ class ChatViewModel internal constructor(
                 if ((workspaceId != null && (workspace == null || admittedProject == null)) ||
                     (workspaceId != null && priorPrompt?.composerProjectScope == ComposerProjectScope.ChatOnly) ||
                     priorPrompt?.composerRoute?.let { it != providerSource.composerRoutePin(snapshot.config) } == true ||
-                    dataEpochs().admit(sessionId, dataScope(admittedProject, folderBindings),
-                        safeToPin = false) != ActionDataEpochAdmission.Live) {
+                    owner.activeMessages.lastOtherProject(workspaceId) >= 0 ||
+                    dataEpochs(sessionId).admit(scopeKey(workspace), dataScope(admittedProject, folderBindings),
+                        safeToPin = owner.canAdoptLegacyDataScope(folderBindings)) != ActionDataEpochAdmission.Live) {
                     owner.failBeforeStart("Rivet couldn't verify this chat's saved scope for compaction. Nothing was sent.")
                     return@launchRun
                 }
                 val admissionGeneration = owner.stopGeneration
                 val authority = ActionAuthority(
                     ownerIsLive = { runRegistry.isActive(owner) && owner.stopGeneration == admissionGeneration &&
-                        owner.value.currentSessionId == sessionId && owner.value.currentSessionWorkspaceId == workspaceId },
+                        owner.value.currentSessionId == sessionId },
                     scopeIsLive = { projectGrantMatches(admittedProject, workspace) && grantedFolders.isCurrent(folderBindings) },
                 )
                 val pinnedArchive = sql.archiveTail(sessionId)
@@ -2825,6 +2846,12 @@ class ChatViewModel internal constructor(
             if (locked != null && acceptedUser != null && acceptedUser.composerRoute != locked) {
                 val pinned = acceptedUser.copy(composerRoute = locked)
                 acceptedWithPin = pinned
+                owner.update { state ->
+                    val index = state.messages.indexOfLast { it === acceptedUser }
+                    if (index < 0) state else state.copy(messages = state.messages.toMutableList().apply {
+                        set(index, pinned)
+                    })
+                }
                 // The inbox is acknowledged with the very event being persisted. Keep the
                 // original event when already pinned, including after a process restart.
                 owner.inboxAccepted?.takeIf { it.message === acceptedUser }?.let {
@@ -2878,7 +2905,7 @@ class ChatViewModel internal constructor(
                     val receipt = restored.messages.lastOrNull()?.takeIf { it.role == AgentRole.Tool &&
                         it.toolResults.map { result -> result.callId to result.name } ==
                             pendingCall.toolCalls.map { call -> call.id to call.name } }
-                    if (receipt != null) owner.update { it.insertTranscriptBefore(receipt, acceptedUser) }
+                    if (receipt != null) owner.update { it.insertTranscriptBefore(receipt, acceptedWithPin) }
                 }
             }
             val supportNotice = when (val support = visionSupport()) {
@@ -2898,7 +2925,7 @@ class ChatViewModel internal constructor(
                     } == true
                 }) {
                 val event = CompactionNotice.imageNotice(imageNotice)
-                val nextUser = acceptedUser.takeUnless { activeMessages.lastOrNull() === it }
+                val nextUser = acceptedWithPin.takeUnless { activeMessages.lastOrNull() === it }
                 activeMessages = activeMessages + event
                 owner.update { it.insertTranscriptBefore(event, nextUser) }
             }
@@ -2918,7 +2945,8 @@ class ChatViewModel internal constructor(
                     interruptedTurn = true)
                 return@launchRun
             }
-            val restrictedHistory = chatOnly || lostProject
+            val workspaceChangedForHistory = activeMessages.lastOtherProject(projectId) >= 0
+            val restrictedHistory = chatOnly || lostProject || workspaceChangedForHistory
             val localToolBlock = if (selectedWorkspace != null && snapshot.config.type == ProviderType.Local &&
                 !starterOpening) {
                 turnSupport("local tool support") {
@@ -2938,8 +2966,8 @@ class ChatViewModel internal constructor(
             fun projectGrantIsCurrent(write: Boolean = false): Boolean =
                 projectGrantMatches(admittedProject, selectedWorkspace, requireWrite = write)
             val ownsBinding = {
-                owner.stopGeneration == actionGeneration && owner.value.currentSessionId == sessionId &&
-                    owner.value.currentSessionWorkspaceId == current.currentSessionWorkspaceId
+                // A folder selected for the next turn is not a revocation of this SAF handle.
+                owner.stopGeneration == actionGeneration && owner.value.currentSessionId == sessionId
             }
             val ownsLiveRun = {
                 ownsBinding() && runRegistry.isActive(owner) && owner.runtimeContext === actionContext
@@ -2972,7 +3000,7 @@ class ChatViewModel internal constructor(
             var instructions = turnSupport("project instructions") {
                 project?.let { projectDeadline(5_000) { it.load(observedPaths, omittedObservedPaths) } }
             }
-            val skills = turnSupport("project skills") {
+            val skills = if (chatOnly) null else turnSupport("project skills") {
                 projectDeadline(5_000) {
                     if (workspace == null) skillDiscovery.catalog(null, "")
                     else skillDiscovery.refresh(SafAgentWorkspace(workspace), requireNotNull(workspaceId))
@@ -2999,12 +3027,16 @@ class ChatViewModel internal constructor(
                 }
             }
             val record = owner.spendRecorder()
-            val localReceipts = if (workspace == null && sessionId != null) {
+            // The old store has one transcript, not a SQL ID. The null registry
+            // slot still owns it; keep its receipts separate from saved chats.
+            val receiptOwner = sessionId ?: "single-transcript:${InternalContext.digest(scopeKey(workspace))}"
+            val usesProjectJournal = workspace != null && sessionId != null
+            val localReceipts = if (usesProjectJournal) null else {
                 turnSupport("action journal") {
-                    ScopedActionReceipts.open(localActionJournal(sessionId), "coordinator", sessionId,
+                    ScopedActionReceipts.open(localActionJournal(receiptOwner), "coordinator", receiptOwner,
                         resuming = retryingInterrupted)
                 }
-            } else null
+            }
             turnSupport("spend estimate") { updateSpendEstimate(snapshot.config) }
             val checkpoints = turnSupport("turn Undo setup") {
                 checkpointGate.also {
@@ -3028,21 +3060,18 @@ class ChatViewModel internal constructor(
             val capturedGrants = grantBindings.associateBy { it.grant.id }
             val folderGrants = grantBindings.map { it.grant }
             val liveFolderBindings = grantBindings.filter { it.grant.read }
-            if (!restrictedHistory && sessionId != null) {
-                // Legacy additional-folder history has no stable incarnation to check.
-                // Its evidence may tell us not to adopt the old scope; it cannot grant it.
-                val legacyExternalEvidence = activeMessages.any { row ->
-                    row.validatedContext()?.takeIf { it.kind == RuntimeSnapshot.KIND }
-                        ?.content?.contains("grants/") == true ||
-                        row.toolCalls.any { "grants/" in it.arguments }
-                }
-                val priorWork = activeSummary.isNotBlank() || activeMessages.any {
-                    it.role == AgentRole.Assistant || it.role == AgentRole.Tool
-                }
+            if (!chatOnly && !lostProject && sessionId != null) {
                 val scope = dataScope(admittedProject, liveFolderBindings)
-                val admission = dataEpochs().admit(sessionId, scope,
-                    safeToPin = !legacyExternalEvidence && activeSummary.isBlank() &&
-                        (!priorWork || liveFolderBindings.isEmpty()))
+                val other = activeMessages.lastOtherProject(projectId)
+                val hasCurrentTail = activeMessages.drop(other + 1).any { it.isHumanUserTurn &&
+                    it.composerProjectScope == ComposerProjectScope.BoundProject &&
+                    (it.composerWorkspaceId == projectId || sameWorkspaceTree(it.composerWorkspaceId, projectId))
+                }
+                // An explicit new project starts a new model view; the original transcript
+                // and earlier scopes' pins survive. It doesn't refresh a revoked grant in place.
+                val admission = dataEpochs(sessionId).admit(scopeKey(selectedWorkspace), scope,
+                    safeToPin = (workspaceChangedForHistory && !hasCurrentTail) ||
+                        owner.canAdoptLegacyDataScope(liveFolderBindings))
                 if (admission != ActionDataEpochAdmission.Live) {
                     val message = if (admission == ActionDataEpochAdmission.Unavailable)
                         "Rivet couldn't verify saved access for this chat. Nothing was sent."
@@ -3267,6 +3296,20 @@ class ChatViewModel internal constructor(
                     val currentUser = messages.indexOfLast { it.isHumanUserTurn }
                     return if (currentUser >= 0) messages.drop(currentUser) else emptyList()
                 }
+                if (!chatOnly) {
+                    val lastOther = messages.lastOtherProject(projectId)
+                    val start = messages.indices.firstOrNull { i ->
+                        i > lastOther && messages[i].isHumanUserTurn &&
+                            messages[i].composerProjectScope == ComposerProjectScope.BoundProject &&
+                            (messages[i].composerWorkspaceId == projectId ||
+                                sameWorkspaceTree(messages[i].composerWorkspaceId, projectId))
+                    } ?: return emptyList()
+                    val admittedContext = messages.subList(lastOther + 1, start).filter {
+                        val observation = it.validatedContext()
+                        observation != null && observation.workspaceId == workspaceId
+                    }
+                    return admittedContext + messages.drop(start)
+                }
                 val lastProject = messages.indexOfLast {
                     it.isHumanUserTurn && it.composerProjectScope != ComposerProjectScope.ChatOnly
                 }
@@ -3290,7 +3333,9 @@ class ChatViewModel internal constructor(
                 addAll(runtimeContext(messages))
                 if (workspaceId != null && workspace != null) {
                     instructions?.let { addAll(ProjectContext.updates(messages, workspaceId, it)) }
-                    addAll(SkillContext.updates(messages, workspaceId, skills))
+                    if (composed.tools.any { it.name == "skill" }) {
+                        addAll(SkillContext.updates(messages, workspaceId, skills))
+                    }
                     turnSupport("toolchain context") {
                         addAll(ToolchainContext.updates(messages, workspaceId, runtime.toolchainAvailability()))
                     }
@@ -3302,6 +3347,7 @@ class ChatViewModel internal constructor(
                         projectDeadline(5_000) { goalMemoryUpdates(messages, workspaceId, workspace) }
                     }.orEmpty())
                 } else {
+                    if (composed.tools.any { it.name == "skill" }) addAll(SkillContext.updates(messages, null, skills))
                     addAll(GoalMemoryContext.updates(messages, null,
                         sessionGoal.ownedBy(sessionId), ""))
                 }
@@ -3313,7 +3359,7 @@ class ChatViewModel internal constructor(
                 if (gesture != null) add(SkillContext.invocation(gesture.skill, workspaceId))
             }
             val turnId = UUID.randomUUID().toString()
-            val titleEligible = turnSupport("title claim") {
+            val titleEligible = !restrictedHistory && turnSupport("title claim") {
                 sessionId != null &&
                     (sessions?.claimAutoTitle(sessionId) == true || sessions?.hasPendingAutoTitle(sessionId) == true)
             } == true
@@ -3600,10 +3646,10 @@ class ChatViewModel internal constructor(
                 requestApproval = { request ->
                     approvals.await(request.copy(sessionId = sessionId, sessionTitle = owner.sessionDisplayName), owner)
                 },
-                resumeReceipts = if (workspace == null) localReceipts?.attempts.orEmpty()
-                    else currentSessionRun()?.toolReceipts.orEmpty(),
+                resumeReceipts = if (usesProjectJournal) currentSessionRun()?.toolReceipts.orEmpty()
+                    else localReceipts?.attempts.orEmpty(),
                 journalTool = { key, receipt ->
-                    if (workspace != null) {
+                    if (usesProjectJournal) {
                         checkNotNull(owner.currentSessionRun())
                         owner.persistToolReceipt(key, receipt)
                     } else checkNotNull(localReceipts).write(key, receipt)
@@ -4641,8 +4687,8 @@ class ChatViewModel internal constructor(
             store.delete(id, liveSession?.value?.currentSessionId).also {
                 turnSupport("action journal cleanup") {
                     journal?.deleteForSession(id)
-                    dataEpochs().delete(id)
                     withContext(Dispatchers.IO) {
+                        dataEpochDirectory(id).deleteRecursively()
                         val root = getApplication<Application>().filesDir
                         File(root, "run-journal/session-${InternalContext.digest(id)}").deleteRecursively()
                     }

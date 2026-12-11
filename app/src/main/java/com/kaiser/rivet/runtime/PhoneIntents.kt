@@ -75,7 +75,7 @@ internal class PhoneIntents(
                 }
                 "open_file" -> {
                     val path = string("path")?.takeIf { it.isNotBlank() } ?: return invalid(call)
-                    Launch("Choose an app to open this file?", path, "file_app_picker_shown", "no_app_for_file") {
+                    Launch("Choose an app to open this file?", path, "file_open_requested", "no_app_for_file") {
                         openFile(resolveFile(path) ?: error("File unavailable"))
                     }
                 }

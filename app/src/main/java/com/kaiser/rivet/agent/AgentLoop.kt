@@ -356,15 +356,14 @@ class AgentLoop(
 
         private fun dispatch(
             tools: List<PreparedAgentTool>,
-            recordedMode: AutonomyMode,
             review: ActionReview,
             asks: Boolean,
         ) = ActionDispatch {
             when {
                 !workspaceIsCurrent() || actionAuthority?.isLive() == false -> "workspace_changed"
                 tools.any { !it.validateTarget() } -> "approval_changed"
-                tools.any { it.replay == ActionReplay.SingleAttempt || it.requiresNativeConsent } &&
-                    currentAutonomyMode() != recordedMode -> "approval_changed"
+                !asks && tools.any { ApprovalPolicy.decide(currentAutonomyMode(), it) != ApprovalDecision.AutoAuthorize } ->
+                    "approval_changed"
                 asks && actionAuthority != null && !review.active() -> "approval_expired"
                 else -> null
             }
@@ -404,7 +403,7 @@ class AgentLoop(
                     AgentToolError.action("outcome_unknown").orEmpty(), workspace = null))
                 return AgentStopReason.Completed
             }
-            val boundary = dispatch(memoryProposals.map { it.tool }, reviewedMode, review, asks)
+            val boundary = dispatch(memoryProposals.map { it.tool }, review, asks)
             try {
                 if (asks) {
                     stage(AgentToolLifecycleStage.AwaitingApproval)
@@ -659,7 +658,7 @@ class AgentLoop(
                     results += pending("workspace_changed")
                     return AgentStopReason.WorkspaceChanged
                 }
-                return executePrepared(call, prepared, replayKey, dispatch(listOf(prepared), mode, review, asking))
+                return executePrepared(call, prepared, replayKey, dispatch(listOf(prepared), review, asking))
             }
 
             private suspend fun approvalFor(call: AgentToolCall, prepared: PreparedAgentTool): AgentApprovalRequest? =
@@ -763,8 +762,16 @@ class AgentLoop(
                         }
                         stopped(call, code)
                     } catch (e: CancellationException) {
-                        lifecycle(call, AgentToolLifecycleStage.Cancelled)
-                        if (hasEffect && started) results += stopped(call, "interrupted")
+                        val committed = executedResult.get()
+                        if (committed != null) {
+                            // A non-cancellable backend commit can complete while the outer wait is cancelled.
+                            lifecycle(call, if (committed.error) AgentToolLifecycleStage.Failed else AgentToolLifecycleStage.Completed)
+                            results += boundResult(call, SecretRedactor.redact(committed, secretValues),
+                                prepared.resultContentLimitBytes)
+                        } else {
+                            lifecycle(call, AgentToolLifecycleStage.Cancelled)
+                            if (hasEffect && started) results += stopped(call, "interrupted")
+                        }
                         throw e
                     } catch (_: Exception) {
                         failed(call)

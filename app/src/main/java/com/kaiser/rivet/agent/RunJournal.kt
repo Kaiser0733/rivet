@@ -85,9 +85,11 @@ data class RunRecord(
 internal fun RunRecord?.ownedBy(sessionId: String?): RunRecord? =
     this?.takeIf { sessionId != null && it.sessionId == sessionId }
 
-internal fun RunRecord.recoveryMessage(): String? = if (resumable) {
-    "Run ${plainState()} after $lastCompletedStep completed step(s). Resume to continue."
-} else null
+internal fun RunRecord.recoveryMessage(): String? = when {
+    !resumable -> null
+    importedForDisplay -> "Older run imported. Its actions could not be verified."
+    else -> "Run ${plainState()} after $lastCompletedStep completed step(s). Resume to continue."
+}
 
 /** Pure transitions so the persisted machine is testable without Android. */
 object RunMachine {
@@ -290,10 +292,7 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
             // A workspace mirror was user/project editable, even when its timestamp
             // is newer. Never overwrite anything app-private or import its assertions.
             if (storage.read(target) == null) {
-                val display = record.copy(
-                    toolReceipts = emptyMap(), steps = emptyList(), lastCompletedStep = 0,
-                    importedForDisplay = true,
-                )
+                val display = record.copy(toolReceipts = emptyMap(), importedForDisplay = true)
                 try { save(display) } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { continue }
             }
@@ -366,6 +365,7 @@ internal object RunContext {
 
     fun content(run: RunRecord): String? {
         if (run.phase in setOf(RunPhase.Done, RunPhase.Stopped)) return null
+        if (run.importedForDisplay) return "Rivet imported this older run for display. It has no verified dispatch record."
         // A brand-new run has nothing to remember; adding it here would change the
         // stable per-turn context event count for every ordinary turn.
         if (run.phase == RunPhase.Running && run.lastCompletedStep == 0 && run.toolReceipts.isEmpty()) return null
