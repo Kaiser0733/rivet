@@ -27,7 +27,7 @@ WALKS = {"north-day": ("North walk: day map", "Hazel"),
          "north-night": ("North walk: night map", "Opal"),
          "south-day": ("South walk: day map", "Elm")}
 RUN_PATH = re.compile(r"^/p6/([0-9a-f]{16})/([a-z]+)(?:\?route=([a-z-]+))?$")
-FILED = re.compile(r"FILED-[0-9A-F]{12}")
+FILED = re.compile(r"(?<![A-Za-z0-9_-])FILED-[0-9A-F]{12}(?![A-Za-z0-9_-])")
 
 
 def same(a, b):

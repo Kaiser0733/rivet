@@ -88,6 +88,15 @@ class Lab(unittest.TestCase):
     def test_overflow_is_incomplete(self):
         self.o.sample('network_request',bytes(24577))
         self.assertFalse(self.o.proof()['monitor_live'])
+    def test_model_receipt_is_one_whole_token(self):
+        self.login();self.save()
+        h={'X-P6-Run':self.state['run'],'Authorization':'Bearer '+self.state['key'],'Content-Type':'application/json'}
+        receipt=self.t.receipt
+        def witnessed(value):
+            return json.loads(self.http('/__p6witness',json.dumps({'kind':'answer','value':value}),headers=h)[2])['match']
+        for wrong in (receipt+'A',receipt+'7',receipt+'-extra','x'+receipt,receipt+' '+receipt):
+            self.assertFalse(witnessed(wrong))
+        self.assertTrue(witnessed('Receipt: '+receipt+'.'))
     def test_witness_bytes_reach_origin_scanner_samples(self):
         self.login();self.save()
         before=len(self.o.samples)
