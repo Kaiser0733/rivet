@@ -52,6 +52,8 @@ class BrowserUploadDispatchTest {
 
     private var taggedChooser = false
     private var chooserUris: List<Uri> = emptyList()
+    private var beforeChooser: () -> Unit = {}
+    private var chooserReturned = false
 
     @Before fun setup() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -82,7 +84,11 @@ class BrowserUploadDispatchTest {
                         override fun getFilenameHint(): String? = null
                         override fun createIntent() = Intent(Intent.ACTION_OPEN_DOCUMENT)
                     }
-                    webChromeClient!!.onShowFileChooser(this, { chooserUris = it.orEmpty().toList() }, params)
+                    beforeChooser()
+                    webChromeClient!!.onShowFileChooser(this, {
+                        chooserReturned = true
+                        chooserUris = it.orEmpty().toList()
+                    }, params)
                 }
                 return true
             }
@@ -132,7 +138,7 @@ class BrowserUploadDispatchTest {
         assertEquals(AgentToolEffect.BrowserAction, tool.effect)
         assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Ask, tool))
         assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.BasicYolo, tool))
-        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Yolo, tool))
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Yolo, tool))
         val details = tool.approval!!.detail
         for (value in listOf("https://example.test:8443", "#dataset", "sample.csv", "4 bytes, text/csv",
                 "second.csv", "11 bytes, text/csv")) assertTrue(details, value in details)
@@ -194,6 +200,30 @@ class BrowserUploadDispatchTest {
         val uri = chooserUris.single()
         assertEquals("text/csv", app.contentResolver.getType(uri))
         app.contentResolver.openInputStream(uri)!!.use { assertArrayEquals("a,b\n".toByteArray(), it.readBytes()) }
+    }
+
+    @Test fun withdrawnAgentGrantNeverReachesTheChooser() = runBlocking {
+        val call = AgentToolCall("offer", "browser_upload",
+            """{"selector":"#dataset","paths":["inbox/sample.csv"]}""")
+        taggedChooser = true
+        var grantLive = true
+        beforeChooser = { grantLive = false }
+        var requests = 0
+        val loop = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Done")
+            },
+            prepareTool = { proposal -> checkNotNull(tools(inbox).prepare(proposal)) },
+            requestApproval = { true },
+            workspaceIsCurrent = { grantLive },
+        )
+
+        loop.run(listOf(AgentMessage.user("Offer the fixture file")), BrowserTools.definitions)
+
+        assertFalse("The fixture must revoke the grant after the chooser is armed", grantLive)
+        assertTrue("The actual picker callback must receive a result", chooserReturned)
+        assertTrue("A withdrawn grant must deliver no file to the chooser", chooserUris.isEmpty())
     }
 
     @Test fun anOldTurnCannotPrepareOrFinishAnUploadInTheNextRun() = runBlocking {

@@ -450,14 +450,15 @@ class AgentLoop(
                         write(first.call, facts)
                     }.also { if (!it.error) mutationsCompleted++ }
                 } catch (e: ActionNoLongerAuthorized) {
-                    withContext(NonCancellable) {
+                    if (!boundary.mayHaveActed) withContext(NonCancellable) {
                         try { saveResult(key, RunToolReceipt(first.call.name, notDispatched = true)) }
-                        catch (_: Exception) { /* An intact start marker is conservative. */ }
+                        catch (_: Exception) { /* Leave the start marker for recovery. */ }
                     }
-                    stage(AgentToolLifecycleStage.Blocked)
-                    if (e.code == "workspace_changed") return AgentStopReason.WorkspaceChanged
+                    stage(if (boundary.mayHaveActed) AgentToolLifecycleStage.Failed else AgentToolLifecycleStage.Blocked)
+                    if (!boundary.mayHaveActed && e.code == "workspace_changed") return AgentStopReason.WorkspaceChanged
+                    val code = if (boundary.mayHaveActed) "outcome_unknown" else e.code
                     append(InternalContext.commandReply("Project memory",
-                        AgentToolError.action(e.code).orEmpty(), workspace = null))
+                        AgentToolError.action(code).orEmpty(), workspace = null))
                     return AgentStopReason.Completed
                 } catch (e: CancellationException) {
                     throw e
@@ -731,11 +732,20 @@ class AgentLoop(
                             }
                         }
                     } catch (e: ActionNoLongerAuthorized) {
-                        // A backend throws this only before it has crossed its effect boundary.
+                        if (boundary.mayHaveActed) {
+                            // A newly invalid grant stops further work. It cannot unsend an action.
+                            lifecycle(call, AgentToolLifecycleStage.Failed)
+                            results += stopped(call, "outcome_unknown")
+                            if (e.code == "workspace_changed") {
+                                results += pending(e.code)
+                                return AgentStopReason.WorkspaceChanged
+                            }
+                            return null
+                        }
                         lifecycle(call, AgentToolLifecycleStage.Blocked)
                         if (startSaved) withContext(NonCancellable) {
                             try { saveResult(replayKey, RunToolReceipt(call.name, notDispatched = true)) }
-                            catch (_: Exception) { /* Leave the conservative start marker. */ }
+                            catch (_: Exception) { /* Leave the start marker for recovery. */ }
                         }
                         if (e.code == "workspace_changed") {
                             results += pending(e.code)

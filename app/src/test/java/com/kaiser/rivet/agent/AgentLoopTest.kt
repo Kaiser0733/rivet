@@ -1173,7 +1173,7 @@ class AgentLoopTest {
         yield()
         assertEquals("move-existing", gate.pending.value?.call?.id)
         assertEquals(0, workspace.deletes)
-        assertTrue(gate.resolve(gate.pending.value!!.approvalToken, true))
+        assertTrue(gate.grant(gate.pending.value!!.approvalToken))
         yield()
         assertEquals("delete-existing", gate.pending.value?.call?.id)
         assertTrue(approvals.last().dangerous)

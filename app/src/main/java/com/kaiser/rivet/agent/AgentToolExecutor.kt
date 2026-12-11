@@ -653,6 +653,7 @@ class AgentToolExecutor(
                         execute(call) {
                             val selected = currentWorkspaceIdentity()
                             requireCurrentAction()
+                            if (selected == identity) markActionDispatched()
                             val stopped = selected == identity && managedProcesses?.stop(args.processId, identity) == true
                             if (!stopped) throw AgentWorkspaceFailure("process_unavailable")
                             success(call, buildJsonObject {
@@ -709,6 +710,7 @@ class AgentToolExecutor(
                     ) {
                         execute(call) {
                             requireCurrentAction()
+                            markActionDispatched()
                             client.download(args.url, contentHash).use { staged ->
                                 val saved = FileInputStream(staged.file).use { input ->
                                     workspace.writeDownloaded(target, input, overwriteHash)

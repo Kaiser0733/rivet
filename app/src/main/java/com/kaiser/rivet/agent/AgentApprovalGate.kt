@@ -14,6 +14,7 @@ internal data class ApprovalLapse(val request: AgentApprovalRequest, val reason:
 internal class ApprovalUnavailable(val code: String) : Exception(code)
 
 class AgentApprovalGate(
+    private val elapsedNanos: () -> Long = System::nanoTime,
     private val identify: (AgentApprovalRequest) -> AgentApprovalRequest = { it },
 ) {
     private data class Pending(
@@ -41,7 +42,7 @@ class AgentApprovalGate(
     private fun displayHead() {
         val head = queue.firstOrNull()
         if (head != null && head.startedAtNanos == null) {
-            head.startedAtNanos = System.nanoTime()
+            head.startedAtNanos = elapsedNanos()
             head.displayedAt.complete(checkNotNull(head.startedAtNanos))
         }
         mutablePending.value = head?.request
@@ -60,7 +61,7 @@ class AgentApprovalGate(
         }
         return try {
             val shownAt = item.displayedAt.await()
-            val remaining = (APPROVAL_NS - (System.nanoTime() - shownAt)) / NANOS_PER_MILLI
+            val remaining = (APPROVAL_NS - (elapsedNanos() - shownAt)) / NANOS_PER_MILLI
             withTimeoutOrNull(remaining.coerceAtLeast(1)) { item.decision.await() } ?: run {
                 resolve(item.request.approvalToken, approved = false, rejection = "approval_expired")
                 item.decision.await()
@@ -127,7 +128,7 @@ class AgentApprovalGate(
 
     fun cancel() = cancelMatching("approval queue cleared") { true }
 
-    private fun reviewLive(displayedAt: Long) = System.nanoTime() - displayedAt < APPROVAL_NS
+    private fun reviewLive(displayedAt: Long) = elapsedNanos() - displayedAt < APPROVAL_NS
 
     private companion object {
         const val NANOS_PER_MILLI = 1_000_000L

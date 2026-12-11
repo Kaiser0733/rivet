@@ -92,6 +92,42 @@ class ActionBoundaryJiTTest {
         assertEquals("An untrusted mirror cannot settle an app-private unknown", original, reopened)
     }
 
+    @Test fun lateRefusalAfterNativeHandoffLeavesOutcomeUnknown() = runTest {
+        val call = AgentToolCall("first", "write_file", """{"path":"fixture","content":"ok"}""")
+        var active = true
+        var writes = 0
+        var requests = 0
+        val receipts = mutableMapOf<String, RunToolReceipt>()
+        val first = AgentLoop(
+            requestModel = { _, _, _ -> if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Done") },
+            prepareTool = { req -> PreparedAgentTool(req, null) {
+                markActionDispatched()
+                writes++
+                active = false
+                requireCurrentAction()
+                error("The revoked step must not report success")
+            } },
+            requestApproval = { error("This fixture runs in YOLO") },
+            workspaceIsCurrent = { active },
+            journalTool = { key, receipt -> receipts[key] = receipt },
+        ).run(listOf(AgentMessage.user("Edit the fixture")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
+        assertEquals(1, writes)
+        assertTrue(first.messages.flatMap { it.toolResults }.any { "outcome_unknown" in it.content })
+        assertFalse(receipts.values.single().notDispatched)
+        assertNull(receipts.values.single().failed)
+
+        requests = 0
+        val replay = AgentLoop(
+            requestModel = { _, _, _ -> if (requests++ == 0) AgentResponse(toolCalls = listOf(call.copy(id = "new")))
+                else AgentResponse(text = "Check the fixture") },
+            prepareTool = { error("This action may already have happened") },
+            requestApproval = { error("A replay cannot be approved") },
+            resumeReceipts = receipts.toMap(),
+        ).run(listOf(AgentMessage.user("Edit the fixture")), emptyList())
+        assertTrue(replay.messages.flatMap { it.toolResults }.any { "outcome_unknown" in it.content })
+    }
+
     @Test fun uncertainDispatchedActionIsNotCancelledOrFailed() {
         val calls = listOf("cancelled", "interrupted", "outcome_unknown").mapIndexed { i, _ ->
             AgentToolCall("edit-$i", "write_file", "{}")

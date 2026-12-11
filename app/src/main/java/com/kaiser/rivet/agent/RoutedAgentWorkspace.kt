@@ -55,7 +55,10 @@ internal class RoutedAgentWorkspace(
         val workspace = target(path, write)
         return try {
             // Routing can wait on a SAF grant lookup.
-            if (write) requireCurrentAction()
+            if (write) {
+                requireCurrentAction()
+                markActionDispatched()
+            }
             operation(workspace, path)
         } catch (e: AgentWorkspaceFailure) {
             if (path.grantId != null && e.code == "permission") {

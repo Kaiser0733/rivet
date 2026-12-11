@@ -2,6 +2,7 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.browser.BrowserRuntime
 import android.app.Application
+import android.os.SystemClock
 import com.kaiser.rivet.agent.AgentApprovalGate
 import com.kaiser.rivet.agent.AgentRunControl
 import com.kaiser.rivet.runtime.ManagedProcesses
@@ -30,7 +31,7 @@ internal class SessionRunRegistry(app: Application) {
     private data class ViewedChat(val sessionId: String?, val project: String?)
 
     private val visible = mutableMapOf<Any, ViewedChat>()
-    val approvals = AgentApprovalGate()
+    val approvals = AgentApprovalGate(elapsedNanos = SystemClock::elapsedRealtimeNanos)
 
     init {
         val processes = ManagedProcesses.forApplication(app)

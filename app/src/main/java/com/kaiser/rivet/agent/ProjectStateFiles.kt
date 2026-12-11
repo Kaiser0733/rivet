@@ -25,6 +25,7 @@ class ProjectStateFiles(private val workspace: SafWorkspace) {
         val result = MemoryFormat.append(existing?.text.orEmpty(), facts)
         if (result is MemoryFormat.Append.Saved) {
             requireCurrentAction()
+            markActionDispatched()
             ensureParents(path.parent())
             write(path, result.markdown, existing)
         }

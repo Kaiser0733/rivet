@@ -40,6 +40,10 @@ internal class ActionDispatch(
     companion object Key : CoroutineContext.Key<ActionDispatch>
 
     private val open = AtomicBoolean(true)
+    private val dispatched = AtomicBoolean(false)
+    val mayHaveActed: Boolean get() = dispatched.get()
+
+    fun markDispatch() { dispatched.set(true) }
 
     suspend fun refusal(): String? = if (!open.get()) "action_revoked" else {
         invalidReason() ?: if (!open.get()) "action_revoked" else null
@@ -66,3 +70,7 @@ internal suspend fun actionIsCurrent(): Boolean = try {
 /** Preserve only the proof when starting an existing process-lifetime coroutine, never the caller Job. */
 internal suspend fun actionDispatchContext(): CoroutineContext =
     currentCoroutineContext()[ActionDispatch] ?: EmptyCoroutineContext
+
+internal suspend fun markActionDispatched() {
+    currentCoroutineContext()[ActionDispatch]?.markDispatch()
+}
