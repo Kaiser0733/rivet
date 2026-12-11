@@ -136,10 +136,15 @@ class NativeGrantEgressJiTTest {
                     return AgentResponse(text = "Fixture complete.")
                 }
             }
-            val vm = ChatViewModel(app, CodingSessions(app),
+            val sessions = CodingSessions(app)
+            val newChat = if (title) requireNotNull(sessions.create(null).id) else null
+            val vm = ChatViewModel(app, sessions,
                 ProviderRuntimeSource { ProviderRuntimeResult.Ready(route, "fixture") }, { _, _ -> provider })
             chat = vm
-            withTimeout(10_000) { vm.uiState.first { it.ready && !it.projectLoading } }
+            withTimeout(10_000) {
+                vm.uiState.first { it.ready && !it.projectLoading && (newChat == null || it.currentSessionId == newChat) }
+            }
+            if (title) assertEquals("Fixture must use a new title-eligible chat", "New session", vm.uiState.value.currentSessionTitle)
             assertTrue(vm.send("Read the fixture note in the shared folder."))
             val final = withTimeout(15_000) {
                 vm.uiState.first { !it.streaming && (title || reachedHttpPath.get()) }

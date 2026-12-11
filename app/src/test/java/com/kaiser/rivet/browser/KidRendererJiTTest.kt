@@ -143,12 +143,15 @@ class KidRendererJiTTest {
     @Test fun strictDietStillAppliesAndTheExistingLoopbackExemptionDoesNotChange() = runTest {
         val view = attachCountingPage()
         assertFalse(open().has("error"))
+        // Drive a single refresh; the Unconfined test Main is not the Android UI thread.
+        session.awaitPendingWorkForTest()
         availableMemory(600)
         session.refreshBudget()
         assertEquals(BrowserTier.StrictDiet, session.state.value.tier)
         assertEquals(1, view.reloads)
         val preview = "http://127.0.0.1:9000/fixture"
         assertFalse(open(preview).has("error"))
+        session.awaitPendingWorkForTest()
         availableMemory(490)
         session.refreshBudget()
         assertEquals(BrowserTier.Normal, session.state.value.tier)
