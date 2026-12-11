@@ -15,6 +15,9 @@ import com.kaiser.rivet.subagent.SubagentTools
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import okio.ByteString
+import okio.ByteString.Companion.encodeUtf8
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -76,24 +79,29 @@ class CoordinatorBudgetTest {
             val config = config("test-model", server.url("/v1").toString())
             val client = OpenAiCompatibleClient(config, "fixture-only")
 
-            suspend fun capture(history: List<AgentMessage>): String {
+            suspend fun capture(history: List<AgentMessage>): ByteString {
                 server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
                     "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n" +
                         "data: [DONE]\n\n"))
                 assertEquals("ok", client.streamAgent(request(config, history)) {}.text)
-                return requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
+                val received = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                return received.body.readByteString().also { assertEquals(received.bodySize, it.size.toLong()) }
             }
 
             val history = listOf(AgentMessage.user("Read café."))
             val first = capture(history)
             val second = capture(history + AgentMessage.assistant("ok") + AgentMessage.user("Quote its name."))
             assertEquals(2, server.requestCount)
-            val end = first.indexOf("],\"tools\":")
+            val end = first.indexOf("],\"tools\":".encodeUtf8())
             assertTrue("Missing boundary between messages and tool schemas", end >= 0)
             val inserted = """,{"role":"assistant","content":"ok"},{"role":"user","content":"Quote its name."}"""
-            assertEquals(first.take(end) + inserted + first.drop(end), second)
-            println("Loopback chat JSON bodies: ${first.encodeToByteArray().size}, " +
-                "${second.encodeToByteArray().size} UTF-8 B; first differing byte ${first.take(end).encodeToByteArray().size}")
+            val expected = Buffer().write(first.substring(0, end)).writeUtf8(inserted)
+                .write(first.substring(end)).readByteString()
+            assertEquals(expected, second)
+            println("Loopback chat JSON bodies: ${first.size}, ${second.size} UTF-8 B; first differing byte $end")
+            assertEquals("first body bytes", 20_554, first.size)
+            assertEquals("second body bytes", 20_634, second.size)
+            assertEquals("raw bytes before the append", 780, end)
         }
     }
 }
