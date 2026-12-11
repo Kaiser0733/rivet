@@ -2,16 +2,16 @@
 
 Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`.
 
-**Decision: P1, P2 and P3 passed within their measured scopes.** P1 is owner-reported phone sign-in; P2 used real Android Binder in an emulator; P3 used offline desktop Gecko. P4/P5 still need phone trials, and P6 remains downstream.
+**Decision (2026-12-11): P1–P5 passed within the scopes below. P6 is eligible, not yet run.** P1, P4 and P5 are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko.
 
 | Probe | Verdict | Evidence / prerequisite |
 |---|---|---|
 | **P1** In-companion sign-in | **PASS** | Owner-reported physical run on the hash-matched APK: direct Google login and live signed-in Drive listing in the same shell. Separate fresh-folder control not run. |
 | **P2** AIDL signer check | **PASS (Android emulator)** | Live Binder: 7/7 matrix, 2/2 co-installed controls. Correct signer/client got a fresh heartbeat; wrong signer, debug and third-party callers were refused. |
 | **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
-| **P4** Cost on weakest phone | **BLOCKED-ON-DEVICE** | Kaiser’s own handset (the P1 phone) is the designated weakest device. Rivet and the companion together must stay strictly under 2 GB during the heavy task. No handset trials yet. |
-| **P5** Session survives a kill | **BLOCKED-ON-DEVICE** | The two-tab diagnostic and three-trial checklist are packaged for the same P1 phone. No kill/relaunch trial has run. |
-| **P6** Whole task and privacy | **BLOCKED-ON-DEVICE (design ready)** | No integrated prototype or live runs yet. P4/P5 handset gates are outstanding. Two signed-in test tasks, leak checks and a pre-dispatch cancellation witness are specified. |
+| **P4** Cost on weakest phone | **PASS (owner-reported on device)** | Kaiser reported a pass on his P1 handset, the designated weakest device. The gate was strictly under 2 GB combined for Rivet and the companion during the heavy task. No raw memory samples were supplied. |
+| **P5** Session survives a kill | **PASS (owner-reported on device)** | Kaiser reported a pass on the same handset. No per-trial process IDs or restore receipts were supplied. |
+| **P6** Whole task and privacy | **ELIGIBLE · NOT RUN** | P4/P5 no longer block the disposable probe. Two signed-in test tasks, leak checks and a pre-dispatch cancellation witness are specified; no integrated result yet. |
 
 ## P1 · Stock GeckoView
 
@@ -20,16 +20,24 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 - **Phone result, Dec 10 (owner report):** the installed APK hash matched the build above. Human Google sign-in completed inside the GeckoView shell, and a live signed-in Drive listing opened without an insecure-browser or checkpoint error. The separate fresh-folder marker was not run. We did not independently observe the phone, collect account data or run a third-party relying-party OAuth flow.
 - The original [numbered P1 checklist](probes/browser-phase0/p1/README.md#phone-checklist) and [build receipt](probes/browser-phase0/p1/EVIDENCE.md) remain available for stronger future replications. The checklist calls for a clean signed-out baseline followed by user-led sign-in and newly created private server content visible online inside the same shell. A cached avatar is not evidence. Record only non-sensitive outcome data. This probes direct Google website sign-in for this handset/account/build, not a third-party OAuth integration or durable policy support.
 
-## P4 · Handset performance prep
+## P4/P5 · Handset result (2026-12-11)
+
+Kaiser reported both device gates passed on his P1 handset:
+
+> Both pass. And also the probe app is not actually browser yet it has three options drive, google account and some random one with local host port or some but all pass.
+
+The three options describe the probe’s menu, not three recorded trials. No per-trial PSS samples, process IDs, or restore receipts accompanied the report. The verdicts are Kaiser’s observations of the probe, not an independent device measurement or a result for the production browser.
+
+## P4 · Handset performance prep (Dec 10)
 
 - **13/13 host checks passed**, covering the operator entry points, PID grouping of mains/isolated services/native workers, reload failure, and the strict memory ceiling comparison. **3/3 desktop fixture runs passed** with real Chromium interactions and progressing local Python work, using simulated Android foreground transitions. Each table fixture uses 4,096 rows. These were not mobile PSS or survival results.
 - Exact-base Gradle 8.13 exposed `:app:assembleP4Measure` with the measurement init script. For the standalone shell, `:processMeasureMainManifest` passed and `:assembleMeasure` was registered; no production or measurement APK was assembled for P4.
 - The [P4 setup and numbered handset checklist](probes/browser-phase0/p4/README.md) records both packages and their child processes, checks continued workload progress, and rejects resets/reloads. Kaiser designated his own P1 handset as the weakest supported phone before any trial. The ceiling is **strictly under 2 GB combined** for Rivet and the companion during the heavy task. Use `1953125` as the strict ceiling in the kit’s KiB field (2 GB = 2,000,000,000 bytes); a sample equal to the ceiling does not pass. Require three successful trials using the release-config fixtures and busy Rivet. Neither the stock shell nor a desktop fixture proves production-companion cost.
 
-## P5 · Session survival prep
+## P5 · Session survival prep (Dec 10)
 
 - Both diagnostic debug variants built and passed signature v2 verification: ARM64 204,309,843 bytes, SHA-256 `3a01003ea311840b90f28388c1baf5d6913355543d6e9b0fedf816216a7b024a`; ARMv7 163,039,209 bytes, SHA-256 `1c3d42b58fb6b0e42c92fa44c6aa09294d48fed828737d84d0906a545a99a09d`. Same stock GeckoView coordinate. **18/18 host checks passed**: nine actual synthetic loopback-origin/CLI checks, six handset recorder cases with ADB doubles and three evidence-pairing cases. An optional desktop Firefox smoke was stopped when the browser tried a connectivity check; it was not counted.
-- [P5 build and phone checklist](probes/browser-phase0/p5/README.md) uses an offline handset with ADB loopback, an isolated synthetic account and two saved Gecko sessions. Two planned trials use forced stop and one recoverable process kill. Count only actual death and a new cold PID, both tabs restored, correct selected tab/account, fresh origin markers, no new sign-in and no background UI. The explicit ADB receiver only proves restoration once Android starts the diagnostic; it does not prove an unattended Rivet relaunch is permitted. No live Google profile, production companion, or handset outcome was tested.
+- [P5 build and phone checklist](probes/browser-phase0/p5/README.md) uses an offline handset with ADB loopback, an isolated synthetic account and two saved Gecko sessions. Two planned trials use forced stop and one recoverable process kill. Count only actual death and a new cold PID, both tabs restored, correct selected tab/account, fresh origin markers, no new sign-in and no background UI. The explicit ADB receiver only proves restoration once Android starts the diagnostic; it does not prove an unattended Rivet relaunch is permitted. The preparation did not test a live Google profile or a production companion; the later handset verdict is recorded above.
 
 ## P3 · Semantics-only operability
 
@@ -61,14 +69,14 @@ On an official AOSP Android 9 (API 28) x86 emulator, the designated client and s
 
 ## P4/P5 · Packaged phone handoff (Dec 10)
 
-The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) pins the published P4/P5 scripts and checklists. The source-only ZIP delivered in the owner’s chat was **58,579 bytes**, SHA-256 `a9ebb762e8e6b93754642c51416f961f4266e9e6add403a41e69c37a6dafacb5`. All 28 archived checksum entries passed and the 27 P4/P5 files matched the pinned Git bytes. The ZIP contains no APK, account data or build cache. Actual handset verdicts remain **BLOCKED-ON-DEVICE**. Both kits are for Kaiser’s P1 handset when it is free. The P4 combined limit is set above; do not infer either phone result from host checks.
+The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) pins the published P4/P5 scripts and checklists. The source-only ZIP delivered in the owner’s chat was **58,579 bytes**, SHA-256 `a9ebb762e8e6b93754642c51416f961f4266e9e6add403a41e69c37a6dafacb5`. All 28 archived checksum entries passed and the 27 P4/P5 files matched the pinned Git bytes. The ZIP contains no APK, account data or build cache. At handoff on Dec 10, both kits were ready for Kaiser’s P1 handset and the phone results were pending. The Dec 11 verdicts above come from Kaiser, not from these host checks.
 
 - [`627e0eeb`](https://github.com/Kaiser0733/rivet/commit/627e0eeb31ce80aee1313a843cb2e702b8576329) Document the pinned P4 and P5 phone kit handoff
   - `probes/browser-phase0/phone-kit/README.md`
 
-## P6 · Prepared last; no integrated run
+## P6 · Eligible; no integrated run
 
-[Future checklist](probes/browser-phase0/p6/README.md) and [blank receipt](probes/browser-phase0/p6/RECEIPT.md) specify two offline, real-AIDL model tasks with synthetic sign-in. One requires a real origin receipt after a single save. The second queues a save, takes control at a pre-dispatch checkpoint, then hands back with a new token/snapshot to complete a different task. An independent origin ledger must show **zero submit arrivals**, not just no successful write or no response. An already-dispatched click is uncertain, not an unsubmitted cancellation. The plan checks fake OTP, recovery text, signed-looking URL and payment cookie across serialized IPC, model inputs, logs, captures, and network boundaries. No prototype, device/model attempt or privacy verdict was produced. No production work until P4/P5 pass.
+[Future checklist](probes/browser-phase0/p6/README.md) and [blank receipt](probes/browser-phase0/p6/RECEIPT.md) specify two offline, real-AIDL model tasks with synthetic sign-in. One requires a real origin receipt after a single save. The second queues a save, takes control at a pre-dispatch checkpoint, then hands back with a new token/snapshot to complete a different task. An independent origin ledger must show **zero submit arrivals**, not just no successful write or no response. An already-dispatched click is uncertain, not an unsubmitted cancellation. The plan checks fake OTP, recovery text, signed-looking URL and payment cookie across serialized IPC, model inputs, logs, captures, and network boundaries. The Dec 11 handset report clears the two prerequisites to run the disposable P6 probe. At this update there is no integrated run or P6 privacy verdict. The earlier gates do not authorize production work.
 
 - [`fc4b4471`](https://github.com/Kaiser0733/rivet/commit/fc4b4471dcf1084301be0c8199c75f04f74ad78d) `probes/browser-phase0/p6/README.md`
 - [`e0afbbc0`](https://github.com/Kaiser0733/rivet/commit/e0afbbc0321ecc0303975884e75bad7c67ec4887) `probes/browser-phase0/p6/RECEIPT.md`
@@ -118,4 +126,4 @@ The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) 
 - [`84773eb1`](https://github.com/Kaiser0733/rivet/commit/84773eb1da8a5e9064d8fda55a37ff34e25f6d0d) P5: record both verified debug builds and the unrun device gate
   - `probes/browser-phase0/p5/README.md`
 
-Only probe files and this report are changed. No production app, version, updater, PR, merge or release APK. Three GPT-6.2 Astra subagents at max reasoning performed the P1/P4/P5 work after the cloud computer was attached; Maki coordinated, reviewed and published. For the outstanding physical tests, a cloud host check is not a substitute for handset evidence.
+Only probe files and this report are changed. No production app, version, updater, PR, merge or release APK. Three GPT-6.2 Astra subagents at max reasoning performed the P1/P4/P5 work after the cloud computer was attached; Maki coordinated, reviewed and published. Host checks and handset reports are identified separately above.
