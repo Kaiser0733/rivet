@@ -4,21 +4,33 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag for the draft release (e.g. v0.11.0); empty builds the APK artifact only'
+        description: 'Leave empty for the encrypted phone-test APK'
         required: false
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - name: Reject release tags
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            echo "::error::This branch only builds an encrypted phone-test artifact. Leave release_tag empty."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Check phone-test recipient certificate
+        run: openssl x509 -in release/phone-test-envelope.pem -noout -checkend 0
 
       - name: Refuse to run without release signing secrets
         env:
@@ -93,6 +105,7 @@ jobs:
         env:
           RIVET_KEYSTORE_BASE64: ${{ secrets.RIVET_KEYSTORE_BASE64 }}
         run: |
+          umask 077
           printf '%s' "$RIVET_KEYSTORE_BASE64" | base64 -d > release.keystore
           echo "RIVET_KEYSTORE_FILE=release.keystore" >> "$GITHUB_ENV"
 
@@ -123,31 +136,23 @@ jobs:
         if: always()
         run: rm -f release.keystore
 
-      - name: Stage verified release APK
-        id: stage
-        run: python3 scripts/stage_apk.py release
+      - name: Encrypt the verified phone-test APK
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in app/build/outputs/apk/release/app-release.apk \
+            -out dist/Rivet-Batch-A-code44.apk.cms \
+            -recip release/phone-test-envelope.pem \
+            -keyopt rsa_padding_mode:oaep \
+            -keyopt rsa_oaep_md:sha256 \
+            -keyopt rsa_mgf1_md:sha256
 
-      - name: Upload signed release APK
+      - name: Upload encrypted phone-test artifact
         uses: actions/upload-artifact@v7
         with:
-          name: rivet-release-apk
-          path: ${{ steps.stage.outputs.apk_path }}
-
-      - name: Bundle the corresponding toolchain source
-        if: inputs.release_tag != ''
-        run: bash scripts/bundle_toolchain_sources.sh release-artifacts/Rivet-toolchain-source.tar.gz
-
-      - name: Create draft GitHub Release
-        if: inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          STAGED_APK: ${{ steps.stage.outputs.apk_path }}
-          SOURCE_BUNDLE: release-artifacts/Rivet-toolchain-source.tar.gz
-        run: |
-          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Release tag must use vMAJOR.MINOR.PATCH"
-            exit 1
-          fi
-          gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" \
-            --title "Rivet $RELEASE_TAG" "$STAGED_APK" "$SOURCE_BUNDLE"
+          name: rivet-batch-a-phone-test-encrypted
+          path: dist/Rivet-Batch-A-code44.apk.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
