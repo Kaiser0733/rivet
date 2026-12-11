@@ -446,3 +446,86 @@ Only the final `TermuxSharedProjectTest.kt` blob `51d9c6abae33a3d080838f1a46fc89
 Host fixtures do not verify the actual Termux UID/mount namespace, Android/OEM SAF or a signed install-over. On a handset, bind a disposable Downloads subfolder through both pickers, use explicit public and private-alias cwd, verify a shared receipt and a round trip, then repeat while a sandbox write is holding the folder. Retry only after it releases. Check unknown or retargeted aliases refuse without any marker file. Android’s standard primary aliases remain the supported device-storage projection; exotic mount spellings or unidentified provider aliases are not a verified guarantee.
 
 This is a starting-directory and managed-command guarantee, not a sandbox for a script that intentionally changes directory, a manual Termux session, or a child still running after unconfirmed timeout/cancellation. A missing or unidentifiable relevant root can now conservatively refuse a standalone explicit cwd. No version, schema, updater, merge, PR, release or APK changes.
+
+## RIVET 3.0 · BATCH A
+
+**Branch:** `fix/rivet-3-batch-a`. **Parent:** `f33690189d7c19269a84de97689f42f70e6f8ec0`, verified against upstream main and v2.2.0 before building. The changes are authored as Kaiser0733. GPT-6.2 Astra max wrote the code and tests; Maki coordinated the evidence and branch. Kaiser and Misty supplied the product brief.
+
+**Evaluated source:** `3a9a61b095e86ea7b624542bb294cecbe8558668`. App production code is unchanged from `607f29a148b6f07cd2dd335b8698f428499fa492`. The report-only commit does not change app code or test fixtures.
+
+### What changed
+
+- **Action ownership and recovery.** A native run claims one conversation. Pending reviews are one-use, owner-scoped and expire with monotonic elapsed time. Checkpoints and durable start markers don't grant permission. Withdraw access or press Stop before dispatch and nothing is sent. If the effect could already have happened, keep that receipt and never blindly repeat it under a different call ID. Worker and projectless receipts are private and scoped. Resume reopens the exact app-owned receipt and matches its owner. Missing, malformed, legacy or wrong-owner proof allows inspection, not new effects. Imported project receipts cannot replace an app-owned one; a durable typed unknown result also prevents repeating the same operation under a fresh call ID.
+- **Actual handoff checks.** Browser interactions, upload chooser, native file chooser/capture and terminal launch recheck before their late Android effects. A human picker keeps control. An offered file isn't proof the site received it. Keep existing Termux physical identity checks, Undo, permissions and updater; no new local shell sandbox.
+- **Data and route.** App observations/project evidence use native provenance even when an adapter needs a User transport frame. Additional folder registration, actual Android grants and the captured model/account cannot be swapped under a live or resumed request. Track prior data scope locally to avoid sending old bound history after a scope change. Chat-only sends neither the old bound replies nor private summary/archive, and it only exposes the exact shared attachments. A fresh limited turn after lost project access keeps the standalone phone/Termux path with no old project context. Manual compaction rechecks a previously pinned scope or adopts only compatible legacy history; current or recorded extra-folder history cannot be silently re-granted. Selecting a different folder changes the next model view, not the still-running turn’s captured grant. The original chat remains visible.
+- **Lean prompt and real choice.** Required app contracts stay; workflow and repetition advice are optional and tied to the actual route. Defaults, Blank and Custom are distinct from missing settings. Existing accepted tasks keep their prompt/route. The compact local branch preserves an allowed custom prompt once and refuses an oversized one before generation. Presenting requested files stays in the relevant tool contract. Historic auto-title cannot reopen to a different provider; no additional model helper was added.
+
+### Commits and important files
+
+- `40e0935`, `770c75e`, `7715615`: `ActionAuthority.kt`, `AgentLoop.kt`, `AgentApprovalGate.kt` and `RunJournal.kt`; keep owner claims, one-use review, durable dispatch receipts and a safe resume when proof is lost.
+- `351ab22`, `5d398d7`: final `RuntimeController`, `TermuxBridge`, WebView chooser, Android intent and capture boundaries. Keep real recipient/file checks and the existing launch, capture and checkpoint contracts.
+- `79534db`, `f267105`, `459ebfe`, `8cec747`: attributed `InternalContext`, `CodingSessions`, native folder incarnation, scoped HTTP evidence and exact WorkerRunner prefix checks.
+- `b18d637`, `83ff335`, `8a3be02`, `725f0aa`: `PromptComposition`, `LocalPrompt`, `ProviderRuntimeSource`, `ChatViewModel`, `WorkerRunner` and `UserPromptSettings`; lean prompt, exact recipient, explicit composer scope, saved preference and compatibility controls.
+- `98a8b7d`, `abcaf3e`, `607f29a`: fence auto-title in `ChatViewModel` and measure the actual browser chooser, preference UI and manual low-RAM fixture without nondeterministic starting state. No production renderer-governor changes in these final commits. `3a9a61b` only synchronizes the two-worker spend test recorder; the exact totals and real worker overlap are still asserted.
+
+### Parent witness ledger
+
+| Witness | Observed on the exact parent |
+| --- | --- |
+| J01 session claim | Competing owner replaced live owner. |
+| J02 native expiry | The five-minute-old card was accepted. |
+| J03 normal write after receipt wait | First run reached the fake write after the grant was withdrawn. |
+| J04 projectless journal | The turn didn't return the required durable-journal refusal. Parent assertion stops there; the secondary native launch-count assertion was not reached. |
+| J05 worker after loss/reopen | Same fake effect ran twice (expected one), despite a new call ID for the retry. |
+| J06 memory flush | Old approved memory wrote despite withdrawing the grant during receipt persistence. |
+| J07 legacy copy | Newer editable project mirror replaced a private unresolved receipt. |
+| J08 agent upload | The revoked agent upload reached the chooser with one offered file. |
+| J09 phone capture | Native capture was allowed, then project save was reached after revocation (one write instead of zero). |
+| J10 activity projection | Pre-dispatch cancellation, interrupted action and unknown outcome weren't distinguished. |
+| J11 provenance | Project/goal/worker/clock/archive data appeared as extra human topics. Native adapter roles and benign denied sink controls held. |
+| J12 chat-only attachment | The fake provider got text from an earlier project reply. |
+| J13 lean default | The common prompt repeated the model/workflow instead of a small structural core. |
+| J14 prompt settings | No saved Blank/Custom control. |
+| J15 compact custom | The compact Local system text dropped the explicitly supplied text. |
+| Added route check | A queued same-ID/model turn sent to the replacement base URL. |
+| Added Termux main-hop and secondary-grant checks | Each matching fake launch after withdrawal went through once when it should have been withheld; unchanged safe grant control sent once. |
+| Added sandbox service wait | Revoked fake native launch ran once when it should have been withheld; current-grant control ran once. |
+| Added native grant to HTTP | Real local fixture HTTP recorded one post-withdrawal arrival vs the required zero. Same unchanged grant reached the same loopback sink successfully. |
+| Added asynchronous title handoff | A new chat's background title reached the local HTTP sink once after permission was withdrawn. The actual main reply still completed; the identical retained-grant title sent once. |
+| J16 worker retry + reopen | The second request rewrote system text despite an unchanged authorized route. In the paired worker test the candidate kept the actual hosted wire and definition order through the third request and reopen after one harmless read. |
+| Added restored route | Selecting an unavailable saved model silently selected an unrelated active route. A deliberate later selection and the ordinary new-chat choice remain distinct. |
+| Added missing action proof | A prior typed unknown native outcome, with no in-memory journal, let a regenerated proposal reach a fake sink once instead of zero. The worker variants also exercise a deleted or malformed app-private file. |
+| Added repeated Termux timeout | Older behavior sent the same command three times without a result, compared with one start on the candidate and an honest unknown receipt. Three *distinct* commands still use the existing latch. |
+
+**Parent totals:** 49 distinct valid tests, 25 intended behavioural failures and 24 passing controls, zero skips. The rerun of the same capture test, the ineligible-title setup timeouts, and independent repeats of J16 or the renderer control are not counted twice. All external-looking URLs, accounts, writes and callbacks in this evidence are local fakes.
+
+### Candidate verification
+
+| Suite on the final source | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Android app JVM, Robolectric and Compose | 2,466/2,466 | 0 | 0 |
+| Terminal emulator JVM | 2/2 | 0 | 0 |
+| Python, including the shared-extension tests | 129/129 | 0 | 0 |
+
+All **25** intended parent failures pass on the final snapshot, and all **24** parent controls still pass. These 49 matched cases are included in the app total, not added to it. The checks include same-chat ownership, stop and grant changes at actual fake native handoffs, known versus unknown recovery, true chooser preparation with zero re-offers, held termux and sandbox launches, and exact scope at main and title HTTP handoff. The retained-grant controls each verify the expected local send. Deleted and malformed private worker-journal fixtures hold replay and new effects. The worker retry/reopen test compares the same prior hosted request bytes and tool order before and after live observations change. Its test client is a fixture, not a real provider.
+
+The full run also preserved earlier scrolling/transcript, Undo/checkpoint, goal rounds, composer queue, provider-route choice and renderer-pressure controls. Default/Blank/Custom and save/cancel/reopen exercised the native settings screen with an isolated initial preference. Mocked receiver/output checks prove the tested boundaries, not actual handset timing, Android app installation, provider billing, or global device isolation.
+
+The first broad `459ebfe` run was not clean: 2,411/2,456 app tests passed. The next full `8cec747` run was 2,461/2,464. The three remaining failures were not hidden: an upload fixture had replaced the real dispatcher's single-attempt classification with read-only; a renderer test intermittently observed Normal after requesting a strict-diet refresh; and the prompt-settings test relied on an unseeded preference. The final fixtures exercise the real chooser preparation and zero-offer sink, preserve the renderer threshold/reload/loopback assertions and isolate only the preference/setup. The title send fence is an independent change, not a fixture adjustment. `607f29a` cleared all those and all 49 paired cases; the one full-suite failure (2,465/2,466) was an unsynchronized summation in the concurrent-worker test’s fake recorder, which reported 200 instead of 320. The fixture now counts both receipts and insists on the original 320 input / 120 output total. The product spend recorder already serializes account updates on the Android main dispatcher.
+
+### Common-sense walk and what remains
+
+1. Two taps must not claim one conversation twice. A pending card follows its owning chat; opening another chat does not let it approve the first. Deny or Stop before send and the fixture records zero writes/launches; Stop after handoff shows an unknown result instead of pretending it never ran. Reopen, look at the receipt and check the effect before asking for a new action.
+2. Keep a project open and ask about a shared file with Chat only. It can read that attachment and cannot reopen the project's files or send an earlier project reply. Switch provider while a message waits and the old accepted message can't jump to the new endpoint. A deliberate, later user send has its own scope.
+3. Set Blank, reopen, cancel another draft and verify Blank stays. Choose a short Custom or Defaults, apply to an idle chat and verify no duplicate prompt, no loss of transcript/Undo, and no hidden user message. If an old private data scope cannot be verified, original history remains visible; the app asks for a new chat before using changed grants. A damaged or missing action receipt cannot be upgraded by reopening; inspect the previous outcome before explicitly starting new work.
+4. The safety mechanism doesn't make arbitrary shell code safe, retroactively attribute every byte of pre-3.0 history, recall data already sent, or guarantee a remote action happened exactly once. Known lost, changed or ambiguous scope is held; older pre-attribution records cannot prove the provenance of every byte. The migration honors positively known current bindings and does not restore missing extra-folder authority. Optional local/backend/worker transport details remain listed in the verification table.
+
+### Token and release gates that remain
+
+The two `CoordinatorBudgetTest` empty-project fixtures still offer 53 tools. The `459ebfe` estimator reported 7,243 and 7,250 tokens against the existing 7,872 and 7,886 fixture ceilings on a 16,000-token nominal window. This is a synthetic empty-request size check, not provider tokenization, cache, billing or task quality.
+
+- Same-signer install-over, preservation of the real phone's Undo/history/settings, long-chat frame/memory checks, and measured low-RAM performance on Kaiser's confirmed 3.0 floor handset. The Browser-floor phone is not automatically the whole-app floor.
+- Exact live deployment, cost, quality and unchanged prefix through real paid traffic for Astra 6.2 Max, River DeepSeek V4.1 Flash 1017 and on-device Llama 3.2 1B. These test-only receipts do not show provider billing, guarantee a cache hit, certify actual tokenizer/weights/system transport, or prove token/cache no-rise. No paid route or spend cap was approved here, so none was used.
+- Future accepted drop: one properly signed install-over APK and a short disposable phone-only walkthrough. First confirm that the approved version, package and signer can install over Kaiser's build without clearing data. Use Chat only on an attachment, select and reopen Blank/Custom, do one test project edit, deny another action, Stop/check outcome and read/copy a redacted receipt. No PC, ADB, USB, key, download of model, screenshot or real project action. No signing/install steps here.
+
+No APK, release, version/updater change, PR or merge was made here.
