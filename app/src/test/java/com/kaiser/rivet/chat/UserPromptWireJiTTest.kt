@@ -141,7 +141,7 @@ class UserPromptWireJiTTest {
                 server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"Synthetic wire receipt"}"""))
                 // The synthetic status makes one final-body capture. No provider is contacted.
                 runCatching { adapter.streamAgent(AgentRequest(route.model, listOf(AgentMessage.user("Fixture")),
-                    expected.system, route.reasoning, expected.tools)) }
+                    expected.system, route.reasoning, expected.tools), onDelta = {}) }
                 val captured = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
                 val json = Json.parseToJsonElement(captured).jsonObject
                 val system = when (route.type) {

@@ -95,6 +95,7 @@ internal class RunServices(
     val terminalStateLine: () -> String? = { null },
     val browserContextLine: () -> String? = { null },
     val promptChoice: UserPromptChoice = UserPromptChoice.Defaults,
+    val customPromptRecipient: CustomWorkerRecipient? = null,
     val activityFor: (String) -> String = { tool ->
         when {
             tool.startsWith("browser_") -> "Using the browser…"
@@ -120,9 +121,8 @@ internal class RunServices(
         { _, _, _ -> },
 )
 
-internal fun RunServices.customPromptCanUse(config: ProviderConfig): Boolean =
-    promptChoice.mode != UserPromptMode.Custom ||
-        coordinatorConfig()?.let { PromptComposition.sameProvider(it, config) } == true
+internal suspend fun RunServices.customPromptCanUse(config: ProviderConfig): Boolean =
+    promptChoice.mode != UserPromptMode.Custom || customPromptRecipient?.allows(config) == true
 
 /**
  * Builds and runs a single worker's isolated `AgentLoop` and `ContextPreparation`,
@@ -157,11 +157,13 @@ internal class WorkerRunner(
         val authority = parentAuthority?.let { live ->
             ActionAuthority(
                 ownerIsLive = { live() && pauseSignal() == null && !stoppedByUser() },
-                scopeIsLive = services.workspaceIsCurrent,
+                // The same fence wraps the main worker call and summaries, and the
+                // provider adapters recheck it at their actual HTTP hand-off.
+                scopeIsLive = { services.workspaceIsCurrent() && services.customPromptCanUse(config) },
             )
         }
         val choice = services.promptChoice
-        if (!services.customPromptCanUse(config)) {
+        if (choice.mode == UserPromptMode.Custom && (authority == null || !services.customPromptCanUse(config))) {
             throw ProviderError.ProviderMessage("Custom instructions were not sent to a different provider.")
         }
         if (choice.mode == UserPromptMode.Custom && SecretRedactor.redact(choice.text, services.secretValues()) != choice.text) {

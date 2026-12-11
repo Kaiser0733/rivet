@@ -2833,7 +2833,8 @@ class ChatViewModel internal constructor(
             }
             val routeSelection = locked?.let { SessionModelSelection(it.providerId, it.modelId) } ?: selectedAtStart
             val snapshot = goalChain?.provider ?: providerSnapshot(wasInterrupted, routeSelection) ?: return@launchRun
-            if (locked != null && providerSource.composerRoutePin(snapshot.config) != locked) {
+            val admittedProvider = providerSource.composerRoutePin(snapshot.config)
+            if (locked != null && admittedProvider != locked) {
                 failBeforeStart("This message's model or connection changed. Nothing was sent. Review it before sending again.",
                     wasInterrupted)
                 return@launchRun
@@ -3211,6 +3212,10 @@ class ChatViewModel internal constructor(
                         recordSpend = record,
                         readAutonomyMode = ::turnApprovalMode,
                         promptChoice = choice,
+                        customPromptRecipient = admittedProvider?.takeIf { choice.mode == UserPromptMode.Custom }?.let {
+                            com.kaiser.rivet.subagent.CustomWorkerRecipient(snapshot.config,
+                                it.transportFingerprint, providerSource)
+                        },
                         activityFor = ::activityFor,
                         poolState = { _subagentPool.value },
                         parentAuthorityIsLive = ownsBinding,

@@ -66,7 +66,7 @@ class LocalExactPromptGuardTest {
                 config.reasoning, composed.tools, localWirePrepared = composed.localWirePrepared,
                 localExactPrompt = composed.localExactPrompt)
             val client = LocalProviderClient(config, manager, app)
-            val refused = runCatching { client.streamAgent(request) }.exceptionOrNull() as ProviderError
+            val refused = runCatching { client.streamAgent(request, onDelta = {}) }.exceptionOrNull() as ProviderError
             assertTrue(refused.text().contains("Shorten your prompt or choose a model"))
             assertEquals(1, prefillCount)
             assertEquals(0, generated)
@@ -74,7 +74,7 @@ class LocalExactPromptGuardTest {
             assertEquals(1, Regex(Regex.escape(choice.text)).findAll(prefill).count())
 
             computedTokens = 32
-            assertEquals("Answer from local fixture.", client.streamAgent(request).text)
+            assertEquals("Answer from local fixture.", client.streamAgent(request, onDelta = {}).text)
             assertEquals(2, prefillCount)
             assertEquals(1, generated)
         } finally { manager.close() }
