@@ -16,11 +16,14 @@ import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.local.ModelsViewModel
 import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.storage.UserPromptChoice
+import com.kaiser.rivet.storage.UserPromptStore
 import com.kaiser.rivet.ui.RivetApp
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -43,6 +46,12 @@ class UserPromptSettingsTest {
 
     @Test fun blankIsDistinctFromDefaultAndCancel() {
         val app = RuntimeEnvironment.getApplication()
+        val settings = UserPromptStore(app)
+        val previous = runBlocking {
+            val before = settings.choice.first()
+            settings.save(UserPromptChoice.Defaults)
+            before
+        }
         val chat = ChatViewModel(app, CodingSessions(app),
             ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
             { _, _ -> error("This fixture does not send a turn") })
@@ -83,6 +92,7 @@ class UserPromptSettingsTest {
             runBlocking {
                 listOf(chat.viewModelScope, chat.runRegistry.scope, providers.viewModelScope, models.viewModelScope)
                     .forEach { it.coroutineContext[Job]?.cancelAndJoin() }
+                settings.save(previous)
             }
         }
     }

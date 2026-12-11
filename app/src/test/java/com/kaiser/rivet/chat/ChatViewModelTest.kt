@@ -2945,8 +2945,12 @@ class ChatViewModelTest {
                 }
             }
         }
-        val appendedFacts = disk.filter { it.newPromptFact() }
-        assertEquals(2, appendedFacts.size)
+        val appendedFacts = disk.mapNotNull { row -> row.validatedContext()?.takeIf { row.newPromptFact() } }
+        assertEquals(1, appendedFacts.count { it.kind == SkillContext.KIND })
+        val clocks = appendedFacts.filter { it.kind == com.kaiser.rivet.agent.TimeContext.KIND }
+        // Two turns may straddle a minute. Each distinct clock is appended once.
+        assertTrue(clocks.size in 1..2)
+        assertEquals(clocks.size, clocks.map { it.digest }.distinct().size)
         assertEquals(history, disk.take(history.size))
         assertEquals(listOf("Continue on large model", "First", "Continue on small model", "Second"),
             disk.drop(history.size).filter { it.role != AgentRole.Context }.map { it.text })

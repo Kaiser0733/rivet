@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient.FileChooserParams
 import android.webkit.WebView
+import com.kaiser.rivet.agent.ActionReplay
 import com.kaiser.rivet.agent.AgentLoop
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
@@ -238,21 +239,28 @@ class BrowserUploadDispatchTest {
     }
 
     @Test fun resumedModelCallDoesNotOfferPreviouslyDeliveredFilesAgain() = runBlocking {
-        val first = AgentToolCall("first", "browser_upload", """{"selector":"#data","paths":["file.csv"]}""")
+        val first = AgentToolCall("first", "browser_upload", """{"selector":"#dataset","paths":["inbox/sample.csv"]}""")
         val initial = listOf(AgentMessage.user("Upload the file"), AgentMessage.assistant("", listOf(first)),
             AgentMessage.tools(listOf(AgentToolResult(first.id, first.name, """{"delivery":"chooser"}"""))))
         var calls = 0
-        var repeats = 0
+        var reviews = 0
+        var offers = 0
+        taggedChooser = true
+        beforeChooser = { offers++ }
         val loop = AgentLoop(requestModel = { _, _, _ ->
             if (calls++ == 0) AgentResponse(toolCalls = listOf(first.copy(id = "again"))) else AgentResponse(text = "Done")
         }, prepareTool = { call ->
-            PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
-                repeats++
-                AgentToolResult(call.id, call.name, "{}")
+            checkNotNull(tools(inbox).prepare(call)).also {
+                assertNotNull("The test must resolve the actual file and input", it.approval)
+                assertEquals(AgentToolEffect.BrowserAction, it.effect)
+                assertEquals(ActionReplay.SingleAttempt, it.replay)
             }
-        }, requestApproval = { error("Replay must not ask again") })
-        val result = loop.run(initial, emptyList())
-        assertEquals("An acknowledged upload was re-run", 0, repeats)
+        }, requestApproval = { reviews++; true })
+        val result = loop.run(initial, BrowserTools.definitions)
+        assertEquals("A replay must not ask a second time", 0, reviews)
+        assertEquals("An acknowledged upload must not offer files again", 0, offers)
+        assertTrue(chooserUris.isEmpty())
+        assertTrue(File(app.cacheDir, "browser-uploads").list().isNullOrEmpty())
         assertEquals("Already done · browser_upload", result.messages.flatMap { it.toolResults }.single { it.callId == "again" }.summary)
     }
 
