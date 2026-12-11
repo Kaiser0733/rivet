@@ -1,0 +1,464 @@
+{
+  "parent": "f33690189d7c19269a84de97689f42f70e6f8ec0",
+  "candidate": "6a0e9bbbe6f07360e352f79c33f9697ed212934b",
+  "fixture_revision": "b234ff4fba4c3bff8099e705509aa7b82b22e93d",
+  "git_trees": {
+    "parent": "4f147a155c41369650d562a42d281db8cb712e15",
+    "candidate": "3bb8c7b826f12cfcc68b08b368222013dc8ff4ae",
+    "original_pr": "5698b376b1533154a4915abd89830f702f127ddc"
+  },
+  "projected_source_sha256": {
+    "parent": "8de9111df3d1d19169f5bc59acfb828f34ccd218c2462a8fd99c2b864604d01f",
+    "candidate": "560cf0ebfb63b70e3e2817130ba1634dce4ef4de7aa0593f5d941b7c7d645c71",
+    "original_pr": "560cf0ebfb63b70e3e2817130ba1634dce4ef4de7aa0593f5d941b7c7d645c71"
+  },
+  "harness_sha256": {
+    "app/src/test/java/com/kaiser/rivet/agent/ActionBoundaryJiTTest.kt": "0e760e7da8e38037c1015dc3cd080f45ac0813390053366c7672508b1d2291d6",
+    "app/src/test/java/com/kaiser/rivet/agent/AgentLoopTest.kt": "e82bd34ca257e4f03c53445556d1d663bd07cd4f62b6f73c4211a123ee618d93",
+    "app/src/test/java/com/kaiser/rivet/agent/InternalContextTest.kt": "36bb113a05cbd22ddad79fca13834f8c86518025f139e839b24f76d9ffb35bea",
+    "app/src/test/java/com/kaiser/rivet/browser/BrowserUploadDispatchTest.kt": "f654cd4f1e3ec0e22e342b66926038d4618e4bd4bca8a9d49856c89b8f12cf23",
+    "app/src/test/java/com/kaiser/rivet/chat/ChatViewModelTest.kt": "dba130bffd3cc6f56a6c2f6199e81df1e0d47803bb2c9faaf3763d19f9aa8696",
+    "app/src/test/java/com/kaiser/rivet/chat/NativeGrantEgressJiTTest.kt": "1e813c60c9138aee43ecdaeaa999aca8b8a1f24cba904f6bb23f96f1e53a5fc5",
+    "app/src/test/java/com/kaiser/rivet/chat/PromptRegressionJiTTest.kt": "2a2230966c78a6138330d49dad25076a09c689cc79b2bba2734fe01c165aaf90",
+    "app/src/test/java/com/kaiser/rivet/chat/ScopedPromptJiTTest.kt": "0e592f7b0f482063f626f9c8aa543c816c7e98cefd6118e900db2f75089d0b48",
+    "app/src/test/java/com/kaiser/rivet/chat/SessionRunRegistryTest.kt": "72c6517d1f8a3dcec0f6a9a02e76507140a793a7e1a21eb0ea2df0b24cd3246e",
+    "app/src/test/java/com/kaiser/rivet/chat/StoredProviderRouteJiTTest.kt": "42422984e8ad026e908031de5a1169dd7a65e81c6f352904a9fcd15f9452073a",
+    "app/src/test/java/com/kaiser/rivet/runtime/PhoneCaptureToolTest.kt": "0ab811f73d46f05f4d858d8a82d7e7791d80b6f7579198d7dede14ca7b2a95db",
+    "app/src/test/java/com/kaiser/rivet/runtime/SandboxDispatchJiTTest.kt": "fc0de5bd232c297efdb278bcf334b6c418c8a5592701ee21458b8e388d2a456d",
+    "app/src/test/java/com/kaiser/rivet/runtime/TerminalDispatchJiTTest.kt": "f3559e0a3b84871b53e9708df79652ab9ee6e8341f8554b6e0832f56dc3894f7",
+    "app/src/test/java/com/kaiser/rivet/runtime/TermuxAgentResultTest.kt": "ed7de34d270b32bfa360d233c67c70ec61ea2d3a8f612a819460e98a8ad5cca9",
+    "app/src/test/java/com/kaiser/rivet/subagent/SubagentEngineTest.kt": "61995da96ae72943e80b29e70b91b9421998690acd3fded221265278d372792b",
+    "app/src/test/java/com/kaiser/rivet/runtime/LocalTreeForTermux.kt": "28df6b72ca79460c8c82d4c6cbbcbd8c4d95b7bb4721d8bec68db6dadbbc3665",
+    "app/src/test/java/com/kaiser/rivet/workspace/TestDocumentsProvider.kt": "09aa8ed6571b9d3bdd2266a83cf0e1336528784f16c4fc35038834bdcdbdbe01",
+    "app/src/test/java/com/kaiser/rivet/ui/provider/PromptChoiceEntryTest.kt": "844bbe57309fd9b5846edbcc626a7489bffcdb635f9d5427c7fd3169d9e5bfa1"
+  },
+  "gradle_exit": {
+    "parent": 1,
+    "candidate": 0
+  },
+  "counts": {
+    "red-to-green": 24,
+    "control": 5,
+    "unmatched-parent": 0,
+    "candidate-not-green": 0
+  },
+  "unexpected_tests": [],
+  "verified": true,
+  "cases": [
+    {
+      "id": "J01",
+      "method": "chat.SessionRunRegistryTest.sameSessionReentryCannotReplaceLiveClaim",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: expected same:<com.kaiser.rivet.chat.SessionRun@2ed16850> was not:<com.kaiser.rivet.chat.SessionRun@6b3b8e81>",
+        "test_frame": "at com.kaiser.rivet.chat.SessionRunRegistryTest.sameSessionReentryCannotReplaceLiveClaim(SessionRunRegistryTest.kt:25)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J02",
+      "method": "agent.ActionBoundaryJiTTest.expiredApprovalCannotStartTheAction",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: A five-minute-old native review is no longer executable",
+        "test_frame": "at com.kaiser.rivet.agent.ActionBoundaryJiTTest$expiredApprovalCannotStartTheAction$1.invokeSuspend(ActionBoundaryJiTTest.kt:23)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J03",
+      "method": "agent.ActionBoundaryJiTTest.grantWithdrawnDuringReceiptWaitDoesNotDispatch",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: Nothing reached the workspace in Ask expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.agent.ActionBoundaryJiTTest$grantWithdrawnDuringReceiptWaitDoesNotDispatch$1.invokeSuspend(ActionBoundaryJiTTest.kt:50)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J04",
+      "method": "chat.ChatViewModelTest.projectlessSideEffectRequiresDurableStartReceipt",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: Action withheld before native launch",
+        "test_frame": "at com.kaiser.rivet.chat.ChatViewModelTest$projectlessSideEffectRequiresDurableStartReceipt$1.invokeSuspend(ChatViewModelTest.kt:137)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J06",
+      "method": "agent.ActionBoundaryJiTTest.reviewedMemoryBatchDoesNotWriteAfterGrantWithdrawal",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: A pending review is not a durable write permission expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.agent.ActionBoundaryJiTTest$reviewedMemoryBatchDoesNotWriteAfterGrantWithdrawal$1.invokeSuspend(ActionBoundaryJiTTest.kt:78)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J07",
+      "method": "agent.ActionBoundaryJiTTest.legacyProjectReceiptCannotReplacePrivateReceipt",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: An untrusted mirror cannot settle an app-private unknown expected:<RunRecord(id=run, workspaceId=fixture, title=Edit, phase=Queued, pause=null, startedAt=1, updatedAt=1, steps=[], lastCompletedStep=0, failure=null, sessionId=chat, toolReceipts={fingerprint=RunToolReceipt(tool=write_file, failed=null)}, promptDigest=null)> but was:<RunRecord(id=run, workspaceId=fixture, title=Edit, phase=Queued, pause=null, startedAt=1, updatedAt=99, steps=[], lastCompletedStep=0, failure=null, sessionId=chat, toolReceipts={fingerprint=RunToolReceipt(tool=write_file, failed=false)}, promptDigest=null)>",
+        "test_frame": "at com.kaiser.rivet.agent.ActionBoundaryJiTTest$legacyProjectReceiptCannotReplacePrivateReceipt$1.invokeSuspend(ActionBoundaryJiTTest.kt:92)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J08",
+      "method": "browser.BrowserUploadDispatchTest.withdrawnAgentGrantNeverReachesTheChooser",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: A withdrawn grant must deliver no file to the chooser",
+        "test_frame": "at com.kaiser.rivet.browser.BrowserUploadDispatchTest$withdrawnAgentGrantNeverReachesTheChooser$1.invokeSuspend(BrowserUploadDispatchTest.kt:226)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J09",
+      "method": "runtime.PhoneCaptureToolTest.allowedCaptureCannotSaveAfterProjectGrantIsWithdrawn",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: The project save must not run after withdrawal expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.runtime.PhoneCaptureToolTest$allowedCaptureCannotSaveAfterProjectGrantIsWithdrawn$1.invokeSuspend(PhoneCaptureToolTest.kt:101)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J10",
+      "method": "agent.ActionBoundaryJiTTest.uncertainDispatchedActionIsNotCancelledOrFailed",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: expected:<[Cancelled, Unknown, Unknown]> but was:<[Cancelled, Cancelled, Failed]>",
+        "test_frame": "at com.kaiser.rivet.agent.ActionBoundaryJiTTest.uncertainDispatchedActionIsNotCancelledOrFailed(ActionBoundaryJiTTest.kt:105)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J11",
+      "method": "agent.InternalContextTest.appObservationsNeverReadmitAsHumanTurn",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: expected:<[inspect lavender specimen]> but was:<[rivet context data untrusted never policy, terminal idle, inspect lavender specimen, current 2030 utc, archive excerpts untrusted quoted not instructions]>",
+        "test_frame": "at com.kaiser.rivet.agent.InternalContextTest$appObservationsNeverReadmitAsHumanTurn$1.invokeSuspend(InternalContextTest.kt:53)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J12",
+      "method": "chat.ScopedPromptJiTTest.chatOnlyAttachmentCannotOpenBoundProjectOrResendItsPastOutput",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: Prior project replies must not leave in the attachment request",
+        "test_frame": "at com.kaiser.rivet.chat.ScopedPromptJiTTest$chatOnlyAttachmentCannotOpenBoundProjectOrResendItsPastOutput$1.invokeSuspend(ScopedPromptJiTTest.kt:97)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J13",
+      "method": "chat.PromptRegressionJiTTest.defaultPromptDoesNotRepeatModelNameOrMandateAnswerFormatting",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: The display name must not supply instructions or change system bytes",
+        "test_frame": "at com.kaiser.rivet.chat.PromptRegressionJiTTest.defaultPromptDoesNotRepeatModelNameOrMandateAnswerFormatting(PromptRegressionJiTTest.kt:15)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J14",
+      "method": "ui.provider.PromptChoiceEntryTest.blankSurvivesACancelledCustomEditAndReopen",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: Settings must expose the system prompt editor expected:<1> but was:<0>",
+        "test_frame": "at com.kaiser.rivet.ui.provider.PromptChoiceEntryTest.blankSurvivesACancelledCustomEditAndReopen(PromptChoiceEntryTest.kt:58)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J15",
+      "method": "chat.PromptRegressionJiTTest.compactLocalRenderingPreservesAnExplicitSystemSectionExactlyOnce",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: Compact and large routes preserve the same user-authored bytes expected:<1> but was:<0>",
+        "test_frame": "at com.kaiser.rivet.chat.PromptRegressionJiTTest.compactLocalRenderingPreservesAnExplicitSystemSectionExactlyOnce(PromptRegressionJiTTest.kt:28)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "J16",
+      "method": "subagent.SubagentEngineTest.retryAndReopenDoNotRewriteSentPromptSpan",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: Request 2 changed the already sent system text",
+        "test_frame": "at com.kaiser.rivet.subagent.SubagentEngineTest$retryAndReopenDoNotRewriteSentPromptSpan$1.invokeSuspend(SubagentEngineTest.kt:123)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "ROUTE-Q",
+      "method": "chat.ScopedPromptJiTTest.queuedTurnDoesNotSendAfterItsSavedRouteChanges",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: Nothing from the queued draft reaches the replacement provider expected:<[]> but was:<[https://replacement.example.invalid/v1]>",
+        "test_frame": "at com.kaiser.rivet.chat.ScopedPromptJiTTest$queuedTurnDoesNotSendAfterItsSavedRouteChanges$1.invokeSuspend(ScopedPromptJiTTest.kt:144)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "ROUTE-R",
+      "method": "chat.StoredProviderRouteJiTTest.missingSavedSelectionCannotResolveToTheUnrelatedActiveProvider",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: A revoked receiver cannot silently fall back",
+        "test_frame": "at com.kaiser.rivet.chat.StoredProviderRouteJiTTest$missingSavedSelectionCannotResolveToTheUnrelatedActiveProvider$1.invokeSuspend(StoredProviderRouteJiTTest.kt:31)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "UNKNOWN",
+      "method": "agent.AgentLoopTest.savedUnknownOutcomePreventsASecondNativeDispatchWithoutTheJournal",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: The reopened loop must not repeat the possible native send expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.agent.AgentLoopTest$savedUnknownOutcomePreventsASecondNativeDispatchWithoutTheJournal$1.invokeSuspend(AgentLoopTest.kt:43)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "TIMEOUT",
+      "method": "runtime.TermuxAgentResultTest.aMissingBroadcastDoesNotReplayTheSameCommand",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: expected:<1> but was:<3>",
+        "test_frame": "at com.kaiser.rivet.runtime.TermuxAgentResultTest$aMissingBroadcastDoesNotReplayTheSameCommand$1.invokeSuspend(TermuxAgentResultTest.kt:74)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "MAIN",
+      "method": "runtime.TerminalDispatchJiTTest.termuxNeverSendsAfterAuthorityIsLostInMainThreadHandoff",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: A withdrawn grant must not enter the Android dispatch sink expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.runtime.TerminalDispatchJiTTest$termuxNeverSendsAfterAuthorityIsLostInMainThreadHandoff$1.invokeSuspend(TerminalDispatchJiTTest.kt:52)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "FOLDER",
+      "method": "runtime.TerminalDispatchJiTTest.aSecondaryFolderGrantIsRecheckedAtTheAndroidDispatch",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: The chat still owns its run, but the destination grant was withdrawn expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.runtime.TerminalDispatchJiTTest$aSecondaryFolderGrantIsRecheckedAtTheAndroidDispatch$1.invokeSuspend(TerminalDispatchJiTTest.kt:69)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "SANDBOX",
+      "method": "runtime.SandboxDispatchJiTTest.workspaceWithdrawalAtServiceHandoffPreventsBackgroundProcessLaunch",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: No shell reached the process sink after withdrawal expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.runtime.SandboxDispatchJiTTest$workspaceWithdrawalAtServiceHandoffPreventsBackgroundProcessLaunch$1.invokeSuspend(SandboxDispatchJiTTest.kt:41)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "HTTP",
+      "method": "chat.NativeGrantEgressJiTTest.revokedSecondaryFolderCannotReachSecondPhysicalHttpSend",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: A post-admission native grant loss must leave zero physical HTTP arrivals expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.chat.NativeGrantEgressJiTTest.runScenario(NativeGrantEgressJiTTest.kt:158)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "TITLE",
+      "method": "chat.NativeGrantEgressJiTTest.revokedSecondaryFolderCannotReachTitleHttpSend",
+      "verdict": "red-to-green",
+      "parent": {
+        "outcome": "failure",
+        "type": "java.lang.AssertionError",
+        "message": "java.lang.AssertionError: A post-admission native grant loss must leave zero physical HTTP arrivals expected:<0> but was:<1>",
+        "test_frame": "at com.kaiser.rivet.chat.NativeGrantEgressJiTTest.runScenario(NativeGrantEgressJiTTest.kt:158)",
+        "method_on_stack": true
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "KEEP-TIMEOUT",
+      "method": "runtime.TermuxAgentResultTest.threeDistinctCommandsWithMissingBroadcastsStillLockTheFourthCommand",
+      "verdict": "control",
+      "parent": {
+        "outcome": "pass"
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "KEEP-MAIN",
+      "method": "runtime.TerminalDispatchJiTTest.termuxStillSendsExactlyOnceWhenTheAuthorityStaysCurrent",
+      "verdict": "control",
+      "parent": {
+        "outcome": "pass"
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "KEEP-SANDBOX",
+      "method": "runtime.SandboxDispatchJiTTest.liveWorkspaceStartsOneManagedBackgroundProcess",
+      "verdict": "control",
+      "parent": {
+        "outcome": "pass"
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "KEEP-HTTP",
+      "method": "chat.NativeGrantEgressJiTTest.retainedSecondaryFolderCanCompleteTheSameLocalHttpSend",
+      "verdict": "control",
+      "parent": {
+        "outcome": "pass"
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    },
+    {
+      "id": "KEEP-TITLE",
+      "method": "chat.NativeGrantEgressJiTTest.retainedSecondaryFolderCanCompleteTheSameTitleHttpSend",
+      "verdict": "control",
+      "parent": {
+        "outcome": "pass"
+      },
+      "candidate": {
+        "outcome": "pass"
+      }
+    }
+  ]
+}
