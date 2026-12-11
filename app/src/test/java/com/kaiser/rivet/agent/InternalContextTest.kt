@@ -322,6 +322,21 @@ class InternalContextTest {
         assertNull(TurnContext.environmentUpdate(listOf(blocked, clear), "Terminal: ready", null, workspace))
     }
 
+    @Test fun goalCreationNoticeIsVisibleButCannotReachTheProvider() {
+        val goal = GoalCreated("Review the labels", 2)
+        val notice = InternalContext.commandReply("/goal Review the labels", "Goal saved", workspace)
+            .copy(goalCreated = goal)
+        val person = AgentMessage.user("Start")
+        assertTrue(notice.isTranscriptEvent())
+        val row = AgentActivityProjection.conversation(listOf(notice)).single() as AgentConversationItem.SystemNotice
+        assertEquals(goal, row.goalCreated)
+        for (freeze in listOf(false, true)) {
+            assertEquals(listOf(person), modelMessages(listOf(notice, person), workspace,
+                enforceWorkspace = true, freezeSentPrefix = freeze))
+        }
+        assertNull(TimeContext.event(workspaceId = workspace).copy(goalCreated = goal).validatedContext())
+    }
+
     @Test fun mixedTransportPayloadIsNotAValidStoredObservation() {
         val event = TimeContext.event("Current time: 2030-01-02 06:05 UTC (UTC).", workspace)
         val crossed = event.copy(reasoning = AgentReasoning("fixture", "fixture",

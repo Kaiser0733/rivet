@@ -22,6 +22,29 @@ import java.nio.file.Files
 import org.junit.Test
 
 class AgentLoopTest {
+    @Test fun savedUnknownOutcomePreventsASecondNativeDispatchWithoutTheJournal() = runTest {
+        val old = AgentToolCall("old", "open_file", """{"path":"note.txt"}""")
+        val proposed = old.copy(id = "new")
+        var calls = 0
+        var sends = 0
+        val initial = listOf(AgentMessage.user("Open the fixture note"),
+            AgentMessage.assistant("", listOf(old)),
+            AgentMessage.tools(listOf(AgentToolResult(old.id, old.name,
+                AgentToolError.content("outcome_unknown"), error = true))))
+        val result = AgentLoop(
+            requestModel = { _, _, _ -> if (calls++ == 0) AgentResponse(toolCalls = listOf(proposed))
+                else AgentResponse(text = "Check the note first") },
+            prepareTool = { requested -> PreparedAgentTool(requested, null) {
+                sends++
+                AgentToolResult(requested.id, requested.name, "{}")
+            } },
+            requestApproval = { error("This fixture uses YOLO") },
+        ).run(initial, emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
+        assertEquals("The reopened loop must not repeat the possible native send", 0, sends)
+        val receipt = result.messages.flatMap { it.toolResults }.single { it.callId == proposed.id }
+        assertTrue(receipt.error && receipt.content.contains("outcome_unknown"))
+    }
+
     @Test fun abandonedProjectAndTermuxCommandsReportTheTimeoutToTheModel() = runBlocking {
         for (name in listOf("run_command", "termux_command")) {
             assertProjectPhaseTimesOut(AgentToolCall("hung", name, """{"command":"sleep 99","timeout_ms":1000}"""),

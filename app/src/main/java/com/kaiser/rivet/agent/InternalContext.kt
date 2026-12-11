@@ -95,7 +95,7 @@ data class InternalContext(
                 .append(TaskCheckpoint.parse(content)?.modelText() ?: content)
             SKILL_CATALOG_KIND -> append(content)
             ToolchainContext.KIND -> append(content)
-            GoalMemoryContext.KIND -> append(content)
+            GoalMemoryContext.KIND -> append("This replaces earlier goal and memory data.\n").append(content)
             RunContext.KIND -> append(content)
             StarterBrief.KIND -> {
                 append("The user chose this starter in Rivet. Use the brief to open the conversation. ")

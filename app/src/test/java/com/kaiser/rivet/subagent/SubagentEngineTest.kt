@@ -43,7 +43,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SubagentEngineTest {
-    @Test fun workerCannotReplayAnUnrecordedCompletion() = runBlocking {
+    private enum class ReceiptState { Intact, Missing, Unreadable }
+
+    @Test fun workerCannotReplayAnUnrecordedCompletion() = verifyWorkerRecovery(ReceiptState.Intact)
+
+    @Test fun workerCannotActOnResumeWithAMissingPrivateRecord() = verifyWorkerRecovery(ReceiptState.Missing)
+
+    @Test fun workerCannotActOnResumeWithAnUnreadablePrivateRecord() = verifyWorkerRecovery(ReceiptState.Unreadable)
+
+    private fun verifyWorkerRecovery(receiptState: ReceiptState) = runBlocking<Unit> {
         val config = cloudConfig("test")
         val store = WorkerSessionStore.inMemory()
         val journalDirectory = java.nio.file.Files.createTempDirectory("worker-action-fixture").toFile()
@@ -52,6 +60,7 @@ class SubagentEngineTest {
             var proposal = 0
             var sends = 0
             var pausing: RunPauseReason? = null
+            var reopening = false
             val runnerServices = RunServices(
                 workspaceId = "test-workspace", runId = "test-run", parentSessionId = "test-session",
                 workerStore = store, providerSource = FakeProviderSource(listOf(config)),
@@ -62,9 +71,12 @@ class SubagentEngineTest {
                         override suspend fun testConnection() = TestResult(true, "fixture")
                         override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                             onDelta: (String) -> Unit): AgentResponse =
-                            if (requests++ == 0) AgentResponse(toolCalls = listOf(
-                                AgentToolCall("call-${proposal++}", fixture, "{}")))
-                            else AgentResponse(text = "Fixture complete")
+                            if (requests++ == 0) AgentResponse(toolCalls = buildList {
+                                add(AgentToolCall("call-${proposal++}", fixture, "{}"))
+                                if (reopening && receiptState != ReceiptState.Intact) {
+                                    add(AgentToolCall("new-effect", fixture, """{"fixture":"new mark"}"""))
+                                }
+                            }) else AgentResponse(text = "Fixture complete")
                     }
                 },
                 approvals = AgentApprovalGate(),
@@ -98,13 +110,114 @@ class SubagentEngineTest {
                     pauseSignal = { pausing }, stoppedByUser = { false }, onUpdate = {})
             val halted = runWorker(record, resuming = false)
             assertEquals(RunPhase.Paused, halted.state)
+            assertEquals(1, sends)
+            val receiptFile = java.io.File(journalDirectory, ".rivet/runs/worker/run.json")
+            when (receiptState) {
+                ReceiptState.Intact -> Unit
+                ReceiptState.Missing -> receiptFile.delete()
+                ReceiptState.Unreadable -> {
+                    receiptFile.parentFile.mkdirs()
+                    receiptFile.writeText("incomplete fixture record")
+                }
+            }
+            reopening = true
             pausing = null
             runWorker(halted.copy(state = RunPhase.Running, pauseReason = null), resuming = true)
-            assertEquals("A new model call ID must not repeat the uncertain send", 1, sends)
-            assertTrue(store.loadTranscript(record.id).messages.flatMap { it.toolResults }
-                .any { it.callId == "call-1" && it.content.contains("outcome_unknown") })
+            assertEquals("A restored worker must not repeat or replace an uncertain action", 1, sends)
+            val results = store.loadTranscript(record.id).messages.flatMap { it.toolResults }
+            assertTrue(results.any { it.callId == "call-1" && it.content.contains("outcome_unknown") })
+            if (receiptState != ReceiptState.Intact) {
+                assertTrue(results.any { it.callId == "new-effect" && it.content.contains("outcome_unknown") })
+            }
         } finally {
             journalDirectory.deleteRecursively()
+        }
+    }
+
+    @Test fun retryAndReopenDoNotRewriteSentPromptSpan() = runBlocking {
+        val config = cloudConfig("prefix")
+        val store = WorkerSessionStore.inMemory()
+        val requests = mutableListOf<AgentRequest>()
+        var terminal = "Fixture terminal revision one"
+        var browser = "Fixture preview revision one"
+        var pausing: RunPauseReason? = null
+        var reads = 0
+        val tool = "fixture_read"
+        val read = AgentToolCall("read-once", tool, "{}")
+        val services = RunServices(
+            workspaceId = "test-workspace", runId = "test-run", parentSessionId = "test-session",
+            workerStore = store, providerSource = FakeProviderSource(listOf(config)),
+            clientFactory = { _, _ ->
+                object : ProviderClient {
+                    override suspend fun listModels(): List<ModelInfo> = emptyList()
+                    override suspend fun testConnection() = TestResult(true, "fixture")
+                    override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                                                     onDelta: (String) -> Unit): AgentResponse {
+                        requests += request
+                        return when (requests.size) {
+                            1 -> AgentResponse(toolCalls = listOf(read))
+                            2 -> {
+                                pausing = RunPauseReason.NetworkLost
+                                throw kotlinx.coroutines.CancellationException("Pause after request capture")
+                            }
+                            3 -> AgentResponse(text = "Summary: Read two labels.\nFindings:\n- Two labels.\nOpen questions: none")
+                            else -> error("Unexpected provider request")
+                        }
+                    }
+                }
+            },
+            approvals = AgentApprovalGate(),
+            checkpointGate = RunCheckpointGate(FakeCheckpointBackend()),
+            extraTools = listOf(AgentToolDefinition(tool, "Read fixture labels", buildJsonObject {})),
+            customPrepareTool = { _, call ->
+                PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
+                    reads++
+                    terminal = "Fixture terminal revision two"
+                    browser = "Fixture preview revision two"
+                    AgentToolResult(call.id, call.name, "Two labels")
+                }
+            },
+            terminalStateLine = { terminal },
+            browserContextLine = { browser },
+        )
+        val record = WorkerRecord("worker-prefix", "test-run", "test-session", "test-workspace",
+            "Count the labels", "Read the fixture labels", configId = config.id, model = config.model,
+            state = RunPhase.Running)
+        store.saveWorker(record)
+        val brief = WorkerBrief(record.job, record.brief)
+        suspend fun runWorker(working: WorkerRecord, resuming: Boolean) =
+            WorkerRunner(services).run(working, brief, config, "fixture-key", null, resuming,
+                kotlin.coroutines.EmptyCoroutineContext, pauseSignal = { pausing },
+                stoppedByUser = { false }, onUpdate = {})
+
+        val paused = runWorker(record, resuming = false)
+        assertEquals(RunPhase.Paused, paused.state)
+        assertEquals(2, requests.size)
+        val result = requests[1].messages.indexOfFirst { message ->
+            message.toolResults.any { it.callId == read.id && it.content == "Two labels" }
+        }
+        assertTrue(result > 0)
+        assertEquals(read, requests[1].messages[result - 1].toolCalls.single())
+
+        pausing = null
+        terminal = "Fixture terminal revision three"
+        browser = "Fixture preview revision three"
+        val done = runWorker(paused.copy(state = RunPhase.Running, pauseReason = null), resuming = true)
+        assertEquals(RunPhase.Done, done.state)
+        assertEquals(3, requests.size)
+        assertEquals(1, reads)
+
+        fun wire(request: AgentRequest) = request.messages.flatMap { com.kaiser.rivet.provider.openAiMessages(it) }
+        requests.zipWithNext().forEachIndexed { index, (before, after) ->
+            assertTrue("Request ${index + 2} changed the already sent system text", before.system == after.system)
+            assertEquals(before.tools, after.tools)
+            val prefix = wire(before)
+            val nextWire = wire(after)
+            assertEquals(prefix, nextWire.take(prefix.size))
+            val revision = if (index == 0) "two" else "three"
+            val appended = nextWire.drop(prefix.size)
+            assertEquals(1, appended.count { "Fixture terminal revision $revision" in it.toString() })
+            assertEquals(1, appended.count { "Fixture preview revision $revision" in it.toString() })
         }
     }
 
