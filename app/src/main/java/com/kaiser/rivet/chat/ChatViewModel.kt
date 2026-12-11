@@ -4044,12 +4044,15 @@ class ChatViewModel internal constructor(
                 // The coding request's reasoning and context never enter this call.
                 val config = snapshot.config.copy(reasoning = com.kaiser.rivet.provider.ReasoningLevel.Default)
                 val request = ConversationTitle.request(config.model, firstUser, answer)
+                val authority = ActionAuthority(
+                    ownerIsLive = { value.currentSessionId == sessionId && sessionId in runRegistry.titleRequests },
+                    scopeIsLive = { store.hasPendingAutoTitle(sessionId) && scopeIsLive() },
+                )
                 val response = try {
                     kotlinx.coroutines.withTimeout(30_000) {
-                        if (!scopeIsLive()) throw com.kaiser.rivet.agent.ActionNoLongerAuthorized("workspace_changed")
                         clientFactory(config, snapshot.apiKey).metered { usage, estimated ->
                             record(config, usage, estimated)
-                        }.streamAgent(request) {}
+                        }.inActionScope(authority).streamAgent(request) {}
                     }
                 } catch (e: ProviderError.IncompleteGeneration) {
                     if (e.partialText.isNotBlank()) com.kaiser.rivet.agent.AgentResponse(text = e.partialText)

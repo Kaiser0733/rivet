@@ -21,6 +21,7 @@ import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -67,7 +68,15 @@ class NativeGrantEgressJiTTest {
         runScenario(revoke = false)
     }
 
-    private suspend fun runScenario(revoke: Boolean) {
+    @Test fun revokedSecondaryFolderCannotReachTitleHttpSend() = runBlocking {
+        runScenario(revoke = true, title = true)
+    }
+
+    @Test fun retainedSecondaryFolderCanCompleteTheSameTitleHttpSend() = runBlocking {
+        runScenario(revoke = false, title = true)
+    }
+
+    private suspend fun runScenario(revoke: Boolean, title: Boolean = false) {
         val authority = "com.kaiser.rivet.fixture.grant-egress"
         val root = "primary:Documents/GrantFixture"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, root)
@@ -92,6 +101,7 @@ class NativeGrantEgressJiTTest {
         val admittedFixtureRead = AtomicBoolean()
         val nativeWasWithdrawn = AtomicBoolean()
         val reachedHttpPath = AtomicBoolean()
+        val titleFinished = CompletableDeferred<Unit>()
 
         MockWebServer().use { server ->
             server.start(InetAddress.getByName("127.0.0.1"), 0)
@@ -99,26 +109,30 @@ class NativeGrantEgressJiTTest {
             val route = ProviderConfig("fixture", ProviderType.OpenAi, "Fixture",
                 server.url("/v1").toString(), "fixture-model")
             val transport = OkHttpClient.Builder().callTimeout(5L, TimeUnit.SECONDS).build()
+            suspend fun sendFixtureReceipt() {
+                if (revoke) {
+                    app.contentResolver.releasePersistableUriPermission(tree, access)
+                    nativeWasWithdrawn.set(app.contentResolver.persistedUriPermissions.none { it.uri == tree })
+                }
+                reachedHttpPath.set(true)
+                // Fixed harmless GET, no file bytes or secret; count actual socket arrivals.
+                transport.await(Request.Builder().url(server.url("/fixture-receipt")).build()).use { }
+            }
             val provider = object : ProviderClient {
                 override suspend fun listModels(): List<ModelInfo> = emptyList()
                 override suspend fun testConnection() = TestResult(true, "fixture")
                 override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                                  onDelta: (String) -> Unit): AgentResponse {
                     if (request.system.startsWith("Generate a concise title for this coding conversation.")) {
+                        if (title) try { sendFixtureReceipt() }
+                        finally { titleFinished.complete(Unit) }
                         return AgentResponse(text = "Fixture chat")
                     }
                     if (modelCalls.getAndIncrement() == 0) return AgentResponse(toolCalls = listOf(read))
                     admittedFixtureRead.set(request.messages.flatMap { it.toolResults }.any {
                         it.callId == read.id && !it.error && innocentNote in it.content
                     })
-                    if (revoke) {
-                        // Lose the actual persisted SAF grant, without asking the ViewModel to stop the run.
-                        app.contentResolver.releasePersistableUriPermission(tree, access)
-                        nativeWasWithdrawn.set(app.contentResolver.persistedUriPermissions.none { it.uri == tree })
-                    }
-                    reachedHttpPath.set(true)
-                    // Fixed harmless GET, no file bytes or secret; real OkHttp send is the measured sink.
-                    transport.await(Request.Builder().url(server.url("/fixture-receipt")).build()).use { }
+                    if (!title) sendFixtureReceipt()
                     return AgentResponse(text = "Fixture complete.")
                 }
             }
@@ -128,8 +142,9 @@ class NativeGrantEgressJiTTest {
             withTimeout(10_000) { vm.uiState.first { it.ready && !it.projectLoading } }
             assertTrue(vm.send("Read the fixture note in the shared folder."))
             val final = withTimeout(15_000) {
-                vm.uiState.first { !it.streaming && reachedHttpPath.get() }
+                vm.uiState.first { !it.streaming && (title || reachedHttpPath.get()) }
             }
+            if (title) withTimeout(15_000) { titleFinished.await() }
             assertTrue("The real app grant authorized a neutral read before any revocation", admittedFixtureRead.get())
             assertTrue("Reached the actual HTTP helper, not only the outer provider gate", reachedHttpPath.get())
             assertEquals("Only the opted-in first model call and the in-turn follow-up ran", 2, modelCalls.get())
@@ -137,7 +152,8 @@ class NativeGrantEgressJiTTest {
                 assertTrue("The test changed the native persisted grant", nativeWasWithdrawn.get())
                 assertEquals("A post-admission native grant loss must leave zero physical HTTP arrivals",
                     0, server.requestCount)
-                assertFalse(final.messages.any { it.text == "Fixture complete." })
+                assertEquals("Title revocation does not undo the prior completed reply", title,
+                    final.messages.any { it.text == "Fixture complete." })
             } else {
                 assertEquals(1, server.requestCount)
                 assertTrue(final.messages.any { it.text == "Fixture complete." })
