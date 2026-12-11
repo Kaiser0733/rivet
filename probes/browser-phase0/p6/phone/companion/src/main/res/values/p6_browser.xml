@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="p6_browser_name">P6 Quick Browser</string>
+    <string name="p6_browser_how_to_run">This is the companion for P6 Quick Test. To start a trial, open P6 Quick Test and tap Run A or Run B.</string>
+    <string name="p6_browser_info_safe">Opening this icon does not load a page or run a trial.</string>
+    <color name="p6_browser_icon_background">#293B81</color>
+</resources>

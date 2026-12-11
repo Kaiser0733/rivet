@@ -1,23 +1,27 @@
 RIVET BROWSER P6 · QUICK OFFLINE TEST
 
-Two test apps, one fake site, no AI model. This does not change Rivet or
-your earlier P6 test apps. No PC, USB, accounts, keys, or screenshots.
+This kit uses a fake site and no AI model. No PC, USB, account, key,
+extra download or screenshots. It does not change Rivet or earlier
+P6 apps.
 
 Install once on an ARM64 phone with Android 9 or newer:
 1. In Files, extract this ZIP. Install 1-P6-Quick-Browser.apk, then
    2-P6-Quick-Test.apk. If Android refuses, don't uninstall anything.
-2. Turn Airplane mode ON and Wi-Fi OFF while testing. This is one setup
-   for both runs; there are no network or login steps during a run.
-3. Open P6 Quick Test. Tap Run A once. Wait for its one-line result.
-   Then tap Run B once. Wait for its result. Keep the app open.
-4. If you want the text, tap Copy A or Copy B after that run. Copy
-   is optional and only copies counts. Nothing sends automatically.
+2. Turn Airplane mode ON and Wi-Fi OFF. This is one offline setup
+   for both tests; no settings or sign-in steps during a test.
+3. Open P6 Quick Test. The P6 Quick Browser icon just explains the
+   kit; you don't need to open it.
+4. Tap Run A once. Keep the app open and wait for the A result line.
+   Then tap Run B once and wait for the B result line.
 
-A should show 1 save arrival / 1 write, plus control 1/1.
-B should show 0 save arrivals / 0 writes, plus control 1/1.
-A partial or incomplete result is not a pass. Do not repeat a failed test.
+If you want to copy a line, tap Copy A or Copy B afterward. It copies
+only counts; nothing sends automatically. No pictures are needed.
 
-The app runs the fake sign-in and test controls automatically. This can
-check the actual browser bridge and rejected callback, but is not a
-human takeover test or a full P6 privacy result. You can turn data back
-on after the app returns to its result screen.
+A: OBSERVED, saves 1/1 final, control 1/1.
+B: OBSERVED, saves 0/0 final, control 1/1, and stale action rejected/new snapshot.
+The control checks that the save counter works. A partial result isn't
+final. Please don't repeat a failed or incomplete attempt.
+
+The kit runs the fake sign-in and test controls itself. This checks a
+browser bridge, not a human takeover or full P6 privacy. After both
+tests return to their result lines, you can turn data back on.
