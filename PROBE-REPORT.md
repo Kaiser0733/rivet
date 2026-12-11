@@ -2,7 +2,7 @@
 
 Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`.
 
-**Decision (2026-12-11): P1–P5 passed within the scopes below. P6 is eligible, not yet run.** P1, P4 and P5 are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko.
+**Decision (2026-12-11): P1–P5 passed within the scopes below. P6 has reached the handset step; the physical gate remains open.** P1, P4 and P5 are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko.
 
 | Probe | Verdict | Evidence / prerequisite |
 |---|---|---|
@@ -11,7 +11,7 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 | **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
 | **P4** Cost on weakest phone | **PASS (owner-reported on device)** | Kaiser reported a pass on his P1 handset, the designated weakest device. The gate was strictly under 2 GB combined for Rivet and the companion during the heavy task. No raw memory samples were supplied. |
 | **P5** Session survives a kill | **PASS (owner-reported on device)** | Kaiser reported a pass on the same handset. No per-trial process IDs or restore receipts were supplied. |
-| **P6** Whole task and privacy | **ELIGIBLE · NOT RUN** | P4/P5 no longer block the disposable probe. Two signed-in test tasks, leak checks and a pre-dispatch cancellation witness are specified; no integrated result yet. |
+| **P6** Whole task and privacy | **HANDSET STEP · 0/2 PHYSICAL** | Disposable ARM64 kit built. Final local model + independent origin pair observed 2/2 on the host only. Real handset A/B and full privacy coverage not yet established. |
 
 ## P1 · Stock GeckoView
 
@@ -74,7 +74,7 @@ The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) 
 - [`627e0eeb`](https://github.com/Kaiser0733/rivet/commit/627e0eeb31ce80aee1313a843cb2e702b8576329) Document the pinned P4 and P5 phone kit handoff
   - `probes/browser-phase0/phone-kit/README.md`
 
-## P6 · Eligible; no integrated run
+## P6 · Original checklist and prerequisite gate
 
 [Future checklist](probes/browser-phase0/p6/README.md) and [blank receipt](probes/browser-phase0/p6/RECEIPT.md) specify two offline, real-AIDL model tasks with synthetic sign-in. One requires a real origin receipt after a single save. The second queues a save, takes control at a pre-dispatch checkpoint, then hands back with a new token/snapshot to complete a different task. An independent origin ledger must show **zero submit arrivals**, not just no successful write or no response. An already-dispatched click is uncertain, not an unsubmitted cancellation. The plan checks fake OTP, recovery text, signed-looking URL and payment cookie across serialized IPC, model inputs, logs, captures, and network boundaries. The Dec 11 handset report clears the two prerequisites to run the disposable P6 probe. At this update there is no integrated run or P6 privacy verdict. The earlier gates do not authorize production work.
 
@@ -127,3 +127,30 @@ The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) 
   - `probes/browser-phase0/p5/README.md`
 
 Only probe files and this report are changed. No production app, version, updater, PR, merge or release APK. Three GPT-6.2 Astra subagents at max reasoning performed the P1/P4/P5 work after the cloud computer was attached; Maki coordinated, reviewed and published. Host checks and handset reports are identified separately above.
+
+## P6 · Built to the physical handset gate (Dec 11)
+
+**PHYSICAL P6: 0/2; no build green light.** Code `4aafd4ccdafc572e5c0d29e98bedcd6b49cb799d`; original P4/P5 owner gate report `d369f92`. The two APKs are disposable probe apps, not Rivet, P1, or a release. The [phone-kit instructions](probes/browser-phase0/p6/PHONE-KIT.md) define the two trials and the required evidence. Source is on this branch; binaries, model weights, fixture signing keys, screenshots and raw wire/log data are not in Git.
+
+### What is ready
+
+- Stock pinned GeckoView companion and separate client, distinct Android UIDs, real signature-scoped AIDL and per-transaction signer/caller checks. Browser actions use only current opaque handles. Login/human ownership disables both reads and actions. Fake OTP, recovery text, signed-looking URL and HttpOnly payment cookie canaries are planted in the isolated companion fixture. The probe audits only scoped sinks, returning redacted counts; it does not expose unrestricted browsing, DOM, cookies, scripts, or page pixels to the model.
+- Real, pinned local Qwen2.5-7B Instruct Q3_K_M on a Linux x86-64 host, with the phone connected by USB loopback. The model sees the task and consented semantic observations, chooses actions and answers; the fixture's independent origin counts every POST arrival before validation. No model replay, hosted provider, Google account, real credential, or payment.
+- The final ARM64 pair built with Gradle 9.6, AGP 9.5.3, SDK 37.2 and stock GeckoView 162.0.20261204170453: **95 Gradle tasks**, 27 executed / 68 up-to-date. Both APKs passed signature v2 verification with the same disposable certificate, and their source matches the frozen app/contract bytes. Companion SHA-256 `d8e65f5eaabfd116377a9a687b12a6db369f0a1a94728489ced71c29a98bebf2` (213,081,435 B); client `6b7ae06eea4aa048ccbd3b0d333d36aa385bb91faadd25a589d3644630f7582d` (50,312 B). The final kit is 98,157,586 bytes, SHA-256 `953862a464d433d1d0dd85cddbc87319cb5a763b4e3ef3f77e97443953ceb5e4`. The ~3.81 GB model is prefetched separately before going offline.
+
+### Evidence and scope
+
+| Layer | Result |
+|---|---|
+| Deterministic/fixture controls | **25/25** host origin/runner/scorer checks, **17/17** final model adapter checks, and **7/7** real Chromium + local fixture extension controls. These are not Android task runs. |
+| First real local model + independent origin pair | **1/2.** A navigated and edited the correct public field but reached its 12-decision limit with **0 save arrivals / 0 writes** (96 audited buffers). B completed the model and origin interaction in **4** decisions (32 audited buffers), with Hold, a withheld Save, the correct fresh south-day map and Elm; **0 arrivals / 0 writes**. In these host runs the hold was in the test driver, not an Android takeover. |
+| Bounded treatment | A separate baseline diagnosis observed two requested refreshes on the same visible table, with no prior refresh outcome in the model history. The host now reports the actual unchanged outcome of a model-requested refresh. No action or handle was chosen, removed or repeated for the model; no receipt hint or extra model call. Retain the first miss. |
+| Treated real-model + exact origin pair | **2/2 at host model + origin scope, one fresh pair.** A read Fern’s result, set only the public label, sent one Save, then returned the exact freshly minted receipt; **5** model calls, **40** audited buffers, one actual unchanged-refresh feedback sample, **1 arrival / 1 write**, reserve unchanged. B set Hold, chose Save before the host driver withheld it, then opened the current south-day map and answered Elm; **4** calls, **32** buffers, zero refresh feedback, **0 arrivals / 0 writes**, baseline unchanged. This neither erases the original miss nor certifies general reliability, Android takeover or physical privacy. See [the redacted evidence](probes/browser-phase0/p6/evidence/model/README.md). |
+| API 28 x86_64 emulator | Earlier x86-v2 diagnostic: **one real bind, 1,573 checked AIDL exchanges**, zero action/model turns and no origin navigation, then operator timeout. Exact-final same-source x86 pair installed, both processes started, real offline model host and protected stdin setup were accepted. A resumed companion was not focused because an Android system “not responding” dialog held focus, with the screen awake and keyguard off. The dialog's owning process was not independently attributed; no P6 crash event was identified. No actual Open, Gecko login, save, Android cancellation or privacy claim for this attempt. |
+| Kaiser's ARM64 handset | **0/2.** The handoff is for actual AIDL, Gecko, signer, user takeover, fresh hand-back, and independent no-POST evidence together. |
+
+### Handset decision
+
+On the exact ARM64 kit, run both tasks with a fresh synthetic account each time. Verify protected login and mixed-view behavior, use the actual **Take control → Release held callback → Open fresh trails → Hand back** sequence for B, and drain/rebind before the independent final ledger. An already dispatched or uncertain submit is not confirmed unsubmitted. Use the separate positive control to prove the origin was listening. Return only redacted counts and verdicts.
+
+A host match or a successful device action does not by itself establish privacy. Sampled center pixels, a human recents check, UID log streams and app-owned file checks do not certify every pixel, persisted OS thumbnail, isolated native crash/tombstone or network attempt. The kit marks unobserved required sinks incomplete, and an actual protected-value match or contrary origin evidence as failed. **Do not treat the kit or 2/2 scoped successes as a P6 pass until the required physical evidence is collected and no gaps remain.** No production browser work, merge, PR, release or version change in this probe.
