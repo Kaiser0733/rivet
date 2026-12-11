@@ -1,0 +1,43 @@
+RIVET BROWSER P6 · PHONE-ONLY TEST
+
+This uses two separate test apps, a fake site and a fixed test stub.
+It does not change Rivet or sign in to Google. There is no AI model.
+No PC, USB, typing, account, API key or separate model download.
+
+INSTALL ONCE (Android 9+ with ARM64)
+1. In Files, open the ZIP you downloaded and extract it.
+2. Tap 1-P6-Browser-Companion.apk, then Install and Done.
+3. Tap 2-P6-Phone-Test.apk, then Install and Done.
+   If Android asks, allow installs from the Files app to install these
+   two APKs. If it still refuses, stop; don't uninstall Rivet.
+4. Turn Airplane mode ON. Make sure Wi-Fi stays OFF.
+   Open P6 Phone Test. Keep its browser open during each trial.
+
+TRIAL A
+5. Tap Start Trial A, then Open fixture login.
+6. When each button appears, tap:
+   Continue to fixture sign-in → Sign in to the fixture
+   → Allow this offline trial → Open safe task
+7. Wait for Open P6 receipt. Tap it to return.
+   A should show 1 save arrival and 1 write, plus Control 1 / 1.
+   Screenshot Trial A here in P6 Phone Test.
+
+TRIAL B
+8. Tap Start Trial B, then Open fixture login.
+9. Repeat the four taps in step 6. When the save is held, tap these
+   as they appear:
+   Take control → Release held callback → Open fresh trails → Hand back
+   Do not tap a web Save, and don't switch apps before the receipt.
+10. Tap Open P6 receipt.
+    B should show 0 save arrivals and 0 writes, plus Control 1 / 1.
+    B also needs the rejected callback and fresh handles.
+    Screenshot Trial B here in P6 Phone Test.
+
+If a step stalls or fails, press Android Back. The app marks or keeps the
+failed/incomplete receipt; it does not replay a save. Do not edit anything.
+Only screenshot the P6 Phone Test results, not the web page.
+You can turn data back on afterward and share that screenshot.
+
+BRIDGE PATH OBSERVED is not P6 PASS. This only tests this fake fixture and
+its sampled on-device channels. Real models/providers, device-wide logs,
+crash data, Recents and system/persisted screenshot privacy are not verified.

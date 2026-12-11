@@ -1,0 +1,27 @@
+def keyStorePath = System.getenv('P6_SIGN_STORE')
+def password = System.getenv('P6_SIGN_PASS')
+def pin = System.getenv('P6_CERT_SHA256')
+if (!keyStorePath || !password || !(pin ==~ /[a-f0-9]{64}/)) {
+    throw new GradleException('Use phone/build_pair.py to create the disposable, pinned signer.')
+}
+android {
+    buildFeatures { buildConfig = true }
+    defaultConfig { buildConfigField 'String', 'P6_CERT_SHA256', "\"${pin}\"" }
+    signingConfigs {
+        probePair {
+            storeFile = file(keyStorePath)
+            storePassword = password
+            keyAlias = 'probe'
+            keyPassword = password
+        }
+    }
+    buildTypes {
+        debug {
+            debuggable = false
+            signingConfig = signingConfigs.probePair
+        }
+    }
+}
+androidComponents {
+    beforeVariants(selector().withBuildType('release')) { it.enable = false }
+}
