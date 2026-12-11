@@ -104,6 +104,9 @@ class NativeGrantEgressJiTTest {
                 override suspend fun testConnection() = TestResult(true, "fixture")
                 override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                                  onDelta: (String) -> Unit): AgentResponse {
+                    if (request.system.startsWith("Generate a concise title for this coding conversation.")) {
+                        return AgentResponse(text = "Fixture chat")
+                    }
                     if (modelCalls.getAndIncrement() == 0) return AgentResponse(toolCalls = listOf(read))
                     admittedFixtureRead.set(request.messages.flatMap { it.toolResults }.any {
                         it.callId == read.id && !it.error && innocentNote in it.content

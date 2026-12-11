@@ -4,9 +4,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
@@ -47,28 +49,34 @@ class UserPromptSettingsTest {
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         val models = ModelsViewModel(app)
         val visible = mutableStateOf(true)
+        fun awaitChoice(label: String) {
+            // A preference read is real disk I/O, not part of Compose's frame clock.
+            compose.waitUntil(10_000) {
+                runCatching { compose.onNodeWithText(label).assertIsSelected() }.isSuccess
+            }
+        }
         try {
             compose.setContent { if (visible.value) RivetApp("test", chat, providers, models) }
             compose.onNodeWithContentDescription("Open sidebar").performClick()
             compose.onNodeWithText("Settings").performClick()
             compose.onNodeWithText("System prompt").performClick()
-            compose.onNodeWithText("Defaults").assertIsSelected()
+            awaitChoice("Defaults")
             compose.onNodeWithText("Blank").performClick()
-            compose.onNodeWithText("Save for new chats").performClick()
+            compose.onNodeWithText("Save for new chats").performScrollTo().performClick()
             compose.waitUntil(5_000) {
                 runCatching { compose.onNodeWithText("Saved for new chats.").assertIsDisplayed() }.isSuccess
             }
             compose.onNodeWithText("Defaults").performClick()
-            compose.onNodeWithText("Cancel").performClick()
+            compose.onNodeWithText("Cancel").performScrollTo().performClick()
             compose.onNodeWithText("Blank").assertIsSelected()
             compose.onNodeWithText("Custom").performClick()
-            compose.onNodeWithText("Your instructions").performTextInput("Keep examples about apricots.")
-            compose.onNodeWithText("Cancel").performClick()
+            compose.onNode(hasSetTextAction()).performTextInput("Keep examples about apricots.")
+            compose.onNodeWithText("Cancel").performScrollTo().performClick()
             compose.onNodeWithText("Blank").assertIsSelected()
 
             compose.onNodeWithContentDescription("Back").performClick()
             compose.onNodeWithText("System prompt").performClick()
-            compose.onNodeWithText("Blank").assertIsSelected()
+            awaitChoice("Blank")
         } finally {
             compose.runOnIdle { visible.value = false }
             compose.waitForIdle()

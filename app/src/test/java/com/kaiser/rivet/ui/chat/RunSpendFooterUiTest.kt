@@ -18,7 +18,6 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
-import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,20 +49,21 @@ class RunSpendFooterUiTest {
     @Before fun setMain() = Dispatchers.setMain(Dispatchers.Unconfined)
     @After fun resetMain() = Dispatchers.resetMain()
 
-    private fun footer(main: ProviderConfig, title: ProviderConfig, expected: String) {
+    private fun footer(main: ProviderConfig, titleUsage: AgentUsage, expected: String) {
         val app: Application = RuntimeEnvironment.getApplication()
-        val current = AtomicReference(main)
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         val chat = ChatViewModel(app, CodingSessions(app), ProviderRuntimeSource {
-            ProviderRuntimeResult.Ready(current.get(), "fixture")
+            ProviderRuntimeResult.Ready(main, "fixture")
         }, { _, _ -> object : ProviderClient {
             override suspend fun listModels() = emptyList<ModelInfo>()
             override suspend fun testConnection() = TestResult(true, "OK")
             override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                              onDelta: (String) -> Unit): AgentResponse {
                 val isTitle = request.system.startsWith("Generate a concise title")
-                if (!isTitle) current.set(title)
-                return AgentResponse(if (isTitle) "Fixture title" else "Run finished", usage = AgentUsage(10_000, 1_000))
+                // Model cost receipts can differ without silently switching the route
+                // that receives the title's transcript. No destination changes here.
+                val usage = if (isTitle) titleUsage else AgentUsage(10_000, 1_000)
+                return AgentResponse(if (isTitle) "Fixture title" else "Run finished", usage = usage)
             }
         } })
         try {
@@ -87,10 +87,10 @@ class RunSpendFooterUiTest {
     }
 
     @Test fun theFooterLabelsAPartiallyPricedRun() =
-        footer(paid, paid.copy(baseUrl = "https://gateway.example/v1"), "Known subtotal $0.0017 (some calls unpriced)")
+        footer(paid, AgentUsage(totalTokens = 11_000), "Known subtotal $0.0017 (some calls unpriced)")
 
     @Test fun aFreeCallAfterAPaidOneLeavesTheFullAmountVisible() =
-        footer(paid, free, "Estimated run cost $0.0017")
+        footer(paid, AgentUsage(inputTokens = 0, outputTokens = 0, totalTokens = 0), "Estimated run cost $0.0017")
 
-    @Test fun theFooterShowsAZeroRateAsFree() = footer(free, free, "Free ($0.00)")
+    @Test fun theFooterShowsAZeroRateAsFree() = footer(free, AgentUsage(10_000, 1_000), "Free ($0.00)")
 }

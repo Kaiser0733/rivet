@@ -55,7 +55,7 @@ class UserPromptWireJiTTest {
     private val second = ProviderConfig("astra-fixture", ProviderType.ChatGptPlan, "Astra fixture",
         "https://api.openai.com/v1", "gpt-6.2-astra", reasoning = ReasoningLevel.Max)
 
-    @Test fun stopSwitchRepeatAndReopenRetainsExactlyTheAppliedCustomChoice() = runBlocking {
+    @Test fun stopSwitchRepeatAndReopenRetainsExactlyTheAppliedCustomChoice() = runBlocking<Unit> {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val app = RuntimeEnvironment.getApplication()
         val sessions = CodingSessions(app)

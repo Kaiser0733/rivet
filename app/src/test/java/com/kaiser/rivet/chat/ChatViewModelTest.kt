@@ -24,6 +24,7 @@ import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.validatedContext
+import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
@@ -760,7 +761,11 @@ class ChatViewModelTest {
         assertNotNull("manual request did not finish, provider calls=${provider.requests.size}", done)
         assertNull(vm.uiState.value.errorDetails, done!!.error)
         assertTrue(provider.requests.first().tools.any { it.name == "skill" })
-        assertTrue(provider.requests.first().system.contains("rivet-manual"))
+        val first = provider.requests.first()
+        assertFalse("Skill evidence is not a system instruction", first.system.contains("rivet-manual"))
+        assertTrue(first.messages.any {
+            it.provenance == com.kaiser.rivet.agent.MessageProvenance.Evidence && it.text.contains("rivet-manual")
+        })
         assertTrue(provider.requests[1].messages.flatMap { it.toolResults }.single().content.contains("Settings → Autonomy"))
     }
 
@@ -1805,8 +1810,12 @@ class ChatViewModelTest {
         val completed = await(viewModel) { !it.streaming && it.messages.lastOrNull()?.text == "Done" }
         val expected = listOf(AgentMessage.user("Fix it"), AgentMessage.assistant("Done"))
         val saved = store.load()
-        assertEquals(expected, completed.messages.filter { it.role != AgentRole.Context })
-        assertEquals(expected, saved.messages.filter { it.role != AgentRole.Context })
+        val visible = completed.messages.filter { it.role != AgentRole.Context }
+        val persisted = saved.messages.filter { it.role != AgentRole.Context }
+        assertEquals(expected.map { it.role to it.text }, visible.map { it.role to it.text })
+        assertEquals("The visible and durable event keep the same admission", visible, persisted)
+        assertNotNull("The user's routed request is pinned even in the legacy storage fixture",
+            persisted.first().composerRoute)
         assertFalse(saved.interrupted)
     }
 
@@ -1951,7 +1960,7 @@ class ChatViewModelTest {
         assertTrue(unknown.error)
         assertTrue(unknown.content.contains("outcome is unknown"))
         assertEquals(1, restored.messages.count { it.validatedContext()?.kind == SkillContext.KIND })
-        assertEquals(7, CodingSessions(app).fullEventCount(header.id))
+        assertEquals(7 + restored.messages.count { it.newPromptFact() }, CodingSessions(app).fullEventCount(header.id))
 
         val nextProvider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continuing"))))
         val resumed = newChatViewModel(app, CodingSessions(app),
@@ -2140,7 +2149,7 @@ class ChatViewModelTest {
         assertEquals(1, sessions.recent(id).count {
             it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
         })
-        assertEquals(70, sessions.fullEventCount(id))
+        assertEquals(70 + sessions.load(id).messages.count { it.newPromptFact() }, sessions.fullEventCount(id))
         assertTrue(AgentContext.serializedBytes(sessions.load().messages) <
             AgentContext.serializedBytes(history) / 2)
         assertEquals("", sessions.load().summary)
@@ -2172,7 +2181,7 @@ class ChatViewModelTest {
         await(switched) { !it.streaming && it.messages.lastOrNull()?.text == "After switch" }
         assertEquals("model-b", switchedProvider.requests.single().model)
         assertTrue(switchedProvider.requests.single().messages.last().text.contains("Follow up"))
-        assertEquals(72, sessions.fullEventCount(id))
+        assertEquals(72 + sessions.load(id).messages.count { it.newPromptFact() }, sessions.fullEventCount(id))
     }
 
     @Test fun knownCapacityPreparesContextBelowOldByteThreshold() = runBlocking {
@@ -2209,7 +2218,7 @@ class ChatViewModelTest {
         assertEquals(1, sessions.recent(id).count {
             it.validatedContext()?.kind == com.kaiser.rivet.agent.CompactionNotice.KIND
         })
-        assertEquals(history.size + 4, sessions.fullEventCount(id))
+        assertEquals(history.size + 4 + sessions.load(id).messages.count { it.newPromptFact() }, sessions.fullEventCount(id))
     }
 
     @Test fun aCloudRequestOverTheKnownWindowStopsBeforeTheProvider() = runBlocking {
@@ -2260,7 +2269,11 @@ class ChatViewModelTest {
 
         assertNull(complete.error)
         val original = history + AgentMessage.user("Continue") + AgentMessage.assistant("Continued")
-        assertEquals(original, sessions.recent(id).filter { it.role != AgentRole.Context })
+        val visible = sessions.recent(id).filter { it.role != AgentRole.Context }
+        assertEquals(history, visible.take(history.size))
+        assertEquals(original.drop(history.size).map { it.role to it.text },
+            visible.drop(history.size).map { it.role to it.text })
+        assertNotNull(visible[history.size].composerRoute)
         assertTrue(AgentContext.serializedBytes(sessions.load().messages) < AgentContext.serializedBytes(original))
         assertEquals("", sessions.load().summary)
         assertEquals(2, provider.requests.size)
@@ -2304,10 +2317,12 @@ class ChatViewModelTest {
         await(viewModel) { !it.streaming }
 
         val restored = CodingSessions(app).load()
-        assertEquals(history + AgentMessage.user("Continue"),
-            restored.messages.filter { it.role != AgentRole.Context })
+        val visible = restored.messages.filter { it.role != AgentRole.Context }
+        assertEquals(history, visible.dropLast(1))
+        assertEquals(AgentRole.User to "Continue", visible.last().let { it.role to it.text })
+        assertNotNull(visible.last().composerRoute)
         assertEquals("", restored.summary)
-        assertEquals(history.size + 2, sessions.fullEventCount(id))
+        assertEquals(history.size + 2 + restored.messages.count { it.newPromptFact() }, sessions.fullEventCount(id))
         assertFalse(restored.interrupted)
     }
 
@@ -2591,14 +2606,22 @@ class ChatViewModelTest {
         val a = requireNotNull(sessions.load().id)
         val b = requireNotNull(sessions.create(null).id)
         sessions.select(a)
-        val store = com.kaiser.rivet.storage.ProviderStore(app)
-        val first = ProviderConfig("chat-a-model", ProviderType.Local, "First", "local://", "first-model")
-        val second = ProviderConfig("chat-b-model", ProviderType.Local, "Second", "local://", "second-model")
+        // Use two locally stored, synthetic hosted configs instead of pretending two
+        // GGUFs are installed. All model sends still hit only the fixture client.
+        val secrets = com.kaiser.rivet.storage.SecretStore(app,
+            javax.crypto.spec.SecretKeySpec(ByteArray(32), "AES"))
+        val store = com.kaiser.rivet.storage.ProviderStore(app, secrets)
+        val first = ProviderConfig("chat-a-model", ProviderType.OpenAiCompatible, "First",
+            "https://first.example.invalid/v1", "first-model")
+        val second = ProviderConfig("chat-b-model", ProviderType.OpenAiCompatible, "Second",
+            "https://second.example.invalid/v1", "second-model")
         store.save(first)
         store.save(second)
+        assertTrue(secrets.saveApiKey(first.id, "fixture-first"))
+        assertTrue(secrets.saveApiKey(second.id, "fixture-second"))
         store.setActive(first.id)
         val provider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Used the conversation model."))))
-        val viewModel = newChatViewModel(app, sessions, StoredProviderRuntimeSource(app), { _, _ -> provider })
+        val viewModel = newChatViewModel(app, sessions, StoredProviderRuntimeSource(store, secrets), { _, _ -> provider })
         await(viewModel) { it.ready && !it.projectLoading && it.currentSessionId == a }
         store.setActive(second.id)
         viewModel.resumeSession(b)
@@ -4136,7 +4159,7 @@ class ChatViewModelTest {
             override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                 onDelta: (String) -> Unit): AgentResponse {
                 requests++
-                val last = request.messages.lastOrNull { it.role == com.kaiser.rivet.agent.AgentRole.User }?.text.orEmpty()
+                val last = request.messages.lastOrNull { it.isHumanUserTurn }?.text.orEmpty()
                 requested += last
                 if (last.contains("First")) releaseFirst.await()
                 val answer = if (last.contains("First")) "first done" else "second done"
@@ -4287,6 +4310,12 @@ class ChatViewModelTest {
         assertEquals(user, first.messages.last())
         assertTrue(second.messages.none { it.text.contains("first task") })
     }
+
+    /** New bounded app evidence may add physical events, never transcript messages. */
+    private fun AgentMessage.newPromptFact(): Boolean = validatedContext()?.let {
+        it.kind == com.kaiser.rivet.agent.TimeContext.KIND ||
+            it.kind == SkillContext.KIND && it.workspaceId == null
+    } == true
 
     private suspend fun await(viewModel: ChatViewModel, predicate: (ChatUiState) -> Boolean): ChatUiState =
         withTimeout(5_000) { viewModel.uiState.first(predicate) }
@@ -5199,6 +5228,11 @@ class ChatViewModelTest {
         val vm = newChatViewModel(app, store, source) { _, _ -> provider }
         awaitProject(vm) { it.ready && !it.projectLoading }
         val question = AgentMessage.user("Check each step")
+        fun assertQuestionPinned(messages: List<AgentMessage>) {
+            val matches = messages.filter { it.role == AgentRole.User && it.internalContext == null && it.text == question.text }
+            assertEquals("The accepted mid-run question stays visible exactly once", 1, matches.size)
+            assertNotNull("It keeps its admitted route", matches.single().composerRoute)
+        }
         try {
             assertTrue(vm.send("Wait here"))
             withTimeout(15_000) { firstStarted.await() }
@@ -5209,19 +5243,19 @@ class ChatViewModelTest {
             val during = vm.uiState.value
             assertTrue(during.streaming)
             assertEquals(55, store.recent(id, 200).count { it.role == AgentRole.Tool })
-            assertTrue("The accepted mid-run prompt fell out of the live transcript", question in during.messages)
+            assertQuestionPinned(during.messages)
             assertTrue(during.messages.size > 100)
         } finally {
             finishFirst.complete(Unit)
             finishSecond.complete(Unit)
         }
         val finished = awaitProject(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Finished the long check" }
-        assertTrue(question in finished.messages)
+        assertQuestionPinned(finished.messages)
         awaitRunCleanup(vm, id)
         vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
         val reopened = newChatViewModel(app, CodingSessions(app), source) { _, _ -> provider }
         val restored = awaitProject(reopened) { it.ready && it.currentSessionId == id && !it.projectLoading }
-        assertTrue("A fresh store and ViewModel must restore the prompt", question in restored.messages)
+        assertQuestionPinned(restored.messages)
         assertTrue(restored.messages.size > 100)
     }
 
