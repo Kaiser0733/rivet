@@ -15,6 +15,7 @@ import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.runtime.RuntimeController
 import com.kaiser.rivet.agent.RunPhase
+import com.kaiser.rivet.agent.RunJournal
 import com.kaiser.rivet.agent.SkillCatalog
 import com.kaiser.rivet.browser.BrowserDrivingLease
 import com.kaiser.rivet.browser.BrowserSession
@@ -63,6 +64,8 @@ internal object ChatSupervisorServices {
         systemInstruction: (Boolean, String) -> String,
         activityFor: (String) -> String,
         poolState: () -> SubagentPoolState,
+        parentAuthorityIsLive: () -> Boolean,
+        workerJournal: (sessionId: String, runId: String) -> RunJournal,
     ): RunServices = RunServices(
         workspaceId = workspaceId,
         runId = runId,
@@ -90,7 +93,9 @@ internal object ChatSupervisorServices {
         systemInstruction = systemInstruction,
         activityFor = activityFor,
         readAutonomyMode = readAutonomyMode,
-        workspaceIsCurrent = { true },
+        workspaceIsCurrent = { parentAuthorityIsLive() },
+        parentAuthorityIsLive = parentAuthorityIsLive,
+        workerJournal = parentSessionId?.let { id -> workerJournal(id, runId) },
         commandBlocker = {
             try {
                 runtime.commandBlocker()

@@ -1,6 +1,9 @@
 package com.kaiser.rivet.subagent
 
 import com.kaiser.rivet.agent.AgentApprovalGate
+import com.kaiser.rivet.agent.ActionAuthority
+import com.kaiser.rivet.agent.RunJournal
+import com.kaiser.rivet.agent.ScopedActionReceipts
 import com.kaiser.rivet.agent.AgentLoop
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
@@ -48,6 +51,7 @@ import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
 import com.kaiser.rivet.provider.OpenAiCompatibleClient
 import com.kaiser.rivet.provider.metered
+import com.kaiser.rivet.provider.inActionScope
 import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.runtime.RunCheckpointGate
@@ -100,6 +104,8 @@ internal class RunServices(
     },
     val readAutonomyMode: suspend () -> AutonomyMode = { AutonomyMode.Ask },
     val workspaceIsCurrent: suspend () -> Boolean = { true },
+    val parentAuthorityIsLive: (() -> Boolean)? = null,
+    val workerJournal: RunJournal? = null,
     val commandBlocker: suspend () -> String? = { null },
     val backgroundBlocker: suspend () -> String? = { null },
     val canStartPreview: () -> Boolean = { true },
@@ -133,6 +139,20 @@ internal class WorkerRunner(
         onUpdate: suspend (WorkerRecord) -> Unit,
     ): WorkerRecord {
         var currentWorker = initialWorker
+        val parentAuthority = services.parentAuthorityIsLive
+        val receiptLog = try {
+            val sessionId = currentWorker.parentSessionId
+            val journal = services.workerJournal
+            if (sessionId == null || journal == null) null else
+                ScopedActionReceipts.open(journal, currentWorker.id, sessionId, resuming)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        val authority = parentAuthority?.let { live ->
+            ActionAuthority(
+                ownerIsLive = { live() && pauseSignal() == null && !stoppedByUser() },
+                scopeIsLive = services.workspaceIsCurrent,
+            )
+        }
         val loadedSkills = setOfNotNull(skill?.name ?: initialWorker.skill)
         val executor = services.createExecutor(loadedSkills)
         val tools = buildList {
@@ -192,7 +212,8 @@ internal class WorkerRunner(
 
         var activeSummary = loadedTranscript?.summary ?: currentWorker.summary
         var browserLine = withContext(coordinatorContext) { services.browserContextLine() }
-        val metered = client.metered { usage, estimated -> services.recordSpend(config, usage, estimated) }
+        val meteredClient = client.metered { usage, estimated -> services.recordSpend(config, usage, estimated) }
+        val metered = if (authority == null) meteredClient else meteredClient.inActionScope(authority)
         val context = ContextPreparation(
             store = services.workerStore,
             sessionId = currentWorker.id,
@@ -261,6 +282,11 @@ internal class WorkerRunner(
                 }
             }
             val loop = AgentLoop(
+                actionAuthority = authority,
+                resumeReceipts = receiptLog?.attempts.orEmpty(),
+                journalTool = { key, receipt ->
+                    if (parentAuthority != null) checkNotNull(receiptLog).write(key, receipt)
+                },
                 secretValues = services.secretValues(),
                 requestModel = { messages, _, onText ->
                     browserLine = withContext(coordinatorContext) { services.browserContextLine() }
@@ -400,7 +426,7 @@ internal class WorkerRunner(
                     }
                 },
                 describeDestructive = { req -> executor?.describeDestructive(req) ?: req },
-                workspaceIsCurrent = services.workspaceIsCurrent,
+                workspaceIsCurrent = authority?.let { it::isLive } ?: services.workspaceIsCurrent,
                 mutationBlocker = { call ->
                     when (call.name) {
                         "run_command" -> services.commandBlocker()

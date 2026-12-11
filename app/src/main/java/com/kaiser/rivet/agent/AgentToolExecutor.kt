@@ -652,6 +652,7 @@ class AgentToolExecutor(
                     ) {
                         execute(call) {
                             val selected = currentWorkspaceIdentity()
+                            requireCurrentAction()
                             val stopped = selected == identity && managedProcesses?.stop(args.processId, identity) == true
                             if (!stopped) throw AgentWorkspaceFailure("process_unavailable")
                             success(call, buildJsonObject {
@@ -702,10 +703,12 @@ class AgentToolExecutor(
                         AgentApprovalRequest(call, if (external) "Download file" else "Download project file",
                             "$target\nFrom $host over HTTPS" + if (external) NO_EXTERNAL_UNDO else ""),
                         resultContentLimitBytes = DOWNLOAD_RESULT_BYTES,
+                        validateTarget = { !external || externalTargetsAreCurrent(call) },
                         effect = if (external) AgentToolEffect.WorkspaceMutation else AgentToolEffect.Download,
                         modelRequestsApproval = args.askUser,
                     ) {
                         execute(call) {
+                            requireCurrentAction()
                             client.download(args.url, contentHash).use { staged ->
                                 val saved = FileInputStream(staged.file).use { input ->
                                     workspace.writeDownloaded(target, input, overwriteHash)
@@ -786,8 +789,14 @@ class AgentToolExecutor(
                 else BasicAutonomyRisk.Elevated,
             modelRequestsApproval = modelRequestsApproval,
             memoryFact = memoryFact,
+            validateTarget = { !external || externalTargetsAreCurrent(call) },
         ) { execute(call) { action() } }
     }
+
+    private suspend fun externalTargetsAreCurrent(call: AgentToolCall): Boolean =
+        try { externalTargets(call) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
 
     private suspend fun externalTargets(call: AgentToolCall): Boolean {
         val router = workspace as? RoutedAgentWorkspace ?: return false
@@ -839,6 +848,8 @@ class AgentToolExecutor(
     private suspend fun execute(call: AgentToolCall, action: suspend () -> AgentToolResult): AgentToolResult = try {
         action()
     } catch (e: CancellationException) {
+        throw e
+    } catch (e: ActionNoLongerAuthorized) {
         throw e
     } catch (e: WorkspaceFailure) {
         failure(call, e.reason.name.lowercase())

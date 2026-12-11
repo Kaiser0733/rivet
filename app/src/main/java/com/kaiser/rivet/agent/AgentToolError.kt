@@ -38,6 +38,8 @@ internal object AgentToolError {
         "too_long" to "The memory fact is too long. Keep one fact under 500 characters.",
         "reserved_memory" to "Project memory belongs to the user. Use the remember tool; file tools cannot edit .rivet/memory.md directly.",
         "approval_unavailable" to "Rivet could not safely request confirmation for this operation, so it stopped.",
+        "approval_expired" to "The review expired. Nothing was sent. Request a fresh review if still needed.",
+        "action_revoked" to "The turn or action is no longer active. Rivet withheld it.",
         "approval_changed" to "The target or workspace changed while approval was pending. Rivet withheld the action.",
         "process_limit" to "Rivet already has the maximum number of active project operations. Stop one in Tools and retry.",
         "output_unavailable" to "Cached command output expired or does not exist. Re-run the command with grep, tail, or max_lines.",

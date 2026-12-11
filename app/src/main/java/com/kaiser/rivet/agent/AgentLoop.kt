@@ -73,8 +73,14 @@ class AgentLoop(
     private val canPersistOptionalContext: (suspend (List<AgentMessage>) -> Boolean)? = null,
     private val storeToolResult: suspend (AgentToolCall, String) -> String? = { _, _ -> null },
     private val canUndoProjectDelete: (String) -> Boolean = { false },
+    private val actionAuthority: ActionAuthority? = null,
+    private val advisoryRepeatReminders: Boolean = true,
 ) {
-    private data class MemoryProposal(val tool: PreparedAgentTool, val fact: String, val asksUser: Boolean)
+    private data class MemoryProposal(
+        val tool: PreparedAgentTool,
+        val fact: String,
+        val asksUser: Boolean,
+    )
 
     suspend fun run(
         initial: List<AgentMessage>,
@@ -100,6 +106,8 @@ class AgentLoop(
     ) {
         private val messages = initial.toMutableList()
         private val priorAttempts = previousToolReceipts(initial) + resumeReceipts
+        // Keep unknown sends fenced even if the model chooses another call ID in this run.
+        private val unresolvedAttempts = mutableMapOf<String, RunToolReceipt>()
         private val createdPaths = mutableSetOf<String>()
         private val createdDirectories = mutableSetOf<String>()
         private val movedExistingPaths = mutableSetOf<String>()
@@ -175,6 +183,8 @@ class AgentLoop(
                     requestWithRetry(streamed)
                 }
             } catch (_: WorkspaceChangedDuringRetry) {
+                return result(AgentStopReason.WorkspaceChanged)
+            } catch (_: ActionNoLongerAuthorized) {
                 return result(AgentStopReason.WorkspaceChanged)
             } catch (_: ProviderError.EmptyResponse) {
                 return result(AgentStopReason.EmptyResponse)
@@ -275,6 +285,8 @@ class AgentLoop(
         }
 
         private suspend fun requestOnce(streamed: StringBuffer): AgentResponse {
+            currentCoroutineContext().ensureActive()
+            if (actionAuthority != null && !workspaceIsCurrent()) throw WorkspaceChangedDuringRetry()
             val dsml = DsmlToolCalls { text ->
                 if (text.isNotEmpty()) {
                     streamed.append(text)
@@ -337,9 +349,36 @@ class AgentLoop(
                 lastCallKey = key
                 consecutiveCalls = 1
             }
-            if (consecutiveCalls in REPEAT_REMINDER_THRESHOLDS) {
+            if (advisoryRepeatReminders && consecutiveCalls in REPEAT_REMINDER_THRESHOLDS) {
                 repeatReminders += repeatReminder(call, consecutiveCalls).event()
             }
+        }
+
+        private fun dispatch(
+            tools: List<PreparedAgentTool>,
+            recordedMode: AutonomyMode,
+            review: ActionReview,
+            asks: Boolean,
+        ) = ActionDispatch {
+            when {
+                !workspaceIsCurrent() || actionAuthority?.isLive() == false -> "workspace_changed"
+                tools.any { !it.validateTarget() } -> "approval_changed"
+                tools.any { it.replay == ActionReplay.SingleAttempt || it.requiresNativeConsent } &&
+                    currentAutonomyMode() != recordedMode -> "approval_changed"
+                asks && actionAuthority != null && !review.active() -> "approval_expired"
+                else -> null
+            }
+        }
+
+        private suspend fun saveStart(key: String, name: String) {
+            val receipt = RunToolReceipt(name)
+            journalTool(key, receipt)
+            unresolvedAttempts[key] = receipt
+        }
+
+        private suspend fun saveResult(key: String, receipt: RunToolReceipt) {
+            journalTool(key, receipt)
+            unresolvedAttempts.remove(key)
         }
 
         private suspend fun finishMemoryProposals(): AgentStopReason {
@@ -350,16 +389,29 @@ class AgentLoop(
             fun stage(value: AgentToolLifecycleStage) {
                 memoryProposals.forEach { lifecycle(it.tool.call, value) }
             }
-            if (key in priorAttempts) {
+            if (key in priorAttempts || key in unresolvedAttempts) {
                 stage(AgentToolLifecycleStage.Blocked)
                 return AgentStopReason.Completed
             }
+            val review = ActionReview()
+            val reviewedMode = currentAutonomyMode()
+            val asks = memoryProposals.any {
+                it.asksUser || ApprovalPolicy.decide(reviewedMode, it.tool) == ApprovalDecision.AskUser
+            }
+            if (actionAuthority?.canDispatchEffects == false) {
+                stage(AgentToolLifecycleStage.Blocked)
+                append(InternalContext.commandReply("Project memory",
+                    AgentToolError.action("outcome_unknown").orEmpty(), workspace = null))
+                return AgentStopReason.Completed
+            }
+            val boundary = dispatch(memoryProposals.map { it.tool }, reviewedMode, review, asks)
             try {
-                if (memoryProposals.any { it.asksUser }) {
+                if (asks) {
                     stage(AgentToolLifecycleStage.AwaitingApproval)
                     val approval = requireNotNull(first.approval).copy(
                         detail = requireNotNull(first.approval).detail +
                             facts.joinToString("\n") { "\n• $it" },
+                        actionReview = review,
                     )
                     val approved = try { requestApproval(approval) }
                     catch (e: ApprovalUnavailable) {
@@ -386,16 +438,27 @@ class AgentLoop(
                 mutationsAttempted++
                 var result: AgentToolResult? = null
                 try {
-                    try { journalTool(key, RunToolReceipt(first.call.name)) }
+                    try { saveStart(key, first.call.name) }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) {
                         stage(AgentToolLifecycleStage.Blocked)
                         return AgentStopReason.CheckpointUnavailable
                     }
-                    stage(AgentToolLifecycleStage.Started)
-                    result = write(first.call, facts).also {
-                        if (!it.error) mutationsCompleted++
+                    result = withContext(boundary) {
+                        requireCurrentAction()
+                        stage(AgentToolLifecycleStage.Started)
+                        write(first.call, facts)
+                    }.also { if (!it.error) mutationsCompleted++ }
+                } catch (e: ActionNoLongerAuthorized) {
+                    withContext(NonCancellable) {
+                        try { saveResult(key, RunToolReceipt(first.call.name, notDispatched = true)) }
+                        catch (_: Exception) { /* An intact start marker is conservative. */ }
                     }
+                    stage(AgentToolLifecycleStage.Blocked)
+                    if (e.code == "workspace_changed") return AgentStopReason.WorkspaceChanged
+                    append(InternalContext.commandReply("Project memory",
+                        AgentToolError.action(e.code).orEmpty(), workspace = null))
+                    return AgentStopReason.Completed
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -403,7 +466,7 @@ class AgentLoop(
                 } finally {
                     withContext(NonCancellable) {
                         try {
-                            result?.let { journalTool(key, RunToolReceipt(first.call.name, it.error)) }
+                            result?.let { saveResult(key, RunToolReceipt(first.call.name, it.error)) }
                         } catch (e: CancellationException) { throw e }
                         catch (_: Exception) { /* The start marker is still durable. */ }
                     }
@@ -414,6 +477,8 @@ class AgentLoop(
             } catch (e: CancellationException) {
                 stage(AgentToolLifecycleStage.Cancelled)
                 throw e
+            } finally {
+                boundary.close()
             }
         }
 
@@ -501,8 +566,13 @@ class AgentLoop(
                     results += stopped(call, invalidCode)
                     return null
                 }
+                if (actionAuthority != null && call.name !in toolDefinitions) {
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += stopped(call, "unknown_tool")
+                    return null
+                }
                 val replayKey = operationKey(call, replay = true)
-                val receipt = priorAttempts[replayKey]
+                val receipt = unresolvedAttempts[replayKey] ?: priorAttempts[replayKey]
                 if (receipt != null) {
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     results += resumedResult(call, receipt)
@@ -522,6 +592,17 @@ class AgentLoop(
                     throw e
                 } catch (_: Exception) {
                     PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { failed(call) }
+                }
+                if (prepared.call != call || (!prepared.validateTarget()) ||
+                    actionAuthority?.isLive() == false) {
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += stopped(call, "approval_changed")
+                    return null
+                }
+                if (actionAuthority?.canDispatchEffects == false && prepared.replay == ActionReplay.SingleAttempt) {
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += stopped(call, "outcome_unknown")
+                    return null
                 }
                 observeRepeat(call)
                 val mode = currentAutonomyMode()
@@ -557,7 +638,8 @@ class AgentLoop(
                     results += queued
                     return null
                 }
-                val approval = if (asking) approvalFor(call, prepared) else null
+                val review = ActionReview()
+                val approval = if (asking) approvalFor(call, prepared)?.copy(actionReview = review) else null
                 val rejection = if (!asking) null else {
                     try {
                         lifecycle(call, AgentToolLifecycleStage.AwaitingApproval)
@@ -576,7 +658,7 @@ class AgentLoop(
                     results += pending("workspace_changed")
                     return AgentStopReason.WorkspaceChanged
                 }
-                return executePrepared(call, prepared, replayKey)
+                return executePrepared(call, prepared, replayKey, dispatch(listOf(prepared), mode, review, asking))
             }
 
             private suspend fun approvalFor(call: AgentToolCall, prepared: PreparedAgentTool): AgentApprovalRequest? =
@@ -595,8 +677,11 @@ class AgentLoop(
                         else -> request
                     }
                     described.copy(reviewAtGrant = {
-                        workspaceIsCurrent() && (!describeLive ||
-                            describeDestructive(request).let { it.title == described.title && it.detail == described.detail })
+                        workspaceIsCurrent() && actionAuthority?.isLive() != false &&
+                            prepared.validateTarget() && request.reviewAtGrant?.invoke() != false &&
+                            (!describeLive || describeDestructive(request).let {
+                                it.title == described.title && it.detail == described.detail
+                            })
                     })
                 }
 
@@ -604,6 +689,7 @@ class AgentLoop(
                 call: AgentToolCall,
                 prepared: PreparedAgentTool,
                 replayKey: String,
+                boundary: ActionDispatch,
             ): AgentStopReason? {
                 val checkpointBlocker = if (prepared.effect.requiresCheckpoint) {
                     try { call.withCheckpointDeadline { beforeMutation(call) } }
@@ -620,11 +706,14 @@ class AgentLoop(
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     stopped(call, mutationBlocker)
                 } else {
-                    val hasEffect = prepared.effect != AgentToolEffect.ReadOnly
+                    val hasEffect = prepared.replay == ActionReplay.SingleAttempt
+                    var startSaved = false
+                    var started = false
                     try {
                         if (hasEffect) {
                             try {
-                                journalTool(replayKey, RunToolReceipt(call.name))
+                                saveStart(replayKey, call.name)
+                                startSaved = true
                             } catch (e: CancellationException) { throw e }
                             catch (_: Exception) {
                                 lifecycle(call, AgentToolLifecycleStage.Blocked)
@@ -632,11 +721,28 @@ class AgentLoop(
                                 return AgentStopReason.CheckpointUnavailable
                             }
                         }
-                        if (prepared.effect.changesWorkspace) mutationsAttempted++
-                        lifecycle(call, AgentToolLifecycleStage.Started)
                         call.withProjectDeadline(execution = prepared.effect) {
-                            prepared.execute().also(executedResult::set)
+                            withContext(boundary) {
+                                requireCurrentAction()
+                                if (prepared.effect.changesWorkspace) mutationsAttempted++
+                                started = true
+                                lifecycle(call, AgentToolLifecycleStage.Started)
+                                prepared.execute().also(executedResult::set)
+                            }
                         }
+                    } catch (e: ActionNoLongerAuthorized) {
+                        // A backend throws this only before it has crossed its effect boundary.
+                        lifecycle(call, AgentToolLifecycleStage.Blocked)
+                        if (startSaved) withContext(NonCancellable) {
+                            try { saveResult(replayKey, RunToolReceipt(call.name, notDispatched = true)) }
+                            catch (_: Exception) { /* Leave the conservative start marker. */ }
+                        }
+                        if (e.code == "workspace_changed") {
+                            results += pending(e.code)
+                            return AgentStopReason.WorkspaceChanged
+                        }
+                        results += stopped(call, e.code)
+                        return null
                     } catch (e: BrowserToolDeadline) {
                         e.result
                     } catch (_: ProjectDeadlineExceeded) {
@@ -648,18 +754,19 @@ class AgentLoop(
                         stopped(call, code)
                     } catch (e: CancellationException) {
                         lifecycle(call, AgentToolLifecycleStage.Cancelled)
-                        if (prepared.effect != AgentToolEffect.ReadOnly) results += stopped(call, "interrupted")
+                        if (hasEffect && started) results += stopped(call, "interrupted")
                         throw e
                     } catch (_: Exception) {
                         failed(call)
                     } finally {
+                        boundary.close()
                         if (hasEffect || acquiredMutation) {
                             withContext(NonCancellable) {
                                 try {
                                     val recorded = executedResult.get()
-                                    if (hasEffect && recorded != null) {
+                                    if (hasEffect && recorded != null && !uncertainToolResult(recorded)) {
                                         try {
-                                            journalTool(replayKey, RunToolReceipt(call.name, recorded.error))
+                                            saveResult(replayKey, RunToolReceipt(call.name, recorded.error))
                                         } catch (e: CancellationException) { throw e }
                                         catch (_: Exception) {
                                             // The durable start marker still prevents replay.
@@ -676,6 +783,7 @@ class AgentLoop(
                         }
                     }
                 }
+                boundary.close()
                 if (mutationBlocker == null) lifecycle(call,
                     if (result.error) AgentToolLifecycleStage.Failed else AgentToolLifecycleStage.Completed)
                 if (prepared.effect.changesWorkspace && mutationBlocker == null && !result.error) {
@@ -756,7 +864,10 @@ class AgentLoop(
     }
 
     private fun previousToolReceipts(initial: List<AgentMessage>): Map<String, RunToolReceipt> {
-        val lastUser = initial.indexOfLast { it.role == AgentRole.User }
+        val lastUser = initial.indexOfLast {
+            // A synthetic, admitted goal round is still its own durable run boundary.
+            it.role == AgentRole.User && it.internalContext == null && it.provenance == null
+        }
         if (lastUser < 0) return emptyMap()
         val receipts = mutableMapOf<String, RunToolReceipt>()
         var pending = emptyMap<String, AgentToolCall>()
@@ -777,10 +888,18 @@ class AgentLoop(
         return receipts
     }
 
-    private fun resumedResult(call: AgentToolCall, receipt: RunToolReceipt): AgentToolResult = when (receipt.failed) {
-        null -> stopped(call, "outcome_unknown").copy(summary = "Outcome unknown · ${call.name}")
-        true -> stopped(call, "already_attempted").copy(summary = "Already attempted · ${call.name}")
-        false -> AgentToolResult(call.id, call.name,
+    private fun uncertainToolResult(result: AgentToolResult): Boolean {
+        val code = (AgentToolError.details(result)?.get("error") as? JsonPrimitive)?.content
+        return code in setOf("interrupted", "outcome_unknown", "command_timeout", "termux_timeout",
+            "termux_no_result", "termux_copy_unconfirmed", "termux_copy_pending",
+            "termux_workspace_unconfirmed", "project_timeout")
+    }
+
+    private fun resumedResult(call: AgentToolCall, receipt: RunToolReceipt): AgentToolResult = when {
+        receipt.notDispatched -> stopped(call, "action_revoked").copy(summary = "Not sent · ${call.name}")
+        receipt.failed == null -> stopped(call, "outcome_unknown").copy(summary = "Outcome unknown · ${call.name}")
+        receipt.failed == true -> stopped(call, "already_attempted").copy(summary = "Already attempted · ${call.name}")
+        else -> AgentToolResult(call.id, call.name,
             """{"status":"already_done","note":"This action already completed before the interruption. Rivet did not repeat it."}""",
             summary = "Already done · ${call.name}")
     }

@@ -49,15 +49,22 @@ internal class SessionRunRegistry(app: Application) {
         }
     }
 
-    fun begin(owner: SessionRun) {
+    @Synchronized
+    fun begin(owner: SessionRun): Boolean {
         val id = owner.value.currentSessionId
+        val running = activeRuns.value
+        if (id in running || running.values.any { it === owner }) return false
         lastRun = owner
-        activeRuns.value = activeRuns.value + (id to owner)
+        activeRuns.value = running + (id to owner)
         active.value = owner
+        return true
     }
 
+    @Synchronized
     fun finish(owner: SessionRun) {
-        val id = owner.value.currentSessionId
+        // A rejected start or stale cleanup cannot release another owner's slot.
+        val entry = activeRuns.value.entries.firstOrNull { it.value === owner } ?: return
+        val id = entry.key
         activeRuns.value = activeRuns.value - id
         owner.pauseAction = null
         owner.checkpoints = null

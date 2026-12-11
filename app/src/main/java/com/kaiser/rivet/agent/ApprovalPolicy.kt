@@ -10,6 +10,9 @@ sealed interface ApprovalDecision {
 object ApprovalPolicy {
     fun decide(mode: AutonomyMode, tool: PreparedAgentTool): ApprovalDecision {
         tool.blockedReason?.let { return ApprovalDecision.Blocked(it) }
+        if (tool.requiresNativeConsent) return if (tool.approval == null) {
+            ApprovalDecision.Blocked("approval_unavailable")
+        } else ApprovalDecision.AskUser
         if (tool.effect == AgentToolEffect.ReadOnly) return ApprovalDecision.AutoAuthorize
         val ask = when (mode) {
             AutonomyMode.Ask -> true

@@ -3,9 +3,10 @@ package com.kaiser.rivet.agent
 import com.kaiser.rivet.runtime.projectDeadline
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -43,6 +44,8 @@ data class RunToolReceipt(
     val tool: String,
     // Null means the operation was authorized to start, but no result was recorded.
     val failed: Boolean? = null,
+    // A local fence refused the effect; not the same as a lost response after dispatch.
+    val notDispatched: Boolean = false,
 )
 
 @Serializable
@@ -60,6 +63,7 @@ data class RunRecord(
     val sessionId: String? = null,
     val toolReceipts: Map<String, RunToolReceipt> = emptyMap(),
     val promptDigest: String? = null,
+    val importedForDisplay: Boolean = false,
 ) {
     val interrupted: Boolean
         get() = phase == RunPhase.Running || (phase == RunPhase.Paused && pause == RunPauseReason.Interrupted)
@@ -173,7 +177,9 @@ class DirectoryRunStorage(private val root: File) : RunStorage {
     override suspend fun write(relative: String, text: String) = withContext(Dispatchers.IO) {
         val file = resolveSafe(relative)
         val parent = file.parentFile
-        if (parent != null && !parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+        val newParents = generateSequence(parent) { it.parentFile }
+            .takeWhile { !it.isDirectory }.toList()
+        if (newParents.isNotEmpty() && !parent.mkdirs() && !parent.isDirectory) {
             throw java.io.IOException("Failed to create run storage directory")
         }
         val tmp = File.createTempFile(".${file.name}-", ".tmp", file.parentFile)
@@ -182,15 +188,12 @@ class DirectoryRunStorage(private val root: File) : RunStorage {
                 output.write(text.toByteArray(Charsets.UTF_8))
                 output.fd.sync()
             }
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            Files.move(tmp.toPath(), file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            // Sync the receipt name as well as its bytes. An unavailable durable
+            // acknowledgement is a refusal at the caller, not permission to send.
+            (listOf(parent) + newParents.map { it.parentFile }).filterNotNull().distinct().forEach { directory ->
+                FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) }
             }
         } finally {
             if (tmp.exists()) tmp.delete()
@@ -239,6 +242,16 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
         }
     }
 
+    /** Dispatch state is not optional: corrupt app-private receipts cannot authorize a replay. */
+    internal suspend fun loadForDispatch(id: String): RunRecord? =
+        storage.read(path(id))?.let { json.decodeFromString(RunRecord.serializer(), it) }
+
+    internal suspend fun deleteForSession(sessionId: String) {
+        for (id in storage.directories(ROOT)) {
+            if (loadForDispatch(id)?.sessionId == sessionId) storage.delete(path(id))
+        }
+    }
+
     suspend fun records(sessionId: String?): List<RunRecord> {
         if (sessionId == null) return emptyList()
         importLegacyOnce()
@@ -274,11 +287,14 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
             val record = try { json.decodeFromString(RunRecord.serializer(), text) }
                 catch (_: Exception) { continue }
             val target = try { path(record.id) } catch (_: IllegalArgumentException) { continue }
-            val existing = storage.read(target)?.let {
-                try { json.decodeFromString(RunRecord.serializer(), it) } catch (_: Exception) { null }
-            }
-            if (existing == null || record.updatedAt > existing.updatedAt) {
-                try { storage.write(target, text) } catch (e: CancellationException) { throw e }
+            // A workspace mirror was user/project editable, even when its timestamp
+            // is newer. Never overwrite anything app-private or import its assertions.
+            if (storage.read(target) == null) {
+                val display = record.copy(
+                    toolReceipts = emptyMap(), steps = emptyList(), lastCompletedStep = 0,
+                    importedForDisplay = true,
+                )
+                try { save(display) } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { continue }
             }
             try { projectDeadline(5_000) { legacy.delete(relative) } }
@@ -315,6 +331,36 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
     companion object { const val ROOT = ".rivet/runs" }
 }
 
+internal fun RunRecord.withActionReceipt(key: String, receipt: RunToolReceipt): RunRecord {
+    // Do not prune unknown attempts or grow indefinitely. Stay able to read/chat if
+    // the finite journal cannot represent another action.
+    check(key in toolReceipts || toolReceipts.size < 4_096) { "Run action journal is full." }
+    return copy(toolReceipts = toolReceipts + (key to receipt), updatedAt = System.currentTimeMillis())
+}
+
+/** Reuse the same app-private format for actors with no visible project RunRecord. */
+internal class ScopedActionReceipts private constructor(
+    private val journal: RunJournal,
+    private var record: RunRecord,
+) {
+    val attempts get() = record.toolReceipts
+
+    suspend fun write(key: String, receipt: RunToolReceipt) {
+        val next = record.withActionReceipt(key, receipt)
+        journal.save(next)
+        record = next
+    }
+
+    companion object {
+        suspend fun open(journal: RunJournal, id: String, sessionId: String, resuming: Boolean): ScopedActionReceipts {
+            val prior = if (resuming) journal.loadForDispatch(id) else null
+            if (prior != null) check(prior.sessionId == sessionId && !prior.importedForDisplay)
+            return ScopedActionReceipts(journal, prior ?: RunMachine.begin(id, null, "Local action receipts",
+                sessionId = sessionId))
+        }
+    }
+}
+
 internal object RunContext {
     const val KIND = "run_journal"
 
@@ -334,10 +380,11 @@ internal object RunContext {
                     append("- ").append(step.index).append(". ").append(step.summary.take(200)).append('\n')
                 }
                 run.toolReceipts.values.toList().takeLast(20).forEach { receipt ->
-                    append("- ").append(receipt.tool).append(when (receipt.failed) {
-                        null -> " started and its outcome is unknown. Verify the effect before asking for a new action."
-                        true -> " already ran and returned an error. Its effects may still exist."
-                        false -> " already completed."
+                    append("- ").append(receipt.tool).append(when {
+                        receipt.notDispatched -> " was withheld before dispatch."
+                        receipt.failed == null -> " started and its outcome is unknown. Verify the effect before asking for a new action."
+                        receipt.failed == true -> " already ran and returned an error. Its effects may still exist."
+                        else -> " already completed."
                     }).append('\n')
                 }
             }

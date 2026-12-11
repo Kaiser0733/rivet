@@ -16,6 +16,10 @@ import com.kaiser.rivet.starter.StarterInstallFailure
 import com.kaiser.rivet.starter.StarterOption
 import com.kaiser.rivet.starter.starterSha256
 import com.kaiser.rivet.agent.AgentApprovalRequest
+import com.kaiser.rivet.agent.ActionAuthority
+import com.kaiser.rivet.agent.ScopedActionReceipts
+import com.kaiser.rivet.agent.withActionReceipt
+import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.AgentLoop
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.SecretRedactor
@@ -112,6 +116,7 @@ import com.kaiser.rivet.provider.ModelLimitLearningPolicy
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.metered
+import com.kaiser.rivet.provider.inActionScope
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
@@ -210,6 +215,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -768,6 +775,17 @@ class ChatViewModel internal constructor(
             legacyProject = ProjectRunStorage(files),
         )
     }
+    private fun localActionJournal(sessionId: String, workerRunId: String? = null): RunJournal {
+        val session = InternalContext.digest(sessionId)
+        val suffix = workerRunId?.let { "/workers/${InternalContext.digest(it)}" }.orEmpty()
+        return RunJournal(DirectoryRunStorage(File(getApplication<Application>().filesDir,
+            "run-journal/session-$session$suffix")))
+    }
+
+    private fun projectGrant(workspace: SafWorkspace?): android.content.UriPermission? =
+        workspace?.let { selected -> getApplication<Application>().contentResolver.persistedUriPermissions
+            .firstOrNull { it.uri == selected.tree && it.isReadPermission } }
+
     private var projectGoal: GoalDocument?
         get() = selectedState.projectGoal
         set(value) { selectedState.projectGoal = value }
@@ -2082,8 +2100,7 @@ class ChatViewModel internal constructor(
     private suspend fun SessionRun.persistToolReceipt(key: String, receipt: RunToolReceipt) {
         val run = checkNotNull(currentRun)
         val journal = checkNotNull(runJournal)
-        val next = run.copy(toolReceipts = run.toolReceipts + (key to receipt),
-            updatedAt = System.currentTimeMillis())
+        val next = run.withActionReceipt(key, receipt)
         withContext(NonCancellable) {
             journal.save(next)
             currentRun = next
@@ -2552,13 +2569,18 @@ class ChatViewModel internal constructor(
         job?.takeIf { (userCancelled || !value.streaming) && runRegistry.isActive(this) }
 
     private fun SessionRun.launchRun(afterFinish: () -> Unit = {}, body: suspend CoroutineScope.() -> Unit) {
+        if (!runRegistry.begin(this)) {
+            if (!runRegistry.isActive(this)) update {
+                it.copy(streaming = false, activity = null, notice = "This conversation is already running.")
+            }
+            return
+        }
         userCancelled = false
         pauseRequested = false
         pauseAction = { reason -> pauseRun(this, reason) }
         val runtime = TurnRunContext(value.currentSessionId, value.currentSessionWorkspaceId)
         runtimeContext = runtime
         reserveTurn(true)
-        runRegistry.begin(this)
         job = runRegistry.scope.launch(runtime + com.kaiser.rivet.agent.CommandWorktreeBudget, start = CoroutineStart.LAZY) {
             try {
                 body(this)
@@ -2764,6 +2786,20 @@ class ChatViewModel internal constructor(
                 return@launchRun
             }
             owner.runtimeContext?.workspaceId = workspaceId
+            val actionContext = owner.runtimeContext
+            val actionGeneration = owner.stopGeneration
+            val projectGrantStamp = projectGrant(workspace)?.persistedTime
+            fun projectGrantIsCurrent(write: Boolean = false): Boolean =
+                workspace == null || projectGrant(workspace)?.let {
+                    it.persistedTime == projectGrantStamp && (!write || it.isWritePermission)
+                } == true
+            val ownsBinding = {
+                owner.stopGeneration == actionGeneration && owner.value.currentSessionId == sessionId &&
+                    owner.value.currentSessionWorkspaceId == current.currentSessionWorkspaceId
+            }
+            val ownsLiveRun = {
+                ownsBinding() && runRegistry.isActive(owner) && owner.runtimeContext === actionContext
+            }
             val projectNotice = localToolBlock ?: if (projectId != null && selectedWorkspace == null) {
                 PROJECT_ACCESS_LOST_MESSAGE
             } else null
@@ -2820,7 +2856,16 @@ class ChatViewModel internal constructor(
                 }
             }
             val record = owner.spendRecorder()
+            val localReceipts = if (workspace == null && sessionId != null) {
+                turnSupport("action journal") {
+                    ScopedActionReceipts.open(localActionJournal(sessionId), "coordinator", sessionId,
+                        resuming = retryingInterrupted)
+                }
+            } else null
+            val actionAuthority = ActionAuthority(ownsLiveRun, { projectGrantIsCurrent() },
+                canDispatchEffects = currentSessionRun()?.importedForDisplay != true)
             val metered = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
+                .inActionScope(actionAuthority)
             turnSupport("spend estimate") { updateSpendEstimate(snapshot.config) }
             val checkpoints = turnSupport("turn Undo setup") {
                 checkpointGate.also {
@@ -2834,14 +2879,15 @@ class ChatViewModel internal constructor(
                     customTabOpener = { url -> runBrowser?.customTabOpener?.invoke(url) == true },
                 )
             }
-            val folderGrants = if (phone == null) emptyList() else turnSupport("folder grants") {
-                grantedFolders.list()
+            val grantBindings = if (phone == null) emptyList() else turnSupport("folder grants") {
+                grantedFolders.snapshotForRun()
             }.orEmpty()
-            val grantTrees = folderGrants.associate { it.id to it.treeUri }
+            val capturedGrants = grantBindings.associateBy { it.grant.id }
+            val folderGrants = grantBindings.map { it.grant }
             val grantPaths = folderGrants.filter { it.read }.map { it.toolPath }.sorted()
             suspend fun liveGrant(id: String, write: Boolean = false): SafWorkspace {
-                val expected = grantTrees[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
-                return grantedFolders.resolve(id, write, expected)
+                val expected = capturedGrants[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
+                return grantedFolders.resolve(id, write, expected.grant.treeUri, expected.revision)
             }
             val prepareTermux = phone?.let {
                 { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
@@ -2853,8 +2899,30 @@ class ChatViewModel internal constructor(
                 { capturePath ->
                     val file = File(capturePath)
                     val name = "screenshot-${file.name}"
-                    file.inputStream().use { input ->
-                        SafAgentWorkspace(selected).writeDownloaded(name, input, expectedExistingHash = null)
+                    val gate = checkpoints ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("checkpoint_unavailable")
+                    val save = AgentToolCall("phone-save", "create_file",
+                        buildJsonObject { put("path", name) }.toString())
+                    requireCurrentAction()
+                    gate.beforeMutation(RunCheckpointGate.COORDINATOR, save)?.let { reason ->
+                        throw com.kaiser.rivet.agent.AgentWorkspaceFailure(reason)
+                    }
+                    var saved: AgentFileSnapshot? = null
+                    try {
+                        requireCurrentAction()
+                        if (!projectGrantIsCurrent(write = true)) {
+                            throw com.kaiser.rivet.agent.ActionNoLongerAuthorized("workspace_changed")
+                        }
+                        file.inputStream().use { input ->
+                            SafAgentWorkspace(selected).writeDownloaded(name, input, expectedExistingHash = null)
+                                .also { saved = it }
+                        }
+                    } finally {
+                        withContext(NonCancellable) {
+                            val receipt = saved?.let {
+                                AgentToolResult(save.id, save.name, buildJsonObject { put("path", it.path) }.toString())
+                            }
+                            gate.afterMutation(RunCheckpointGate.COORDINATOR, save, receipt)
+                        }
                     }
                 }
             }
@@ -2976,6 +3044,8 @@ class ChatViewModel internal constructor(
                         },
                         activityFor = ::activityFor,
                         poolState = { _subagentPool.value },
+                        parentAuthorityIsLive = { ownsBinding() && projectGrantIsCurrent() },
+                        workerJournal = { parentId, runId -> localActionJournal(parentId, runId) },
                     )
                     val (supervisor, tools, collectorJob) = ChatSupervisorServices.initSupervisor(
                         services = supervisorServices,
@@ -3166,6 +3236,7 @@ class ChatViewModel internal constructor(
                 sessionId?.let { turnSupport("presented file version") { sessions?.presentedHash(it, path) } }
             }
             val loop = AgentLoop(
+                actionAuthority = actionAuthority,
                 secretValues = redactions,
                 requestModel = request@{ messages, _, onText ->
                     if (recalledAnswer != null) {
@@ -3319,16 +3390,20 @@ class ChatViewModel internal constructor(
                 requestApproval = { request ->
                     approvals.await(request.copy(sessionId = sessionId, sessionTitle = owner.sessionDisplayName), owner)
                 },
-                resumeReceipts = currentSessionRun()?.toolReceipts.orEmpty(),
+                resumeReceipts = if (workspace == null) localReceipts?.attempts.orEmpty()
+                    else currentSessionRun()?.toolReceipts.orEmpty(),
                 journalTool = { key, receipt ->
-                    if (currentSessionRun() != null && runJournal != null) owner.persistToolReceipt(key, receipt)
+                    if (workspace != null) {
+                        checkNotNull(owner.currentSessionRun())
+                        owner.persistToolReceipt(key, receipt)
+                    } else checkNotNull(localReceipts).write(key, receipt)
                 },
                 writeMemoryBatch = workspace?.let { selected ->
                     { call, facts -> writeMemoryProposals(selected, call, facts) }
                 },
                 describeDestructive = { request -> executor?.describeDestructive(request) ?: request },
-                // The run holds its own SAF handle; viewing another project is not a stop.
-                workspaceIsCurrent = { true },
+                // The run holds its live SAF handle; changing the visible screen is not a stop.
+                workspaceIsCurrent = actionAuthority::isLive,
                 mutationBlocker = { call ->
                     when (call.name) {
                         "run_command" -> try { runtime.commandBlocker() }
@@ -3508,7 +3583,11 @@ class ChatViewModel internal constructor(
                             it.role == AgentRole.User && it.text.isNotBlank()
                         }?.text?.trim()?.takeIf { it.isNotEmpty() } ?: trimmed
                         val answer = ConversationTitle.completedAnswer(result.messages)
-                        if (answer != null && sessionId != null) generateTitle(sessionId, turnId, firstUser, answer)
+                        if (answer != null && sessionId != null) {
+                            generateTitle(sessionId, turnId, firstUser, answer, snapshot) {
+                                ownsBinding() && projectGrantIsCurrent()
+                            }
+                        }
                     }
                     if (sessionId != null && lastSystem.isNotEmpty()) {
                         try {
@@ -3677,7 +3756,11 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private fun SessionRun.generateTitle(sessionId: String, turnId: String, firstUser: String, answer: String) {
+    private fun SessionRun.generateTitle(
+        sessionId: String, turnId: String, firstUser: String, answer: String,
+        admitted: ProviderRuntimeResult.Ready,
+        scopeIsLive: () -> Boolean,
+    ) {
         val store = sessions ?: return
         if (!runRegistry.titleRequests.add(sessionId)) return
         val renameRevision = titleRenameRevision
@@ -3687,11 +3770,16 @@ class ChatViewModel internal constructor(
                 if (!store.hasPendingAutoTitle(sessionId)) return@launch
                 val snapshot = providerSource.load(store.modelSelection(sessionId))
                     as? ProviderRuntimeResult.Ready ?: return@launch
+                if (!scopeIsLive() || snapshot.apiKey != admitted.apiKey ||
+                    snapshot.config.id != admitted.config.id || snapshot.config.type != admitted.config.type ||
+                    snapshot.config.baseUrl != admitted.config.baseUrl || snapshot.config.headers != admitted.config.headers ||
+                    snapshot.config.model != admitted.config.model) return@launch
                 // The coding request's reasoning and context never enter this call.
                 val config = snapshot.config.copy(reasoning = com.kaiser.rivet.provider.ReasoningLevel.Default)
                 val request = ConversationTitle.request(config.model, firstUser, answer)
                 val response = try {
                     kotlinx.coroutines.withTimeout(30_000) {
+                        if (!scopeIsLive()) throw com.kaiser.rivet.agent.ActionNoLongerAuthorized("workspace_changed")
                         clientFactory(config, snapshot.apiKey).metered { usage, estimated ->
                             record(config, usage, estimated)
                         }.streamAgent(request) {}
@@ -4337,7 +4425,18 @@ class ChatViewModel internal constructor(
         if (runRegistry.activeRuns.value.containsKey(id) || runRegistry.isQueued(id) ||
             backgroundWorkers.value.values.any { it.value.currentSessionId == id }) return
         runRegistry.forget(id)
-        changeSession { store -> store.delete(id, liveSession?.value?.currentSessionId) }
+        val journal = selectedState.takeIf { it.value.currentSessionId == id }?.runJournal
+        changeSession { store ->
+            store.delete(id, liveSession?.value?.currentSessionId).also {
+                turnSupport("action journal cleanup") {
+                    journal?.deleteForSession(id)
+                    withContext(Dispatchers.IO) {
+                        val root = getApplication<Application>().filesDir
+                        File(root, "run-journal/session-${InternalContext.digest(id)}").deleteRecursively()
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             try {
                 workerStore.deleteForSession(id)
