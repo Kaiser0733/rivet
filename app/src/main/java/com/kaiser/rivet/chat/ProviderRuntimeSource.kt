@@ -1,7 +1,10 @@
 package com.kaiser.rivet.chat
 
 import android.app.Application
+import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.provider.ChatGptTokenResult
+import com.kaiser.rivet.provider.decodeChatGptBundleRecord
+import java.security.MessageDigest
 import com.kaiser.rivet.provider.OpenAiCompatibleClient
 import com.kaiser.rivet.provider.GeminiClient
 import com.kaiser.rivet.provider.InputCapability
@@ -62,6 +65,35 @@ internal fun interface ProviderRuntimeSource {
     suspend fun load(selection: SessionModelSelection?): ProviderRuntimeResult = load()
     suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =
         (load(selection) as? ProviderRuntimeResult.Ready)?.config
+    fun composerRoutePin(config: ProviderConfig): ComposerRoutePin? = pin(config, "injected route")
+}
+
+private fun pin(config: ProviderConfig, accountRevision: String): ComposerRoutePin {
+    val digest = MessageDigest.getInstance("SHA-256")
+    fun add(value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        digest.update(bytes.size.toString().toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update(bytes)
+    }
+    add("rivet-composer-route/v1")
+    add(accountRevision)
+    add(config.type.name)
+    add(config.baseUrl.trim().trimEnd('/'))
+    add(config.reasoning.name)
+    for (header in config.headers) {
+        add(header.name.lowercase(java.util.Locale.ROOT))
+        add(header.value)
+    }
+    return ComposerRoutePin(config.id, config.model, digest.digest().joinToString("") { "%02x".format(it) })
+}
+
+internal suspend fun ProviderRuntimeSource.captureComposerRoute(selection: SessionModelSelection?): ComposerRoutePin? {
+    val config = attachmentConfig(selection) ?: return null
+    // Some callers historically fall back to the global provider. That cannot admit a
+    // queued draft on a different provider or under a different model.
+    if (selection != null && (selection.providerId != config.id || selection.modelId != config.model)) return null
+    return composerRoutePin(config)
 }
 
 internal fun selectSessionModel(
@@ -123,13 +155,31 @@ internal class StoredProviderRuntimeSource(
         selectSessionModel(selection, providerStore.activeIdSnapshot(), configs())
 
     override suspend fun restoreModel(selection: SessionModelSelection?): SessionModelSelection? =
-        selectedConfig(selection)?.let { SessionModelSelection(it.id, it.model) }
+        // Reopen should not silently move a saved chat to another account/model. Keep
+        // the old binding visible until the user explicitly chooses a replacement.
+        selection ?: selectedConfig(null)?.let { SessionModelSelection(it.id, it.model) }
 
     override suspend fun load(selection: SessionModelSelection?): ProviderRuntimeResult =
         selectedConfig(selection)?.let { resolveConfig(it) } ?: load()
 
     override suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =
         selectedConfig(selection)
+
+    override fun composerRoutePin(config: ProviderConfig): ComposerRoutePin? {
+        val account = when (config.type) {
+            ProviderType.Local -> com.kaiser.rivet.local.LocalRuntime.models()?.entry(config.model)?.let {
+                it.sha256 ?: it.id
+            } ?: return null
+            ProviderType.ChatGptPlan -> decodeChatGptBundleRecord(secrets.oauthBundle(config.id))?.let {
+                // Refresh tokens rotate. The verified account, OAuth client and approved scopes do not.
+                it.sub.takeIf(String::isNotBlank)?.let { subject ->
+                    listOf(subject, it.clientId, it.scopes.sorted().joinToString(" ")).joinToString("\u0000")
+                }
+            } ?: return null
+            else -> secrets.encryptedApiKeyRevision(config.id) ?: return null
+        }
+        return pin(config, account)
+    }
 
     private suspend fun resolveConfig(config: ProviderConfig): ProviderRuntimeResult {
         if (config.type == ProviderType.Local) {

@@ -202,8 +202,11 @@ class InternalContextTest {
         assertEquals(2, notices.size)
         assertTrue(ProjectContext.projection(history, emptyList(), summary = "Earlier work")
             .any { it.validatedContext()?.kind == CompactionNotice.KIND })
-        assertFalse(modelMessages(projected, workspace).any { it.text.contains(CompactionNotice.TEXT) })
-        assertEquals(1, modelMessages(projected, workspace).count { it.text.contains("Earlier work") })
+        for (freeze in listOf(false, true)) {
+            val request = modelMessages(projected, workspace, freezeSentPrefix = freeze)
+            assertFalse(request.any { it.text.contains(CompactionNotice.TEXT) })
+            assertEquals(1, request.count { it.text.contains("Earlier work") })
+        }
     }
 
     @Test fun projectionRetainsSkillCatalogEvenWithoutProjectInstructions() {

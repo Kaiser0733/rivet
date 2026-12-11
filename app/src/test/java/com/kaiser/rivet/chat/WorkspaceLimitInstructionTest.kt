@@ -11,7 +11,8 @@ class WorkspaceLimitInstructionTest {
     private val briefing = ChatViewModel.systemInstruction(workspace = true, model = "test-model")
 
     @Test fun keepsWorkspaceLimitsOutOfTransportDetails() {
-        listOf("50,000", "500 MB").forEach { assertTrue(it, briefing.contains(it)) }
+        assertTrue(briefing.contains("Rivet controls permissions and Undo"))
+        listOf("50,000", "500 MB").forEach { assertFalse(it, briefing.contains(it)) }
         listOf("1 MiB", "16 MiB", "128 KiB", "120 seconds", "2000").forEach { assertFalse(it, briefing.contains(it)) }
     }
 
@@ -26,14 +27,14 @@ class WorkspaceLimitInstructionTest {
         val snapshot = RuntimeSnapshot.render(RuntimeSnapshot.Facts(
             project = "bigproj", grants = emptyList(), autonomy = AutonomyMode.Ask, subagents = false),
             replacement = false)
-        assertTrue(briefing.contains(".rivetignore"))
+        assertFalse(briefing.contains(".rivetignore"))
         assertTrue(snapshot.contains("outside the workspace and outside Undo"))
         assertFalse(briefing.contains("HOME and TMPDIR"))
     }
 
     @Test fun theNoWorkspaceBriefingClaimsNoProjectAccess() {
         val text = ChatViewModel.systemInstruction(workspace = false, model = "test-model")
-        assertTrue(text.contains("project files, the project terminal, and project Git are unavailable"))
+        assertTrue(text.contains("No project is bound."))
         assertFalse(text.contains("16 MiB"))
     }
 }

@@ -19,6 +19,8 @@ import com.kaiser.rivet.chat.ComposerEnter
 import com.kaiser.rivet.chat.composerEnter
 import com.kaiser.rivet.ui.dismissOnEscape
 import com.kaiser.rivet.ui.utilityClick
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.BoxWithConstraints
 import com.kaiser.rivet.ui.panelEntry
@@ -486,9 +488,28 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     AttachmentRefusalRow(refusal, chatViewModel::dismissAttachmentRefusal,
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp))
                 }
+                val attachmentDraft = composerAttachments[state.currentSessionId].orEmpty()
+                val shared = sharedContent[state.currentSessionId]
+                var useProjectForAttachments by remember(state.currentSessionId, state.currentSessionWorkspaceId,
+                    attachmentDraft.map { it.key }, shared?.id) { mutableStateOf(false) }
+                if (state.currentSessionWorkspaceId != null &&
+                    (attachmentDraft.isNotEmpty() || shared?.imageName != null || shared?.attachmentPath != null)) {
+                    Row(Modifier.padding(horizontal = 16.dp).selectableGroup()) {
+                        for (useProject in listOf(false, true)) {
+                            Text(stringResource(if (useProject) R.string.attachment_scope_project else R.string.attachment_scope_chat),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                                    .selectable(useProjectForAttachments == useProject, role = Role.RadioButton,
+                                        onClick = { useProjectForAttachments = useProject })
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                color = if (useProjectForAttachments == useProject) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
                 InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
-                    sharedDraft = sharedContent[state.currentSessionId],
-                    attachments = composerAttachments[state.currentSessionId].orEmpty(),
+                    sharedDraft = shared,
+                    attachments = attachmentDraft,
                     onStageAttachments = chatViewModel::stageComposerAttachments,
                     onDropAttachment = { key -> chatViewModel.removeComposerAttachment(state.currentSessionId, key) },
                     onPickerUnavailable = chatViewModel::attachmentPickerUnavailable,
@@ -504,7 +525,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     onOpenProjects = onOpenProjects,
                     selector = modelSelector,
                     contextReading = contextReading,
-                    onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange) }, onCancel = chatViewModel::cancel,
+                    onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments) },
+                    onCancel = chatViewModel::cancel,
                     modifier = Modifier.fillMaxWidth())
             }
         }

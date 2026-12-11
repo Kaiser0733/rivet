@@ -37,7 +37,8 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ProviderSetup(providersViewModel: ProvidersViewModel, onOpenModels: () -> Unit, showActions: Boolean) {
+internal fun ProviderSetup(providersViewModel: ProvidersViewModel, onOpenModels: () -> Unit,
+                           showActions: Boolean, onOpenUserPrompt: () -> Unit = {}) {
     var showKeyInput by remember { mutableStateOf(false) }
     var keyInput by remember { mutableStateOf("") }
     var keyError by remember { mutableStateOf<String?>(null) }
@@ -64,6 +65,7 @@ internal fun ProviderSetup(providersViewModel: ProvidersViewModel, onOpenModels:
     }
 
     if (showActions) {
+        UtilityRow(R.drawable.ic_tools, stringResource(R.string.user_prompt_title), onClick = onOpenUserPrompt)
         UtilityRow(R.drawable.ic_profile, stringResource(R.string.continue_with_chatgpt), onClick = {
             // Cancel any in-flight attempt first: no orphaned
             // loopback listeners from repeated taps.

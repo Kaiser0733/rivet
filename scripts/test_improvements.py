@@ -175,7 +175,10 @@ class ImprovementsTest(unittest.TestCase):
         notice = source("agent/CompactionNotice.kt")
         self.assertIn("val kind = internalContext?.kind", notice)
         self.assertIn("(CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND) && validatedContext() != null", notice)
-        self.assertIn("!CompactionNotice.isNotice(it.kind)", source("agent/InternalContext.kt"))
+        context = source("agent/InternalContext.kt")
+        self.assertIn("CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND", context)
+        self.assertIn("?.takeUnless(InternalContext::isDisplayOnly)?.toNativeMessage()", context)
+        self.assertIn("?.takeIf { !it.isDisplayOnly() &&", context)
 
     def test_context_meter_uses_the_active_config_and_updates_with_the_compaction_notice(self):
         chat = source("ui/chat/ChatScreen.kt")
@@ -229,24 +232,23 @@ class ImprovementsTest(unittest.TestCase):
         self.assertIn("R.string.support_coffee", support)
         self.assertIn("openSupport(context)", support)
 
-    def test_deliverables_are_a_default_in_both_prompts(self):
+    def test_deliverable_contract_is_available_in_hosted_and_local_tool_shapes(self):
         rule = source("agent/PresentedFile.kt")
         self.assertIn("Before your final reply, use present for finished files the user asked you to deliver", rule)
         self.assertIn("Leave out scratch files, build artifacts and incidental project edits.", rule)
-        self.assertIn("Show 1–4 requested deliverables", source("agent/AgentToolExecutor.kt"))
-        self.assertIn("guidance = PRESENT_DELIVERABLES_RULE", source("agent/AgentToolExecutor.kt"))
+        executor = source("agent/AgentToolExecutor.kt")
+        self.assertIn("Show 1–4 requested deliverables", executor)
+        self.assertIn("guidance = PRESENT_DELIVERABLES_RULE", executor)
+        # This contract is sent through the tool's real description, not repeated in
+        # every system prompt. The compact local tool renderer still carries it.
         guidance = source("agent/ToolGuidance.kt")
-        self.assertIn("fun render(tools: List<AgentToolDefinition>): String", guidance)
-        self.assertIn("tools.asSequence()", guidance)
-        self.assertIn(".map { it.guidance.trim() }", guidance)
-        spine = source("agent/PromptSpine.kt")
-        self.assertIn("val spine = if (workspace)", spine)
-        self.assertIn("val guidance = ToolGuidance.render(tools)", spine)
-        self.assertIn('if (guidance.isNotEmpty()) append("\\n\\n").append(guidance)', spine)
-        self.assertNotIn("PRESENT_DELIVERABLES_RULE", spine)
-        model = source("chat/ChatViewModel.kt")
-        self.assertIn("PromptSpine.render(workspace, model, phoneAccess, tools)", model)
-        self.assertNotIn("if (presentAvailable)", model)
+        self.assertIn('"present", "read_image" -> tool.guidance', guidance)
+        self.assertIn("tool.copy(description", guidance)
+        self.assertIn("ToolGuidance.forWire(tools)", source("agent/PromptComposition.kt"))
+        self.assertNotIn("PRESENT_DELIVERABLES_RULE", source("agent/PromptSpine.kt"))
+        for caller in ("chat/ChatViewModel.kt", "subagent/WorkerRunner.kt"):
+            self.assertIn("PromptComposition.build(", source(caller))
+            self.assertIn("tools = composed.tools", source(caller))
         self.assertIn("append(PRESENT_DELIVERABLES_RULE)", source("local/LocalToolProtocol.kt"))
 
     def test_only_bound_project_files_are_linked_to_the_existing_preview(self):

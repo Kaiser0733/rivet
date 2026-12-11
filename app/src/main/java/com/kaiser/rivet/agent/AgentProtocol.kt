@@ -80,6 +80,14 @@ enum class MessageProvenance {
 @Serializable
 enum class ComposerProjectScope { ChatOnly, BoundProject }
 
+/** A receipt for the route chosen in the native composer. It is not a permission token. */
+@Serializable
+data class ComposerRoutePin(
+    val providerId: String,
+    val modelId: String,
+    val transportFingerprint: String,
+)
+
 @Serializable
 data class AgentMessage(
     val role: AgentRole,
@@ -100,6 +108,8 @@ data class AgentMessage(
     val provenance: MessageProvenance? = null,
     val composerProjectScope: ComposerProjectScope? = null,
     val composerAttachmentPaths: List<String> = emptyList(),
+    val composerRoute: ComposerRoutePin? = null,
+    val composerWorkspaceId: String? = null,
 ) {
     val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
 

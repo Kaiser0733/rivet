@@ -142,6 +142,10 @@ internal class SubagentSupervisor(
             return SpawnValidation.Rejected("invalid_model", poolValidation.line)
         }
         val entry = (poolValidation as PoolValidation.Valid).entry
+        if (!services.customPromptCanUse(entry.config)) {
+            return SpawnValidation.Rejected("custom_prompt_scope",
+                "This chat's custom instructions are only approved for its current provider. Choose a worker on that provider.")
+        }
 
         val loadResult = services.providerSource.loadFor(entry.config.id)
         if (loadResult is ProviderRuntimeResult.Failure) {

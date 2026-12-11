@@ -43,6 +43,71 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SubagentEngineTest {
+    @Test fun workerCannotReplayAnUnrecordedCompletion() = runBlocking {
+        val config = cloudConfig("test")
+        val store = WorkerSessionStore.inMemory()
+        val journalDirectory = java.nio.file.Files.createTempDirectory("worker-action-fixture").toFile()
+        try {
+            val fixture = "fixture_effect"
+            var proposal = 0
+            var sends = 0
+            var pausing: RunPauseReason? = null
+            val runnerServices = RunServices(
+                workspaceId = "test-workspace", runId = "test-run", parentSessionId = "test-session",
+                workerStore = store, providerSource = FakeProviderSource(listOf(config)),
+                clientFactory = { _, _ ->
+                    var requests = 0
+                    object : ProviderClient {
+                        override suspend fun listModels(): List<ModelInfo> = emptyList()
+                        override suspend fun testConnection() = TestResult(true, "fixture")
+                        override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                            onDelta: (String) -> Unit): AgentResponse =
+                            if (requests++ == 0) AgentResponse(toolCalls = listOf(
+                                AgentToolCall("call-${proposal++}", fixture, "{}")))
+                            else AgentResponse(text = "Fixture complete")
+                    }
+                },
+                approvals = AgentApprovalGate(),
+                checkpointGate = RunCheckpointGate(FakeCheckpointBackend()).apply {
+                    beginTurn("test-workspace", "test-run", "test-session")
+                },
+                extraTools = listOf(AgentToolDefinition(fixture, "Test action", buildJsonObject {})),
+                customPrepareTool = { _, call ->
+                    PreparedAgentTool(call, null, effect = AgentToolEffect.BrowserAction) {
+                        sends++
+                        if (sends == 1) {
+                            pausing = RunPauseReason.NetworkLost
+                            throw kotlinx.coroutines.CancellationException("Test stops after sink")
+                        }
+                        AgentToolResult(call.id, call.name, "{}")
+                    }
+                },
+                readAutonomyMode = { AutonomyMode.Yolo },
+                parentAuthorityIsLive = { true },
+                workerJournal = com.kaiser.rivet.agent.RunJournal(
+                    com.kaiser.rivet.agent.DirectoryRunStorage(journalDirectory)),
+            )
+            val runner = WorkerRunner(runnerServices)
+            val record = WorkerRecord("worker", "test-run", "test-session", "test-workspace",
+                "Run fixture", "Run the test action", configId = config.id, model = config.model,
+                state = RunPhase.Running)
+            store.saveWorker(record)
+            val brief = WorkerBrief(record.job, record.brief)
+            suspend fun runWorker(working: WorkerRecord, resuming: Boolean) =
+                runner.run(working, brief, config, "fake", null, resuming, kotlin.coroutines.EmptyCoroutineContext,
+                    pauseSignal = { pausing }, stoppedByUser = { false }, onUpdate = {})
+            val halted = runWorker(record, resuming = false)
+            assertEquals(RunPhase.Paused, halted.state)
+            pausing = null
+            runWorker(halted.copy(state = RunPhase.Running, pauseReason = null), resuming = true)
+            assertEquals("A new model call ID must not repeat the uncertain send", 1, sends)
+            assertTrue(store.loadTranscript(record.id).messages.flatMap { it.toolResults }
+                .any { it.callId == "call-1" && it.content.contains("outcome_unknown") })
+        } finally {
+            journalDirectory.deleteRecursively()
+        }
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private class FakeCheckpointBackend : CheckpointBackend {

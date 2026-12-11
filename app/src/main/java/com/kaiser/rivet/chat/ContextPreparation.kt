@@ -9,6 +9,7 @@ import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.ContextPlan
 import com.kaiser.rivet.agent.InternalContext
+import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.agent.TaskCheckpoint
 import com.kaiser.rivet.agent.TaskState
 import com.kaiser.rivet.agent.TokenEstimateSource
@@ -181,7 +182,7 @@ internal class ContextPreparation(
             (acceptableTokens - floorTokens).coerceAtLeast(0L) / 2)
 
         val previous = TaskCheckpoint.previous(summary)
-        val rawGoal = savedGoal() ?: currentRequest ?: messages.lastOrNull { it.role == AgentRole.User }?.text ?: previous.goal
+        val rawGoal = savedGoal() ?: currentRequest ?: messages.lastOrNull { it.isHumanUserTurn || it.goalRound != null }?.text ?: previous.goal
         val goal = InternalContext.clampUtf8(AgentContext.redact(rawGoal), 512)
         val pinned = previous.copy(goal = goal)
         // A long pasted request still stays intact in the transcript and can benefit from stubbing.

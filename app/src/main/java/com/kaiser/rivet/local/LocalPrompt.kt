@@ -1,16 +1,8 @@
 package com.kaiser.rivet.local
 
 import com.kaiser.rivet.agent.AgentToolDefinition
-import kotlinx.serialization.json.jsonObject
 
-/**
- * The exact system text and tool list the local provider sends. Context preparation
- * measures this shape, not the larger cloud tool catalogue.
- *
- * A 4K window cannot carry the full coding system prompt plus seven schemas. For those
- * models we keep the safety sentence, path rule, and argument names, and drop the long
- * catalogue prose. The provider still gets the same tool names and JSON contracts.
- */
+/** The planner and local provider use one assembled request, without text marker inference. */
 internal data class LocalWireRequest(
     val system: String,
     val tools: List<AgentToolDefinition>,
@@ -25,14 +17,13 @@ internal object LocalPrompt {
         val profiled = LocalToolProtocol.profile(tools)
         val compact = contextWindow in 1..COMPACT_WINDOW
         val sentTools = if (compact) profiled.map { it.copy(description = "") } else profiled
-        val system = if (compact) {
-            LocalToolProtocol.compactSystem(workspace) + LocalToolProtocol.systemSuffix(sentTools, compact = true)
-        } else {
-            baseSystem + LocalToolProtocol.systemSuffix(sentTools)
+        // The shared core is now short enough for 4K. Only the contract becomes compact:
+        // replacing the base would erase the user's choice and could silently switch behavior.
+        val localFacts = buildString {
+            if (workspace && sentTools.isNotEmpty()) append("\nProject paths are relative; empty means root.")
+            append("\nPhone tools need a cloud model.")
         }
-        return LocalWireRequest(system + "\nPhone tools need a cloud model.", sentTools)
+        val system = baseSystem + localFacts + LocalToolProtocol.systemSuffix(sentTools, compact)
+        return LocalWireRequest(system, sentTools)
     }
-
-    /** True when [system] was assembled by [wire] and must not be appended to twice. */
-    fun isWired(system: String): Boolean = system.contains(MARKER)
 }
