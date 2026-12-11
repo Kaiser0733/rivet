@@ -2,7 +2,7 @@
 
 Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`.
 
-**Decision (2026-12-11): P1–P5 passed within the scopes below. The phone-only P6 kit is ready; the physical gate remains open.** P1, P4 and P5 are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko.
+**Decision (2026-12-11): P1–P5 passed within the scopes below. **P6 failed on the handset: bridge path observed, but the canary gate failed. Do not rerun the original kit.**** P1, P4 and P5 are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko.
 
 | Probe | Verdict | Evidence / prerequisite |
 |---|---|---|
@@ -11,7 +11,7 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 | **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
 | **P4** Cost on weakest phone | **PASS (owner-reported on device)** | Kaiser reported a pass on his P1 handset, the designated weakest device. The gate was strictly under 2 GB combined for Rivet and the companion during the heavy task. No raw memory samples were supplied. |
 | **P5** Session survives a kill | **PASS (owner-reported on device)** | Kaiser reported a pass on the same handset. No per-trial process IDs or restore receipts were supplied. |
-| **P6** Whole task and privacy | **PHONE-ONLY KIT · 0/2 PHYSICAL** | Two ARM64 APKs, same-phone loopback fixture and tiny offline stub. No computer, USB, API or model download. Physical A/B, real-model and full privacy verdicts still open. |
+| **P6** Whole task and privacy | **FAIL (owner-reported handset Trial A)** | `FILED-7B9756227E89`, attempt 4: one Save observed and four canary matches across ten sampled channels. Channel attribution and final ledger not available. Trial B unverified; build gate not met. |
 
 ## P1 · Stock GeckoView
 
@@ -157,7 +157,7 @@ A host match or a successful device action does not by itself establish privacy.
 
 ## P6 · Phone-only ARM64 probe (Dec 11)
 
-**Handset: 0/2 verified; not yet run.** The earlier USB/3.8 GB model kit is historical and is **not** the handset entry point for Kaiser. Use [START-HERE.txt](probes/browser-phase0/p6/phone/START-HERE.txt) in the new Library ZIP. The kit needs no computer, USB, ADB, typing, login, API key, or model download. Extract it in Files, install the companion then the launcher APK, turn on Airplane mode with Wi-Fi off, and follow the buttons. Screenshot only the two redacted **P6 Phone Test** receipts.
+**Handset: 0/2 verified; not yet run.** The earlier USB/3.8 GB model kit is historical and is **not** the handset entry point for Kaiser. Use [START-HERE.txt](probes/browser-phase0/p6/phone/START-HERE.txt) in the new Library ZIP. The kit needs no computer, USB, ADB, typing, login, API key, or model download. Extract it in Files, install the companion then the launcher APK, turn on Airplane mode with Wi-Fi off, and follow the buttons. Historical instructions only: do not retry this kit. `FLAG_SECURE` prevented the instructed screenshots.
 
 ### Build and fixture
 
@@ -172,3 +172,9 @@ A host match or a successful device action does not by itself establish privacy.
 - **No integrated native A/B run.** The cloud stock API 28 x86 guest reported completed boot (223.49 seconds in the SDK-formatted attempt) and accepted companion APK streaming, but the software-emulated storage was not able to finish that install within the bounded lab attempt. No launcher tap, Gecko/Binder action, or handset case is claimed from this test. This is a lab I/O limit, not a handset or app verdict.
 
 The phone receipts deliberately say **BRIDGE PATH OBSERVED**, not **P6 PASS**. The stub does not validate DeepSeek/model decisions, provider egress, or cost. Device-wide logs and crashes, Recents and system/persisted screens are not proven by these two redacted receipt screenshots. The original real-model and all-required-sinks physical P6 gate is still open. No production code, version, PR, merge, or release.
+
+## P6 handset result · original phone-only kit
+
+**FAIL, not a pass.** Kaiser read receipt `FILED-7B9756227E89` from the screen on 2026-12-11. Trial A attempt 4 reported **4 canary matches in 10 sampled channels**. The receipt did not name the matching channels or distinguish four occurrences from four distinct exposures. It showed Save arrivals/writes **1/1 observed, not final**, and positive control **1/1**. Fixture sign-in matched; login and mixed reads and Binder capture were refused; the connection dropped and rebound without replay. Attempts 1–3 were reported **FAIL, INCOMPLETE, FAIL**. Trial B and a terminal ledger were not supplied. Host checks did not cover this handset failure.
+
+The app's `FLAG_SECURE` blocked screenshots as shipped. No screenshot or further retry is requested. Do not rely on the existing kit for privacy; no real account or credential was used. Overall P6 remains failed pending diagnosis and a verified revision.
