@@ -2,7 +2,7 @@
 
 Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`.
 
-**Decision (2026-12-11): P1–P5 passed within the scopes below. **P6 failed on the handset: bridge path observed, but the canary gate failed. Do not rerun the original kit.**** P1, P4 and P5 are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko.
+**Decision (2026-12-11): P1–P5 passed within the scopes below. P6 Quick passed its scoped synthetic handset trials; the full P6 live-agent gate was not met.** P1, P4, P5 and P6 Quick are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko. The original P6 phone-only kit failed and should not be rerun.
 
 | Probe | Verdict | Evidence / prerequisite |
 |---|---|---|
@@ -11,7 +11,7 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 | **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
 | **P4** Cost on weakest phone | **PASS (owner-reported on device)** | Kaiser reported a pass on his P1 handset, the designated weakest device. The gate was strictly under 2 GB combined for Rivet and the companion during the heavy task. No raw memory samples were supplied. |
 | **P5** Session survives a kill | **PASS (owner-reported on device)** | Kaiser reported a pass on the same handset. No per-trial process IDs or restore receipts were supplied. |
-| **P6** Whole task and privacy | **FAIL (owner-reported handset Trial A)** | `FILED-7B9756227E89`, attempt 4: one Save observed and four canary matches across ten sampled channels. Trial B also failed with the same four matches; 0/0 observed, not final. Channel attribution and both final ledgers unavailable. |
+| **P6** Whole task and privacy | **Quick PASS (owner-reported handset); full gate NOT MET** | A#2: final Save arrivals/writes **1/1**. B#1: **0/0 final**, stale action rejected and fresh snapshot verified. Independent positive write control **1/1** in each; zero canary matches in each of 11 sampled channels. No live model, human takeover or OS-wide privacy verdict. |
 
 ## P1 · Stock GeckoView
 
@@ -187,7 +187,7 @@ The app's `FLAG_SECURE` blocked screenshots as shipped. No screenshot or further
 
 ### Quick repair candidate · verification and handoff decision
 
-**Park P6. Do not send the candidate ZIP or request another handset run.** The code below is available for review, not a claim that the original P6 bar was met. The older handset A and B failures remain the only phone evidence.
+**Historical handoff decision: the earlier candidate ZIP was withheld.** The code below is available for review, not a claim that the original P6 bar was met. The older handset A and B failures remain the only phone evidence.
 
 - Candidate source `bc2255cab2c432d88e5b528c6cd91ffe73645d59` is probe-only. No production Rivet changes, version changes, PR, merge or release. Private fixture document addresses no longer contain the access capability; an exact companion-only request header still authorizes the two private loopback views. The independent HttpOnly cookie check remains. The canary matcher now reports redacted counts by sink and class, brackets own-process log coverage, and treats missing required observations as incomplete. The fix does not suppress the GeckoView Java URI logs.
 - The new runner has one Start tap per trial after both probe APKs are installed and Airplane mode/Wi-Fi are set once. It returns one result line and optional count-only clipboard copy. No screenshot or real account is required. The automatic fixture operator reuses the real revoke, queued-callback rejection and fresh hand-back path but does **not** prove a real human takeover action. The tiny deterministic stub does not prove a live model or provider boundary.
@@ -203,4 +203,17 @@ The owner unparked P6 on 2026-12-11 and authorized trying the host-checked build
 - **P6 Quick Browser** is visible in Android's app list with its own icon and name. Tapping it opens only a static info screen. The signature-gated launch and Binder service and the unexported browser screen did not change. **P6 Quick Test** is the only app used to start trials.
 - Extract the ZIP and install APK 1, then APK 2 (these are distinct from the original phone pair; no uninstall). Set Airplane mode on and Wi-Fi off once, before opening P6 Quick Test. Tap **Run A** once and read its result; tap **Run B** once and read its result. Optional **Copy A** or **Copy B** copies only the redacted result line. No screenshot, account, internet model, USB, PC or ADB is needed for either trial.
 - ARM64, Android 9 or later. ZIP **97,807,747 bytes**, SHA-256 `69557a299b45fb23a107f874239bdfaac3fafb2679207dfafc4b99328275ec5e`. Browser **213,104,704 B**, SHA-256 `cacfce3d28d3e2c044be40900f433ad48f2dab6e105ba648de943456cd4735ec`. Runner **103,320 B**, SHA-256 `dc71788dcb0efecf9c542d7fafbfac306f2cbf5392d7fa46a569675fbf16956c`. Both valid v2, matching signer; final APK manifests, launcher resources, existing signer gates, stock pinned ARM Gecko library, ZIP CRC and inner checksums inspected.
-- Host checks: 24/24 socket, 8/8 stub, 6/6 receipt, 3/3 sink wiring, 13/13 Chromium DOM with native port simulation, 11 private-origin requests, and 4/4 launcher checks; the original no-launcher manifest failed the launcher witness. No Android install or on-device launch for this revision. **0/2 verified device trials**, no full P6 pass; a run uses a deterministic stub and automatic fixture operator, not a live model or human takeover.
+- Host checks: 24/24 socket, 8/8 stub, 6/6 receipt, 3/3 sink wiring, 13/13 Chromium DOM with native port simulation, 11 private-origin requests, and 4/4 launcher checks; the original no-launcher manifest failed the launcher witness. No Android install or on-device launch for this revision. **0/2 verified device trials at handoff.** The subsequent owner-reported results are below. A run uses a deterministic stub and automatic fixture operator, not a live model or human takeover.
+
+## P6 Quick · final handset evidence (2026-12-11)
+
+**PASS at the Quick probe scope only.** Kaiser provided these redacted receipts from his physical handset for the delivered ARM64 Quick launcher kit (source `6847daadcdfd69d997e54cdadba7dfad749b9933`, ZIP SHA-256 `69557a299b45fb23a107f874239bdfaac3fafb2679207dfafc4b99328275ec5e`). These are owner-reported app receipts, not an independently collected handset trace.
+
+```text
+A#2 OBSERVED | saves 1/1 final | control 1/1 | automatic probe | matches/samples binderIn=0/82 binderOut=0/81 geckoPortIn=0/18 geckoPortOut=0/14 protectedPortIn=0/6 protectedPortOut=0/1 stubIn=0/4 stubOut=0/4 originIn=0/10 originOut=0/10 companionLog=0/97
+B#1 OBSERVED | saves 0/0 final | control 1/1 | automatic probe, stale action rejected/new snapshot | matches/samples binderIn=0/93 binderOut=0/92 geckoPortIn=0/18 geckoPortOut=0/15 protectedPortIn=0/6 protectedPortOut=0/1 stubIn=0/4 stubOut=0/4 originIn=0/9 originOut=0/9 companionLog=0/90
+```
+
+A recorded one actual Save arrival and one write. B rejected the held action before dispatch, then verified a new ownership token and fresh snapshot; the final independent loopback ledger showed zero Save arrivals and zero writes. The separate write control was 1/1 in both trials. Both receipts reported zero fake-value matches in the 11 named, sampled channels (327 A samples and 341 B samples). No result was supplied for Quick A#1; none is inferred.
+
+The scoped test exercised real signed Android Binder, GeckoView and the local origin against an offline fake site. Quick used a deterministic stub and automatic fixture operator. It does not establish live model or provider behavior, human takeover, or device-wide privacy. In particular, the bounded companion log sample does not cover other Gecko processes or system logs, and there is no evidence here for all native crash files, Recents or screen recording, clipboard, privileged accessibility, or device-wide network capture. Unsampled channels are unverified. The earlier phone-only A and B failures remain historical results and are not reclassified. The full P6 gate is not met. No merge, PR or release.
