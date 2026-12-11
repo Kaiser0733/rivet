@@ -160,6 +160,7 @@ internal class WorkerRunner(
                 // The same fence wraps the main worker call and summaries, and the
                 // provider adapters recheck it at their actual HTTP hand-off.
                 scopeIsLive = { services.workspaceIsCurrent() && services.customPromptCanUse(config) },
+                canDispatchEffects = !resuming || receiptLog?.ownsActionJournal == true,
             )
         }
         val choice = services.promptChoice

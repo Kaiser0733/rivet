@@ -64,6 +64,7 @@ data class RunRecord(
     val toolReceipts: Map<String, RunToolReceipt> = emptyMap(),
     val promptDigest: String? = null,
     val importedForDisplay: Boolean = false,
+    val ownsActionJournal: Boolean = false,
 ) {
     val interrupted: Boolean
         get() = phase == RunPhase.Running || (phase == RunPhase.Paused && pause == RunPauseReason.Interrupted)
@@ -97,7 +98,8 @@ object RunMachine {
         id: String, workspaceId: String?, title: String, now: Long = System.currentTimeMillis(),
         sessionId: String? = null,
     ): RunRecord = RunRecord(id = id, workspaceId = workspaceId, title = title.take(160),
-        phase = RunPhase.Queued, startedAt = now, updatedAt = now, sessionId = sessionId)
+        phase = RunPhase.Queued, startedAt = now, updatedAt = now, sessionId = sessionId,
+        ownsActionJournal = true)
 
     fun start(run: RunRecord, now: Long = System.currentTimeMillis()): RunRecord = when (run.phase) {
         RunPhase.Queued, RunPhase.Paused -> run.copy(phase = RunPhase.Running, pause = null,
@@ -245,8 +247,9 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
     }
 
     /** Dispatch state is not optional: corrupt app-private receipts cannot authorize a replay. */
-    internal suspend fun loadForDispatch(id: String): RunRecord? =
-        storage.read(path(id))?.let { json.decodeFromString(RunRecord.serializer(), it) }
+    internal suspend fun loadForDispatch(id: String): RunRecord? = storage.read(path(id))?.let {
+        json.decodeFromString(RunRecord.serializer(), it).also { record -> check(record.id == id) }
+    }
 
     internal suspend fun deleteForSession(sessionId: String) {
         for (id in storage.directories(ROOT)) {
@@ -292,7 +295,8 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
             // A workspace mirror was user/project editable, even when its timestamp
             // is newer. Never overwrite anything app-private or import its assertions.
             if (storage.read(target) == null) {
-                val display = record.copy(toolReceipts = emptyMap(), importedForDisplay = true)
+                val display = record.copy(toolReceipts = emptyMap(), importedForDisplay = true,
+                    ownsActionJournal = false)
                 try { save(display) } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { continue }
             }
@@ -342,9 +346,11 @@ internal class ScopedActionReceipts private constructor(
     private val journal: RunJournal,
     private var record: RunRecord,
 ) {
-    val attempts get() = record.toolReceipts
+    val ownsActionJournal get() = record.ownsActionJournal
+    val attempts get() = if (ownsActionJournal) record.toolReceipts else emptyMap()
 
     suspend fun write(key: String, receipt: RunToolReceipt) {
+        check(ownsActionJournal)
         val next = record.withActionReceipt(key, receipt)
         journal.save(next)
         record = next
@@ -354,8 +360,10 @@ internal class ScopedActionReceipts private constructor(
         suspend fun open(journal: RunJournal, id: String, sessionId: String, resuming: Boolean): ScopedActionReceipts {
             val prior = if (resuming) journal.loadForDispatch(id) else null
             if (prior != null) check(prior.sessionId == sessionId && !prior.importedForDisplay)
-            return ScopedActionReceipts(journal, prior ?: RunMachine.begin(id, null, "Local action receipts",
-                sessionId = sessionId))
+            // No file can be normal on a first turn, but not proof of an interrupted send.
+            val record = prior ?: RunMachine.begin(id, null, "Local action receipts", sessionId = sessionId)
+                .copy(ownsActionJournal = !resuming)
+            return ScopedActionReceipts(journal, record)
         }
     }
 }

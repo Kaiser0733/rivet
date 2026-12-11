@@ -105,7 +105,8 @@ class AgentLoop(
         private val reasoningNow: () -> AgentReasoning?,
     ) {
         private val messages = initial.toMutableList()
-        private val priorAttempts = previousToolReceipts(initial) + resumeReceipts
+        private val priorAttempts = resumeReceipts
+        private val transcriptReceipts = previousToolReceipts(initial)
         // Keep unknown sends fenced even if the model chooses another call ID in this run.
         private val unresolvedAttempts = mutableMapOf<String, RunToolReceipt>()
         private val createdPaths = mutableSetOf<String>()
@@ -599,6 +600,15 @@ class AgentLoop(
                     results += stopped(call, "approval_changed")
                     return null
                 }
+                if (prepared.replay == ActionReplay.SingleAttempt) {
+                    // A native outcome may outlive a missing run journal. Classify it through
+                    // the prepared operation, not the old tool name's checkpoint policy.
+                    transcriptReceipts[replayKey]?.let { earlier ->
+                        lifecycle(call, AgentToolLifecycleStage.Blocked)
+                        results += resumedResult(call, earlier)
+                        return null
+                    }
+                }
                 if (actionAuthority?.canDispatchEffects == false && prepared.replay == ActionReplay.SingleAttempt) {
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
                     results += stopped(call, "outcome_unknown")
@@ -892,10 +902,9 @@ class AgentLoop(
             AgentRole.Assistant -> pending = message.toolCalls.associateBy { it.id }
             AgentRole.Tool -> for (result in message.toolResults) {
                 val call = pending[result.callId] ?: continue
-                if (defaultEffect(call.name) == AgentToolEffect.ReadOnly) continue
                 val receipt = when {
                     !result.error -> RunToolReceipt(call.name, failed = false)
-                    result.content.startsWith("{\"error\":\"interrupted\"") -> RunToolReceipt(call.name)
+                    uncertainToolResult(result) -> RunToolReceipt(call.name)
                     else -> continue
                 }
                 receipts[operationKey(call, replay = true)] = receipt

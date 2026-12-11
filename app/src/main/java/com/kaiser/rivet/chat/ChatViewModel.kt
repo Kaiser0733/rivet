@@ -2164,17 +2164,24 @@ class ChatViewModel internal constructor(
         runJournal = journal
         val priorRun = currentSessionRun()?.takeIf { it.workspaceId == workspaceId }
         val previous = priorRun.takeIf { resuming }
+        val promptDigest = InternalContext.digest(originalPrompt.trim())
+        // A displayed or cached run is not proof that its durable receipt still exists.
+        val verified = previous?.let { prior ->
+            turnSupport("recover action journal") { journal?.loadForDispatch(prior.id) }
+                ?.takeIf { it.ownsActionJournal && !it.importedForDisplay &&
+                    it.sessionId == sessionId && it.workspaceId == workspaceId && it.promptDigest == promptDigest }
+        }
         if (!resuming && priorRun?.resumable == true) {
             turnSupport("previous run journal") {
                 journal?.save(RunMachine.finish(priorRun, RunPhase.Stopped, "A new user turn started."))
             }
             turnSupport("previous run workers") { ChatSupervisorServices.dismissInterruptedWorkers(workerStore, priorRun.id) }
         }
-        val resumed = previous?.takeIf { it.phase == RunPhase.Paused }
+        val resumed = verified?.takeIf { it.phase == RunPhase.Paused }
         val next = if (resumed != null) RunMachine.resume(resumed)
         else RunMachine.start(RunMachine.begin(UUID.randomUUID().toString(), workspaceId, title, sessionId = sessionId))
-            .copy(toolReceipts = previous?.toolReceipts.orEmpty(),
-                promptDigest = InternalContext.digest(originalPrompt.trim()))
+            .copy(toolReceipts = verified?.toolReceipts.orEmpty(), promptDigest = promptDigest,
+                ownsActionJournal = !resuming || verified != null)
         currentRun = next
         runResumeContext = previous != null
         if (journal != null && !saveRunProgress(next)) runJournal = null
@@ -3081,8 +3088,11 @@ class ChatViewModel internal constructor(
                 }
             }
             suspend fun dataScopeIsCurrent() = projectGrantIsCurrent() && grantedFolders.isCurrent(liveFolderBindings)
+            val effectsVerified = !retryingInterrupted || if (usesProjectJournal) {
+                currentSessionRun()?.ownsActionJournal == true
+            } else localReceipts?.ownsActionJournal == true
             val actionAuthority = ActionAuthority(ownsLiveRun, ::dataScopeIsCurrent,
-                canDispatchEffects = currentSessionRun()?.importedForDisplay != true)
+                canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true)
             val metered = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
                 .inActionScope(actionAuthority)
             val grantPaths = folderGrants.filter { it.read }.map { it.toolPath }.sorted()
@@ -3449,7 +3459,8 @@ class ChatViewModel internal constructor(
                     sessions = updatedHistory ?: it.sessions,
                     streaming = true,
                     error = null, errorAction = null,
-                    notice = checkpointNotice ?: projectNotice.takeIf { _ -> it.currentSessionWorkspaceId == projectId } ?: notice,
+                    notice = if (!effectsVerified) "Earlier actions couldn't be verified. This retry can look, not act."
+                        else checkpointNotice ?: projectNotice.takeIf { _ -> it.currentSessionWorkspaceId == projectId } ?: notice,
                     unsupportedReasoning = null,
                     activity = "Working on it…",
                     lastTurnFiles = emptyList(), lastTurnFileCount = 0, undoCheckpointId = null,
