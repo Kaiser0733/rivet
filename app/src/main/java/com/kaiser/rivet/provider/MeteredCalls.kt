@@ -1,14 +1,13 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.ActionAuthority
-import com.kaiser.rivet.agent.ActionNoLongerAuthorized
+import com.kaiser.rivet.agent.ActionDispatch
+import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.SpendAccounting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal fun ProviderClient.metered(record: suspend (AgentUsage, Boolean) -> Unit): ProviderClient {
@@ -58,9 +57,15 @@ internal fun ProviderClient.inActionScope(authority: ActionAuthority): ProviderC
     return object : ProviderClient by client {
         override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                          onDelta: (String) -> Unit): AgentResponse {
-            currentCoroutineContext().ensureActive()
-            if (!authority.isLive()) throw ActionNoLongerAuthorized("workspace_changed")
-            return client.streamAgent(request, onReasoning, onDelta)
+            val dispatch = ActionDispatch { if (authority.isLive()) null else "workspace_changed" }
+            return try {
+                withContext(dispatch) {
+                    requireCurrentAction()
+                    client.streamAgent(request, onReasoning, onDelta)
+                }
+            } finally {
+                dispatch.close()
+            }
         }
     }
 }

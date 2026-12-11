@@ -10,8 +10,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.UUID
 
-internal data class LiveFolderBinding(val grant: FolderGrant, val revision: Long)
+internal data class LiveFolderBinding(val grant: FolderGrant, val revision: Long, val incarnation: String)
 
 internal class AndroidGrantedFolders(context: Context) {
     private val app = context.applicationContext
@@ -24,8 +25,16 @@ internal class AndroidGrantedFolders(context: Context) {
     }
 
     suspend fun snapshotForRun(): List<LiveFolderBinding> = withContext(Dispatchers.IO) {
-        permissionLock.withLock {
-            registry().list().map { LiveFolderBinding(it, revisions[it.id] ?: 0L) }
+        permissionLock.withLock { snapshots() }
+    }
+
+    suspend fun isCurrent(bindings: List<LiveFolderBinding>): Boolean {
+        if (bindings.isEmpty()) return true
+        return withContext(Dispatchers.IO) {
+            permissionLock.withLock {
+                val current = snapshots().associateBy { it.grant.id }
+                bindings.all { expected -> current[expected.grant.id] == expected }
+            }
         }
     }
 
@@ -36,7 +45,7 @@ internal class AndroidGrantedFolders(context: Context) {
         }
         val access = FolderAccess(resultFlags and READ != 0, resultFlags and WRITE != 0)
         permissionLock.withLock {
-            registry().add(uri.toString(), access).also { grant -> revisions[grant.id] = ++nextRevision }
+            registry(reissuedTree = uri.toString()).add(uri.toString(), access).also { grant -> revisions[grant.id] = ++nextRevision }
         }
     }
 
@@ -74,7 +83,20 @@ internal class AndroidGrantedFolders(context: Context) {
         }.getOrNull()
     }.toMap(linkedMapOf())
 
-    private fun registry() = GrantedFolders(stored(),
+    private fun snapshots(): List<LiveFolderBinding> {
+        val nativeStamps = resolver.persistedUriPermissions.associate { it.uri.toString() to it.persistedTime }
+        return registry().list().map { grant ->
+            val token = registration(grant.id) ?: "legacy"
+            LiveFolderBinding(grant, revisions[grant.id] ?: 0L, "$token:${nativeStamps[grant.treeUri]}")
+        }
+    }
+
+    private fun registration(id: String): String? =
+        prefs.getString(id, null)?.let { value ->
+            runCatching { JSONObject(value).optString("incarnation").ifEmpty { null } }.getOrNull()
+        }
+
+    private fun registry(reissuedTree: String? = null) = GrantedFolders(stored(),
         persisted = { resolver.persistedUriPermissions.associate {
             it.uri.toString() to FolderAccess(it.isReadPermission, it.isWritePermission)
         } },
@@ -94,8 +116,10 @@ internal class AndroidGrantedFolders(context: Context) {
         save = { grants ->
             val edit = prefs.edit().clear()
             grants.values.forEach { grant ->
+                val token = if (grant.treeUri == reissuedTree) UUID.randomUUID().toString()
+                    else registration(grant.id)
                 edit.putString(grant.id, JSONObject().put("treeUri", grant.treeUri).put("label", grant.label)
-                    .put("read", grant.read).put("write", grant.write).toString())
+                    .put("read", grant.read).put("write", grant.write).put("incarnation", token).toString())
             }
             if (!edit.commit()) throw WorkspaceFailure(WorkspaceFailure.Reason.PROVIDER)
         },
