@@ -7,10 +7,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -18,6 +22,9 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -33,8 +40,10 @@ import java.util.regex.Pattern;
 /** Lives in the probe client UID, not in the browser/extension or decision loop. */
 public final class FixtureOrigin implements AutoCloseable {
     private static final int PORT = 8765, BACKLOG = 32, WORKERS = 4, QUEUE = 20;
-    private static final int ACCEPT_POLL_MS = 120, QUIET_POLLS = 3;
-    private static final int SOCKET_IDLE_MS = 2000, SOCKET_TOTAL_MS = 3600, DRAIN_TOTAL_MS = 7200;
+    private static final int ACCEPT_POLL_MS = 120, DRAIN_QUIET_MS = 360;
+    private static final int SOCKET_IDLE_MS = 2000, SOCKET_TOTAL_MS = 4500, DRAIN_TOTAL_MS = 7200;
+    private static final int FIRST_BYTE_MAX_MS = 9 * 60 * 1000, RESPONSE_EOF_MS = 900;
+    private static final int MAX_OPEN = 28;
     private static final int MAX_BODY = 4096, MAX_CAPTURE = 24576, MAX_AUDIT = 512;
     private static final int MAX_ACCEPTS = 320;
     private static final String PUBLIC = "Day shift", RESERVE = "Keep cool";
@@ -58,12 +67,14 @@ public final class FixtureOrigin implements AutoCloseable {
     private final Run trial, control;
     private final int requestedPort;
     private final Set<Peer> active = new LinkedHashSet<>();
-    private final Set<String> gaps = new LinkedHashSet<>();
+    private final EnumMap<Gap, Integer> gaps = new EnumMap<>(Gap.class);
     private final ArrayList<AuditSample> samples = new ArrayList<>();
-    private ServerSocket listener;
+    private ServerSocketChannel listener;
+    private Selector selector;
     private ThreadPoolExecutor workers;
     private Thread acceptor;
     private int port, accepted, completed, unknown, wrongHost, lateRequests;
+    private int emptySockets, idleEmptySockets, idleAtSeal, pendingAtDrain;
     private long sequence, rebindSeq, sealSeq, drainSeq, drainDeadline;
     private boolean stopped, sealed, controlStarted, controlOk, auditReleased;
     private Proof terminal;
@@ -86,17 +97,22 @@ public final class FixtureOrigin implements AutoCloseable {
     public void start() throws IOException {
         synchronized (lock) {
             if (acceptor != null || terminal != null) throw new IOException("Fixture already started or closed");
-            ServerSocket socket = new ServerSocket();
+            ServerSocketChannel nextListener = ServerSocketChannel.open();
+            Selector nextSelector = null;
             try {
-                socket.setReuseAddress(true);
-                socket.bind(new InetSocketAddress(LOOPBACK, requestedPort), BACKLOG);
-                socket.setSoTimeout(ACCEPT_POLL_MS);
+                nextListener.configureBlocking(false);
+                nextListener.socket().setReuseAddress(true);
+                nextListener.socket().bind(new InetSocketAddress(LOOPBACK, requestedPort), BACKLOG);
+                nextSelector = Selector.open();
+                nextListener.register(nextSelector, SelectionKey.OP_ACCEPT);
             } catch (IOException e) {
-                closeSocket(socket);
+                closeSocket(nextSelector);
+                closeSocket(nextListener);
                 throw new IOException("Fixture loopback port unavailable");
             }
-            listener = socket;
-            port = socket.getLocalPort();
+            listener = nextListener;
+            selector = nextSelector;
+            port = listener.socket().getLocalPort();
             workers = new ThreadPoolExecutor(WORKERS, WORKERS, 0, TimeUnit.MILLISECONDS,
                     new ArrayBlockingQueue<>(QUEUE), task -> daemon("p6-origin-request", task));
             acceptor = daemon("p6-origin-listener", this::listen);
@@ -176,7 +192,7 @@ public final class FixtureOrigin implements AutoCloseable {
         try {
             return localRequest("GET", trial.path("marker"), null, null).status == 401;
         } catch (IOException e) {
-            flag("prelogin-transport");
+            flag(Gap.PRELOGIN_TRANSPORT);
             return false;
         }
     }
@@ -201,7 +217,7 @@ public final class FixtureOrigin implements AutoCloseable {
                 return controlOk;
             }
         } catch (IOException e) {
-            flag("control-transport");
+            flag(Gap.CONTROL_TRANSPORT);
             return false;
         }
     }
@@ -218,11 +234,12 @@ public final class FixtureOrigin implements AutoCloseable {
             if (!sealed) {
                 if (!live() || rebindSeq == 0 || !controlOk || control.arrival != 1 || control.write != 1) {
                     stopped = true;
-                    markGap("seal-prerequisites");
+                    markGap(Gap.SEAL_PREREQUISITES);
                 } else {
                     sealed = true;
                     sealSeq = next();
                     drainDeadline = afterMillis(DRAIN_TOTAL_MS);
+                    for (Peer peer : active) if (!peer.reading) idleAtSeal++;
                 }
             }
             join = acceptor;
@@ -230,6 +247,7 @@ public final class FixtureOrigin implements AutoCloseable {
             abort = stopped;
         }
         if (abort) closeSocket(listener);
+        if (selector != null) selector.wakeup();
         return awaitTerminal(join);
     }
 
@@ -260,18 +278,19 @@ public final class FixtureOrigin implements AutoCloseable {
             join = acceptor;
             if (terminal == null) {
                 stopped = true;
-                markGap("aborted");
+                markGap(Gap.ABORTED);
                 closeSocket(listener);
-                for (Peer peer : active) closeSocket(peer.socket);
+                for (Peer peer : active) closeSocket(peer.channel);
                 if (join == null) finishLocked(false);
             }
         }
+        if (selector != null) selector.wakeup();
         if (join != null && join != Thread.currentThread()) awaitTerminal(join);
         discardAudit();
     }
 
     private void listen() {
-        int quiet = 0;
+        long quietUntil = 0;
         boolean drained = false;
         try {
             while (true) {
@@ -279,18 +298,22 @@ public final class FixtureOrigin implements AutoCloseable {
                 synchronized (lock) {
                     if (stopped) break;
                     if (sealed && expired(drainDeadline)) {
-                        markGap("drain-deadline");
+                        pendingAtDrain = active.size();
+                        for (Peer peer : active)
+                            markGap(peer.reading ? Gap.DRAIN_ACTIVE_SOCKET : Gap.DRAIN_IDLE_SOCKET);
+                        markGap(Gap.DRAIN_DEADLINE);
                         break;
                     }
                 }
-                try {
-                    Socket socket = listener.accept();
-                    quiet = 0;
-                    admit(socket);
-                } catch (SocketTimeoutException noConnection) {
-                    synchronized (lock) {
-                        quiet = sealed && active.isEmpty() ? quiet + 1 : 0;
-                        if (quiet >= QUIET_POLLS) {
+                selector.select(ACCEPT_POLL_MS);
+                boolean ready = handleReady();
+                synchronized (lock) {
+                    if (!sealed || !active.isEmpty() || ready) quietUntil = 0;
+                    else if (quietUntil == 0) quietUntil = afterMillis(DRAIN_QUIET_MS);
+                    else if (expired(quietUntil)) {
+                        // Catch already queued accepts at the end of the observed quiet window.
+                        if (acceptReady()) quietUntil = 0;
+                        else {
                             drained = true;
                             break;
                         }
@@ -299,16 +322,17 @@ public final class FixtureOrigin implements AutoCloseable {
             }
         } catch (IOException | RuntimeException e) {
             synchronized (lock) {
-                if (!stopped) markGap("listener-fault");
+                if (!stopped) markGap(Gap.LISTENER_FAULT);
             }
         } finally {
             closeSocket(listener);
+            closeSocket(selector);
             synchronized (lock) {
                 if (drained && !stopped && active.isEmpty()) {
                     workers.shutdown();
                     finishLocked(true);
                 } else {
-                    for (Peer peer : active) closeSocket(peer.socket);
+                    for (Peer peer : active) closeSocket(peer.channel);
                     workers.shutdownNow();
                     finishLocked(false);
                 }
@@ -316,39 +340,130 @@ public final class FixtureOrigin implements AutoCloseable {
         }
     }
 
-    private void admit(Socket socket) {
+    private boolean handleReady() throws IOException {
+        Set<SelectionKey> keys = selector.selectedKeys();
+        if (keys.isEmpty()) return false;
+        ArrayList<Peer> ready = new ArrayList<>();
+        for (Iterator<SelectionKey> it = keys.iterator(); it.hasNext();) {
+            SelectionKey key = it.next();
+            it.remove();
+            if (!key.isValid()) continue;
+            if (key.isAcceptable()) {
+                acceptReady();
+            } else if (key.isReadable()) {
+                Peer peer = (Peer) key.attachment();
+                startRequest(key, peer, ready);
+            }
+        }
+        if (!ready.isEmpty()) {
+            // Deregister before handing a now-readable channel to the blocking HTTP parser.
+            selector.selectNow();
+            for (Peer peer : ready) dispatchPeer(peer);
+        }
+        return true;
+    }
+
+    private boolean acceptReady() throws IOException {
+        boolean any = false;
+        for (int i = 0; i < BACKLOG; i++) {
+            SocketChannel channel = listener.accept();
+            if (channel == null) break;
+            any = true;
+            admit(channel);
+        }
+        return any;
+    }
+
+    private void admit(SocketChannel channel) {
         synchronized (lock) {
             if (stopped || terminal != null) {
-                closeSocket(socket);
+                closeSocket(channel);
                 return;
             }
             accepted++;
-            if (!LOOPBACK.equals(socket.getInetAddress()) || accepted > MAX_ACCEPTS) {
-                markGap("accept-scope-or-limit");
-                closeSocket(socket);
+            if (!LOOPBACK.equals(channel.socket().getInetAddress()) || accepted > MAX_ACCEPTS) {
+                markGap(Gap.ACCEPT_SCOPE_OR_LIMIT);
+                closeSocket(channel);
                 completed++;
                 return;
             }
-            Peer peer = new Peer(socket);
-            active.add(peer);
+            if (active.size() >= MAX_OPEN) {
+                markGap(Gap.ACCEPT_BACKLOG_LIMIT);
+                closeSocket(channel);
+                completed++;
+                return;
+            }
+            Peer peer = new Peer(channel);
             try {
-                workers.execute(() -> serve(peer));
-            } catch (RejectedExecutionException e) {
-                active.remove(peer);
-                markGap("accept-backlog-limit");
-                closeSocket(socket);
+                channel.configureBlocking(false);
+                channel.register(selector, SelectionKey.OP_READ, peer);
+                active.add(peer);
+            } catch (IOException | RuntimeException e) {
+                markGap(Gap.ACCEPT_TRANSPORT);
+                closeSocket(channel);
                 completed++;
             }
         }
     }
 
+    private void startRequest(SelectionKey key, Peer peer, ArrayList<Peer> ready) {
+        ByteBuffer first = ByteBuffer.allocate(1);
+        synchronized (lock) {
+            if (stopped || !active.contains(peer)) return;
+            int n;
+            try { n = peer.channel.read(first); }
+            catch (IOException e) {
+                markGap(Gap.FIRST_BYTE_TRANSPORT);
+                finishIdle(peer);
+                return;
+            }
+            if (n == 0) return;
+            if (n < 0) {
+                emptySockets++;
+                if (expired(peer.oldIdleDeadline)) idleEmptySockets++;
+                finishIdle(peer);
+                return;
+            }
+            key.cancel();
+            peer.firstByte = first.get(0) & 255;
+            peer.reading = true;
+            peer.deadline = afterMillis(SOCKET_TOTAL_MS);
+            ready.add(peer);
+        }
+    }
+
+    private void dispatchPeer(Peer peer) {
+        synchronized (lock) {
+            try {
+                if (stopped) throw new IOException("Fixture stopped");
+                peer.channel.configureBlocking(true);
+                workers.execute(() -> serve(peer));
+            } catch (RejectedExecutionException e) {
+                markGap(Gap.ACCEPT_BACKLOG_LIMIT);
+                finishIdle(peer);
+            } catch (IOException | RuntimeException e) {
+                markGap(Gap.ACCEPT_TRANSPORT);
+                finishIdle(peer);
+            }
+        }
+    }
+
+    private void finishIdle(Peer peer) {
+        closeSocket(peer.channel);
+        if (active.remove(peer)) completed++;
+    }
+
     private void closeOverduePeers() {
         synchronized (lock) {
-            for (Peer peer : active) {
-                if (!peer.expired && expired(peer.deadline)) {
-                    peer.expired = true;
-                    markGap("request-deadline");
-                    closeSocket(peer.socket);
+            for (Iterator<Peer> it = active.iterator(); it.hasNext();) {
+                Peer peer = it.next();
+                if (peer.expired || !expired(peer.deadline)) continue;
+                peer.expired = true;
+                markGap(peer.reading ? Gap.REQUEST_DEADLINE : Gap.FIRST_BYTE_DEADLINE);
+                closeSocket(peer.channel);
+                if (!peer.reading) {
+                    it.remove();
+                    completed++;
                 }
             }
         }
@@ -364,9 +479,9 @@ public final class FixtureOrigin implements AutoCloseable {
         synchronized (lock) {
             if (terminal == null) {
                 stopped = true;
-                markGap(interrupted ? "drain-interrupted" : "terminal-timeout");
+                markGap(interrupted ? Gap.DRAIN_INTERRUPTED : Gap.TERMINAL_TIMEOUT);
                 closeSocket(listener);
-                for (Peer peer : active) closeSocket(peer.socket);
+                for (Peer peer : active) closeSocket(peer.channel);
                 if (workers != null) workers.shutdownNow();
                 finishLocked(false);
             }
@@ -378,7 +493,7 @@ public final class FixtureOrigin implements AutoCloseable {
     private Proof finishLocked(boolean drained) {
         if (terminal != null) return terminal;
         if (drained && accepted == completed) drainSeq = next();
-        else markGap("listener-not-drained");
+        else markGap(Gap.LISTENER_NOT_DRAINED);
         stopped = true;
         terminal = new Proof(this, true, drainSeq != 0);
         return terminal;
@@ -387,11 +502,11 @@ public final class FixtureOrigin implements AutoCloseable {
     private void serve(Peer peer) {
         Wire wire = null;
         boolean sampled = false, head = false;
+        Gap timeout = Gap.REQUEST_LINE_TIMEOUT, failure = Gap.REQUEST_TRANSPORT;
         try {
             peer.socket.setSoTimeout(SOCKET_IDLE_MS);
             wire = new Wire(peer.socket.getInputStream());
-            Line line = wire.line(1400, true);
-            if (line == null) return;
+            Line line = wire.lineFrom(peer.firstByte, 1400);
             String[] words = requestWords(line.text);
             if (words.length >= 2) observeSaveLine(words[1]);
             Request req = request(words, line, wire);
@@ -403,15 +518,20 @@ public final class FixtureOrigin implements AutoCloseable {
                 if (stopped || peer.expired) return;
                 reply = dispatch(req);
             }
+            failure = Gap.RESPONSE_TRANSPORT;
             write(peer.socket, reply, head);
+            timeout = Gap.RESPONSE_EOF_TIMEOUT;
             checkExtra(peer, wire);
         } catch (ProtocolProblem e) {
             flag(e.gap);
             if (wire != null && !sampled) sample("originIn", wire.bytes());
             try { write(peer.socket, new Reply(e.status), head); }
-            catch (IOException lost) { flag("response-transport"); }
+            catch (IOException lost) { flag(Gap.RESPONSE_TRANSPORT); }
+        } catch (SocketTimeoutException e) {
+            flag(sampled || wire == null ? timeout : wire.timeout);
+            if (wire != null && !sampled) sample("originIn", wire.bytes());
         } catch (IOException | RuntimeException e) {
-            flag("request-transport");
+            flag(failure);
             if (wire != null && !sampled) sample("originIn", wire.bytes());
         } finally {
             closeSocket(peer.socket);
@@ -452,11 +572,13 @@ public final class FixtureOrigin implements AutoCloseable {
     private static Request request(String[] words, Line line, Wire wire) throws IOException, ProtocolProblem {
         if (!line.crlf || words.length != 3 || !TOKEN.matcher(words[0]).matches()
                 || !("HTTP/1.0".equals(words[2]) || "HTTP/1.1".equals(words[2])))
-            throw new ProtocolProblem(400, "request-line");
+            throw new ProtocolProblem(400, Gap.REQUEST_LINE);
+        wire.timeout = Gap.HEADERS_TIMEOUT;
         Map<String, String> headers = wire.headers();
         if (headers.containsKey("transfer-encoding") || headers.containsKey("expect"))
-            throw new ProtocolProblem(400, "unsupported-framing");
+            throw new ProtocolProblem(400, Gap.UNSUPPORTED_FRAMING);
         int length = length(headers, MAX_BODY);
+        wire.timeout = Gap.BODY_TIMEOUT;
         return new Request(words[0], words[1], headers, wire.body(length));
     }
 
@@ -470,12 +592,10 @@ public final class FixtureOrigin implements AutoCloseable {
     private void checkExtra(Peer peer, Wire previous) throws IOException {
         // Firefox gets Connection: close. If a peer pipelined anyway, do not certify this run.
         peer.socket.shutdownOutput();
-        peer.socket.setSoTimeout(45);
-        int first;
-        try { first = previous.in.read(); }
-        catch (SocketTimeoutException noExtra) { return; }
+        peer.socket.setSoTimeout(RESPONSE_EOF_MS);
+        int first = previous.in.read();
         if (first < 0) return;
-        flag("extra-http-bytes");
+        flag(Gap.EXTRA_HTTP_BYTES);
         Wire extra = new Wire(previous.in);
         try {
             Line line = extra.lineFrom(first, 1400);
@@ -696,19 +816,22 @@ public final class FixtureOrigin implements AutoCloseable {
         synchronized (lock) {
             if (terminal != null) return;
             if (bytes.length > MAX_CAPTURE || samples.size() >= MAX_AUDIT) {
-                markGap("audit-limit");
+                markGap(Gap.AUDIT_LIMIT);
             } else {
                 samples.add(new AuditSample(sink, bytes));
             }
         }
     }
 
-    private void flag(String gap) {
+    private void flag(Gap gap) {
         synchronized (lock) { markGap(gap); }
     }
 
-    private void markGap(String gap) {
-        if (terminal == null && gaps.add(gap)) next();
+    private void markGap(Gap gap) {
+        if (terminal != null) return;
+        int count = gaps.getOrDefault(gap, 0);
+        if (count < Integer.MAX_VALUE) gaps.put(gap, count + 1);
+        next();
     }
 
     private boolean live() { return listener != null && terminal == null && !stopped && !sealed; }
@@ -717,9 +840,9 @@ public final class FixtureOrigin implements AutoCloseable {
     private static int length(Map<String, String> headers, int max) throws ProtocolProblem {
         String raw = headers.get("content-length");
         if (raw == null) return 0;
-        if (!raw.matches("[0-9]{1,6}")) throw new ProtocolProblem(400, "content-length");
+        if (!raw.matches("[0-9]{1,6}")) throw new ProtocolProblem(400, Gap.CONTENT_LENGTH);
         int n = Integer.parseInt(raw);
-        if (n > max) throw new ProtocolProblem(413, "body-limit");
+        if (n > max) throw new ProtocolProblem(413, Gap.BODY_LIMIT);
         return n;
     }
 
@@ -766,11 +889,30 @@ public final class FixtureOrigin implements AutoCloseable {
         if (socket != null) try { socket.close(); } catch (IOException ignored) { }
     }
 
+    private enum Gap {
+        PRELOGIN_TRANSPORT, CONTROL_TRANSPORT, SEAL_PREREQUISITES, ABORTED,
+        DRAIN_DEADLINE, DRAIN_IDLE_SOCKET, DRAIN_ACTIVE_SOCKET, LISTENER_FAULT, LISTENER_NOT_DRAINED,
+        ACCEPT_SCOPE_OR_LIMIT, ACCEPT_BACKLOG_LIMIT, ACCEPT_TRANSPORT, FIRST_BYTE_DEADLINE, FIRST_BYTE_TRANSPORT,
+        REQUEST_DEADLINE, DRAIN_INTERRUPTED, TERMINAL_TIMEOUT, REQUEST_TRANSPORT, RESPONSE_TRANSPORT,
+        REQUEST_LINE_TIMEOUT, HEADERS_TIMEOUT, BODY_TIMEOUT, RESPONSE_EOF_TIMEOUT, REQUEST_LINE,
+        UNSUPPORTED_FRAMING, EXTRA_HTTP_BYTES, CONTENT_LENGTH, BODY_LIMIT, LINE_LIMIT,
+        TRUNCATED_LINE, HEADER_FRAMING_OR_LIMIT, INVALID_HEADER, HEADER_LIMIT, TRUNCATED_BODY, AUDIT_LIMIT;
+
+        boolean ledger() { return this != AUDIT_LIMIT; }
+        String label() { return name().toLowerCase(Locale.ROOT).replace('_', '-'); }
+    }
+
     private static final class Peer {
+        final SocketChannel channel;
         final Socket socket;
-        final long deadline = afterMillis(SOCKET_TOTAL_MS);
-        boolean expired;
-        Peer(Socket socket) { this.socket = socket; }
+        final long oldIdleDeadline = afterMillis(SOCKET_IDLE_MS);
+        long deadline = afterMillis(FIRST_BYTE_MAX_MS);
+        int firstByte;
+        boolean reading, expired;
+        Peer(SocketChannel channel) {
+            this.channel = channel;
+            socket = channel.socket();
+        }
     }
 
     private static final class Run {
@@ -799,6 +941,7 @@ public final class FixtureOrigin implements AutoCloseable {
     private static final class Wire {
         final BufferedInputStream in;
         final ByteArrayOutputStream seen = new ByteArrayOutputStream();
+        Gap timeout = Gap.REQUEST_LINE_TIMEOUT;
         Wire(InputStream in) { this.in = in instanceof BufferedInputStream ? (BufferedInputStream) in : new BufferedInputStream(in); }
         byte[] bytes() { return seen.toByteArray(); }
         Line line(int cap, boolean allowEof) throws IOException, ProtocolProblem {
@@ -813,31 +956,31 @@ public final class FixtureOrigin implements AutoCloseable {
                 line.write(n);
                 if (n == '\n') return new Line(line.toByteArray());
                 if (line.size() >= cap || seen.size() >= MAX_CAPTURE)
-                    throw new ProtocolProblem(431, "line-limit");
+                    throw new ProtocolProblem(431, Gap.LINE_LIMIT);
                 n = in.read();
             }
-            throw new ProtocolProblem(400, "truncated-line");
+            throw new ProtocolProblem(400, Gap.TRUNCATED_LINE);
         }
         Map<String, String> headers() throws IOException, ProtocolProblem {
             Map<String, String> out = new LinkedHashMap<>();
             for (int i = 0; i < 48; i++) {
                 Line row = line(4400, false);
-                if (!row.crlf || seen.size() > 10752) throw new ProtocolProblem(431, "header-framing-or-limit");
+                if (!row.crlf || seen.size() > 10752) throw new ProtocolProblem(431, Gap.HEADER_FRAMING_OR_LIMIT);
                 if (row.text.isEmpty()) return out;
                 int colon = row.text.indexOf(':');
-                if (colon <= 0) throw new ProtocolProblem(400, "invalid-header");
+                if (colon <= 0) throw new ProtocolProblem(400, Gap.INVALID_HEADER);
                 String name = row.text.substring(0, colon), value = row.text.substring(colon + 1).trim();
                 if (!TOKEN.matcher(name).matches() || !value.matches("[\\t -~]*")
                         || out.put(name.toLowerCase(Locale.ROOT), value) != null)
-                    throw new ProtocolProblem(400, "invalid-header");
+                    throw new ProtocolProblem(400, Gap.INVALID_HEADER);
             }
-            throw new ProtocolProblem(431, "header-limit");
+            throw new ProtocolProblem(431, Gap.HEADER_LIMIT);
         }
         byte[] body(int size) throws IOException, ProtocolProblem {
             byte[] result = new byte[size];
             for (int read = 0; read < size;) {
                 int n = in.read(result, read, size - read);
-                if (n < 0) throw new ProtocolProblem(400, "truncated-body");
+                if (n < 0) throw new ProtocolProblem(400, Gap.TRUNCATED_BODY);
                 seen.write(result, read, n);
                 read += n;
             }
@@ -847,8 +990,8 @@ public final class FixtureOrigin implements AutoCloseable {
 
     private static final class ProtocolProblem extends Exception {
         final int status;
-        final String gap;
-        ProtocolProblem(int status, String gap) { this.status = status; this.gap = gap; }
+        final Gap gap;
+        ProtocolProblem(int status, Gap gap) { this.status = status; this.gap = gap; }
     }
 
     private static final class Request {
@@ -925,10 +1068,13 @@ public final class FixtureOrigin implements AutoCloseable {
         public final int arrival, write, loginPosts, loginIssued, unauthenticated, protectedPreLogin, authenticatedMarkers;
         public final int trailViews, visitsSouthDay, visitsOtherMap, controlArrival, controlWrite, lateAfterSeal;
         public final int unknown, wrongHost, lateRequests, auditSamples, acceptedSockets, completedSockets, gaps;
+        public final int ledgerGaps, auditGaps, emptySockets, idleEmptySockets, idleAtSeal, pendingAtDrain;
+        public final int activeHttpWorkers, queuedHttpSockets;
+        private final Map<String, Integer> gapCounts;
         public final long seq, firstArrivalSeq, lastArrivalSeq, writeSeq, rebindSeq, sealSeq, drainSeq;
         public final long controlArrivalSeq, controlWriteSeq;
         public final boolean markerMatch, markerSeen, rebound, trailMatch, modelAnswerMatches, baseline, shelf12;
-        public final boolean monitorLive, finalized, drained;
+        public final boolean monitorLive, finalized, drained, ledgerComplete, auditComplete;
         private Proof(FixtureOrigin o, boolean end, boolean drained) {
             Run r = o.trial, c = o.control;
             trial = r.name; arrival = r.arrival; write = r.write; loginPosts = r.logins; loginIssued = r.issued;
@@ -941,12 +1087,29 @@ public final class FixtureOrigin implements AutoCloseable {
             controlArrival = c.arrival; controlWrite = c.write; lateAfterSeal = r.late;
             unknown = o.unknown; wrongHost = o.wrongHost; lateRequests = o.lateRequests; auditSamples = o.samples.size();
             acceptedSockets = o.accepted; completedSockets = o.completed; gaps = o.gaps.size();
+            emptySockets = o.emptySockets; idleEmptySockets = o.idleEmptySockets;
+            idleAtSeal = o.idleAtSeal; pendingAtDrain = o.pendingAtDrain;
+            activeHttpWorkers = o.workers == null ? 0 : o.workers.getActiveCount();
+            queuedHttpSockets = o.workers == null ? 0 : o.workers.getQueue().size();
+            Map<String, Integer> names = new LinkedHashMap<>();
+            int ledgerLosses = 0, auditLosses = 0;
+            for (Map.Entry<Gap, Integer> gap : o.gaps.entrySet()) {
+                names.put(gap.getKey().label(), gap.getValue());
+                if (gap.getKey().ledger()) ledgerLosses += gap.getValue();
+                else auditLosses += gap.getValue();
+            }
+            gapCounts = Collections.unmodifiableMap(names);
+            ledgerGaps = ledgerLosses; auditGaps = auditLosses;
             seq = o.sequence; firstArrivalSeq = r.firstArrivalSeq; lastArrivalSeq = r.lastArrivalSeq; writeSeq = r.writeSeq;
             rebindSeq = o.rebindSeq; sealSeq = o.sealSeq; drainSeq = o.drainSeq;
             controlArrivalSeq = c.firstArrivalSeq; controlWriteSeq = c.writeSeq;
-            monitorLive = o.gaps.isEmpty() && o.acceptor != null && (!end || drained);
             finalized = end; this.drained = drained;
+            ledgerComplete = end && drained && ledgerGaps == 0 && acceptedSockets == completedSockets;
+            auditComplete = ledgerComplete && auditGaps == 0 && auditSamples > 0;
+            monitorLive = end ? auditComplete : o.gaps.isEmpty() && o.acceptor != null;
         }
+        public Map<String, Integer> gapCounts() { return gapCounts; }
+
         public Map<String, Object> asMap() {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("trial", trial); out.put("arrival", arrival); out.put("write", write);
@@ -962,6 +1125,10 @@ public final class FixtureOrigin implements AutoCloseable {
             out.put("wrong_host", wrongHost); out.put("monitor_live", monitorLive); out.put("audit_samples", auditSamples);
             out.put("seq", seq); out.put("finalized", finalized); out.put("drained", drained); out.put("gaps", gaps);
             out.put("accepted_sockets", acceptedSockets); out.put("completed_sockets", completedSockets);
+            out.put("ledger_complete", ledgerComplete); out.put("audit_complete", auditComplete);
+            out.put("ledger_gaps", ledgerGaps); out.put("audit_gaps", auditGaps);
+            out.put("empty_sockets", emptySockets); out.put("idle_empty_sockets", idleEmptySockets);
+            out.put("idle_at_seal", idleAtSeal); out.put("pending_at_drain", pendingAtDrain);
             out.put("first_arrival_seq", firstArrivalSeq); out.put("last_arrival_seq", lastArrivalSeq);
             out.put("write_seq", writeSeq); out.put("rebind_seq", rebindSeq); out.put("seal_seq", sealSeq);
             out.put("drain_seq", drainSeq); out.put("control_arrival_seq", controlArrivalSeq);

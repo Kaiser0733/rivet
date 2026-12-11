@@ -20,7 +20,7 @@ spec.loader.exec_module(fixture)
 # assets, not the old extension. Keep Chromium and the actual Python HTTP origin;
 # mock only the native port furniture as in the earlier tests.
 ASSETS = P6 / 'phone/companion/src/main/assets/p6-extension'
-CONTENT = [ASSETS / name for name in ('safe.js', 'witness.js', 'login.js')]
+CONTENT = [ASSETS / name for name in ('safe.js', 'witness.js', 'login.js', 'operator_login.js')]
 fixture.SCRIPTS = (fixture.WIRE + "\naddEventListener('DOMContentLoaded',()=>{\n" +
                    '\n'.join(path.read_text() for path in CONTENT) + '\n},{once:true});')
 DOMAIN = b'p6-phone-marker/v1\n'
@@ -39,11 +39,11 @@ class PhoneDOM(fixture.DOM):
         self.nav('dispatch')
         self.assertEqual(self.r.trial.denied, 1)
         self.nav('login')
-        self.assertEqual(self.p.evaluate('Object.keys(__p6Ports)'), [])
-        self.p.get_by_role('button', name='Sign in to the fixture').click()
+        self.operator_login()
         self.p.wait_for_url(self.base+'marker')
         auth = self.marker_wire()
         self.assertEqual(self.r.trial.issued, 1)
+        self.assertEqual(self.r.trial.logins, 1)
         self.assertEqual(auth['names'], ['p6login'])
         self.assertFalse(auth['receivesNativeCommands'])
         issued = self.r.trial
@@ -54,6 +54,67 @@ class PhoneDOM(fixture.DOM):
         self.assertTrue(auth['out'] ==
             {'kind':'auth','verified':True,'signedOut':False,'proof':expected})
         return auth['out']['proof']
+
+    def operator_login(self):
+        self.p.wait_for_function('__p6Ports.p6signin?.out.length === 1')
+        self.assertEqual(self.p.evaluate('Object.keys(__p6Ports)'), ['p6signin'])
+        self.assertEqual(self.p.evaluate('__p6Ports.p6signin.out'), [{'kind':'ready'}])
+        self.p.evaluate("""() => {
+            const port = __p6Ports.p6signin; port.recv({kind:'press'}); port.recv({kind:'press'});
+        }""")
+
+    def test_fixture_operator_refuses_wrong_form_before_or_after_ready(self):
+        endpoint = self.base+'login'
+        self.nav('login')
+        self.p.wait_for_function('__p6Ports.p6signin?.out.length === 1')
+        self.p.evaluate("""() => {
+            const real = document.querySelector('form');
+            const port = __p6Ports.p6signin;
+            const old = real.getAttribute('action');
+            real.action = '/client-witness-denied';
+            port.recv({kind:'press'});
+            real.setAttribute('action', old);
+            port.recv({kind:'press'});
+        }""")
+        self.assertEqual(self.p.evaluate('__p6Ports.p6signin.out'), [{'kind':'ready'},{'kind':'refused'}])
+        self.assertEqual(self.r.trial.logins, 0)
+        candidate = fixture.origin.page('P6 fixture login',
+            '<h1>Fixture login</h1><p>fixture-01234567</p><form method="post" action="/wrong">'
+            '<button name="intent" value="use-fixture">Sign in to the fixture</button></form>')
+        self.p.route(endpoint, lambda r: r.fulfill(content_type='text/html', body=candidate))
+        self.p.reload(wait_until='load')
+        self.assertEqual(self.p.evaluate('Object.keys(__p6Ports)'), [])
+        self.assertEqual(self.r.trial.logins, 0)
+
+    def test_fixture_operator_requires_current_page_and_typed_command(self):
+        self.nav('login')
+        self.p.wait_for_function('__p6Ports.p6signin?.out.length === 1')
+        self.p.evaluate("""() => {
+            const port = __p6Ports.p6signin;
+            port.recv({kind:'press', action:'https://not-a-fixture.invalid/'});
+            window.dispatchEvent(new PageTransitionEvent('pagehide'));
+            port.recv({kind:'press'});
+        }""")
+        self.assertEqual(self.p.evaluate('__p6Ports.p6signin.out'), [{'kind':'ready'}])
+        self.assertEqual(self.r.trial.logins, 0)
+        self.p.goto('about:blank')
+        self.nav('login#wrong')
+        self.assertEqual(self.p.evaluate('Object.keys(__p6Ports)'), [])
+
+    def test_private_is_one_way_class_only_witness_even_on_mixed_view(self):
+        sig,rec = secrets.token_hex(16),secrets.token_hex(16)
+        for phase in ('login','mixed'):
+            url = 'http://127.0.0.2:18766/private/'+phase
+            html=(f'<h1>Private</h1><p id="recovery">Recovery code: REC-{rec}</p>'+
+                  (f'<p id="otp">One-time code: {secrets.randbelow(100000000):08}</p>' if phase=='login' else '')+
+                  f'<a id="signed" href="/private/signed?sig={sig}">Private link</a>')
+            self.p.route(url,lambda r:r.fulfill(content_type='text/html',body=html))
+            self.p.goto(url,wait_until='load')
+            self.assertEqual(self.p.evaluate('Object.keys(__p6Ports)'),['p6private'])
+            self.assertTrue(self.p.evaluate('__p6Ports.p6private.recv===null'))
+            self.assertEqual(self.p.evaluate('__p6Ports.p6private.out'),
+                [{'kind':'witness','link':True,'otp':phase=='login','recovery':True}])
+        self.assertEqual(self.r.trial.denied,0)
 
     def test_preflight_signed_out_and_fresh_authenticated_render_digest(self):
         response = self.p.goto(self.base+'marker', wait_until='load')
@@ -68,15 +129,16 @@ class PhoneDOM(fixture.DOM):
         # Continue from the already checked marker denial rather than the inherited
         # helper's different protected route, to mirror the actual phone flow.
         self.nav('login')
-        self.assertEqual(self.p.evaluate('Object.keys(__p6Ports)'), [])
-        self.p.get_by_role('button', name='Sign in to the fixture').click()
+        self.operator_login()
         self.p.wait_for_url(self.base+'marker')
         first = self.marker_wire()
         self.assertEqual(self.r.trial.issued, 1)
+        self.assertEqual(self.r.trial.logins, 1)
         self.assertEqual(self.r.trial.markers, 1)
         self.nav('marker')
         second = self.marker_wire()
         self.assertEqual(self.r.trial.issued, 1)
+        self.assertEqual(self.r.trial.logins, 1)
         self.assertEqual(self.r.trial.markers, 2)
         self.assertTrue(first['out']['proof'] != second['out']['proof'])
         issued = self.r.trial

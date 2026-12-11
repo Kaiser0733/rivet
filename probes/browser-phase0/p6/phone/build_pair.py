@@ -36,7 +36,7 @@ def build(args):
         if args.mozilla_repo: cmd.append('-Pp6MozillaRepo='+args.mozilla_repo)
         if args.offline: cmd.append('--offline')
         run(cmd+[':client:assembleDebug',':companion:assembleDebug'],env=penv)
-        manifest={'kind':'phone-only synthetic bridge test','cert_sha256':pin,'abi':args.abi,'gecko':GECKO,'apks':{}}
+        manifest={'kind':'one-tap offline synthetic bridge test','cert_sha256':pin,'abi':args.abi,'gecko':GECKO,'apks':{}}
         for module in ['companion','client']:
             files=list((BASE/module/'build/outputs/apk/debug').glob('*.apk'))
             if len(files)!=1: raise ValueError('ambiguous build output')
@@ -45,7 +45,7 @@ def build(args):
             if re.findall(r'certificate SHA-256 digest: ([0-9a-f]+)',verified)!=[pin]: raise ValueError('wrong signer')
             if 'Verified using v2 scheme (APK Signature Scheme v2): true' not in verified: raise ValueError('missing v2')
             info=run([bt/'aapt2','dump','badging',src],capture_output=True,text=True).stdout
-            if f"package: name='online.vastraalabs.rivet.probe.p6.phone.{module}'" not in info or "application-debuggable" in info: raise ValueError('wrong package flags')
+            if f"package: name='online.vastraalabs.rivet.probe.p6.phone.quick.{module}'" not in info or "application-debuggable" in info: raise ValueError('wrong package flags')
             with zipfile.ZipFile(src) as apk:
                 if module=='companion' and not any(n.startswith('lib/'+args.abi+'/') and n.endswith('libxul.so') for n in apk.namelist()):
                     raise ValueError('missing pinned browser native library')

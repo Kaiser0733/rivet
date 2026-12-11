@@ -25,7 +25,7 @@ public final class PhoneService extends Service {
         final long deadline=SystemClock.elapsedRealtime()+9*60_000;
         volatile String run, aborted;
         volatile String stage="Starting local test…";
-        volatile boolean ready, launchRequested, launched, terminal;
+        volatile boolean ready, launchRequested, launched, resultReady, terminal;
         Session(String trial,int attempt){this.trial=trial;this.attempt=attempt;}
     }
 
@@ -45,12 +45,12 @@ public final class PhoneService extends Service {
         if(s.launchRequested)return START_NOT_STICKY;
         s.launchRequested=true;
         NotificationManager mgr=getSystemService(NotificationManager.class);
-        mgr.createNotificationChannel(new NotificationChannel(CHANNEL,"P6 Phone Test",NotificationManager.IMPORTANCE_LOW));
+        mgr.createNotificationChannel(new NotificationChannel(CHANNEL,"P6 Quick Test",NotificationManager.IMPORTANCE_LOW));
         PendingIntent home=PendingIntent.getActivity(this,0,new Intent(this,HomeActivity.class),
                 PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         Notification notice=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_search)
                 .setContentTitle("P6 offline test running")
-                .setContentText("Keep the P6 companion open until the test finishes.")
+                .setContentText("Keep this local test open until the result appears.")
                 .setContentIntent(home).setOngoing(true).setVisibility(Notification.VISIBILITY_SECRET).build();
         try {
             if(Build.VERSION.SDK_INT>=34)startForeground(6,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);

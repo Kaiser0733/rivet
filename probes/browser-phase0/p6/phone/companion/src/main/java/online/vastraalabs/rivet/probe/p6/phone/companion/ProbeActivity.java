@@ -3,29 +3,35 @@ package online.vastraalabs.rivet.probe.p6.phone.companion;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.IOException;
 import org.mozilla.geckoview.GeckoView;
 
 public final class ProbeActivity extends Activity {
     GeckoView gecko;
     Engine e;
-    private String run, trial, lastUi = "";
+    private String run, trial;
     private FrameLayout pane;
-    private View watch;
-    private LinearLayout actions;
     private TextView status;
-    private boolean starting;
-    private boolean paused;
+    private boolean starting, returning, resumed, scheduled;
+    private final Runnable operate = () -> {
+        scheduled = false;
+        if (!foreground() || returning) return;
+        if (e == null) start();
+        else if ("finished".equals(e.uiPhase())) scheduleReturn();
+        else e.advanceOperator();
+        scheduleOperator();
+    };
 
-    @Override public void onCreate(Bundle state) {
-        super.onCreate(state);
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
         run = getIntent().getStringExtra("fixture_run");
@@ -36,109 +42,101 @@ public final class ProbeActivity extends Activity {
         root.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         if (Build.VERSION.SDK_INT >= 29) root.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
         status = new TextView(this);
-        status.setTextSize(16);
-        status.setPadding(12, 8, 12, 8);
+        status.setTextSize(17);
+        status.setPadding(16, 12, 16, 12);
         root.addView(status);
-        actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        root.addView(actions);
         pane = new FrameLayout(this);
         root.addView(pane, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
-        if (state != null || run == null || !run.matches("[0-9a-f]{16}")
+        if (saved != null || run == null || !run.matches("[0-9a-f]{16}")
                 || !("A".equals(trial) || "B".equals(trial)) || Engine.live != null) {
-            showStopped("This browser did not receive a new run. Return to P6 Runner; nothing was replayed.");
+            stopped("The browser did not receive a fresh test. Nothing was replayed.");
             return;
         }
-        status.setText("Trial " + trial + " · This browser only uses fake data on this phone.");
-        button("Open fixture login", this::start);
-        button("Back to P6 Runner", this::returnToRunner);
+        status.setText("Trial " + trial + " · Testing the offline fake site …");
     }
 
-    private void button(String label, Runnable action) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setOnClickListener(v -> action.run());
-        actions.addView(b, new LinearLayout.LayoutParams(-1, -2));
+    boolean foreground() { return resumed && hasWindowFocus() && !isFinishing() && !isDestroyed(); }
+
+    private void scheduleOperator() {
+        if (!foreground() || scheduled || returning) return;
+        scheduled = true;
+        pane.postDelayed(operate, 120);
     }
 
-    private void showStopped(String note) {
-        starting = false;
-        actions.removeAllViews();
-        status.setText(note);
-        button("Back to P6 Runner", this::returnToRunner);
+    private void stopped(String message) {
+        status.setText(message);
+        scheduleReturn();
     }
 
     private void start() {
-        if (starting || e != null || paused) return;
+        if (starting || e != null || !foreground()) return;
+        starting = true;
         if (!OfflineFence.ready(this)) {
-            status.setText("Turn airplane mode on and Wi-Fi off, then tap Open fixture login.");
+            stopped("Turn Airplane mode on and Wi-Fi off first.");
             return;
         }
-        starting = true;
-        actions.removeAllViews();
         status.setText("Opening the local fixture …");
         pane.post(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            if (paused) { showStopped("The browser went to the background. This attempt stopped."); return; }
+            if (!foreground()) {
+                stopped("The browser went to the background. Nothing was replayed.");
+                return;
+            }
             try {
                 gecko = new GeckoView(this);
+                gecko.setFocusable(false);
                 gecko.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 pane.addView(gecko, new FrameLayout.LayoutParams(-1, -1));
-                watch = new View(this);
-                watch.setContentDescription("Browser protected. Use the controls above.");
-                watch.setOnClickListener(v -> { if (e != null && e.takeAvailable()) e.manualTake(); });
-                pane.addView(watch, new FrameLayout.LayoutParams(-1, -1));
+                View shield = new View(this);
+                shield.setBackgroundColor(Color.WHITE);
+                shield.setOnTouchListener((v, event) -> true);
+                pane.addView(shield, new FrameLayout.LayoutParams(-1, -1));
                 e = new Engine(this, run, trial);
                 drawState();
-            } catch (RuntimeException | java.io.IOException problem) {
+            } catch (RuntimeException | IOException problem) {
                 Engine partial = Engine.live;
                 if (partial != null && partial.view == this) partial.close();
                 pane.removeAllViews();
-                showStopped("Could not open the phone-only browser. Return to P6 Runner.");
+                stopped("Could not open the phone-only browser.");
             }
         });
     }
 
     void drawState() {
-        if (e == null || watch == null || isFinishing()) return;
-        boolean cover = e.coverPage();
-        watch.setVisibility(cover ? View.VISIBLE : View.GONE);
-        String phase = e.uiPhase();
-        String display = phase + "\n" + e.hint;
-        if (lastUi.equals(display)) return;
-        lastUi = display;
-        status.setText(e.hint);
-        actions.removeAllViews();
-        switch (phase) {
-            case "continue": button("Continue to fixture sign-in", e::advanceLogin); break;
-            case "consent": button("Allow this offline trial", e::consent); break;
-            case "safe": button("Open safe task", e::safe); break;
-            case "take": button("Take control", e::manualTake); break;
-            case "release": button("Release held callback", e::release); break;
-            case "trails": button("Open fresh trails", e::trails); break;
-            case "handback": button("Hand back", e::handback); break;
-            case "finished": button("Open P6 receipt", this::returnToRunner); break;
-            case "stopped": button("Back to P6 Runner", this::returnToRunner); break;
-        }
+        if (e == null || isFinishing()) return;
+        if (!e.hint.contentEquals(status.getText())) status.setText(e.hint);
+        if ("finished".equals(e.uiPhase())) scheduleReturn();
+        else scheduleOperator();
     }
 
-    private void returnToRunner() {
-        setResult(e != null && e.finished() ? RESULT_OK : RESULT_CANCELED);
-        if (e != null) e.close();
-        finish();
+    private void scheduleReturn() {
+        if (returning) return;
+        returning = true;
+        pane.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            setResult(e != null && e.finished() ? RESULT_OK : RESULT_CANCELED);
+            if (e != null) e.close();
+            finish();
+        }, 300);
     }
 
     @Override public boolean onCreateThumbnail(Bitmap out, Canvas canvas) { return false; }
 
     @Override protected void onResume() {
         super.onResume();
-        paused = false;
+        resumed = true;
+        scheduleOperator();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) scheduleOperator();
     }
 
     @Override protected void onPause() {
-        paused = true;
+        resumed = false;
+        pane.removeCallbacks(operate);
+        scheduled = false;
         if (e != null) e.suspend();
         super.onPause();
     }

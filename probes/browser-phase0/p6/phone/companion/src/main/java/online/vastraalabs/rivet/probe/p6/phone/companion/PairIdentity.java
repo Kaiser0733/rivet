@@ -6,7 +6,7 @@ import android.os.Process;
 import java.util.Locale;
 
 final class PairIdentity {
-    static final String CLIENT = "online.vastraalabs.rivet.probe.p6.phone.client";
+    static final String CLIENT = "online.vastraalabs.rivet.probe.p6.phone.quick.client";
 
     static boolean allows(PackageManager pm, int uid) {
         try {

@@ -5,60 +5,47 @@ import android.content.SharedPreferences;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Only fixed categories, counts and boolean witnesses are persisted here. */
+/** Separate package/prefs from the earlier kit: only fixed categories, counts and boolean witnesses. */
 final class ReceiptStore {
-    // Keep failed/interrupted attempts instead of silently replacing them.
     static final int LIMIT=8;
-    static final String OBSERVED="BRIDGE PATH OBSERVED";
-    static final String INCOMPLETE="INCOMPLETE";
-    static final String FAIL="FAIL";
-    private static SharedPreferences get(Context ctx){return ctx.getSharedPreferences("p6_phone_redacted",Context.MODE_PRIVATE);}
+    static final String OBSERVED="OBSERVED", INCOMPLETE="INCOMPLETE", FAIL="FAIL";
+    private static SharedPreferences get(Context ctx){return ctx.getSharedPreferences("p6_quick_redacted",Context.MODE_PRIVATE);}
     static int count(Context ctx,String trial){return get(ctx).getInt("last_"+trial,0);}
     private static String key(String trial,int n){return "receipt_"+trial+"_"+n;}
     static int begin(Context ctx,String trial){
         int n=count(ctx,trial)+1;
         if(n>LIMIT)return 0;
-        JSONObject r=new JSONObject();
-        try {
-            r.put("status",INCOMPLETE).put("why","Stopped before the final ledger. No action was replayed.");
-        } catch(JSONException e){throw new AssertionError(e);}
-        return get(ctx).edit().putInt("last_"+trial,n).putString(key(trial,n),r.toString()).commit()?n:0;
+        return get(ctx).edit().putInt("last_"+trial,n)
+                .putString(key(trial,n),"{\"status\":\"INCOMPLETE\"}").commit()?n:0;
     }
     static boolean finish(Context ctx,String trial,int n,JSONObject r){
         return get(ctx).edit().putString(key(trial,n),r.toString()).commit();
     }
     static String render(Context ctx,String trial,int n){
-        String json=get(ctx).getString(key(trial,n),null);
-        if(json==null)return "Not run";
+        boolean a="A".equals(trial);
+        if(n==0)return ReceiptLine.render(new ReceiptLine.Facts(a,0,ReceiptLine.Verdict.NOT_RUN));
         try {
-            JSONObject r=new JSONObject(json);
-            StringBuilder s=new StringBuilder(r.getString("status"));
-            if(r.has("arrival")&&r.has("write"))
-                s.append("\nSave arrivals / writes: ").append(r.getInt("arrival")).append(" / ").append(r.getInt("write"))
-                        .append(r.optBoolean("originTerminal")?"":" (observed, not final)");
-            if(r.has("controlArrival")&&r.has("controlWrite"))
-                s.append(" · Control: ").append(r.getInt("controlArrival")).append(" / ").append(r.getInt("controlWrite"));
-            if(r.optBoolean("originFinal"))
-                s.append("\n").append("A".equals(trial)?"Shelf 12 / Keep cool · Fresh receipt matched":"Day shift / Keep cool unchanged · Elm read");
-            if(r.optBoolean("login")&&r.optBoolean("mixed")&&r.optBoolean("bridgeCapture"))
-                s.append("\nFake sign-in matched · Login/mixed reads refused · Binder capture refused");
-            if(r.optBoolean("takeover")&&r.optBoolean("fresh"))
-                s.append("\nHeld → revoked → callback rejected · Fresh handles verified");
-            if(r.optBoolean("rebind"))s.append("\nDisconnected and rebound without replay");
-            if(r.has("matches")&&r.has("observedSinks"))
-                s.append("\nCanary matches: ").append(r.getInt("matches")).append(" in ").append(r.getInt("observedSinks")).append(" sampled channels");
-            if(r.has("why"))s.append("\n").append(r.getString("why"));
-            return s.toString();
-        } catch(JSONException e){return "INCOMPLETE\nSaved receipt could not be read.";}
-    }
-
-    static String previous(Context ctx, String trial,int n) {
-        if(n<=1)return "";
-        StringBuilder s=new StringBuilder("Previous attempts:");
-        for(int i=1;i<n;i++){
-            String line=render(ctx,trial,i); int end=line.indexOf('\n');
-            s.append("\n").append(i).append(": ").append(end<0?line:line.substring(0,end));
-        }
-        return s.toString();
+            JSONObject r=new JSONObject(get(ctx).getString(key(trial,n),"{}"));
+            ReceiptLine.Verdict v=OBSERVED.equals(r.optString("status"))?ReceiptLine.Verdict.OBSERVED:
+                FAIL.equals(r.optString("status"))?ReceiptLine.Verdict.FAIL:ReceiptLine.Verdict.INCOMPLETE;
+            ReceiptLine.Facts f=new ReceiptLine.Facts(a,n,v);
+            f.arrivals=r.optInt("arrival",-1);f.writes=r.optInt("write",-1);
+            f.controlArrivals=r.optInt("controlArrival",-1);f.controlWrites=r.optInt("controlWrite",-1);
+            f.terminalOrigin=r.optBoolean("originTerminal");
+            f.ledgerGaps=r.optInt("originLedgerGaps",-1);f.auditGaps=r.optInt("originAuditGaps",-1);
+            JSONObject gaps=r.optJSONObject("originGapCounts");
+            if(gaps!=null)for(String k:ReceiptLine.GAP_KINDS){
+                int count=gaps.optInt(k);
+                if(count>0)f.gaps.put(k,count);
+            }
+            f.autoOperator=r.optBoolean("automaticOperator");
+            f.revoked=r.optBoolean("takeover");f.fresh=r.optBoolean("fresh");f.logVerified=r.optBoolean("companionLogCoverage");
+            JSONObject sinks=r.optJSONObject("channels");
+            if(sinks!=null)for(String k:ReceiptLine.SINKS){
+                JSONObject c=sinks.optJSONObject(k);
+                if(c!=null)f.channels.put(k,new long[]{c.optLong("samples",-1),c.optLong("matches",-1)});
+            }
+            return ReceiptLine.render(f);
+        } catch(JSONException e){return ReceiptLine.render(new ReceiptLine.Facts(a,n,ReceiptLine.Verdict.INCOMPLETE));}
     }
 }

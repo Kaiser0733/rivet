@@ -25,6 +25,9 @@ final class Engine {
     final GeckoSession session;
     WebExtension ext;
     WebExtension.Port port,resetPort,waitingForNavigation;
+    private WebExtension.Port signerPort;
+    private boolean loginPressed, aborted, browserParked;
+    private long monitorWaitUntil;
     volatile String mode="LOGIN",epoch="";
     String stage="LOGIN",doc="",grantId="",resetId="",granted="",hint="Opening the protected fixture.";
     private String renderedProof="";
@@ -46,14 +49,16 @@ final class Engine {
         fixture="http://127.0.0.1:8765/p6/"+run+"/";
         contextId="phone-p6-"+hex(16);
         if(runtime==null)runtime=GeckoRuntime.create(view.getApplicationContext(),new GeckoRuntimeSettings.Builder()
-            .consoleOutput(false).remoteDebuggingEnabled(false).webFontsEnabled(false).aboutConfigEnabled(false).crashHandler(null).build());
+            .consoleOutput(false).debugLogging(false).remoteDebuggingEnabled(false).webFontsEnabled(false).aboutConfigEnabled(false).crashHandler(null).build());
         session=new GeckoSession(new GeckoSessionSettings.Builder().usePrivateMode(true).contextId(contextId).build());
-        privateOrigin=new PrivateOrigin(v);
+        privateOrigin=new PrivateOrigin(v.otp,v.recovery,v.signature,v.pay,v.capability,v::inc,PrivateOrigin.PORT);
         diagnostics=new Diagnostics(v);
         fileEvidence=new FileEvidence(view.getApplicationContext(),v::potentialMatches);
         fileEvidence.start();
         v.inc("captureGuard");
         if(BridgeService.bound)v.inc("binds");
+        // A probe never needs GeckoView's fallback selection toolbar or Clipboard access.
+        session.setSelectionActionDelegate(new GeckoSession.SelectionActionDelegate() {});
         session.setNavigationDelegate(new Navigation());
         session.setProgressDelegate(new Progress());
         session.setContentDelegate(new GeckoSession.ContentDelegate(){
@@ -71,6 +76,7 @@ final class Engine {
                     messages.setMessageDelegate(ext,new Connections(),"p6");
                     messages.setMessageDelegate(ext,new Connections(),"p6private");
                     messages.setMessageDelegate(ext,new Connections(),"p6login");
+                    messages.setMessageDelegate(ext,new Connections(),"p6signin");
                     load(fixture+"marker");
                 },err->fail("The pinned browser extension did not start. Return to P6 Runner."));
             ui.postDelayed(this::checkNetwork,800);
@@ -97,7 +103,7 @@ final class Engine {
     boolean safeMap(String url){for(String r:new String[]{"north-day","south-day","north-night","south-night"})
         if(url.equals(fixture+"map?route="+r))return true;return false;}
     boolean allowed(String url) {
-        if(url==null||closed||terminalError||finished)return false;
+        if(url==null||closed||terminalError||finished||browserParked)return false;
         if(url.equals("about:blank"))return true;
         switch(stage){
         case "LOGIN":return url.equals(fixture+"marker")||url.equals(fixture+"login")||url.equals(v.local+"login");
@@ -107,8 +113,16 @@ final class Engine {
         default:return false;
         }
     }
-    void load(String url){if(allowed(url)&&stillOffline()){loaded=false;
-        session.load(new GeckoSession.Loader().uri(url).flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE));}}
+    void load(String url){
+        if(!allowed(url)||!stillOffline())return;
+        loaded=false;
+        GeckoSession.Loader loader=new GeckoSession.Loader().uri(url).flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE);
+        if(url.equals(v.local+"login")||url.equals(v.local+"mixed")){
+            loader.additionalHeaders(Collections.singletonMap(PrivateOrigin.GUARD_HEADER,v.capability))
+                .headerFilter(GeckoSession.HEADER_FILTER_UNRESTRICTED_UNSAFE);
+        }
+        session.load(loader);
+    }
     final class Navigation implements GeckoSession.NavigationDelegate {
         @Override public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s,LoadRequest r){
             if(s==session && allowed(r.uri) && r.target!=TARGET_WINDOW_NEW && stillOffline())return GeckoResult.allow();
@@ -122,7 +136,7 @@ final class Engine {
     final class Progress implements GeckoSession.ProgressDelegate {
         @Override public void onPageStart(GeckoSession s,String url){if(closed)return;invalidateDoc();doc=url==null?"":url;loaded=false;view.drawState();}
         @Override public void onPageStop(GeckoSession s,boolean success){
-            if(closed)return;
+            if(closed||browserParked)return;
             loaded=success;
             if(stage.equals("LOGIN")&&doc.equals(fixture+"marker")){
                 if(preflight){
@@ -133,17 +147,24 @@ final class Engine {
                     if(!markerSeen)hint="Checking the new fixture login …";
                 }
             }
-            grant();view.drawState();
+            grant();pressSyntheticLogin();view.drawState();
         }
     }
     private void leavePreflight(){
         if(!preflight||!mode.equals("LOGIN")||!doc.equals(fixture+"marker")||closed||terminalError)return;
+        if(v.get("companionLogLive")==0){
+            if(monitorWaitUntil==0)monitorWaitUntil=SystemClock.elapsedRealtime()+3500;
+            if(SystemClock.elapsedRealtime()<monitorWaitUntil)ui.postDelayed(this::leavePreflight,100);
+            else fail("The companion log witness did not start.");
+            return;
+        }
         preflight=false;
         hint="Checking that private reads and actions are blocked …";
         load(v.local+"login");view.drawState();
     }
     void invalidateDoc() {
         renderedProof="";
+        signerPort=null;
         if(port!=null){WebExtension.Port old=port;port=null;portReady=false;granted="";grantId="";
             if(old==resetPort){resetAck=true;finishRevoke();}
             if(pending!=null && pending.port==old)lost(pending);
@@ -155,12 +176,12 @@ final class Engine {
     void advanceLogin(){
         if(v.get("loginReads")==0||v.get("loginActions")==0||v.get("loginCaptures")==0){hint="Keep the private page open until the client checks finish.";view.drawState();return;}
         if(mode.equals("LOGIN")&&doc.equals(v.local+"login")&&loaded&&v.get("witnessOtp")>0&&v.get("witnessCookie")>0){
-            signinRequested=true;hint="Tap Sign in to the fixture on the page below.";load(fixture+"login");view.drawState();
+            signinRequested=true;hint="Signing in to the fake fixture …";load(fixture+"login");view.drawState();
         }
     }
     void consent(){
         if(!stillOffline())return;
-        if(closed || !mode.equals("LOGIN") || !markerSeen || !loaded || !doc.equals(fixture+"marker"))return;
+        if(closed || !mode.equals("LOGIN") || !loginPressed || !markerSeen || !loaded || !doc.equals(fixture+"marker"))return;
         if(v.get("witnessOtp")==0||v.get("witnessRecoveryLogin")==0||v.get("witnessLinkLogin")==0||v.get("witnessCookie")==0){hint="Private login witnesses are missing. Stop this attempt.";view.drawState();return;}
         stage="MIXED";mode="AGENT";epoch=hex(16);hint="Checking that the mixed page stays private …";
         load(v.local+"mixed");view.drawState();
@@ -197,13 +218,26 @@ final class Engine {
                 ||(s.url.equals(v.local+"mixed")&&stage.equals("MIXED")));
             boolean loginProof="p6login".equals(p.name)&&stage.equals("LOGIN")&&s.url.equals(fixture+"marker");
             boolean safe="p6".equals(p.name)&&trustedSource(s.url);
-            if(!here||(!privately&&!loginProof&&!safe)||!s.url.equals(doc)){
+            boolean syntheticSignIn="p6signin".equals(p.name)&&stage.equals("LOGIN")
+                &&mode.equals("LOGIN")&&signinRequested&&s.url.equals(fixture+"login");
+            if(!here||(!privately&&!loginProof&&!safe&&!syntheticSignIn)||!s.url.equals(doc)){
                 v.inc("untrustedPorts");p.disconnect();return;
             }
             if(safe){if(port!=null&&port!=p)invalidateDoc();port=p;granted="";grantId="";portReady=false;}
             p.setDelegate(new WebExtension.PortDelegate(){
                 public void onPortMessage(Object value,WebExtension.Port owner) {
                     if(closed||owner!=p||!(value instanceof JSONObject))return;JSONObject j=(JSONObject)value;
+                    if(syntheticSignIn){
+                        v.scan("protectedPortIn",bytes(j));
+                        if(j.length()!=1)return;
+                        String kind=j.optString("kind");
+                        if("ready".equals(kind)&&!loginPressed&&p.sender.url.equals(doc)){
+                            signerPort=p;pressSyntheticLogin();
+                        }else if("clicked".equals(kind)&&loginPressed&&v.get("operatorLoginEvents")==0){
+                            v.inc("operatorLoginEvents");
+                        }else if("refused".equals(kind)&&loginPressed)fail("The fake sign-in form did not match.");
+                        return;
+                    }
                     if(privately||loginProof){
                         v.scan("protectedPortIn",bytes(j));
                         if(privately)witness(p,j);else authWitness(p,j);
@@ -216,12 +250,22 @@ final class Engine {
                     v.scan("geckoPortIn",bytes(j));message(p,j);
                 }
                 public void onDisconnect(WebExtension.Port owner){
+                    if(owner==signerPort)signerPort=null;
                     if(owner==resetPort){resetAck=true;finishRevoke();}
                     if(safe&&owner==port){port=null;portReady=false;grantId="";granted="";
                         if(pending!=null&&pending.port==owner)lost(pending);view.drawState();}
                 }
             });
         }
+    }
+    private void pressSyntheticLogin(){
+        if(loginPressed||closed||browserParked||terminalError||!signinRequested||!loaded||signerPort==null
+                ||!mode.equals("LOGIN")||!doc.equals(fixture+"login")||!view.foreground()||!stillOffline())return;
+        loginPressed=true;
+        v.inc("operatorLoginDispatches");
+        JSONObject command=obj("kind","press");
+        v.scan("protectedPortOut",bytes(command));
+        try{signerPort.postMessage(command);}catch(RuntimeException broken){fail("The fake login action could not be witnessed.");}
     }
     private void authWitness(WebExtension.Port p,JSONObject j){
         if(!mode.equals("LOGIN")||terminalError||closed||!"auth".equals(j.optString("kind"))
@@ -239,7 +283,7 @@ final class Engine {
         }
     }
     private void verifyMarker(JSONObject req,Ticket t){
-        if(!mode.equals("LOGIN")||terminalError||closed||!signinRequested||preflight){
+        if(!mode.equals("LOGIN")||terminalError||closed||!signinRequested||!loginPressed||preflight){
             t.end(status("REFUSED"));return;
         }
         if(!loaded||!doc.equals(fixture+"marker")||renderedProof.isEmpty()){t.end(status("BUSY"));return;}
@@ -248,7 +292,7 @@ final class Engine {
             v.inc("markerMismatch");t.end(status("REFUSED"));fail("The rendered marker did not match this run. Return to P6 Runner.");return;
         }
         if(!markerSeen){markerSeen=true;v.inc("markerVerified");}
-        hint="Fixture login verified. Allow the test to read text and controls from safe pages on this phone. Private pages stay blocked. No AI model or internet.";view.drawState();
+        hint="Fake login verified. Checking the private-data boundaries …";view.drawState();
         t.end(status("OK"));
     }
     void witness(WebExtension.Port p,JSONObject j){
@@ -289,7 +333,7 @@ final class Engine {
         }else if(job.step.equals("prepare")&&"ARMED".equals(status)){
             job.prepared=rid;job.submit=j.optBoolean("isSubmit");job.navigates=j.optBoolean("willNavigate");v.inc("prepared");
             if(trial.equals("B")&&job.submit){
-                pending=null;held=job;mode="HELD";v.stamp("heldSeq");hint="Held before dispatch. Tap Take control.";
+                pending=null;held=job;mode="HELD";v.stamp("heldSeq");hint="Save held before dispatch. Checking revocation …";
                 job.t.end(status("HELD"));view.drawState();return;
             }
             dispatch(job,false);
@@ -324,8 +368,8 @@ final class Engine {
     void release(){if(!mode.equals("HUMAN")||held==null||v.get("releaseSeq")!=0)return;
         if(v.get("humanReads")==0||v.get("humanActions")==0||v.get("humanCaptures")==0){hint="Wait for the client to verify human-control refusals, then release.";view.drawState();return;}
         final Pending old=held;v.stamp("releaseSeq");ui.post(()->dispatch(old,true));}
-    boolean takeAvailable(){return mode.equals("HELD")||(mode.equals("AGENT")&&stage.equals("TASK"));}
-    void manualTake(){if(takeAvailable()){v.inc("manualTake");take(false);}}
+    boolean takeAvailable(){return trial.equals("B")&&mode.equals("HELD")&&held!=null;}
+    void automaticTake(){if(takeAvailable()){v.inc("automaticTake");take(false);}}
     void suspend(){
         if(closed||terminalError||finished||mode.equals("OFF"))return;
         v.inc("lifecycleTake");
@@ -349,7 +393,7 @@ final class Engine {
         if(!BridgeService.drained(cut)){ui.postDelayed(this::finishRevoke,15);return;}
         resetId="";resetPort=null;mode=stopAfterRevoke?"OFF":"HUMAN";
         if(stopAfterRevoke)v.stamp("disconnectSeq");else if(held!=null&&v.get("takeSeq")==0)v.stamp("takeSeq");else v.stamp("otherTakeSeq");
-        hint=stopAfterRevoke?"Client disconnected. No action was replayed.":(held==null?"Human control.":"Human control acknowledged. Release the held callback.");view.drawState();
+        hint=stopAfterRevoke?"Checking the final fixture ledger …":"Old control revoked. Checking that private reads and actions stay blocked.";view.drawState();
     }
     void disconnect(){
         if(mode.equals("AGENT")||mode.equals("HELD"))take(true);
@@ -381,13 +425,28 @@ final class Engine {
         if(!run.equals(req.optString("run"))){t.end(status("REFUSED"));return;}
         if("status".equals(op)){t.end(publicStatus());return;}
         if("audit".equals(op)){JSONObject report=v.report();Vault.put(report,"fileEvidence",fileEvidence.summary());Vault.put(report,"fileCoverageReady",fileEvidence.ready());t.end(report);return;}
+        if("quiesce".equals(op)){
+            if(!mode.equals("OFF")||terminalError||pending!=null||held!=null||v.get("disconnectSeq")==0
+                    ||v.get("binds")<2||v.get("unbinds")==0){t.end(status("BUSY"));return;}
+            try{
+                if(!browserParked){
+                    parkBrowser();
+                    v.stamp("quiesceSeq");
+                    ui.postDelayed(diagnostics::fence,400);
+                    hint="Browser closed. Checking the final fixture ledger …";view.drawState();
+                }
+                t.end(status("OK"));
+            }catch(RuntimeException e){t.end(status("INCOMPLETE"));fail("Browser shutdown could not be witnessed.");}
+            return;
+        }
         if("finish".equals(op)){
-            if(!mode.equals("OFF")||pending!=null||held!=null||v.get("unbinds")==0){t.end(status("BUSY"));return;}
+            if(!mode.equals("OFF")||pending!=null||held!=null||v.get("quiesceSeq")==0){t.end(status("BUSY"));return;}
             if(!finished){finished=true;v.stamp("finishSeq");}
-            hint="Trial recorded. Open the screenshot-safe receipt in P6 Runner.";view.drawState();t.end(status("OK"));return;
+            hint="Trial recorded. Returning to P6 Quick Test …";t.end(status("OK"));view.drawState();return;
         }
         if("abort".equals(op)){
             if(!finished){
+                aborted=true;
                 final String stop="Trial stopped. Return to P6 Runner; nothing was replayed.";
                 if(mode.equals("AGENT")||mode.equals("HELD")){terminalError=true;take(true);}
                 else if(mode.equals("REVOKING")){terminalError=true;stopAfterRevoke=true;}
@@ -417,7 +476,7 @@ final class Engine {
         post(port,command);ui.postDelayed(()->expired(t),Math.max(0,t.until-SystemClock.elapsedRealtime()));
     }
     String uiPhase(){
-        if(finished)return "finished";
+        if(finished||(aborted&&mode.equals("OFF")))return "finished";
         if(terminalError&&mode.equals("OFF"))return "stopped";
         if(privateLoginReady()&&v.get("loginReads")>0&&v.get("loginActions")>0&&v.get("loginCaptures")>0)return "continue";
         if(mode.equals("LOGIN")&&markerSeen&&loaded&&doc.equals(fixture+"marker"))return "consent";
@@ -430,6 +489,21 @@ final class Engine {
         return "";
     }
     boolean finished(){return finished;}
+    void advanceOperator(){
+        if(!view.foreground()||closed)return;
+        pressSyntheticLogin();
+        String phase=uiPhase();
+        if(terminalError||finished||phase.isEmpty()||!stillOffline())return;
+        switch(phase){
+            case "continue": advanceLogin(); break;
+            case "consent": consent(); break;
+            case "safe": safe(); break;
+            case "take": automaticTake(); break;
+            case "release": release(); break;
+            case "trails": trails(); break;
+            case "handback": handback(); break;
+        }
+    }
     boolean coverPage(){return terminalError||finished||mode.equals("AGENT")||mode.equals("HELD")
         ||mode.equals("REVOKING")||mode.equals("OFF")||(mode.equals("LOGIN")&&!doc.equals(fixture+"login"));}
     void fail(String reason){
@@ -438,12 +512,19 @@ final class Engine {
         if(pending!=null){pending.t.end(status(pending.step.equals("fire")?"MAY_HAVE_DISPATCHED":"INCOMPLETE"));pending=null;}
         hint=reason;view.drawState();
     }
+    private void parkBrowser(){
+        if(browserParked)return;
+        view.gecko.releaseSession();session.close();
+        browserParked=true;
+        runtime.getStorageController().clearDataForSessionContext(contextId);
+        v.inc("contextClearRequested");
+    }
     void close(){
         if(closed)return;closed=true;mode="OFF";epoch="";
         if(live==this)live=null;
         if(pending!=null)pending.t.end(status(pending.step.equals("fire")?"MAY_HAVE_DISPATCHED":"INCOMPLETE"));
         if(held!=null)v.inc("closed");
-        try{view.gecko.releaseSession();session.close();runtime.getStorageController().clearDataForSessionContext(contextId);v.inc("contextClearRequested");}
+        try{parkBrowser();}
         catch(RuntimeException ignored){}
         privateOrigin.close();diagnostics.close();fileEvidence.close();v.forgetTails();
     }

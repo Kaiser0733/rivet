@@ -30,7 +30,7 @@ import static online.vastraalabs.rivet.probe.p6.phone.companion.Wire.obj;
 final class FileEvidence implements AutoCloseable {
     interface MatchPredicate { boolean matches(byte[] fileBytes); }
 
-    private static final String PACKAGE = "online.vastraalabs.rivet.probe.p6.phone.companion";
+    private static final String PACKAGE = "online.vastraalabs.rivet.probe.p6.phone.quick.companion";
     private static final long POLL_MS = 1000;
     private static final int MAX_POLLS = 1200, MAX_ENTRIES = 128, MAX_TRACKED = 192;
     private static final int MAX_FILE = 1024 * 1024, MAX_POLL_BYTES = 4 * MAX_FILE;

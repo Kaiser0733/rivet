@@ -44,8 +44,14 @@ public final class OriginSocketTest {
         test("positive control requires rebind and is never repeated", OriginSocketTest::controlOrder);
         test("premature seal and aborted run are not clean terminal proofs", OriginSocketTest::premature);
         test("origin audit returns exact captured buffers only in RAM and terminal", OriginSocketTest::audit);
-        test("audit count cap sets incomplete rather than silently certifying", OriginSocketTest::auditLimit);
-        System.out.println("PASS " + pass + "/18 real-loopback tests");
+        test("audit cap does not erase a measured terminal origin", OriginSocketTest::auditLimit);
+        test("slow speculative socket later sends proven EOF and stays clean", OriginSocketTest::pendingIdleEof);
+        test("first HTTP Save after former idle deadline still counted", OriginSocketTest::firstSaveAfterIdle);
+        test("silent accepted socket without EOF blocks terminal", OriginSocketTest::unclosedIdle);
+        test("Save with partial body and no EOF reports body timeout", OriginSocketTest::bodyTimeout);
+        test("unclosed peer after complete reply is not a clean EOF", OriginSocketTest::responseWithoutEof);
+        test("ambiguous Content-Length is independently counted and named", OriginSocketTest::duplicateLength);
+        System.out.println("PASS " + pass + "/24 real-loopback tests");
     }
 
     private static void marker() throws Exception {
@@ -203,20 +209,34 @@ public final class OriginSocketTest {
         try (FixtureOrigin o = origin("B")) {
             String cookie = login(o).cookie;
             yes(o.noteRebind() && o.runPositiveControl(), "positive control before seal");
+            waitUntil(() -> o.proof().completedSockets == o.proof().acceptedSockets, "control peers completed");
             Socket[] backlog = new Socket[5];
             try {
                 int previous = o.proof().acceptedSockets;
-                for (int i = 0; i < backlog.length; i++) backlog[i] = connect(o);
-                waitUntil(() -> o.proof().acceptedSockets == previous + backlog.length, "all sockets accepted, last queued");
-                FutureTask<FixtureOrigin.Proof> end = finalizeAsync(o);
-                waitUntil(() -> o.proof().sealSeq > 0, "sealed while queued worker waits");
+                for (int i = 0; i < 4; i++) {
+                    backlog[i] = connect(o);
+                    sendSocket(backlog[i], "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1:");
+                }
+                waitUntil(() -> o.proof().activeHttpWorkers == 4, "nonmutating headers fill all workers");
+                backlog[4] = connect(o);
                 sendSocket(backlog[4], saveLine(o, cookie, Integer.toString(BODY.length())) + BODY);
                 backlog[4].shutdownOutput();
-                for (int i = 0; i < 4; i++) backlog[i].shutdownOutput();
+                waitUntil(() -> o.proof().acceptedSockets == previous + backlog.length
+                        && o.proof().queuedHttpSockets == 1, "Save sitting in the HTTP worker queue");
+                yes(o.proof().arrival == 0, "queued Save line not read yet");
+
+                FutureTask<FixtureOrigin.Proof> end = finalizeAsync(o);
+                waitUntil(() -> o.proof().sealSeq > 0, "sealed before queued read");
+                for (int i = 0; i < 4; i++) {
+                    sendSocket(backlog[i], o.port() + "\r\n\r\n");
+                    backlog[i].shutdownOutput();
+                }
                 equal(read(backlog[4]).status, 409, "late save refused");
+                for (int i = 0; i < 4; i++) equal(read(backlog[i]).status, 409, "terminal HTTP fence");
                 FixtureOrigin.Proof p = end.get(9, TimeUnit.SECONDS);
-                yes(p.finalized && p.drained && p.monitorLive && p.lateAfterSeal == 1 && p.lateRequests == 1
-                        && p.arrival == 1 && p.write == 0 && p.baseline, "queued late recognized");
+                yes(p.finalized && p.drained && p.ledgerComplete && p.auditComplete && p.lateAfterSeal == 1
+                        && p.lateRequests == 5 && p.arrival == 1 && p.write == 0 && p.baseline,
+                        "complete evidence for an observed late action, not a successful B");
                 yes(p.rebindSeq < p.controlWriteSeq && p.controlWriteSeq < p.sealSeq && p.sealSeq < p.lastArrivalSeq
                         && p.lastArrivalSeq < p.drainSeq && p.completedSockets == p.acceptedSockets,
                         "terminal follows queued decision");
@@ -237,7 +257,8 @@ public final class OriginSocketTest {
                 FutureTask<FixtureOrigin.Proof> end = finalizeAsync(o);
                 waitUntil(() -> o.proof().sealSeq > 0, "seal while partial");
                 FixtureOrigin.Proof p = end.get(9, TimeUnit.SECONDS);
-                yes(p.finalized && !p.monitorLive && p.gaps > 0 && p.write == 0, "silence not clean");
+                yes(p.finalized && !p.ledgerComplete && !p.auditComplete && p.write == 0
+                        && reason(p, "request-line-timeout") == 1, "partial line timeout not clean");
             }
         }
     }
@@ -333,8 +354,100 @@ public final class OriginSocketTest {
                 equal(r.status, 404, "bounded known negative response");
             }
             FixtureOrigin.Proof p = finishGapped(o);
-            yes(!p.monitorLive && p.auditSamples == 512 && p.arrival == 0 && p.write == 0, "cap implies incomplete zero");
+            yes(p.ledgerComplete && !p.auditComplete && p.ledgerGaps == 0 && p.auditGaps > 0
+                    && reason(p, "audit-limit") == p.auditGaps && p.auditSamples == 512
+                    && p.arrival == 0 && p.write == 0, "ledger complete but audit capped");
+            boolean immutable = false;
+            try { p.gapCounts().put("unexpected", 9); }
+            catch (UnsupportedOperationException expected) { immutable = true; }
+            yes(immutable, "allowlisted counters are frozen");
         }
+    }
+
+    private static void pendingIdleEof() throws Exception {
+        try (FixtureOrigin o = origin("B"); Socket silent = connect(o)) {
+            waitUntil(() -> o.proof().acceptedSockets == 1, "accepted speculative peer");
+            Thread.sleep(2600);
+            String cookie = login(o).cookie;
+            yes(o.verifyTrailMarker(trail(o, cookie)), "ordinary browser traffic after idle");
+            yes(o.noteRebind() && o.runPositiveControl(), "separate control");
+            FutureTask<FixtureOrigin.Proof> end = finalizeAsync(o);
+            waitUntil(() -> o.proof().sealSeq > 0, "seal observes the accepted blank peer");
+            silent.shutdownOutput();
+            yes(silent.getInputStream().read() == -1, "blank peer got no HTTP data");
+            FixtureOrigin.Proof p = end.get(9, TimeUnit.SECONDS);
+            yes(p.ledgerComplete && p.auditComplete && p.emptySockets == 1 && p.idleEmptySockets == 1
+                    && p.idleAtSeal == 1 && p.pendingAtDrain == 0 && p.arrival == 0 && p.write == 0,
+                    "only proven empty EOF is clean");
+        }
+    }
+
+    private static void firstSaveAfterIdle() throws Exception {
+        try (FixtureOrigin o = origin("A")) {
+            String cookie = login(o).cookie;
+            int before = o.proof().acceptedSockets;
+            try (Socket idle = connect(o)) {
+                waitUntil(() -> o.proof().acceptedSockets > before, "socket accepted before waiting");
+                Thread.sleep(2600);
+                sendSocket(idle, saveLine(o, cookie, Integer.toString(BODY.length())) + BODY);
+                idle.shutdownOutput();
+                equal(read(idle).status, 303, "arrival after old idle timeout");
+            }
+            FixtureOrigin.Proof p = finish(o);
+            yes(p.arrival == 1 && p.write == 1 && p.shelf12 && p.emptySockets == 0, "delayed bytes weren't dropped");
+        }
+    }
+
+    private static void unclosedIdle() throws Exception {
+        try (FixtureOrigin o = origin("B"); Socket idle = connect(o)) {
+            waitUntil(() -> o.proof().acceptedSockets == 1, "accepted blank peer");
+            yes(o.noteRebind() && o.runPositiveControl(), "control independently succeeds");
+            FixtureOrigin.Proof p = o.finalizeAndDrain();
+            yes(p.finalized && !p.drained && !p.ledgerComplete && !p.auditComplete
+                    && p.pendingAtDrain == 1 && p.idleAtSeal == 1 && p.idleEmptySockets == 0
+                    && reason(p, "drain-idle-socket") == 1 && reason(p, "drain-deadline") == 1,
+                    "no receipt of empty EOF means incomplete, not inferred zero");
+            yes(p.arrival == 0 && p.write == 0 && p.controlArrival == 1 && p.controlWrite == 1, "counts retained");
+        }
+    }
+
+    private static void bodyTimeout() throws Exception {
+        try (FixtureOrigin o = origin("B")) {
+            String cookie = login(o).cookie;
+            try (Socket s = connect(o)) {
+                sendSocket(s, saveLine(o, cookie, "100") + "one");
+                waitUntil(() -> o.proof().arrival == 1, "arrival before body timeout");
+                yes(s.getInputStream().read() == -1, "timed-out incomplete request was closed");
+            }
+            FixtureOrigin.Proof p = finishGapped(o);
+            yes(!p.ledgerComplete && !p.auditComplete && p.arrival == 1 && p.write == 0
+                    && reason(p, "body-timeout") == 1, "timed-out body did not erase arrival");
+        }
+    }
+
+    private static void responseWithoutEof() throws Exception {
+        try (FixtureOrigin o = origin("B"); Socket s = connect(o)) {
+            sendSocket(s, "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1:" + o.port() + "\r\n\r\n");
+            equal(read(s).status, 404, "server response completed");
+            waitUntil(() -> reason(o.proof(), "response-eof-timeout") == 1, "peer never returned EOF");
+            FixtureOrigin.Proof p = finishGapped(o);
+            yes(!p.ledgerComplete && p.arrival == 0 && p.write == 0, "no pretend clean close");
+        }
+    }
+
+    private static void duplicateLength() throws Exception {
+        try (FixtureOrigin o = origin("B")) {
+            String req = "POST " + path(o, "save") + " HTTP/1.1\r\nHost: 127.0.0.1:" + o.port()
+                    + "\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n";
+            equal(raw(o, req).status, 400, "ambiguous framing refused");
+            FixtureOrigin.Proof p = finishGapped(o);
+            yes(!p.ledgerComplete && reason(p, "invalid-header") == 1 && p.arrival == 1 && p.write == 0,
+                    "framing failure named without raw field values");
+        }
+    }
+
+    private static int reason(FixtureOrigin.Proof p, String k) {
+        return p.gapCounts().getOrDefault(k, 0);
     }
 
     private static FixtureOrigin origin(String trial) throws Exception {

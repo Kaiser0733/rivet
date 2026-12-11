@@ -6,7 +6,7 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     buildToolsVersion = '36.0.0'
     defaultConfig {
-        applicationId = 'online.vastraalabs.rivet.probe.p6.phone.companion'
+        applicationId = 'online.vastraalabs.rivet.probe.p6.phone.quick.companion'
         minSdk = 28
         targetSdk = 35
         ndk { abiFilters.add(probeAbi) }

@@ -2,14 +2,14 @@
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
-  <permission android:name="online.vastraalabs.rivet.probe.p6.phone.permission.BRIDGE" android:protectionLevel="signature"/>
-  <queries><package android:name="online.vastraalabs.rivet.probe.p6.phone.client"/></queries>
-  <application android:allowBackup="false" android:fullBackupContent="false" android:label="P6 Phone Browser"
+  <permission android:name="online.vastraalabs.rivet.probe.p6.phone.quick.permission.BRIDGE" android:protectionLevel="signature"/>
+  <queries><package android:name="online.vastraalabs.rivet.probe.p6.phone.quick.client"/></queries>
+  <application android:allowBackup="false" android:fullBackupContent="false" android:label="P6 Quick Browser"
     android:networkSecurityConfig="@xml/loopback" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-    <activity android:name=".LaunchActivity" android:exported="true" android:permission="online.vastraalabs.rivet.probe.p6.phone.permission.BRIDGE"
+    <activity android:name=".LaunchActivity" android:exported="true" android:permission="online.vastraalabs.rivet.probe.p6.phone.quick.permission.BRIDGE"
         android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay"/>
     <activity android:name=".ProbeActivity" android:exported="false" android:configChanges="keyboardHidden|orientation|screenSize"
         android:excludeFromRecents="true"/>
-    <service android:name=".BridgeService" android:exported="true" android:permission="online.vastraalabs.rivet.probe.p6.phone.permission.BRIDGE"/>
+    <service android:name=".BridgeService" android:exported="true" android:permission="online.vastraalabs.rivet.probe.p6.phone.quick.permission.BRIDGE"/>
   </application>
 </manifest>

@@ -4,7 +4,7 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     buildToolsVersion = '36.0.0'
     defaultConfig {
-        applicationId = 'online.vastraalabs.rivet.probe.p6.phone.client'
+        applicationId = 'online.vastraalabs.rivet.probe.p6.phone.quick.client'
         minSdk = 28
         targetSdk = 35
     }

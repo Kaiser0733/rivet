@@ -43,6 +43,16 @@
       ],
       "all_frames": false,
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://127.0.0.1/p6/*/login"
+      ],
+      "js": [
+        "operator_login.js"
+      ],
+      "all_frames": false,
+      "run_at": "document_idle"
     }
   ]
 }

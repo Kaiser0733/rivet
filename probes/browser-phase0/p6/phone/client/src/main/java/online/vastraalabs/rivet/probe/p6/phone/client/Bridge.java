@@ -14,7 +14,8 @@ import org.json.JSONObject;
 import online.vastraalabs.rivet.probe.p6.bridge.IP6;
 
 final class Bridge {
-    static final String PEER="online.vastraalabs.rivet.probe.p6.phone.companion";
+    static final String PEER="online.vastraalabs.rivet.probe.p6.phone.quick.companion";
+    static final String PEER_CLASSES="online.vastraalabs.rivet.probe.p6.phone.companion";
     final Context ctx;
     private Link link;
     int exchanges, opens, closes;
@@ -48,7 +49,7 @@ final class Bridge {
         if(link!=null)throw new IllegalStateException();
         verifyPair(ctx);
         Link l=new Link();
-        Intent i=new Intent().setComponent(new ComponentName(PEER, PEER+".BridgeService"));
+        Intent i=new Intent().setComponent(new ComponentName(PEER, PEER_CLASSES+".BridgeService"));
         if(!ctx.bindService(i,l,Context.BIND_AUTO_CREATE))throw new SecurityException();
         link=l;
         if(!l.ready.await(10,TimeUnit.SECONDS) || l.bridge==null)throw new RemoteException();

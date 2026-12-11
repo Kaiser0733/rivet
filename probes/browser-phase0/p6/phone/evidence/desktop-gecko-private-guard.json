@@ -1,0 +1,1 @@
+{"browser": "desktop Firefox 153.0", "scope": "real private Java socket and CSS cookies, test-only top-level header injection; not Android Loader", "unauthorizedDenied": true, "guardedViews": 2, "HttpOnlySubresourceWitnesses": 2, "scriptReadCookie": false, "otherHostRequests": 1, "privateHeadersAtOtherHost": 0, "signedLinkClicks": 0}

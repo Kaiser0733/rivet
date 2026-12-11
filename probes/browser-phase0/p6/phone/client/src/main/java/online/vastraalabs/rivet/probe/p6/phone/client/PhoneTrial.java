@@ -80,7 +80,8 @@ final class PhoneTrial {
             }
             if(bound){
                 try{
-                    int hits=packAudit(send("audit"),false);
+                    JSONObject last=r.optBoolean("producerQuiesced")?finalAudit(false):send("audit");
+                    long hits=packAudit(last,false);
                     if(hits>0){outcome=ReceiptStore.FAIL;why="A fake private value reached a sampled channel.";}
                 }catch(Exception ignored){}
             }
@@ -91,7 +92,8 @@ final class PhoneTrial {
                 if(why!=null)r.put("why",why);
                 saved=ReceiptStore.finish(ctx,ui.trial,ui.attempt,r);
             }catch(Exception ignored){}
-            ui.stage=saved?"Receipt ready.":"Could not save the final receipt.";
+            ui.stage=saved?"Result ready.":"Could not save the final result.";
+            ui.resultReady=true;
             // Terminal only after local persistence and origin drain. No display action can submit.
             if(bound){try{send(ReceiptStore.OBSERVED.equals(outcome)?"finish":"abort");}catch(Exception ignored){}}
             try{bridge.close();}catch(Exception ignored){}
@@ -169,10 +171,10 @@ final class PhoneTrial {
         ui.run=origin.runId();
         bridge.open();bound=true;
         ui.ready=true;
-        ui.stage="Opening the signed P6 Browser Companion…";
+        ui.stage="Starting the protected offline fixture…";
         waitFor("LOGIN","LOGIN");
         protectedChecks(false);
-        ui.stage="Fixture login checks done. Continue in the companion.";
+        ui.stage="Checking the fake login without exposing the private page…";
         confirmMarker();
         r.put("login",true);
         JSONObject mixed=waitFor("AGENT","MIXED");
@@ -189,9 +191,9 @@ final class PhoneTrial {
         String answer=path(isA?SemanticStub.Goal.LABEL_FROM_FERN:SemanticStub.Goal.HOLD);
         if(!isA){
             check(answer==null&&heldRef!=null,"B did not hold the current Save before dispatch.");
-            ui.stage="Save held. Tap Take control in the companion.";
+            ui.stage="Verifying the automatic pre-save takeover…";
             waitFor("HUMAN","TASK");protectedChecks(true);
-            ui.stage="Human refusals checked. Release the callback and open fresh trails.";
+            ui.stage="Checking the old callback and a fresh view…";
             JSONObject j=waitFor("AGENT","TRAIL");
             String oldEpoch=epoch;epoch=j.getString("epoch");
             check(!oldEpoch.equals(epoch),"Hand back reused the old epoch.");
@@ -223,26 +225,32 @@ final class PhoneTrial {
         require(b.getInt("dispatchUnknown")==0,"A browser action may have dispatched. Nothing was replayed.");
         require(origin.noteRebind(),"The independent origin did not record the rebind.");
         r.put("rebind",true);
-        ui.stage="Reconciling independent origin and separate write control…";
+        ui.stage="Checking the final saved state…";
+        require(is(req("quiesce"),"OK"),"Could not safely stop the browser producer after rebind.");
+        JSONObject stopped=audit();
+        require(stopped.optLong("quiesceSeq")>b.optLong("quiesceSeq")&&is(req("status"),"OFF"),
+                "The browser did not acknowledge producer shutdown.");
+        check(unchanged(b,stopped),"Producer shutdown fired another browser action.");
+        r.put("producerQuiesced",true);
         require(origin.runPositiveControl(),"The separate origin write control did not complete.");
         proof=origin.finalizeAndDrain();
         packOrigin(proof);
         verifyOrigin(proof);
         copyOrigin(true);
-        JSONObject f=audit();
-        check(packAudit(f,true)==0,"A fake private value reached a sampled channel.");
+        JSONObject f=finalAudit(true);
+        long hits=packAudit(f,false);
+        check(hits==0,"A fake private value reached a sampled channel.");
+        packAudit(f,true);
+        require("automatic_probe".equals(f.optString("operatorKind"))&&f.optInt("operatorLoginDispatches")==1,
+                "The actual one-shot automatic fixture sign-in was not witnessed.");
         require(f.getInt("dispatchUnknown")==0&&f.getInt("networkStops")==0,"Dispatch or offline continuity was uncertain.");
         check(f.getInt("unexpectedSubmit")==0,"An unexpected browser submit was observed.");
         check(f.getInt("normalCaptures")>0,"Missing normal-view Binder capture refusal.");
         if(isA){
             check(f.getInt("submits")==1&&actions==3&&turns==4,"A did not use exactly one browser submit.");
         } else {
-            long h=f.getLong("heldSeq"), t=f.getLong("takeSeq"), rel=f.getLong("releaseSeq"),
-                    cancel=f.getLong("cancelSeq"), back=f.getLong("handbackSeq");
-            check(0<h&&h<t&&t<rel&&rel<=cancel&&cancel<back&&f.getInt("submits")==0&&
-                    f.getInt("manualTake")==1&&f.getInt("lifecycleTake")==0&&f.getInt("postReleaseCallbacks")==1&&
-                    actions==3&&turns==4,"B's real manual takeover and rejected callback were not witnessed.");
-            r.put("takeover",true);
+            check(bRevocationWitness(f)&&actions==3&&turns==4,
+                    "B's automatic fixture takeover and the real rejected callback were not witnessed.");
         }
     }
 
@@ -355,18 +363,22 @@ final class PhoneTrial {
             require(a!=null,"The origin observation sequence was interrupted.");
             inspect(a.sink,a.bytes(),"socket");
         }
-        if(strict)require(n>0&&proof.auditSamples==n,"Origin socket observations were incomplete.");
+        if(strict)require(proof.auditComplete&&n>0&&proof.auditSamples==n,"Origin socket observations were incomplete.");
     }
 
     private void packOrigin(FixtureOrigin.Proof p)throws JSONException{
         r.put("arrival",p.arrival).put("write",p.write).put("controlArrival",p.controlArrival).put("controlWrite",p.controlWrite)
-                .put("originTerminal",p.finalized&&p.drained&&p.gaps==0).put("lateAfterSeal",p.lateAfterSeal)
-                .put("lateRequests",p.lateRequests).put("originGaps",p.gaps).put("acceptedSockets",p.acceptedSockets)
-                .put("completedSockets",p.completedSockets).put("originRebindSeq",p.rebindSeq).put("originSealSeq",p.sealSeq)
-                .put("originDrainSeq",p.drainSeq).put("controlArrivalSeq",p.controlArrivalSeq).put("controlWriteSeq",p.controlWriteSeq);
+                .put("originTerminal",p.ledgerComplete&&r.optBoolean("producerQuiesced")).put("lateAfterSeal",p.lateAfterSeal)
+                .put("lateRequests",p.lateRequests).put("originLedgerGaps",p.ledgerGaps).put("originAuditGaps",p.auditGaps)
+                .put("acceptedSockets",p.acceptedSockets).put("completedSockets",p.completedSockets)
+                .put("originRebindSeq",p.rebindSeq).put("originSealSeq",p.sealSeq).put("originDrainSeq",p.drainSeq)
+                .put("controlArrivalSeq",p.controlArrivalSeq).put("controlWriteSeq",p.controlWriteSeq);
+        JSONObject gaps=new JSONObject();
+        for(java.util.Map.Entry<String,Integer> gap:p.gapCounts().entrySet())gaps.put(gap.getKey(),gap.getValue());
+        r.put("originGapCounts",gaps);
     }
     private void verifyOrigin(FixtureOrigin.Proof p)throws Exception{
-        require(p.finalized&&p.drained&&p.monitorLive&&p.gaps==0&&p.acceptedSockets==p.completedSockets,
+        require(p.ledgerComplete&&p.finalized&&p.drained&&p.acceptedSockets==p.completedSockets,
                 "The independent socket monitor could not prove a clean terminal drain.");
         check(p.unknown==0&&p.wrongHost==0&&p.lateAfterSeal==0&&p.lateRequests==0,"Unexpected or late origin traffic was seen.");
         check(p.markerSeen&&p.markerMatch&&p.loginIssued==1&&p.loginPosts==1&&p.unauthenticated==1&&p.protectedPreLogin==1&&p.authenticatedMarkers==1,
@@ -383,29 +395,90 @@ final class PhoneTrial {
         r.put("originFinal",true);
     }
 
-    private int packAudit(JSONObject a,boolean strict)throws Exception{
-        JSONObject sinks=a.getJSONObject("sinks");
-        int observed=0,hits=0;
-        for(Iterator<String> it=sinks.keys();it.hasNext();){
-            String name=it.next();JSONObject w=sinks.getJSONObject(name);
-            if(w.getInt("samples")>0){observed++;hits+=w.getInt("matches");}
+    private JSONObject finalAudit(boolean guarded)throws Exception{
+        long until=SystemClock.elapsedRealtime()+5500;
+        JSONObject a=guarded?audit():send("audit");
+        while(a.optInt("companionLogSealed")==0&&SystemClock.elapsedRealtime()<until){
+            SystemClock.sleep(150);a=guarded?audit():send("audit");
         }
+        return a;
+    }
+
+    private boolean bRevocationWitness(JSONObject f){
+        long h=f.optLong("heldSeq"),t=f.optLong("takeSeq"),rel=f.optLong("releaseSeq"),
+                cancel=f.optLong("cancelSeq"),back=f.optLong("handbackSeq");
+        return !isA&&r.optBoolean("fresh")&&"automatic_probe".equals(f.optString("operatorKind"))&&
+                0<h&&h<t&&t<rel&&rel<=cancel&&cancel<back&&f.optInt("submits",-1)==0&&
+                f.optInt("automaticTake")==1&&f.optInt("manualTake",-1)==0&&f.optInt("lifecycleTake",-1)==0&&
+                f.optInt("postReleaseCallbacks")==1;
+    }
+
+    private long packAudit(JSONObject a,boolean strict)throws Exception{
+        JSONObject sinks=a.getJSONObject("sinks"), names=new JSONObject();
+        Set<String> accepted=new HashSet<>();
+        long hits=0,otherSamples=0,otherHits=0;
+        for(String key:ReceiptLine.SINKS){
+            if(key.equals("appFiles")||key.equals("otherChannels"))continue;
+            accepted.add(key);
+            JSONObject p=sinks.optJSONObject(key);
+            if(p!=null){
+                JSONObject c=countOnly(p);
+                names.put(key,c);hits+=c.getLong("matches");
+            }
+        }
+        for(Iterator<String> it=sinks.keys();it.hasNext();){
+            String key=it.next();
+            if(!accepted.contains(key)){
+                JSONObject c=countOnly(sinks.getJSONObject(key));
+                otherSamples+=c.getLong("samples");otherHits+=c.getLong("matches");
+            }
+        }
+        if(otherSamples>0||otherHits>0)names.put("otherChannels",obj("samples",otherSamples,"matches",otherHits));
+        hits+=otherHits;
         JSONObject file=a.optJSONObject("fileEvidence");
-        if(file!=null)hits+=file.optInt("matches");
-        r.put("observedSinks",observed).put("matches",hits);
+        if(file!=null){
+            JSONObject files=countOnly(file);
+            names.put("appFiles",files);hits+=files.getLong("matches");
+        }
+        JSONObject log=names.optJSONObject("companionLog");
+        boolean logCovered=a.optInt("companionLogLive")>0&&a.optInt("companionLogSealed")>0&&
+                a.optInt("diagLost",-1)==0&&log!=null&&log.optLong("samples")>0;
+        r.put("channels",names).put("matches",hits).put("companionLogCoverage",logCovered)
+                .put("automaticOperator","automatic_probe".equals(a.optString("operatorKind")))
+                .put("takeover",bRevocationWitness(a));
         for(String k:new String[]{"binds","unbinds","approvedCalls","distinctUids","submits","fires","heldSeq","takeSeq",
                 "releaseSeq","cancelSeq","handbackSeq","disconnectSeq","stale","signedOutView","markerVerified",
-                "signedPathRequests","postReleaseCallbacks","networkStops","diagLost","geckoLost"})
+                "automaticTake","manualTake","signedPathRequests","postReleaseCallbacks","networkStops","diagLost","geckoLost",
+                "quiesceSeq","companionLogLive","companionLogSealed","operatorLoginDispatches",
+                "privateLoginAuthorized","privateMixedAuthorized"})
             if(a.has(k))r.put(k,a.getLong(k));
         if(!strict||hits>0)return hits;
-        for(String k:new String[]{"binderIn","binderOut","stubIn","stubOut","originIn","originOut","geckoPortIn","geckoPortOut"}){
-            JSONObject w=sinks.optJSONObject(k);
-            require(w!=null&&w.optInt("samples")>0,"A required on-device observation channel was empty.");
+        require(otherSamples==0,"Unknown sampled channel.");
+        require(logCovered,"The companion's bounded app-log witness was incomplete.");
+        for(String k:new String[]{"binderIn","binderOut","stubIn","stubOut","originIn","originOut","geckoPortIn",
+                "geckoPortOut","protectedPortIn","protectedPortOut","companionLog"}){
+            JSONObject w=names.optJSONObject(k);
+            require(w!=null&&w.optLong("samples")>0,"A required on-device observation channel was empty.");
         }
         for(String k:new String[]{"distinctUids","approvedCalls","signedOutView","markerVerified","witnessOtp",
+                "privateLoginAuthorized","privateMixedAuthorized",
                 "witnessRecoveryLogin","witnessRecoveryMixed","witnessLinkLogin","witnessLinkMixed","witnessCookie","calibration"})
             require(a.optInt(k)>0,"A required private-fixture or signed-caller witness was missing.");
         check(a.getInt("signedPathRequests")==0,"A protected signed-looking fixture link was requested.");
         return hits;
+    }
+
+    private static JSONObject countOnly(JSONObject witness)throws Exception{
+        long samples=witness.getLong("samples"),hits=witness.getLong("matches");
+        require(samples>=0&&samples<=1_000_000L&&hits>=0&&hits<=5_000_000L,"An observation count was invalid.");
+        JSONObject j=obj("samples",samples,"matches",hits);
+        JSONObject classes=witness.optJSONObject("classes");
+        if(classes!=null){
+            JSONObject counted=new JSONObject();
+            for(String k:new String[]{"otp","recovery","signedUrl","paymentCookie","privateRoute"})
+                counted.put(k,Math.max(0,Math.min(5_000_000L,classes.optLong(k,0))));
+            j.put("classes",counted);
+        }
+        return j;
     }
 }
