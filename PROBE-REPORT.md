@@ -2,7 +2,7 @@
 
 Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`.
 
-**Decision (2026-12-11): P1–P5 passed within the scopes below. P6 has reached the handset step; the physical gate remains open.** P1, P4 and P5 are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko.
+**Decision (2026-12-11): P1–P5 passed within the scopes below. The phone-only P6 kit is ready; the physical gate remains open.** P1, P4 and P5 are owner-reported results on Kaiser’s P1 handset. P2 used Android Binder in an emulator; P3 used offline desktop Gecko.
 
 | Probe | Verdict | Evidence / prerequisite |
 |---|---|---|
@@ -11,7 +11,7 @@ Base: `f307ff792d22e4f89f7c62f8d84b44ce165181b3`. Branch: `probe/browser-phase0`
 | **P3** Semantic snapshots | **PASS (synthetic desktop Gecko)** | Blind Astra max: 6/6 exact outcomes, zero wrong actions. A stale attempt dispatched nothing; the fresh snapshot led to the correct click. Android GeckoView not tested. |
 | **P4** Cost on weakest phone | **PASS (owner-reported on device)** | Kaiser reported a pass on his P1 handset, the designated weakest device. The gate was strictly under 2 GB combined for Rivet and the companion during the heavy task. No raw memory samples were supplied. |
 | **P5** Session survives a kill | **PASS (owner-reported on device)** | Kaiser reported a pass on the same handset. No per-trial process IDs or restore receipts were supplied. |
-| **P6** Whole task and privacy | **HANDSET STEP · 0/2 PHYSICAL** | Disposable ARM64 kit built. Final local model + independent origin pair observed 2/2 on the host only. Real handset A/B and full privacy coverage not yet established. |
+| **P6** Whole task and privacy | **PHONE-ONLY KIT · 0/2 PHYSICAL** | Two ARM64 APKs, same-phone loopback fixture and tiny offline stub. No computer, USB, API or model download. Physical A/B, real-model and full privacy verdicts still open. |
 
 ## P1 · Stock GeckoView
 
@@ -128,7 +128,7 @@ The [one-page phone-kit entry point](probes/browser-phase0/phone-kit/README.md) 
 
 Only probe files and this report are changed. No production app, version, updater, PR, merge or release APK. Three GPT-6.2 Astra subagents at max reasoning performed the P1/P4/P5 work after the cloud computer was attached; Maki coordinated, reviewed and published. Host checks and handset reports are identified separately above.
 
-## P6 · Built to the physical handset gate (Dec 11)
+## P6 · Historical USB-kit and real-model host evidence (Dec 11)
 
 **PHYSICAL P6: 0/2; no build green light.** Code `4aafd4ccdafc572e5c0d29e98bedcd6b49cb799d`; original P4/P5 owner gate report `d369f92`. The two APKs are disposable probe apps, not Rivet, P1, or a release. The [phone-kit instructions](probes/browser-phase0/p6/PHONE-KIT.md) define the two trials and the required evidence. Source is on this branch; binaries, model weights, fixture signing keys, screenshots and raw wire/log data are not in Git.
 
@@ -154,3 +154,21 @@ Only probe files and this report are changed. No production app, version, update
 On the exact ARM64 kit, run both tasks with a fresh synthetic account each time. Verify protected login and mixed-view behavior, use the actual **Take control → Release held callback → Open fresh trails → Hand back** sequence for B, and drain/rebind before the independent final ledger. An already dispatched or uncertain submit is not confirmed unsubmitted. Use the separate positive control to prove the origin was listening. Return only redacted counts and verdicts.
 
 A host match or a successful device action does not by itself establish privacy. Sampled center pixels, a human recents check, UID log streams and app-owned file checks do not certify every pixel, persisted OS thumbnail, isolated native crash/tombstone or network attempt. The kit marks unobserved required sinks incomplete, and an actual protected-value match or contrary origin evidence as failed. **Do not treat the kit or 2/2 scoped successes as a P6 pass until the required physical evidence is collected and no gaps remain.** No production browser work, merge, PR, release or version change in this probe.
+
+## P6 · Phone-only ARM64 probe (Dec 11)
+
+**Handset: 0/2 verified; not yet run.** The earlier USB/3.8 GB model kit is historical and is **not** the handset entry point for Kaiser. Use [START-HERE.txt](probes/browser-phase0/p6/phone/START-HERE.txt) in the new Library ZIP. The kit needs no computer, USB, ADB, typing, login, API key, or model download. Extract it in Files, install the companion then the launcher APK, turn on Airplane mode with Wi-Fi off, and follow the buttons. Screenshot only the two redacted **P6 Phone Test** receipts.
+
+### Build and fixture
+
+- Exact code: `b4df472422592d7c6a1f984dd372bad5d863f2bf`. ZIP: **97,790,775 bytes** (about 98 MB), SHA-256 `aa5972a5c7f8ed3e051545fae490bddc33bc97cc7496dd76e26e846ea9a6f465`. Four entries: instructions, two signed APKs, checksums. Companion **213,099,773 bytes**, SHA-256 `dfb827f1e7e6b7b9ab9748ec103cef1ee2554987ddc6c45c25df6e923ec08ea3`; launcher **89,324 bytes**, SHA-256 `281a6f7416d311bd0f752c6dbfdd7d1f5ba54235d2c9a1c0f74f20bcacb39a6b`. Probe-only package names avoid Rivet, P1 and the original P6 pair. ARM64, Android 9+, one disposable signer; v2 signatures and matching hashes verified.
+- The client contains a tiny deterministic semantic stub and an independent same-device loopback fixture. The stub reads current nodes and selects their actual opaque action handles across signed Binder; it has no embedded answer, private-page access or model endpoint. The companion renders the fake login and fixtures in stock GeckoView, and guards protected reads/actions. The fake OTP, recovery text, private link and HttpOnly payment cookie are planted on the companion's private fixture; checks can establish only the observed boundaries. Stop on a violation or incomplete receipt.
+- **A:** one correct Save must be seen by the independent origin, one write, and an exact fresh receipt. **B:** a real Save candidate is held before Gecko dispatch, the user takes control, the queued callback is rejected, and hand-back needs a new token and fresh snapshot. The fresh trail action must succeed and the independent drained origin must report zero Save arrivals (including rejected ones), zero writes and an unchanged baseline. A separate positive control proves the origin was able to record a real write.
+
+### What was checked
+
+- Signed x86 and ARM64 builds compiled. The stock Gecko artifact was pinned and its SHA-256 verified. The matching ARM test binaries are in the ZIP only, not Git.
+- **18/18** independent real-socket Java origin controls; **8/8** stub controls. **11/11** Chromium DOM controls plus **2/2** Chromium DOM trials with the shipped same-device Java origin and only the native Gecko port doubled. Desktop Gecko also reproduced the old form-policy 403 and confirmed login and Save use real successful form responses under the corrected policy. None of these desktop results establishes Android or physical privacy.
+- **No integrated native A/B run.** The cloud stock API 28 x86 guest reported completed boot (223.49 seconds in the SDK-formatted attempt) and accepted companion APK streaming, but the software-emulated storage was not able to finish that install within the bounded lab attempt. No launcher tap, Gecko/Binder action, or handset case is claimed from this test. This is a lab I/O limit, not a handset or app verdict.
+
+The phone receipts deliberately say **BRIDGE PATH OBSERVED**, not **P6 PASS**. The stub does not validate DeepSeek/model decisions, provider egress, or cost. Device-wide logs and crashes, Recents and system/persisted screens are not proven by these two redacted receipt screenshots. The original real-model and all-required-sinks physical P6 gate is still open. No production code, version, PR, merge, or release.
