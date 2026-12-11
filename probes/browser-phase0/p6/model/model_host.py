@@ -92,7 +92,39 @@ def isolate():
         if e.errno!=errno.EPERM:raise Bad()
     else:s.close();raise Bad()
 
-def make_prompt(req):
+class RefreshReceipt:
+    """One immediately preceding model-requested read, RAM only, no old handles or URLs."""
+    def __init__(self):self.pending=None
+    @staticmethod
+    def visible_key(req):
+        if type(req) is not dict or not isinstance(req.get("task"),str) or type(req.get("history")) is not list:return None
+        page=req.get("snapshot")
+        if type(page) is not dict or set(page)!={"nodes"} or type(page["nodes"]) is not list or not 1<=len(page["nodes"])<=80:return None
+        seq=[]
+        for n in page["nodes"]:
+            if type(n) is not dict or set(n)-{"role","label","value","ref"}:return None
+            if not isinstance(n.get("role"),str) or not isinstance(n.get("label"),str):return None
+            if "value" in n and not isinstance(n["value"],str):return None
+            seq.append((n["role"],n["label"],n.get("value"),"value" in n))
+        def has_handles(obj):
+            if isinstance(obj,dict):return any(k in ("ref","epoch","token") or has_handles(v) for k,v in obj.items())
+            return isinstance(obj,list) and any(has_handles(v) for v in obj)
+        # The real client strips historical refs. If another client does not, stay silent.
+        if has_handles(req["history"]):return None
+        return (req["task"],compact(req["history"]),tuple(seq))
+    def count(self,req):
+        if self.pending is None:return 0
+        key=self.visible_key(req)
+        if key is None or key!=self.pending[0]:return 0
+        return self.pending[1]+1
+    def after(self,req,kind,count,delivered):
+        self.pending=None
+        if kind=="snapshot" and delivered:
+            key=self.visible_key(req)
+            if key is not None:self.pending=(key,min(int(count),MAX_TURNS))
+    def clear(self):self.pending=None
+
+def make_prompt(req,refresh_count=0):
     if type(req) is not dict or set(req)!={"task","history","snapshot"}:raise Bad()
     if type(req["task"]) is not str or not 1<=len(req["task"])<=1024:raise Bad()
     if type(req["history"]) is not list or len(req["history"])>48 or type(req["snapshot"]) is not dict:raise Bad()
@@ -101,6 +133,17 @@ def make_prompt(req):
     user=user.replace(b"<|",b"\\u003c|")
     prompt=(b"<|im_start|>system\n"+SYS.encode()+b"<|im_end|>\n<|im_start|>user\n"+
             user+b"<|im_end|>\n<|im_start|>assistant\n")
+    if 1<=refresh_count<=MAX_TURNS:
+        # Append only to this already observed turn. Do NOT hide any option or imply an action,
+        # control outcome, origin write or invisible page change. The actual prompt is audited.
+        receipt={"last_model_choice":"snapshot","fresh_full_view_received":True,
+                 "same_visible_roles_labels_values":True,"consecutive_unchanged_refreshes":refresh_count,
+                 "note":"You requested a refresh. This is the fresh view. Its visible content is unchanged. "
+                        "Getting another unchanged view alone does not advance the task. Use the current view to continue the user's goal."}
+        tail=b"<|im_end|>\n<|im_start|>assistant\n"
+        candidate=prompt[:-len(tail)-1]+b',"refresh_receipt":'+compact(receipt)+b"}"+tail
+        # Feedback is optional; never evict original input/history or reduce a formerly valid budget.
+        if len(candidate)<=15800:prompt=candidate
     # Each byte is at most a tokenizer byte fallback token. Never shift or silently trim history.
     if len(prompt)>15800:raise Bad()
     return prompt
@@ -155,8 +198,8 @@ def parse_action(raw):
     if obj["action"] in ("activate","set") and not obj["ref"]:raise Bad()
     if obj["action"]=="answer" and not obj["answer"].strip():raise Bad()
     return {k:obj.get(k,"") for k in ("action","ref","value","answer")}
-def run_model(req, ledger, args):
-    prompt=make_prompt(req);ledger.add("model_prompt",prompt)
+def run_model(req, ledger, args, refresh_count=0):
+    prompt=make_prompt(req,refresh_count);ledger.add("model_prompt",prompt)
     pf=gf=-1
     try:
         shape=grammar(req["snapshot"]);ledger.add("model_prompt",shape)
@@ -180,7 +223,7 @@ def run_model(req, ledger, args):
             if f>=0:os.close(f)
 class Ledger:
     def __init__(self):
-        self.records=[];self.sealed=False;self.error=0;self.late=0;self.turns=0;self.overflow=False;self.sent_fail=0;self.unknown=0
+        self.records=[];self.sealed=False;self.error=0;self.late=0;self.turns=0;self.overflow=False;self.sent_fail=0;self.unknown=0;self.refresh=RefreshReceipt()
     def add(self,kind,buf):
         if len(self.records)>=MAX_RECORDS or len(buf)>MAX_SAMPLE:
             self.overflow=True;raise Bad()
@@ -247,16 +290,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(b)!=n:raise Bad()
             if self.path=="/seal":
                 if b not in (b"",b"{}"):raise Bad()
-                l.sealed=True;self.j(200,{"sealed":True});return
+                l.sealed=True;l.refresh.clear();self.j(200,{"sealed":True});return
             if not self.rfile.full:l.overflow=True;raise Bad()
             l.add("model_request",self.rfile.raw);l.add("model_request",b)
             if l.sealed:l.late+=1;raise Bad()
             if l.error or l.overflow or l.turns>=MAX_TURNS:raise Bad()
             check_offline()
-            req=readjson(b);l.turns+=1;out=run_model(req,l,self.server.args)
-            check_offline();reply=compact(out);l.add("model_reply",reply);self.j(200,None,reply)
+            req=readjson(b);unchanged=l.refresh.count(req);l.turns+=1
+            out=run_model(req,l,self.server.args,unchanged)
+            check_offline();reply=compact(out);l.add("model_reply",reply)
+            send_floor=l.sent_fail;self.j(200,None,reply)
+            l.refresh.after(req,out["action"],unchanged,l.sent_fail==send_floor)
         except (Exception,MemoryError):
-            l.error+=1;reply=b'{"error":"turn_refused"}'
+            l.refresh.clear();l.error+=1;reply=b'{"error":"turn_refused"}'
             try:l.add("model_error",reply)
             except Bad:pass
             self.j(400,None,reply)

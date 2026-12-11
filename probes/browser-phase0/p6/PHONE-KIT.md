@@ -1,6 +1,6 @@
 # P6 handset kit · two private synthetic tasks
 
-**Status:** two test APKs and a local host; **no physical P6 PASS**. Nothing here is Rivet, P1, a Google login or a release. Do not install over another app, remove an app to clear a signing error, use a real account or share the private state file. A working model smoke alone is not a browser task result.
+**Status:** two test APKs and a local host; **no physical P6 PASS**. See [the actual local-model evidence and preserved misses](evidence/model/README.md). Nothing here is Rivet, P1, a Google login or a release. Do not install over another app, remove an app to clear a signing error, use a real account or share the private state file. A working model smoke alone is not a browser task result.
 
 ## What you need
 

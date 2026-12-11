@@ -41,3 +41,7 @@ Wait for **P6 local model ready on USB loopback**. Do not probe the port with cu
 - The signed client retrieves exactly one bounded (at most 24 KiB) sample per audit page and sends it to the companion's local scanner, never the other way around. Audit transport itself is not recursively added back to the model log. Raw data stays in process/memfd memory. Core dumps and swap are disabled; the native process inherits egress denial. A count with zero detector hits does not establish absent OS, phone or third-party sinks. Keep separate independently witnessed network/device coverage in the P6 receipt.
 
 **Status:** a successful model smoke is not a P6 task pass. Only actual phone A and B plus the full sink, origin and control receipts can satisfy the gate.
+
+### Feedback after an unchanged refresh
+
+When the model explicitly asks for a snapshot and the client supplies another full view of the **same task, history, visible roles/labels/values** (references may be reminted), the next model input notes that this requested read happened and the visible content did not change. It does not infer server state, select a different action, hide any option or issue another call. A first turn or ordinary action is unchanged. Only a successful preceding model response can establish this bounded, in-memory witness; it is cleared on errors, sealing or task boundaries. The full supplied prompt is still audited. See [the measured baseline and follow-up](../evidence/model/README.md).

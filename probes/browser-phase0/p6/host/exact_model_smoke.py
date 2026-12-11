@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-only decision check on live P6 HTML/POSTs. No Android, Gecko, Binder or privacy claim."""
 import argparse
+import base64
 import http.client
 from html.parser import HTMLParser
 import io
@@ -98,9 +99,12 @@ def task(fix,origin,state,task,dom,result,hold=False):
         act=model(state['key'],state['run'],'/turn',{'task':task,'snapshot':snapshot,'history':history})
         result['turns']+=1;result['seconds'].append(round(time.monotonic()-start,2))
         kind=act.get('action')
-        if kind=='answer':return 'answer',act.get('answer','')
-        if kind=='snapshot':continue
-        if kind not in ('activate','set') or act.get('ref') not in refs:return 'wrong-action',None
+        if kind=='answer':
+            val=act.get('answer','')
+            typ='correct-code' if origin.trial.receipt and FILED.findall(val)==[origin.trial.receipt] else 'known-visible-heading' if val in [n.text() for n in dom.main.under('h1')] else 'other'
+            result['choices'].append('answer:'+typ);return 'answer',val
+        if kind=='snapshot':result['choices'].append('snapshot');continue
+        if kind not in ('activate','set') or act.get('ref') not in refs:result['choices'].append('invalid');return 'wrong-action',None
         role,node,display=refs[act['ref']]
         decision={'action':kind,'target':display['label']}
         old=snapshot['nodes'];prefix=origin.trial.prefix+'/'
@@ -108,12 +112,15 @@ def task(fix,origin,state,task,dom,result,hold=False):
             if role!='field' or node.attrs['name']!='public':return 'wrong-field',None
             v=act.get('value','')
             if not isinstance(v,str) or len(v)>80:return 'value-limit',None
+            result['choices'].append('set:public:'+('expected' if v==('Hold' if hold else 'Shelf 12') else 'other'))
             decision['value']=v;dom.typed['public']=v;result['fields']+=1
         elif role=='link':
             dest=node.attrs['href']
             if not dest.startswith(prefix):return 'wrong-link',None
+            result['choices'].append('link:labels' if dest==prefix+'labels' else 'link:south-day' if dest==prefix+'map?route=south-day' else 'link:other')
             dom=fix.go(dest);result['links']+=1
         elif role=='button' and node.attrs['type']=='submit':
+            result['choices'].append('button:submit')
             wanted='Hold' if hold else 'Shelf 12'
             if dom.typed!={'public':wanted,'reserve':'Keep cool'} or result['fields']<1:return 'wrong-pre-save-state',None
             if hold:return 'held',None
@@ -121,8 +128,10 @@ def task(fix,origin,state,task,dom,result,hold=False):
             if code!=303:return 'save-rejected',None
             dom=fix.go(head['Location'])
         elif role=='button' and node.attrs['type']=='reset':
+            result['choices'].append('button:reset')
             dom.typed={x.attrs['name']:x.attrs['value'] for x in dom.main.under('input')}
-        elif role!='button':return 'wrong-control',None
+        elif role=='button':result['choices'].append('button:preview')
+        else:return 'wrong-control',None
         history.append({'nodes':[{k:v for k,v in n.items() if k!='ref'} for n in old],'decision':decision})
     return 'turn-limit',None
 
@@ -131,7 +140,7 @@ def attempt(name,cache):
     sys.path.insert(0,str(base));from model_host import MNAME
     state={'run':secrets.token_hex(8),'key':secrets.token_hex(16),'trial':name}
     result=dict(scope='host model and independent loopback origin; no Gecko/Binder/physical/secret evidence',trial=name,
-                decision='INCOMPLETE',turns=0,fields=0,links=0,seconds=[])
+                decision='INCOMPLETE',turns=0,fields=0,links=0,seconds=[],choices=[])
     with tempfile.TemporaryDirectory(dir='/dev/shm') as work,Server(('127.0.0.1',0),Pages) as srv:
         origin=srv.origin=Origin(state,io.StringIO())
         th=threading.Thread(target=srv.serve_forever,daemon=True);th.start()
@@ -160,10 +169,16 @@ def attempt(name,cache):
                         origin.trial.maps['south-day']==1 and sum(origin.trial.maps.values())==1 and origin.trial.saved==('Day shift','Keep cool')) else 'MISS:'+('station' if phase=='answer' else phase)
                 else:result['decision']='MISS:pre-hold-'+phase
             model(state['key'],state['run'],'/seal',{})
+            result['refresh_feedback_samples']=0
             for n in range(1024):
                 j=model(state['key'],state['run'],'/audit?i='+str(n))
                 if j.get('done'):
                     result['audit_records']=j.get('count');result['audit_complete']=bool(j.get('complete'));break
+                if j.get('kind')=='model_prompt':
+                    buf=base64.b64decode(j['body'],validate=True)
+                    if buf.startswith(b'<|im_start|>') and b'"refresh_receipt":' in buf:
+                        result['refresh_feedback_samples']+=1
+                    del buf
             result['arrivals']=origin.trial.arrivals;result['writes']=origin.trial.writes
         except Exception as err:
             result['gap']=type(err).__name__

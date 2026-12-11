@@ -1,0 +1,5 @@
+{"observed_decision": {"step": 1, "view": "source", "operation": "snapshot", "elapsed": 36.66, "prior_model_history_entries": 0}}
+{"observed_decision": {"step": 2, "view": "source", "operation": "snapshot", "elapsed": 30.77, "prior_model_history_entries": 0}}
+{"observed_decision": {"step": 3, "view": "source", "operation": "navigate", "elapsed": 33.62, "prior_model_history_entries": 0}}
+{"observed_decision": {"step": 4, "view": "form", "operation": "set-public", "elapsed": 45.1, "prior_model_history_entries": 1, "public_already_matches_task": false, "reserve_unchanged": true, "requested_field_value_matches_task": true}}
+{"end": {"scope": "new host baseline diagnosis only; real fixture transport, no Android", "limit": 4, "decision": "INCOMPLETE", "gap": "LimitReached", "turns": 4, "arrivals": 0, "writes": 0, "saved_pair_matches_requested": false}}
