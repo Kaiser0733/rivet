@@ -3213,6 +3213,10 @@ class ChatViewModel internal constructor(
                             snapshot.config, path, inputs, images = visionSupport() == VisionSupport.Supported)
                     } else null,
                     rememberMemory = { fact -> saveRememberedFacts(selectedWorkspace, listOf(fact)) },
+                    memoryTargetIsCurrent = {
+                        owner.value.currentSessionWorkspaceId == projectId && owner.value.projectIdentity == workspaceId &&
+                            projectGrantIsCurrent(write = true)
+                    },
                     externalDeletes = externalDeletes,
                     currentSessionId = { sessionId },
                     currentTurnId = externalTurnId,
@@ -3653,7 +3657,9 @@ class ChatViewModel internal constructor(
                     }
                 },
                 requestApproval = { request ->
-                    approvals.await(request.copy(sessionId = sessionId, sessionTitle = owner.sessionDisplayName), owner)
+                    val projectName = current.projectName?.takeIf { request.call.name == "remember" }
+                    val title = listOfNotNull(owner.sessionDisplayName, projectName).joinToString(" · ")
+                    approvals.await(request.copy(sessionId = sessionId, sessionTitle = title), owner)
                 },
                 resumeReceipts = if (usesProjectJournal) currentSessionRun()?.toolReceipts.orEmpty()
                     else localReceipts?.attempts.orEmpty(),

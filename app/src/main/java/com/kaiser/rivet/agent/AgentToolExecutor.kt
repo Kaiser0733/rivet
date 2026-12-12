@@ -116,6 +116,10 @@ interface AgentWorkspace {
     suspend fun delete(path: String, approved: WorkspaceStructuralStamp)
 }
 
+internal fun memoryReview(facts: List<String>): String =
+    "Save to ${MemoryFormat.PATH}. Future chats and workers in this project can use these facts.\n\n" +
+        facts.joinToString("\n") { "+ - $it" }
+
 private val OUTPUT_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 private const val MAX_FETCH_CHARS = 16_000
 class AgentToolExecutor(
@@ -148,6 +152,7 @@ class AgentToolExecutor(
     private val externalDeletes: ExternalDeleteGuard? = null,
     private val currentSessionId: () -> String? = { null },
     private val currentTurnId: String? = null,
+    private val memoryTargetIsCurrent: () -> Boolean = { true },
 ) {
     suspend fun prepare(call: AgentToolCall): PreparedAgentTool {
         if (worker && call.name in FileScopeRegistry.SHELL_TOOLS) {
@@ -311,17 +316,11 @@ class AgentToolExecutor(
                 }
                 "remember" -> {
                     val args = json.decodeFromString<RememberArgs>(call.arguments)
-                    val fact = args.fact.trim()
+                    val fact = args.fact.replace(Regex("\\s+"), " ").trim()
                     require(fact.isNotEmpty() && fact.length <= MemoryFormat.MAX_FACT_CHARS)
+                    if (MemoryFormat.hasSecret(fact)) return invalid(call, "secret")
                     val writer = rememberMemory ?: throw AgentWorkspaceFailure("unsupported")
-                    val before = try { workspace.read(MemoryFormat.PATH).text }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { "" }
-                    val detail = when (val preview = MemoryFormat.append(before, fact)) {
-                        is MemoryFormat.Append.Saved ->
-                            "Update project memory\n\n" + MemoryFormat.diff(before, preview.markdown)
-                        is MemoryFormat.Append.Refused -> "Update project memory\n\n$fact"
-                    }
+                    val detail = memoryReview(listOf(fact))
                     mutation(call, "Update project memory", detail, fact.length * 2 + 512,
                         memoryFact = fact) {
                         when (val result = writer(fact)) {
@@ -791,7 +790,10 @@ class AgentToolExecutor(
                 else BasicAutonomyRisk.Elevated,
             modelRequestsApproval = modelRequestsApproval,
             memoryFact = memoryFact,
-            validateTarget = { !external || externalTargetsAreCurrent(call) },
+            requiresNativeConsent = memoryFact != null,
+            validateTarget = {
+                (memoryFact == null || memoryTargetIsCurrent()) && (!external || externalTargetsAreCurrent(call))
+            },
         ) { execute(call) { action() } }
     }
 

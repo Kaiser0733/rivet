@@ -79,7 +79,6 @@ class AgentLoop(
     private data class MemoryProposal(
         val tool: PreparedAgentTool,
         val fact: String,
-        val asksUser: Boolean,
     )
 
     suspend fun run(
@@ -394,37 +393,34 @@ class AgentLoop(
                 return AgentStopReason.Completed
             }
             val review = ActionReview()
-            val reviewedMode = currentAutonomyMode()
-            val asks = memoryProposals.any {
-                it.asksUser || ApprovalPolicy.decide(reviewedMode, it.tool) == ApprovalDecision.AskUser
-            }
             if (actionAuthority?.canDispatchEffects == false) {
                 stage(AgentToolLifecycleStage.Blocked)
                 append(InternalContext.commandReply("Project memory",
                     AgentToolError.action("outcome_unknown").orEmpty(), workspace = null))
                 return AgentStopReason.Completed
             }
-            val boundary = dispatch(memoryProposals.map { it.tool }, review, asks)
+            val tools = memoryProposals.map { it.tool }
+            val boundary = dispatch(tools, review, asks = true)
             try {
-                if (asks) {
-                    stage(AgentToolLifecycleStage.AwaitingApproval)
-                    val approval = requireNotNull(first.approval).copy(
-                        detail = requireNotNull(first.approval).detail +
-                            facts.joinToString("\n") { "\n• $it" },
-                        actionReview = review,
-                    )
-                    val approved = try { requestApproval(approval) }
-                    catch (e: ApprovalUnavailable) {
-                        stage(AgentToolLifecycleStage.Blocked)
-                        append(InternalContext.commandReply("Project memory",
-                            AgentToolError.action(e.code).orEmpty(), workspace = null))
-                        return AgentStopReason.Completed
-                    }
-                    if (!approved) {
-                        stage(AgentToolLifecycleStage.Denied)
-                        append(MemoryProposalDeclined.event())
-                        return AgentStopReason.Completed
-                    }
+                stage(AgentToolLifecycleStage.AwaitingApproval)
+                val approval = requireNotNull(first.approval).copy(
+                    detail = memoryReview(facts),
+                    actionReview = review,
+                    reviewAtGrant = {
+                        workspaceIsCurrent() && tools.all { it.validateTarget() && it.approval?.reviewAtGrant?.invoke() != false }
+                    },
+                )
+                val approved = try { requestApproval(approval) }
+                catch (e: ApprovalUnavailable) {
+                    stage(AgentToolLifecycleStage.Blocked)
+                    append(InternalContext.commandReply("Project memory",
+                        AgentToolError.action(e.code).orEmpty(), workspace = null))
+                    return AgentStopReason.Completed
+                }
+                if (!approved) {
+                    stage(AgentToolLifecycleStage.Denied)
+                    append(MemoryProposalDeclined.event())
+                    return AgentStopReason.Completed
                 }
                 currentCoroutineContext().ensureActive()
                 if (!workspaceIsCurrent()) {
@@ -644,7 +640,7 @@ class AgentLoop(
                     val queued = AgentToolResult(call.id, call.name,
                         """{"status":"proposed","note":"This memory write is proposed. The user decides whether to save it. Nothing is saved if the user declines."}""",
                         summary = "Memory proposed")
-                    memoryProposals += MemoryProposal(prepared, memoryFact, asking)
+                    memoryProposals += MemoryProposal(prepared, memoryFact)
                     results += queued
                     return null
                 }

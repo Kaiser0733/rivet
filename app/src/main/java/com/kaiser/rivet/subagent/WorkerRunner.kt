@@ -19,6 +19,7 @@ import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.MemoryFormat
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.ProjectInstructionSet
 import com.kaiser.rivet.agent.ProjectInstructions
@@ -385,7 +386,10 @@ internal class WorkerRunner(
 
                         // A worker write outside its scope (or with no scope at all) is
                         // refused here, before the loop can build a user approval card.
-                        val scopeRefusal = if (basePrepared.effect.changesWorkspace) {
+                        val scopeRefusal = if (basePrepared.memoryFact != null) {
+                            services.checkpointGate.scopeRegistry.checkWrite(currentWorker.id,
+                                listOf(WorkspacePath.parse(MemoryFormat.PATH)))
+                        } else if (basePrepared.effect.changesWorkspace) {
                             services.checkpointGate.scopeBlocker(currentWorker.id, call)
                         } else null
                         if (scopeRefusal != null) {
