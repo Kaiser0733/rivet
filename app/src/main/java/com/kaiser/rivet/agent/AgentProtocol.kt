@@ -70,6 +70,25 @@ data class AgentReasoning(
 }
 
 @Serializable
+enum class MessageProvenance {
+    @SerialName("evidence") Evidence,
+    @SerialName("observation") Observation,
+    @SerialName("delegated") Delegated,
+    @SerialName("goal") Goal,
+}
+
+@Serializable
+enum class ComposerProjectScope { ChatOnly, BoundProject }
+
+/** A receipt for the route chosen in the native composer. It is not a permission token. */
+@Serializable
+data class ComposerRoutePin(
+    val providerId: String,
+    val modelId: String,
+    val transportFingerprint: String,
+)
+
+@Serializable
 data class AgentMessage(
     val role: AgentRole,
     val text: String = "",
@@ -85,6 +104,12 @@ data class AgentMessage(
     val goalCreated: GoalCreated? = null,
     val reasoning: AgentReasoning? = null,
     val interrupted: Boolean = false,
+    // Attributes a locally built compatibility frame without making it a user gesture.
+    val provenance: MessageProvenance? = null,
+    val composerProjectScope: ComposerProjectScope? = null,
+    val composerAttachmentPaths: List<String> = emptyList(),
+    val composerRoute: ComposerRoutePin? = null,
+    val composerWorkspaceId: String? = null,
 ) {
     val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
 
@@ -165,6 +190,7 @@ data class AgentApprovalRequest(
     val reviewAtGrant: (suspend () -> Boolean)? = null,
     val sessionId: String? = null,
     val sessionTitle: String? = null,
+    val actionReview: ActionReview? = null,
 )
 
 /** Execution effects drive integrity work independently from human confirmation. */
@@ -230,6 +256,9 @@ class PreparedAgentTool(
     val modelRequestsApproval: Boolean = false,
     val blockedReason: String? = null,
     val memoryFact: String? = null,
+    val requiresNativeConsent: Boolean = false,
+    val replay: ActionReplay = if (effect == AgentToolEffect.ReadOnly) ActionReplay.ReadOnly else ActionReplay.SingleAttempt,
+    val validateTarget: suspend () -> Boolean = { true },
     val execute: suspend () -> AgentToolResult,
 ) {
     /** Preserve every contract field while changing only how the action is executed. */
@@ -242,6 +271,9 @@ class PreparedAgentTool(
         modelRequestsApproval = modelRequestsApproval,
         blockedReason = blockedReason,
         memoryFact = memoryFact,
+        requiresNativeConsent = requiresNativeConsent,
+        replay = replay,
+        validateTarget = validateTarget,
         execute = block,
     )
 }

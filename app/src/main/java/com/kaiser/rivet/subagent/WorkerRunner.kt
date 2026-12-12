@@ -1,6 +1,10 @@
 package com.kaiser.rivet.subagent
 
 import com.kaiser.rivet.agent.AgentApprovalGate
+import com.kaiser.rivet.agent.ComposerRoutePin
+import com.kaiser.rivet.agent.ActionAuthority
+import com.kaiser.rivet.agent.RunJournal
+import com.kaiser.rivet.agent.ScopedActionReceipts
 import com.kaiser.rivet.agent.AgentLoop
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
@@ -16,28 +20,33 @@ import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.MemoryFormat
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.ProjectInstructionSet
 import com.kaiser.rivet.agent.ProjectInstructions
-import com.kaiser.rivet.agent.TimeContext
-import com.kaiser.rivet.agent.ToolGuidance
+import com.kaiser.rivet.agent.PromptComposition
+import com.kaiser.rivet.agent.PromptProfile
+import com.kaiser.rivet.agent.MessageProvenance
+import com.kaiser.rivet.storage.UserPromptChoice
+import com.kaiser.rivet.storage.UserPromptMode
 import com.kaiser.rivet.agent.TurnContext
 import com.kaiser.rivet.agent.PreparedAgentTool
 import com.kaiser.rivet.agent.RunContext
 import com.kaiser.rivet.agent.RunMachine
 import com.kaiser.rivet.agent.RunPauseReason
 import com.kaiser.rivet.agent.RunPhase
+import com.kaiser.rivet.agent.SecretRedactor
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
 import com.kaiser.rivet.agent.SkillContext
 import com.kaiser.rivet.agent.ToolchainContext
 import com.kaiser.rivet.agent.modelMessages
+import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.browser.BrowserDrivingLease
 import com.kaiser.rivet.browser.BrowserTools
 import com.kaiser.rivet.chat.ContextPreparation
 import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.chat.observeVision
-import com.kaiser.rivet.local.LocalPrompt
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelLimitLearningPolicy
 import com.kaiser.rivet.provider.ProviderClient
@@ -48,7 +57,7 @@ import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
 import com.kaiser.rivet.provider.OpenAiCompatibleClient
 import com.kaiser.rivet.provider.metered
-import com.kaiser.rivet.provider.resolvedContextWindowTokens
+import com.kaiser.rivet.provider.inActionScope
 import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.runtime.ToolchainAvailability
@@ -87,7 +96,8 @@ internal class RunServices(
     val toolchainAvailability: () -> ToolchainAvailability = { ToolchainAvailability() },
     val terminalStateLine: () -> String? = { null },
     val browserContextLine: () -> String? = { null },
-    val systemInstruction: (workspace: Boolean, model: String) -> String = { _, _ -> "" },
+    val promptChoice: UserPromptChoice = UserPromptChoice.Defaults,
+    val customPromptRecipient: CustomWorkerRecipient? = null,
     val activityFor: (String) -> String = { tool ->
         when {
             tool.startsWith("browser_") -> "Using the browser…"
@@ -100,6 +110,8 @@ internal class RunServices(
     },
     val readAutonomyMode: suspend () -> AutonomyMode = { AutonomyMode.Ask },
     val workspaceIsCurrent: suspend () -> Boolean = { true },
+    val parentAuthorityIsLive: (() -> Boolean)? = null,
+    val workerJournal: RunJournal? = null,
     val commandBlocker: suspend () -> String? = { null },
     val backgroundBlocker: suspend () -> String? = { null },
     val canStartPreview: () -> Boolean = { true },
@@ -109,7 +121,12 @@ internal class RunServices(
         { _, _, _, _ -> },
     val recordSpend: suspend (config: ProviderConfig, usage: AgentUsage?, estimated: Boolean) -> Unit =
         { _, _, _ -> },
-)
+) {
+    val routes = WorkerRoutes(this)
+}
+
+internal suspend fun RunServices.customPromptCanUse(config: ProviderConfig): Boolean =
+    promptChoice.mode != UserPromptMode.Custom || customPromptRecipient?.allows(config) == true
 
 /**
  * Builds and runs a single worker's isolated `AgentLoop` and `ContextPreparation`,
@@ -117,6 +134,7 @@ internal class RunServices(
  */
 internal class WorkerRunner(
     private val services: RunServices,
+    private val assignedRoute: ComposerRoutePin? = null,
 ) {
     suspend fun run(
         initialWorker: WorkerRecord,
@@ -133,6 +151,35 @@ internal class WorkerRunner(
         onUpdate: suspend (WorkerRecord) -> Unit,
     ): WorkerRecord {
         var currentWorker = initialWorker
+        val parentAuthority = services.parentAuthorityIsLive
+        val route = assignedRoute ?: services.providerSource.composerRoutePin(config)
+        if (route == null || !services.routes.current(config, route) ||
+            !services.routes.verify(initialWorker, route, fresh = !resuming && assignedRoute == null)) {
+            throw ProviderError.ProviderMessage(WORKER_ROUTE_CHANGED)
+        }
+        val receiptLog = try {
+            val sessionId = currentWorker.parentSessionId
+            val journal = services.workerJournal
+            if (sessionId == null || journal == null) null else
+                ScopedActionReceipts.open(journal, currentWorker.id, sessionId, resuming)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        val authority = ActionAuthority(
+            ownerIsLive = { parentAuthority?.invoke() != false && pauseSignal() == null && !stoppedByUser() },
+            scopeIsLive = { services.workspaceIsCurrent() && services.routes.current(config, route) },
+            canDispatchEffects = !resuming || receiptLog?.ownsActionJournal == true,
+            unavailableToolCode = { name ->
+                if (name in FileScopeRegistry.SHELL_TOOLS) FileScopeRegistry.WORKER_SHELL_SCOPE_UNAVAILABLE
+                else "unknown_tool"
+            },
+        )
+        val choice = services.promptChoice
+        if (choice.mode == UserPromptMode.Custom && (parentAuthority == null || !services.customPromptCanUse(config))) {
+            throw ProviderError.ProviderMessage("Custom instructions were not sent to a different provider.")
+        }
+        if (choice.mode == UserPromptMode.Custom && SecretRedactor.redact(choice.text, services.secretValues()) != choice.text) {
+            throw ProviderError.ProviderMessage("Remove keys or other credentials from the system prompt.")
+        }
         val loadedSkills = setOfNotNull(skill?.name ?: initialWorker.skill)
         val executor = services.createExecutor(loadedSkills)
         val tools = buildList {
@@ -179,7 +226,9 @@ internal class WorkerRunner(
                 goal = null,
                 memory = memoryMarkdown,
             )
-            return projectEvents + skillEvents + toolchainEvents + memoryEvents
+            val environment = TurnContext.environmentUpdate(messages, services.terminalStateLine(),
+                withContext(coordinatorContext) { services.browserContextLine() }, services.workspaceId)
+            return projectEvents + skillEvents + toolchainEvents + memoryEvents + listOfNotNull(environment)
         }
 
         val loadedTranscript = if (resuming) {
@@ -191,8 +240,9 @@ internal class WorkerRunner(
         } else null
 
         var activeSummary = loadedTranscript?.summary ?: currentWorker.summary
-        var browserLine = withContext(coordinatorContext) { services.browserContextLine() }
-        val metered = client.metered { usage, estimated -> services.recordSpend(config, usage, estimated) }
+        val composed = PromptComposition.build(config, workspace = true, tools = tools, choice = choice)
+        val meteredClient = client.metered { usage, estimated -> services.recordSpend(config, usage, estimated) }
+        val metered = meteredClient.inActionScope(authority)
         val context = ContextPreparation(
             store = services.workerStore,
             sessionId = currentWorker.id,
@@ -201,30 +251,22 @@ internal class WorkerRunner(
             turnId = "worker-${currentWorker.id}-$turnId",
             initialSummary = activeSummary,
             workspaceId = services.workspaceId,
+            currentRequest = brief.job,
             redactions = services.secretValues(),
         ) { messages, _ ->
-            val extra = TurnContext.environmentLine(services.terminalStateLine(), browserLine)
-            val baseSystem = listOf(services.systemInstruction(true, config.model),
-                ToolGuidance.render(tools), extra).filter { it.isNotBlank() }.joinToString("\n\n")
-            val wire = if (config.type == ProviderType.Local) {
-                LocalPrompt.wire(
-                    baseSystem,
-                    tools,
-                    config.resolvedContextWindowTokens(),
-                    workspace = true,
-                )
-            } else null
             AgentRequest(
                 model = config.model,
-                messages = TimeContext.insert(
-                    modelMessages(messages, services.workspaceId, enforceWorkspace = true),
-                    beforeText = messages.lastOrNull {
-                        it.role == AgentRole.User && it.internalContext == null
-                    }?.text,
-                ),
-                system = wire?.system ?: baseSystem,
+                messages = modelMessages(messages.map { event ->
+                    // Old worker transcript rows are never native composer turns. They are
+                    // attributed only for projection; their durable bytes don't change.
+                    if (event.isHumanUserTurn) event.copy(provenance = MessageProvenance.Delegated) else event
+                }, services.workspaceId, enforceWorkspace = true, freezeSentPrefix = true),
+                system = composed.system,
                 reasoning = config.reasoning,
-                tools = wire?.tools ?: tools,
+                tools = composed.tools,
+                replayReasoning = config.model !in config.reasoningReplayBlocked,
+                localWirePrepared = composed.localWirePrepared,
+                localExactPrompt = composed.localExactPrompt,
             )
         }
 
@@ -238,8 +280,8 @@ internal class WorkerRunner(
             if (skill != null) {
                 durable += SkillContext.invocation(skill, services.workspaceId)
             }
-            val renderedBrief = brief.withSkillBody(skill?.body).render()
-            durable += AgentMessage.user(renderedBrief)
+            val renderedBrief = brief.render(resolvedSkillBody = null)
+            durable += TurnContext.delegatedTask(renderedBrief, services.workspaceId)
         }
 
         suspend fun publishUpdate(transform: (WorkerRecord) -> WorkerRecord) {
@@ -261,9 +303,15 @@ internal class WorkerRunner(
                 }
             }
             val loop = AgentLoop(
+                actionAuthority = authority,
+                resumeReceipts = receiptLog?.attempts.orEmpty(),
+                journalTool = { key, receipt ->
+                    if (parentAuthority != null) checkNotNull(receiptLog).write(key, receipt)
+                },
                 secretValues = services.secretValues(),
+                advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
+                    PromptComposition.profile(config) == PromptProfile.Guided,
                 requestModel = { messages, _, onText ->
-                    browserLine = withContext(coordinatorContext) { services.browserContextLine() }
                     val request = context.requestFor(messages)
                     val response = metered.streamAgent(
                         request = request,
@@ -347,7 +395,10 @@ internal class WorkerRunner(
 
                         // A worker write outside its scope (or with no scope at all) is
                         // refused here, before the loop can build a user approval card.
-                        val scopeRefusal = if (basePrepared.effect.changesWorkspace) {
+                        val scopeRefusal = if (basePrepared.memoryFact != null) {
+                            services.checkpointGate.scopeRegistry.checkWrite(currentWorker.id,
+                                listOf(WorkspacePath.parse(MemoryFormat.PATH)))
+                        } else if (basePrepared.effect.changesWorkspace) {
                             services.checkpointGate.scopeBlocker(currentWorker.id, call)
                         } else null
                         if (scopeRefusal != null) {
@@ -400,7 +451,7 @@ internal class WorkerRunner(
                     }
                 },
                 describeDestructive = { req -> executor?.describeDestructive(req) ?: req },
-                workspaceIsCurrent = services.workspaceIsCurrent,
+                workspaceIsCurrent = authority::isLive,
                 mutationBlocker = { call ->
                     when (call.name) {
                         "run_command" -> services.commandBlocker()
@@ -451,7 +502,7 @@ internal class WorkerRunner(
             val runResult = withContext(com.kaiser.rivet.runtime.TurnRunContext(currentWorker.parentSessionId, currentWorker.workspaceId)) {
                 loop.run(
                     initial = durable.toList(),
-                    tools = tools,
+                    tools = composed.tools,
                     currentAutonomyMode = services.readAutonomyMode,
                     onToolLifecycle = { event ->
                         if (event.stage == AgentToolLifecycleStage.AwaitingApproval) {

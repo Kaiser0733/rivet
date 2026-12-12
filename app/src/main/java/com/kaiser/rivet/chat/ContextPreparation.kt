@@ -1,5 +1,6 @@
 package com.kaiser.rivet.chat
 
+import com.kaiser.rivet.agent.MovedProjectHistory
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.SecretRedactor
 import com.kaiser.rivet.agent.ArchiveRecall
@@ -9,6 +10,7 @@ import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.ContextPlan
 import com.kaiser.rivet.agent.InternalContext
+import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.agent.TaskCheckpoint
 import com.kaiser.rivet.agent.TaskState
 import com.kaiser.rivet.agent.TokenEstimateSource
@@ -66,6 +68,7 @@ internal class ContextPreparation(
     private val onCompactionStarted: () -> Unit = {},
     private val useRequestEstimate: Boolean = false,
     private val redactions: List<String> = emptyList(),
+    private val movedHistory: MovedProjectHistory? = null,
     private val request: (List<AgentMessage>, String) -> AgentRequest,
 ) {
     var summary: String = initialSummary
@@ -89,9 +92,11 @@ internal class ContextPreparation(
         else -> com.kaiser.rivet.agent.InputKind.Text
     }
 
+    private fun view(messages: List<AgentMessage>) = movedHistory?.view(messages) ?: messages
+
     fun requestFor(messages: List<AgentMessage>): AgentRequest =
         request(
-            messages.map { SecretRedactor.redact(it, redactions) },
+            view(messages).map { SecretRedactor.redact(it, redactions) },
             SecretRedactor.redact(summary, redactions),
         ).copy(outputLimitOverride = outputLimitOverride)
 
@@ -138,8 +143,12 @@ internal class ContextPreparation(
     }
 
     private suspend fun prepareChecked(durableStore: ContextStore, id: String,
-                                       messages: List<AgentMessage>, force: Boolean,
+                                       expected: List<AgentMessage>, force: Boolean,
                                        attempt: ContextAttempt): List<AgentMessage> {
+        // Every planning input, including byte pressure, user anchors and summary
+        // chunks, comes from the admitted slice. SQLite still compares the full list.
+        val messages = view(expected)
+        if (messages.isEmpty()) return expected
         val source = when (attempt.estimateSource) {
             "reported" -> TokenEstimateSource.Reported
             "estimated" -> TokenEstimateSource.Estimated
@@ -147,7 +156,7 @@ internal class ContextPreparation(
         }
         val budget = ContextBudget.assess(config, attempt.beforeTokens, source, learnedPromptCap,
             calibration, inputKind(messages))
-        val baseline = ContextBudget.estimateRequestTokens(requestFor(messages))
+        val baseline = ContextBudget.estimateRequestTokens(requestFor(expected))
         val idleManual = attempt.reason == "manual" && messages.lastOrNull { it.role != AgentRole.Context }
             ?.let { it.role == AgentRole.Assistant && it.toolCalls.isEmpty() } == true
         val minimum = (AgentContext.minimumProjection(messages, keepNewest = !idleManual)
@@ -156,7 +165,7 @@ internal class ContextPreparation(
         // Byte pressure is only an emergency guard now; the token budget is the gate.
         if (!force && !budget.shouldCompact && !budget.budgetExceeded &&
             AgentContext.serializedBytes(messages) < AgentSessionCodec.MAX_SERIALIZED_BYTES) {
-            return messages
+            return expected
         }
         val ceilingTokens = budget.allowedInputTokens.toLong()
         val summaryEnvelopeTokens = (ContextBudget.estimateRequestTokens(projectedRequest(messages, minimum, "{}")) -
@@ -181,21 +190,21 @@ internal class ContextPreparation(
             (acceptableTokens - floorTokens).coerceAtLeast(0L) / 2)
 
         val previous = TaskCheckpoint.previous(summary)
-        val rawGoal = savedGoal() ?: currentRequest ?: messages.lastOrNull { it.role == AgentRole.User }?.text ?: previous.goal
-        val goal = InternalContext.clampUtf8(AgentContext.redact(rawGoal), 512)
+        val rawGoal = savedGoal() ?: currentRequest ?: messages.lastOrNull { it.isHumanUserTurn || it.goalRound != null }?.text ?: previous.goal
+        val goal = InternalContext.clampUtf8(SecretRedactor.redact(rawGoal, redactions), 512)
         val pinned = previous.copy(goal = goal)
         // A long pasted request still stays intact in the transcript and can benefit from stubbing.
         val stubCheckpoint = summary
         // Old reasoning is the cheapest content to lose: its assistant message and tool
         // call stay, and the newest thought always survives.
         AgentContext.dropOldestReasoning(messages)?.let { withoutOldReasoning ->
-            commitStub(durableStore, messages, withoutOldReasoning, stubCheckpoint, attempt,
+            commitStub(durableStore, expected, withoutOldReasoning, stubCheckpoint, attempt,
                 baseline, targetTokens + 1)?.let { return it }
         }
         // Old successful tool bodies can be removed without asking a model or changing history.
         val pruned = AgentContext.pruneOldResults(messages, protectedTailBytes = 48 * 1024)
         if (pruned != null) {
-            commitStub(durableStore, messages, pruned, stubCheckpoint, attempt, baseline, targetTokens + 1)?.let { return it }
+            commitStub(durableStore, expected, pruned, stubCheckpoint, attempt, baseline, targetTokens + 1)?.let { return it }
         }
         var aggressivePruned: List<AgentMessage>? = null
         if (AgentContext.canStubAggressively(messages)) {
@@ -208,7 +217,7 @@ internal class ContextPreparation(
                 )
                 if (stubbed != null) {
                     aggressivePruned = stubbed
-                    commitStub(durableStore, messages, stubbed, stubCheckpoint, attempt, baseline, targetTokens + 1)
+                    commitStub(durableStore, expected, stubbed, stubCheckpoint, attempt, baseline, targetTokens + 1)
                         ?.let { return it }
                 }
             }
@@ -231,14 +240,17 @@ internal class ContextPreparation(
             if (shortened != null && shortened != summary) {
                 val after = ContextBudget.estimateRequestTokens(projectedRequest(messages, basis, shortened))
                 if (projectionCanBeSent(after, baseline, acceptableTokens + 1)) {
-                    return commit(durableStore, messages, basis, shortened, attempt.copy(afterTokens = after))
+                    return commit(durableStore, expected, basis, shortened, attempt.copy(afterTokens = after))
                 }
             }
         }
         for ((plan, budget) in listOf(targetPlan to summaryBudgetTokens, ceilingPlan to summaryBudgetCeiling).distinct()) {
             if (plan == null || plan.retained == messages) continue
             val state = try {
-                mergeCheckpoint(previous, goal, plan.removed, id, inputLimitBytes, (budget * 3).toInt())
+                // A helper must not recover a registered value masked on the main wire,
+                // including via the checkpoint's local quotes and archive keywords.
+                val safeRows = plan.removed.map { SecretRedactor.redact(it, redactions) }
+                mergeCheckpoint(previous, goal, safeRows, id, inputLimitBytes, (budget * 3).toInt())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -249,7 +261,7 @@ internal class ContextPreparation(
             } ?: continue
             val after = ContextBudget.estimateRequestTokens(projectedRequest(messages, plan.retained, state))
             if (projectionCanBeSent(after, baseline, acceptableTokens + 1)) {
-                return commit(durableStore, messages, plan.retained, state, attempt.copy(afterTokens = after),
+                return commit(durableStore, expected, plan.retained, state, attempt.copy(afterTokens = after),
                     summaryCoversRemoved = true)
             }
         }
@@ -258,14 +270,14 @@ internal class ContextPreparation(
             ?: AgentContext.pruneOldResults(messages, protectedTailBytes = 0, minimumSavingsBytes = 256, protectLatestToolGroup = false)
             ?: pruned
         if (fallbackStubbed != null) {
-            commitStub(durableStore, messages, fallbackStubbed, stubCheckpoint, attempt, baseline, acceptableTokens + 1)
+            commitStub(durableStore, expected, fallbackStubbed, stubCheckpoint, attempt, baseline, acceptableTokens + 1)
                 ?.let { return it }
         }
         if (attempt.reason != "manual" && (force || baseline >= ceilingTokens)) {
             val projected = projectedRequest(messages, minimum, summary)
             val after = ContextBudget.estimateRequestTokens(projected)
-            if (projectionCanBeSent(after, baseline, ceilingTokens + 1)) {
-                return commit(durableStore, messages, minimum.filter { it.role != AgentRole.Context },
+            if (projectionCanBeSent(after, baseline, ceilingTokens)) {
+                return commit(durableStore, expected, minimum.filter { it.role != AgentRole.Context },
                     summary, attempt.copy(afterTokens = after))
             }
         }
@@ -275,12 +287,12 @@ internal class ContextPreparation(
             recordFailure(durableStore, id, attempt, "context_headroom_unavailable")
             throw com.kaiser.rivet.provider.ProviderError.ContextUnfit(config.model)
         }
-        return messages
+        return expected
     }
 
     private suspend fun commitStub(store: ContextStore, source: List<AgentMessage>, candidate: List<AgentMessage>,
                                    checkpoint: String, attempt: ContextAttempt, baseline: Long, target: Long): List<AgentMessage>? {
-        val after = ContextBudget.estimateRequestTokens(projectedRequest(source, candidate, checkpoint))
+        val after = ContextBudget.estimateRequestTokens(projectedRequest(view(source), candidate, checkpoint))
         if (!projectionCanBeSent(after, baseline, target)) return null
         return commit(store, source, candidate, checkpoint, attempt.copy(afterTokens = after))
     }
@@ -339,7 +351,7 @@ internal class ContextPreparation(
             if (input.toByteArray(Charsets.UTF_8).size > availableInputBytes) {
                 throw IllegalStateException("context_headroom_unavailable")
             }
-            merged = merged.merge(summarizeOnce(input, instruction, allowed, id), goal)
+            merged = merged.merge(summarizeOnce(SecretRedactor.redact(input, redactions), instruction, allowed, id), goal)
         }
         val archive = (ArchiveRecall.breadcrumbs(removed) + merged.archiveIndex).distinct()
         return merged.copy(archiveIndex = archive)

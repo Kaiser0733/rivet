@@ -2,6 +2,7 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.browser.BrowserRuntime
 import android.app.Application
+import android.os.SystemClock
 import com.kaiser.rivet.agent.AgentApprovalGate
 import com.kaiser.rivet.agent.AgentRunControl
 import com.kaiser.rivet.runtime.ManagedProcesses
@@ -9,11 +10,17 @@ import com.kaiser.rivet.storage.CodingSessionHeader
 import com.kaiser.rivet.storage.CodingSessions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 enum class ConversationActivity { Running, NeedsApproval, FinishedUnseen }
+
+internal sealed class WaitingTurn(val owner: SessionRun) {
+    class Provider(owner: SessionRun, val lookup: Job) : WaitingTurn(owner)
+    class Local(owner: SessionRun, val start: () -> Unit) : WaitingTurn(owner)
+}
 
 internal class SessionRunRegistry(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -23,14 +30,14 @@ internal class SessionRunRegistry(app: Application) {
     // Single-transcript persistence can run without a stored conversation ID.
     val activeRuns = MutableStateFlow<Map<String?, SessionRun>>(emptyMap())
     val unseen = MutableStateFlow<Set<String>>(emptySet())
-    val queued = MutableStateFlow<Set<String>>(emptySet())
+    private val queued = MutableStateFlow<Map<String?, WaitingTurn>>(emptyMap())
     val history = MutableStateFlow<List<CodingSessionHeader>?>(null)
     var lastRun: SessionRun? = null
         private set
     private data class ViewedChat(val sessionId: String?, val project: String?)
 
     private val visible = mutableMapOf<Any, ViewedChat>()
-    val approvals = AgentApprovalGate()
+    val approvals = AgentApprovalGate(elapsedNanos = SystemClock::elapsedRealtimeNanos)
 
     init {
         val processes = ManagedProcesses.forApplication(app)
@@ -49,19 +56,25 @@ internal class SessionRunRegistry(app: Application) {
         }
     }
 
-    fun begin(owner: SessionRun) {
+    @Synchronized
+    fun begin(owner: SessionRun): Boolean {
         val id = owner.value.currentSessionId
+        val running = activeRuns.value
+        if (id in running || isQueued(id) || running.values.any { it === owner }) return false
         lastRun = owner
-        activeRuns.value = activeRuns.value + (id to owner)
+        activeRuns.value = running + (id to owner)
         active.value = owner
+        return true
     }
 
+    @Synchronized
     fun finish(owner: SessionRun) {
-        val id = owner.value.currentSessionId
+        // A rejected start or stale cleanup cannot release another owner's slot.
+        val entry = activeRuns.value.entries.firstOrNull { it.value === owner } ?: return
+        val id = entry.key
         activeRuns.value = activeRuns.value - id
         owner.pauseAction = null
         owner.checkpoints = null
-        clearQueued(id)
         if (id != null && visible.values.none { it.sessionId == id }) unseen.value += id
         if (active.value === owner) active.value = activeRuns.value.values.lastOrNull()
         evictClosedBrowsers()
@@ -70,12 +83,22 @@ internal class SessionRunRegistry(app: Application) {
     fun isActive(owner: SessionRun): Boolean = activeRuns.value.values.any { it === owner }
     fun hasActiveRuns(): Boolean = activeRuns.value.isNotEmpty()
     fun activeCount(): Int = activeRuns.value.size
-    fun isQueued(sessionId: String?): Boolean = sessionId != null && sessionId in queued.value
-    fun markQueued(sessionId: String?) {
-        if (sessionId != null) queued.value = queued.value + sessionId
+    fun isQueued(sessionId: String?): Boolean = sessionId in queued.value
+    fun waitingTurn(id: String?): WaitingTurn? = queued.value[id]
+    fun liveOwner(id: String?): SessionRun? = activeRuns.value[id] ?: waitingTurn(id)?.owner
+    fun nextLocalTurn() = queued.value.values.firstNotNullOfOrNull { it as? WaitingTurn.Local }
+
+    @Synchronized
+    fun enqueue(turn: WaitingTurn) {
+        queued.value += turn.owner.value.currentSessionId to turn
     }
-    fun clearQueued(sessionId: String?) {
-        if (sessionId != null) queued.value = queued.value - sessionId
+
+    @Synchronized
+    fun dequeue(turn: WaitingTurn): Boolean {
+        val id = turn.owner.value.currentSessionId
+        if (queued.value[id] !== turn) return false
+        queued.value -= id
+        return true
     }
 
     fun show(view: Any, sessionId: String?, project: String? = null) {
@@ -113,7 +136,7 @@ internal class SessionRunRegistry(app: Application) {
             rows[id] = if (pending?.sessionId == id) ConversationActivity.NeedsApproval
                 else ConversationActivity.Running
         }
-        for (id in queued.value) rows[id] = ConversationActivity.Running
+        for (id in queued.value.keys) if (id != null) rows[id] = ConversationActivity.Running
         return state.copy(
             pendingApproval = selectedApproval,
             backgroundApproval = pending?.takeUnless { it === selectedApproval },

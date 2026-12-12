@@ -2,6 +2,10 @@ package com.kaiser.rivet.browser
 
 import android.content.Context
 import com.kaiser.rivet.agent.AgentApprovalRequest
+import com.kaiser.rivet.agent.ActionNoLongerAuthorized
+import com.kaiser.rivet.agent.ActionReplay
+import com.kaiser.rivet.agent.markActionDispatched
+import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentToolEffect
@@ -65,22 +69,26 @@ class BrowserTools private constructor(
                 "browser_open" -> prepareOpen(call, args)
                 "browser_upload" -> uploads?.prepare(call, args, session)
                     ?: failed(call, "browser_upload_unavailable", "This browser has no file source.")
-                "browser_eval" -> readOnly(call) { eval(call, args) }
+                "browser_eval" -> readOnly(call, ActionReplay.SingleAttempt) { eval(call, args) }
                 "browser_console" -> readOnly(call) { console(call, args) }
                 "browser_key" -> prepareKey(call, args)
                 "browser_wait_for" -> readOnly(call) { waitFor(call, args) }
-                "browser_reset" -> readOnly(call) { reset(call, args) }
+                "browser_reset" -> if (args.bool("clear_storage")) {
+                    PreparedAgentTool(call, AgentApprovalRequest(call, "Clear browser data?",
+                        "This clears site data and cookies in Rivet’s browser and may sign you out."),
+                        effect = AgentToolEffect.BrowserAction, requiresNativeConsent = true) { reset(call, args) }
+                } else readOnly(call, ActionReplay.SingleAttempt) { reset(call, args) }
                 "browser_status" -> readOnly(call) { status(call) }
                 "browser_read" -> readOnly(call) { read(call, args) }
                 "browser_find" -> readOnly(call) { find(call, args) }
                 "browser_click" -> prepareClick(call, args)
-                "browser_type" -> readOnly(call) { type(call, args) }
-                "browser_scroll" -> readOnly(call) { scroll(call, args) }
-                "browser_back" -> readOnly(call) { back(call) }
+                "browser_type" -> readOnly(call, ActionReplay.SingleAttempt) { type(call, args) }
+                "browser_scroll" -> readOnly(call, ActionReplay.SingleAttempt) { scroll(call, args) }
+                "browser_back" -> readOnly(call, ActionReplay.SingleAttempt) { back(call) }
                 "browser_tap" -> prepareTap(call, args)
-                "browser_swipe" -> readOnly(call) { swipe(call, args) }
-                "browser_shot" -> readOnly(call) { shot(call, visionSupport) }
-                "browser_close" -> readOnly(call) { close(call) }
+                "browser_swipe" -> readOnly(call, ActionReplay.SingleAttempt) { swipe(call, args) }
+                "browser_shot" -> readOnly(call, ActionReplay.SingleAttempt) { shot(call, visionSupport) }
+                "browser_close" -> readOnly(call, ActionReplay.SingleAttempt) { close(call) }
                 else -> null
             }
         } catch (e: BrowserFailure) {
@@ -92,10 +100,14 @@ class BrowserTools private constructor(
             failed(call, "browser_error", "The browser action could not be prepared.")
         }
         return prepared?.withExecute {
+            requireCurrentAction()
             session.noteAgentTool(call.name)
             val result = try { prepared.execute() } catch (e: BrowserFailure) {
                 if (e.code == "browser_user_driving") userDriving(call, e.message)
                 else failure(call, e.code, e.message)
+            } catch (failure: ActionNoLongerAuthorized) {
+                session.finishChatBrowserWork(runId, keepError = true)
+                throw failure
             } catch (cancelled: CancellationException) {
                 session.finishChatBrowserWork(runId, keepError = true)
                 throw cancelled
@@ -151,14 +163,19 @@ class BrowserTools private constructor(
                 ?: throw BrowserFailure("invalid_arguments", "new_tab must be true or false.")
         } ?: false
         val previewEntry = args.string("preview_entry")
-        val url = if (previewEntry.isNotBlank()) {
-            val root = args.string("preview_root")
-            session.previewStarter?.invoke(root, previewEntry)
-                ?: throw BrowserFailure("browser_preview_unavailable",
+        val urlArgument = args.string("url")
+        if (previewEntry.isBlank() && urlArgument.isBlank()) {
+            throw BrowserFailure("browser_invalid_url", "browser_open needs a URL or a preview entry.")
+        }
+        return readOnly(call, ActionReplay.SingleAttempt) {
+            requireCurrentAction()
+            val url = if (previewEntry.isNotBlank()) {
+                fun unavailable() = BrowserFailure("browser_preview_unavailable",
                     "Project preview needs preview_root and preview_entry from an open project plus the local preview server.")
-        } else args.string("url")
-        if (url.isBlank()) throw BrowserFailure("browser_invalid_url", "browser_open needs a URL or a preview entry.")
-        return readOnly(call) {
+                val preview = session.previewStarter ?: throw unavailable()
+                markActionDispatched()
+                preview.invoke(args.string("preview_root"), previewEntry) ?: throw unavailable()
+            } else urlArgument
             val normalized = BrowserUrlPolicy.normalize(url)
             val preview = previewEntry.isNotBlank() || BrowserAuthGuard.isLoopback(normalized)
             val result = session.openForAgent(normalized, newTab, preview, mode)
@@ -214,10 +231,10 @@ class BrowserTools private constructor(
                 "Rivet will not send keys to a password, one-time-code, or payment field. Use the page in your browser or take over and type it yourself.")
         }
         if (!target.found) {
-            return readOnly(call) { key(call, spec, selector, action, hold) }
+            return readOnly(call, ActionReplay.SingleAttempt) { key(call, spec, selector, action, hold) }
         }
         val riskyEnter = spec.key in setOf("Enter", " ") && target.risky
-        if (!riskyEnter) return readOnly(call) { key(call, spec, selector, action, hold) }
+        if (!riskyEnter) return readOnly(call, ActionReplay.SingleAttempt) { key(call, spec, selector, action, hold) }
         return PreparedAgentTool(
             call,
             AgentApprovalRequest(call, "Approve page action",
@@ -257,23 +274,7 @@ class BrowserTools private constructor(
         if (selector == null && text == null) {
             throw BrowserFailure("invalid_arguments", "browser_click needs a selector or visible text.")
         }
-        val target = session.classifyClick(selector, text)
-        if (!target.found) return readOnly(call) { targetFailure(call, "Rivet couldn't find that control.") }
-        val risky = target.risky
-        if (!risky) return readOnly(call) { click(call, selector, text) }
-        return PreparedAgentTool(
-            call,
-            AgentApprovalRequest(call, "Approve page action",
-                "Click \"${target.description.take(120)}\" on this page. It looks like a submit, send, publish, or pay control."),
-            effect = AgentToolEffect.BrowserAction,
-            basicAutonomyRisk = BasicAutonomyRisk.Elevated,
-        ) {
-            try { click(call, selector, text) }
-            catch (e: BrowserFailure) {
-                if (e.code == "browser_user_driving") userDriving(call, e.message)
-                else failure(call, e.code, e.message)
-            }
-        }
+        return prepareControl(call, BrowserControlQuery(selector, text))
     }
 
     private suspend fun prepareTap(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
@@ -282,30 +283,33 @@ class BrowserTools private constructor(
         if (x !in 0..1000 || y !in 0..1000) {
             throw BrowserFailure("invalid_arguments", "browser_tap coordinates are 0..1000.")
         }
-        val target = session.classifyTap(x, y)
-        if (!target.found) return readOnly(call) { targetFailure(call, "Nothing is at those coordinates.") }
-        if (!target.risky) return readOnly(call) { tap(call, x, y) }
-        return PreparedAgentTool(
-            call,
-            AgentApprovalRequest(call, "Approve page action",
-                "Tap \"${target.description.take(120)}\". It looks like a submit, send, publish, pay, or delete control."),
-            effect = AgentToolEffect.BrowserAction,
-            basicAutonomyRisk = BasicAutonomyRisk.Elevated,
-        ) {
-            try { tap(call, x, y) }
-            catch (e: BrowserFailure) {
-                if (e.code == "browser_user_driving") userDriving(call, e.message)
-                else failure(call, e.code, e.message)
-            }
-        }
+        return prepareControl(call, BrowserControlQuery(x = x, y = y))
     }
 
-    private suspend fun tap(call: AgentToolCall, x: Int, y: Int): AgentToolResult {
-        val before = session.currentUrl() to session.state.value.title
-        try {
-            val result = session.tap(x, y)
-            return visualValue(call, before, result, "Tapped page")
-        } finally { session.afterInteraction() }
+    private suspend fun prepareControl(call: AgentToolCall, query: BrowserControlQuery): PreparedAgentTool {
+        val control = session.inspectControl(query, runId)
+            ?: return failed(call, "browser_target",
+                "Rivet couldn't verify that control. Read the page again or take over to use it.")
+        val verb = if (query.tap) "Tap" else "Click"
+        val approval = if (control.target.risky) AgentApprovalRequest(
+            call, "Approve page action",
+            "$verb ${JsonPrimitive(control.target.description.take(120))} on ${control.page.origin}. " +
+                "It looks like a submit, send, publish, pay, or delete control.",
+            reviewAtGrant = { session.matchesControl(control) },
+        ) else null
+        return PreparedAgentTool(
+            call, approval,
+            effect = if (approval == null) AgentToolEffect.ReadOnly else AgentToolEffect.BrowserAction,
+            basicAutonomyRisk = BasicAutonomyRisk.Elevated,
+            replay = ActionReplay.SingleAttempt,
+            validateTarget = { session.controlStillSelected(control) },
+        ) {
+            val before = session.currentUrl() to session.state.value.title
+            try {
+                val result = session.activateControl(control)
+                visualValue(call, before, result, if (query.tap) "Tapped page" else "Clicked page control")
+            } finally { session.afterInteraction() }
+        }
     }
 
     private suspend fun swipe(call: AgentToolCall, args: JsonObject): AgentToolResult {
@@ -321,18 +325,6 @@ class BrowserTools private constructor(
             val result = session.swipe(x1, y1, x2, y2)
             return visualValue(call, before, result, "Swiped page")
         } finally { session.afterInteraction() }
-    }
-
-    private suspend fun targetFailure(call: AgentToolCall, message: String): AgentToolResult {
-        val shot = try { session.screenshot() }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
-        return failure(call, "browser_target", message, requiredAction = null) {
-            if (shot != null) {
-                put("screenshot", shot.path)
-                put("markdown", "![browser](${shot.path})")
-            }
-        }
     }
 
     private fun visualValue(call: AgentToolCall, before: Pair<String, String>,
@@ -541,14 +533,6 @@ class BrowserTools private constructor(
         }, "Found ${hits.size}  in page")
     }
 
-    private suspend fun click(call: AgentToolCall, selector: String?, text: String?): AgentToolResult {
-        val before = session.currentUrl() to session.state.value.title
-        try {
-            val result = session.click(selector, text)
-            return visualValue(call, before, result, "Clicked page control")
-        } finally { session.afterInteraction() }
-    }
-
     private suspend fun type(call: AgentToolCall, args: JsonObject): AgentToolResult {
         val field = args.string("field")
         val text = args.string("text")
@@ -603,8 +587,9 @@ class BrowserTools private constructor(
         } finally { session.afterInteraction() }
     }
 
-    private fun readOnly(call: AgentToolCall, action: suspend () -> AgentToolResult) =
-        PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
+    private fun readOnly(call: AgentToolCall, replay: ActionReplay = ActionReplay.ReadOnly,
+                         action: suspend () -> AgentToolResult) =
+        PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly, replay = replay) {
             try { action() } catch (e: BrowserFailure) {
                 if (e.code == "browser_user_driving") userDriving(call, e.message)
                 else failure(call, e.code, e.message)

@@ -67,6 +67,14 @@ class SecretStore internal constructor(context: Context, private val keyProvider
 
     fun hasApiKey(providerId: String): Boolean = apiKey(providerId) != null
 
+    // Re-saving a key chooses a new credential generation. Bind that change without
+    // persisting a second copy, the plaintext, or a guessable hash of the plaintext.
+    internal fun encryptedApiKeyRevision(providerId: String): String? =
+        prefs.getString(providerId, null)?.let { record ->
+            java.security.MessageDigest.getInstance("SHA-256").digest(record.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        }
+
     internal fun encryptProviderHeader(providerId: String, index: Int, value: String): String? = try {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())

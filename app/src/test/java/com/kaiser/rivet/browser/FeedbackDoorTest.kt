@@ -31,7 +31,7 @@ class FeedbackDoorTest {
         assertTrue(slash.contains("\"Feedback\""))
         assertTrue(slash.contains("SlashAction.Feedback"))
         assertTrue(chat.contains("onSend(\"/\${it.token}\")"))
-        assertTrue(chat.contains("chatViewModel.send(it, onSendFeedback, onAutonomyChange)"))
+        assertTrue(chat.contains("chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments)"))
         assertTrue(viewModel.contains("BuiltInSlash.Feedback -> onFeedback()"))
     }
 }

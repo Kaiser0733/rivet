@@ -172,6 +172,8 @@ class AgentActivityProjection {
                 value["reason"].primitiveContent() ?: value["required_action"].primitiveContent()
                     ?: AgentToolError.action(error) ?: error
             live?.stage == AgentToolLifecycleStage.AwaitingApproval -> "Waiting for approval"
+            outcome == ActivityOutcome.Unknown && error != null ->
+                AgentToolError.action(error) ?: "Outcome unknown"
             result == null && live == null -> "Outcome unknown"
             else -> null
         }
@@ -218,9 +220,11 @@ class AgentActivityProjection {
         val error = value["error"].primitiveContent()
         if (result.error || error != null) return when (error) {
             "denied" -> ActivityOutcome.Denied
-            "cancelled", "interrupted" -> ActivityOutcome.Cancelled
+            "cancelled" -> ActivityOutcome.Cancelled
+            "interrupted", "outcome_unknown" -> ActivityOutcome.Unknown
             "not_executed", "no_progress", "session_limit", "runaway_guard", "workspace_unavailable",
-            "workspace_changed", "sync_required", "runtime_unavailable", "checkpoint_unavailable",
+            "workspace_changed", "approval_changed", "approval_expired", "action_revoked",
+            "journal_unavailable", "sync_required", "runtime_unavailable", "checkpoint_unavailable",
             "unsafe_entry", "process_limit", "foreground_service_unavailable", "preview_unavailable" ->
                 ActivityOutcome.Blocked
             else -> ActivityOutcome.Failed

@@ -74,7 +74,7 @@ class CommandToolTest {
         yield()
         assertEquals(0, executions)
         val approvalToken = gate.pending.value!!.approvalToken
-        assertTrue(gate.resolve(approvalToken, true))
+        assertTrue(gate.grant(approvalToken))
         assertFalse(gate.resolve(approvalToken, true))
         val run = running.await()
         val result = run.messages.flatMap { it.toolResults }.single()
@@ -151,7 +151,7 @@ class CommandToolTest {
         }
         yield()
         assertEquals(call.id, gate.pending.value?.call?.id)
-        assertTrue(gate.resolve(gate.pending.value!!.approvalToken, true))
+        assertTrue(gate.grant(gate.pending.value!!.approvalToken))
         val result = running.await()
         assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals(1, attempts)

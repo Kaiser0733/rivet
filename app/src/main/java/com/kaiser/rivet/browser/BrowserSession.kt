@@ -31,6 +31,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import com.kaiser.rivet.local.LocalModelManager
+import com.kaiser.rivet.agent.actionDispatchContext
+import com.kaiser.rivet.agent.actionIsCurrent
+import com.kaiser.rivet.agent.markActionDispatched
+import com.kaiser.rivet.agent.requireCurrentAction
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -40,6 +44,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
@@ -782,6 +787,8 @@ class BrowserSession(
                          sourceText: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
             val url = BrowserUrlPolicy.normalize(rawUrl)
+            requireCurrentAction()
+            markActionDispatched()
             val page = readerService.fetchPage(url, visibleOnly = true, sourceText = sourceText)
             val document = page.document
             withContext(Dispatchers.Main.immediate) {
@@ -1051,6 +1058,7 @@ class BrowserSession(
     }
 
     suspend fun reset(reopen: Boolean = true, clearStorage: Boolean = false): BrowserResetResult {
+        requireCurrentAction()
         if (!reopen) dismissChatPreview()
         val previousUrl = activeUrl.ifBlank { _state.value.url }
         pendingRestart = null
@@ -1110,6 +1118,8 @@ class BrowserSession(
         }
         var storageCleared = false
         if (clearStorage) {
+            requireCurrentAction()
+            markActionDispatched()
             runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
             runCatching {
                 CookieManager.getInstance().removeAllCookies(null)
@@ -1344,8 +1354,11 @@ class BrowserSession(
         }
         var dispatched = "synthetic"
         if (native) {
-            evaluate(view, keyCounterScript())
+            evaluate(view, keyCounterScript(), dispatch = false)
             withContext(Dispatchers.Main) {
+                requireCurrentAction()
+                requireRenderer(view)
+                markActionDispatched()
                 view.requestFocus()
                 val downAt = SystemClock.uptimeMillis()
                 fun event(code: Int, act: Int, at: Long) =
@@ -1359,18 +1372,19 @@ class BrowserSession(
                         view.dispatchKeyEvent(event(spec.keyCode,
                             android.view.KeyEvent.ACTION_DOWN, downAt))
                         if (clampedHold > 0) delay(clampedHold.toLong())
+                        requireCurrentAction()
+                        requireRenderer(view)
                         view.dispatchKeyEvent(event(spec.keyCode,
                             android.view.KeyEvent.ACTION_UP, downAt + clampedHold))
                     }
                 }
             }
             if (action != BrowserKeyAction.Up) delay(16L)
-            // The native event counter is read through the same bridge in a second call;
-            // a missed read is treated as synthetic rather than double-fired.
-            val counter = runCatching { evaluate(view, "window.__rivetKeyCount||0") }
-                .getOrDefault("0").trim().toIntOrNull() ?: 0
-            if (counter > 0) dispatched = "native"
-            else syntheticKey(view, spec, action, target, url)
+            // A missing counter does not prove the native event was dropped.
+            val counter = evaluate(view, "window.__rivetKeyCount||0", dispatch = false).trim().toIntOrNull()
+            if (counter == null || counter < 1) throw BrowserFailure("outcome_unknown",
+                "The page didn't confirm the key press. Check the page before trying again.")
+            dispatched = "native"
         } else {
             syntheticKey(view, spec, action, target, url)
         }
@@ -1382,7 +1396,7 @@ class BrowserSession(
     }
 
     private suspend fun keyTarget(view: WebView, spec: BrowserKeySpec, selector: String?): BrowserKeyTarget {
-        val raw = evaluate(view, keyTargetScript(selector, spec.key))
+        val raw = evaluate(view, keyTargetScript(selector, spec.key), dispatch = false)
         val clean = BrowserElementRefs.unwrapJsResult(raw)
         val obj = runCatching { org.json.JSONObject(clean) }.getOrNull()
             ?: return BrowserKeyTarget(false, false, false, "")
@@ -1884,27 +1898,75 @@ class BrowserSession(
         return listOf(url, title).filter { it.isNotBlank() }.joinToString(" · ")
     }
 
-    suspend fun classifyTap(x: Int, y: Int): BrowserClickTarget = actionLock.withLock {
-        requireNoPageModal()
-        val view = ensureRenderer()
-        loadForInteraction(view, activeUrl)
-        val px = BrowserCoordinates.pixel(x, view.width)
-        val py = BrowserCoordinates.pixel(y, view.height)
-        parseClickTarget(evaluate(view, tapTargetScript(px, py)))
+    private fun controlPage(view: WebView): BrowserUploadTarget? {
+        val state = _state.value
+        if (view !== renderer || rendererFailure != null || state.teardownRequested || state.readerMode ||
+            textPage != null || !state.pageReady || pageLoading || !state.allowJs || state.modal != null ||
+            state.driving == BrowserDriving.User || view.url != activeUrl || view.url != state.url ||
+            !BrowserGovernor.canOpenRenderer(budget.tier, interaction = true)) return null
+        return try { uploads.target(activeUrl) } catch (_: BrowserFailure) { null }
     }
 
-    suspend fun tap(x: Int, y: Int): String = actionLock.withLock {
-        readerDirty = true
-        requireNoPageModal()
-        val view = ensureRenderer()
-        loadForInteraction(view, activeUrl)
-        val px = BrowserCoordinates.pixel(x, view.width)
-        val py = BrowserCoordinates.pixel(y, view.height)
-        dispatchTouch(view, px, py)
-        recordVisit(view.url ?: activeUrl)
-        _state.update { it.copy(title = view.title.orEmpty(), url = view.url ?: activeUrl,
-            mode = BrowserMode.Renderer, rendererVisible = true) }
-        evaluate(view, "JSON.stringify({url:location.href,title:document.title})")
+    private fun selectedRenderer(control: BrowserControl): WebView? =
+        control.renderer.get()?.takeIf {
+            !control.consumed && activeWindowId == control.windowId && controlPage(it) == control.page
+        }
+
+    internal suspend fun inspectControl(query: BrowserControlQuery, runId: String?): BrowserControl? =
+        actionLock.withLock {
+            requireNoPageModal()
+            val view = ensureRenderer()
+            loadForInteraction(view, activeUrl, waitForExistingLoad = true)
+            withContext(Dispatchers.Main.immediate) {
+                val page = controlPage(view) ?: return@withContext null
+                if (runId != null && (runId != page.runId || !_state.value.agentRunActive)) return@withContext null
+                val window = activeWindowId ?: return@withContext null
+                val raw = evaluate(view, query.inspect(), dispatch = false)
+                val target = BrowserJsParsers.parseClickTarget(raw)
+                if (!target.found || controlPage(view) != page || activeWindowId != window) return@withContext null
+                BrowserControl(view, page, window, query, target)
+            }
+        }
+
+    internal suspend fun controlStillSelected(control: BrowserControl): Boolean =
+        withContext(Dispatchers.Main.immediate) { selectedRenderer(control) != null }
+
+    internal suspend fun matchesControl(control: BrowserControl): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            val view = selectedRenderer(control) ?: return@withContext false
+            val raw = evaluate(view, control.query.check(), dispatch = false)
+            selectedRenderer(control) === view && BrowserJsParsers.parseClickTarget(raw) == control.target
+        }
+
+    internal suspend fun activateControl(control: BrowserControl): String = actionLock.withLock {
+        withContext(Dispatchers.Main.immediate) {
+            fun changed(): Nothing = throw BrowserFailure("approval_changed",
+                "The page or control changed. Nothing was sent. Check the page again.")
+            if (!matchesControl(control)) changed()
+            val script = control.query.activate()
+            requireCurrentAction()
+            val view = selectedRenderer(control) ?: changed()
+            control.consumed = true
+            val reply = CompletableDeferred<String>()
+            var refused = false
+            try {
+                view.evaluateJavascript(script) { reply.complete(it.orEmpty()) }
+                when (awaitScript(view, reply)) {
+                    "true" -> Unit
+                    "false" -> { refused = true; changed() }
+                    else -> throw BrowserFailure("outcome_unknown",
+                        "The browser didn't confirm the action. Check the page before trying again.")
+                }
+            } finally {
+                // Only an explicit negative from the atomic check proves the click was skipped.
+                if (!refused) markActionDispatched()
+            }
+            readerDirty = true
+            recordVisit(view.url ?: activeUrl)
+            _state.update { it.copy(title = view.title.orEmpty(), url = view.url ?: activeUrl,
+                mode = BrowserMode.Renderer, rendererVisible = true) }
+            """{"clicked":true}"""
+        }
     }
 
     suspend fun swipe(fromX: Int, fromY: Int, toX: Int, toY: Int): String = actionLock.withLock {
@@ -1921,18 +1983,11 @@ class BrowserSession(
         evaluate(view, "JSON.stringify({url:location.href,title:document.title,y:scrollY})")
     }
 
-    private suspend fun dispatchTouch(view: WebView, x: Float, y: Float) {
-        withContext(Dispatchers.Main) {
-            val t = android.os.SystemClock.uptimeMillis()
-            android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
-                .also { view.dispatchTouchEvent(it); it.recycle() }
-            android.view.MotionEvent.obtain(t, t + 40, android.view.MotionEvent.ACTION_UP, x, y, 0)
-                .also { view.dispatchTouchEvent(it); it.recycle() }
-        }
-    }
-
     private suspend fun dispatchSwipe(view: WebView, x1: Float, y1: Float, x2: Float, y2: Float) {
         withContext(Dispatchers.Main) {
+            requireCurrentAction()
+            requireRenderer(view)
+            markActionDispatched()
             val down = android.os.SystemClock.uptimeMillis()
             android.view.MotionEvent.obtain(down, down, android.view.MotionEvent.ACTION_DOWN,
                 x1, y1, 0).also { view.dispatchTouchEvent(it); it.recycle() }
@@ -1946,30 +2001,6 @@ class BrowserSession(
             android.view.MotionEvent.obtain(down, down + 120L, android.view.MotionEvent.ACTION_UP,
                 x2, y2, 0).also { view.dispatchTouchEvent(it); it.recycle() }
         }
-    }
-
-    suspend fun classifyClick(selector: String?, text: String?): BrowserClickTarget =
-        actionLock.withLock {
-            requireNoPageModal()
-            val view = ensureRenderer()
-            loadForInteraction(view, activeUrl)
-            val script = clickTargetScript(selector, text)
-            val raw = evaluate(view, script)
-            parseClickTarget(raw)
-        }
-
-    suspend fun click(selector: String?, text: String?): String = actionLock.withLock {
-        readerDirty = true
-        requireNoPageModal()
-        val view = ensureRenderer()
-        loadForInteraction(view, activeUrl)
-        val target = parseClickTarget(evaluate(view, clickTargetScript(selector, text)))
-        if (!target.found) throw BrowserFailure("browser_target", "Rivet couldn't find that control.")
-        val result = evaluate(view, clickScript(selector, text))
-        recordVisit(view.url ?: activeUrl)
-        _state.update { it.copy(title = view.title.orEmpty(), url = view.url ?: activeUrl,
-            mode = BrowserMode.Renderer, rendererVisible = true) }
-        result
     }
 
     suspend fun type(field: String, text: String): String = actionLock.withLock {
@@ -2035,6 +2066,9 @@ class BrowserSession(
             val ready = CompletableDeferred<Unit>()
             pageFinished = ready
             try {
+                requireCurrentAction()
+                requireRenderer(view)
+                markActionDispatched()
                 if (back) view.goBack() else view.goForward()
                 withTimeoutOrNull(3_000) { awaitReply(view, ready) } ?: throw BrowserFailure(
                     "browser_timeout", "History navigation did not finish in 3s. Check the page before trying again.")
@@ -2057,7 +2091,12 @@ class BrowserSession(
         val view = ensureRenderer()
         loadForInteraction(view, activeUrl)
         _state.update { it.copy(pageReady = false) }
-        withContext(Dispatchers.Main) { view.reload() }
+        withContext(Dispatchers.Main) {
+            requireCurrentAction()
+            requireRenderer(view)
+            markActionDispatched()
+            view.reload()
+        }
         activeUrl
     }
 
@@ -2243,6 +2282,12 @@ class BrowserSession(
         currentUploadTarget(runId)
     }
 
+    internal suspend fun uploadTargetStillSelected(target: BrowserUploadTarget): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            try { currentUploadTarget(target.runId) == target }
+            catch (_: BrowserFailure) { false }
+        }
+
     private fun currentUploadTarget(runId: String?): BrowserUploadTarget {
         if (runId == null || !uploads.owns(runId)) throw BrowserUploads.pageChanged()
         val state = _state.value
@@ -2262,17 +2307,23 @@ class BrowserSession(
         withContext(Dispatchers.Main.immediate) {
             if (selector.isBlank() || selector.length > 1024) throw BrowserFailure("invalid_arguments",
                 "Use a file input selector of 1 to 1024 characters.")
+            requireCurrentAction()
             if (currentUploadTarget(target.runId) != target) throw BrowserUploads.pageChanged()
             val view = checkNotNull(renderer)
             _state.update { it.copy(agentRendererUse = true) }
             var pending: BrowserUploads.Pending? = null
             withTimeoutOrNull(BrowserUploads.TIMEOUT_MS) {
-                val job = checkNotNull(coroutineContext[kotlinx.coroutines.Job])
-                val p = uploads.stage(target, files, { job.isActive }, onHandoff)
+                val job = checkNotNull(coroutineContext[Job])
+                // WebView calls its chooser outside this coroutine; carry only its live action context.
+                val actionContext = actionDispatchContext()
+                val p = uploads.stage(target, files, { job.isActive }, {
+                    job.isActive && withContext(actionContext) { actionIsCurrent() }
+                }, onHandoff)
                 pending = p
                 try {
                     val raw = evalScript(view, BrowserUploadInput.arm(target, selector, p.marker))
                     BrowserUploadInput.parse(raw).check(p.files)
+                    requireCurrentAction()
                     if (currentUploadTarget(target.runId) != target) throw BrowserUploads.pageChanged()
                     if (!p.reply.isCompleted) {
                         uploads.dispatch(p)
@@ -2299,6 +2350,24 @@ class BrowserSession(
         val live = runCatching { uploads.target(view.url.orEmpty()) }.getOrNull()
         val user = state.visible && (!state.agentRunActive || state.driving == BrowserDriving.User || !state.agentVisualActive)
         val spec = UploadInput(params.mode, params.isCaptureEnabled, params.acceptTypes.orEmpty().toList())
+        if (!user) {
+            val pending = uploads.pendingForChooser()
+            if (pending == null) callback.onReceiveValue(null)
+            else scope.launch {
+                val allowed = try { pending.actionAllowed() }
+                catch (e: CancellationException) {
+                    uploads.agentChooser(pending, null, spec, false, callback::onReceiveValue)
+                    throw e
+                } catch (_: Exception) { false }
+                val current = _state.value
+                val stillAgent = current.agentRunActive && current.driving != BrowserDriving.User
+                val here = if (view === renderer && !current.teardownRequested && stillAgent) {
+                    runCatching { uploads.target(view.url.orEmpty()) }.getOrNull()
+                } else null
+                uploads.agentChooser(pending, here, spec, allowed, callback::onReceiveValue)
+            }
+            return true
+        }
         if (uploads.chooser(live, user, spec, callback::onReceiveValue)) return true
         if (live == null || spec.capture || spec.mode !in setOf(WebChromeClient.FileChooserParams.MODE_OPEN,
                 WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)) {
@@ -3008,6 +3077,7 @@ class BrowserSession(
             } ?: throw BrowserFailure("browser_teardown_pending",
                 "The visual browser is resetting. Try again in a moment.")
         }
+        requireCurrentAction()
         textPage = null
         if (agentAction) markChatBrowserWork()
         val existing = renderer
@@ -3062,7 +3132,12 @@ class BrowserSession(
         val ready = CompletableDeferred<Unit>()
         pageFinished = ready
         try {
-            if (!alreadyHere) view.loadUrl(url)
+            if (!alreadyHere) {
+                requireCurrentAction()
+                requireRenderer(view)
+                markActionDispatched()
+                view.loadUrl(url)
+            }
             withTimeoutOrNull(30_000) { awaitReply(view, ready) }
                 ?: throw BrowserFailure("browser_timeout",
                     "The page did not finish loading in 30s. Try reader mode or check the server.")
@@ -3080,49 +3155,19 @@ class BrowserSession(
         }
     }
 
-    private suspend fun evaluate(view: WebView, script: String): String = withContext(Dispatchers.Main.immediate) {
-        requireRenderer(view)
-        val reply = CompletableDeferred<String>()
-        view.evaluateJavascript(script) { reply.complete(it.orEmpty()) }
+    private suspend fun evaluate(view: WebView, script: String, dispatch: Boolean = true): String =
+        withContext(Dispatchers.Main.immediate) {
+            requireCurrentAction()
+            requireRenderer(view)
+            val reply = CompletableDeferred<String>()
+            if (dispatch) markActionDispatched()
+            view.evaluateJavascript(script) { reply.complete(it.orEmpty()) }
+            awaitScript(view, reply)
+        }
+
+    private suspend fun awaitScript(view: WebView, reply: CompletableDeferred<String>): String =
         withTimeoutOrNull(5_000) { awaitReply(view, reply) } ?: throw BrowserFailure("browser_eval_timeout",
             "The page did not answer in 5s. Check browser_status before retrying.")
-    }
-
-    private fun parseClickTarget(raw: String): BrowserClickTarget =
-        BrowserJsParsers.parseClickTarget(raw)
-
-    private fun tapTargetScript(x: Float, y: Float): String = """
-        (function(){
-          var el=document.elementFromPoint($x,$y);
-          if(!el) return JSON.stringify({found:false,risky:false,description:''});
-          var form=el.closest('form'); var tag=(el.tagName||'').toLowerCase();
-          var type=(el.getAttribute('type')||'').toLowerCase();
-          var label=(el.innerText||el.value||el.getAttribute('aria-label')||'').trim();
-          var risky=type==='submit'||(form&&(el.type==='submit'||/submit|send|publish|pay|buy|post|delete|confirm/i.test(label)));
-          return JSON.stringify({found:true,risky:!!risky,inForm:!!form,tag:tag,description:label||tag});
-        })()
-    """.trimIndent()
-
-    private fun clickTargetScript(selector: String?, text: String?): String = """
-        (function(){
-          var sel=${jsonString(selector)};
-          var txt=${jsonString(text)};
-          var ref=sel?/^#(\d+)$/.exec(sel):null;
-          var el=ref?[].slice.call(document.querySelectorAll('a,button,input,[role=button]'))[parseInt(ref[1],10)-1]||null:(sel?document.querySelector(sel):null);
-          if(!el && txt){var all=[].slice.call(document.querySelectorAll('a,button,input,[role=button]'));
-            el=all.filter(function(e){return (e.innerText||e.value||'').toLowerCase().indexOf(txt.toLowerCase())>=0})[0]||null;}
-          if(!el) return JSON.stringify({found:false,risky:false,description:''});
-          var form=el.closest('form'); var tag=(el.tagName||'').toLowerCase();
-          var type=(el.getAttribute('type')||'').toLowerCase();
-          var label=(el.innerText||el.value||el.getAttribute('aria-label')||'').trim();
-          var risky=type==='submit'||(form&&(el.type==='submit'||/submit|send|publish|pay|buy|post|delete|confirm/i.test(label)));
-          return JSON.stringify({found:true,risky:!!risky,inForm:!!form,tag:tag,description:label||tag});
-        })()
-    """.trimIndent()
-
-    private fun clickScript(selector: String?, text: String?): String = clickTargetScript(selector, text)
-        .replace("return JSON.stringify({found:true,risky:!!risky,inForm:!!form,tag:tag,description:label||tag});",
-            "el.click(); return JSON.stringify({clicked:true,description:label||tag});")
 
     private fun jsonString(value: String?): String =
         if (value == null) "null" else org.json.JSONObject.quote(value)
@@ -3150,10 +3195,13 @@ class BrowserSession(
     }
 
     private suspend fun captureScreenshot(view: WebView, maxEdge: Int? = null): BrowserShot = withContext(Dispatchers.Main) {
+        requireCurrentAction()
+        requireRenderer(view)
         val (width, height) = browserBitmapSize(view.width, view.height, maxEdge)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         var pendingCopy: CompletableDeferred<Boolean>? = null
         try {
+            markActionDispatched()
             val location = IntArray(2).also { view.getLocationInWindow(it) }
             val activity = findActivity(view.context)
             val ok = if (_state.value.visible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
@@ -3167,6 +3215,8 @@ class BrowserSession(
                 withTimeoutOrNull(5_000) { awaitReply(view, done) } ?: throw BrowserFailure(
                     "browser_timeout", "The browser screenshot did not finish in 5s. Check the page and try again.")
             } else false
+            requireCurrentAction()
+            requireRenderer(view)
             if (!ok) drawScaled(view, bitmap)
             val file = shotStore.newShot(System.currentTimeMillis())
             FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.WEBP, 80, it) }

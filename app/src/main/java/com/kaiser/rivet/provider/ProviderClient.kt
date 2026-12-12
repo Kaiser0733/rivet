@@ -32,6 +32,9 @@ data class AgentRequest(
     val outputLimitOverride: Int? = null,
     /** False after this provider+model refused replayed reasoning. */
     val replayReasoning: Boolean = true,
+    /** App-owned. Text may mention the local wire marker without being preassembled. */
+    val localWirePrepared: Boolean = false,
+    val localExactPrompt: Boolean = false,
 )
 
 interface ProviderClient {

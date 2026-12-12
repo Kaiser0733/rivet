@@ -1,5 +1,6 @@
 package com.kaiser.rivet.provider
 
+import com.kaiser.rivet.agent.requireCurrentAction
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -282,8 +283,9 @@ internal fun requestBuilder(url: String): Request.Builder = try {
 
 internal suspend fun OkHttpClient.await(request: Request): Response = newCall(request).await()
 
-internal suspend fun Call.await(): Response =
-    suspendCancellableCoroutine { cont ->
+internal suspend fun Call.await(): Response {
+    requireCurrentAction()
+    return suspendCancellableCoroutine { cont ->
         val terminal = AtomicBoolean(false)
         val deliveredResponse = AtomicReference<Response?>(null)
         cont.invokeOnCancellation {
@@ -309,6 +311,7 @@ internal suspend fun Call.await(): Response =
             }
         })
     }
+}
 
 // A 200 whose body is not a stream is a normal reply or an error delivered to the streaming
 // path. Reading it as SSE reported a truncation that never happened and threw the body away.
@@ -333,8 +336,9 @@ internal suspend fun OkHttpClient.sse(
     progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
     clockMillis: () -> Long = ::monotonicMillis,
     onEvent: (String) -> Unit,
-): Boolean =
-    suspendCancellableCoroutine { cont ->
+): Boolean {
+    requireCurrentAction()
+    return suspendCancellableCoroutine { cont ->
         val call = newCall(request)
         val terminal = AtomicBoolean(false)
         cont.invokeOnCancellation {
@@ -431,3 +435,4 @@ internal suspend fun OkHttpClient.sse(
             }
         })
     }
+}

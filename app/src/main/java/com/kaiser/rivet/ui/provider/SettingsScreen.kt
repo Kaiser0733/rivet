@@ -102,7 +102,7 @@ import kotlinx.coroutines.launch
 
 internal enum class SettingsSection {
     Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills,
-    Updates, About, Usage, EditMemory, BrowserMemory,
+    Updates, About, Usage, EditMemory, BrowserMemory, UserPrompt,
 }
 
 @Composable
@@ -134,6 +134,7 @@ fun SettingsScreen(
     onSaveSpendPrice: (Double?) -> Unit = {},
     onOpenModels: () -> Unit = {},
     onSendFeedback: () -> Unit = {},
+    userPromptChat: com.kaiser.rivet.chat.ChatViewModel? = null,
 ) {
     val state by viewModel.listState.collectAsState()
     val subagentState by viewModel.subagentPoolState.collectAsState()
@@ -227,7 +228,10 @@ fun SettingsScreen(
                         onEdit = { id -> onEditProvider(id) },
                         onDelete = { provider -> deleteTarget = provider },
                         onNewProvider = onNewProvider,
-                        setup = { ProviderSetup(viewModel, onOpenModels, showActions = active == null) },
+                        setup = {
+                            ProviderSetup(viewModel, onOpenModels, showActions = active == null,
+                                onOpenUserPrompt = { section = SettingsSection.UserPrompt })
+                        },
                         onOpenGitHub = { section = SettingsSection.GitHub },
                     )
                     SettingsSection.Appearance -> AppearanceDetail(
@@ -264,6 +268,16 @@ fun SettingsScreen(
                         subagentSummary = subagentSummary(subagentState, state.configs),
                         onOpenSubagents = { section = SettingsSection.Subagents },
                     )
+                    SettingsSection.UserPrompt -> {
+                        val chat = userPromptChat
+                        val state = chat?.uiState?.collectAsState()?.value
+                        UserPromptSettings(
+                            sessionId = state?.currentSessionId,
+                            canApply = state?.currentSessionId?.let { chat?.canApplyUserPrompt(it) } == true,
+                            loadForChat = { chat?.loadUserPrompt(it) },
+                            applyToChat = { id, choice -> if (chat == null) "No open chat." else chat.applyUserPrompt(id, choice) },
+                        )
+                    }
                     SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { section = SettingsSection.PhoneAddOn })
                     SettingsSection.PhoneAddOn -> PhoneAddOnDetail()
                     SettingsSection.Subagents -> {
@@ -343,6 +357,7 @@ internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.Updates -> "Updates"
     SettingsSection.About -> "About"
     SettingsSection.Usage -> "Conversation usage"
+    SettingsSection.UserPrompt -> "System prompt"
 }
 
 @Composable
@@ -368,6 +383,8 @@ private fun SectionList(
                     { onSelect(SettingsSection.Agent) }, true)
                 SectionListItem(R.drawable.ic_phone_access, SettingsSection.Phone.title(), "",
                     { onSelect(SettingsSection.Phone) }, true)
+                SectionListItem(R.drawable.ic_tools, stringResource(R.string.user_prompt_title), "",
+                    { onSelect(SettingsSection.UserPrompt) }, true)
                 SectionListItem(R.drawable.ic_skills, SettingsSection.Skills.title(), skillSummary,
                     { onSelect(SettingsSection.Skills) }, true)
                 SectionListItem(R.drawable.ic_memory, SettingsSection.Memory.title(), memorySummary,

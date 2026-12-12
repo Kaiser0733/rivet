@@ -43,7 +43,7 @@ internal object SkillContext {
         }
     }
 
-    fun updates(messages: List<AgentMessage>, workspace: String, catalog: SkillCatalog?): List<AgentMessage> {
+    fun updates(messages: List<AgentMessage>, workspace: String?, catalog: SkillCatalog?): List<AgentMessage> {
         val text = listing(catalog)
         if (text.isEmpty()) return emptyList()
         val digest = InternalContext.digest(text)

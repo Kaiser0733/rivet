@@ -15,6 +15,7 @@ import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.runtime.RuntimeController
 import com.kaiser.rivet.agent.RunPhase
+import com.kaiser.rivet.agent.RunJournal
 import com.kaiser.rivet.agent.SkillCatalog
 import com.kaiser.rivet.browser.BrowserDrivingLease
 import com.kaiser.rivet.browser.BrowserSession
@@ -60,9 +61,13 @@ internal object ChatSupervisorServices {
         sessions: () -> CodingSessions?,
         recordSpend: suspend (ProviderConfig, AgentUsage, Boolean) -> Unit,
         readAutonomyMode: suspend () -> AutonomyMode,
-        systemInstruction: (Boolean, String) -> String,
+        promptChoice: com.kaiser.rivet.storage.UserPromptChoice,
+        customPromptRecipient: com.kaiser.rivet.subagent.CustomWorkerRecipient? = null,
         activityFor: (String) -> String,
         poolState: () -> SubagentPoolState,
+        parentAuthorityIsLive: () -> Boolean,
+        workspaceIsCurrent: suspend () -> Boolean,
+        workerJournal: (sessionId: String, runId: String) -> RunJournal,
     ): RunServices = RunServices(
         workspaceId = workspaceId,
         runId = runId,
@@ -87,10 +92,13 @@ internal object ChatSupervisorServices {
         toolchainAvailability = { runtime.toolchainAvailability() },
         terminalStateLine = { runtime.terminalStateLine(managedProcesses.activeCount()) },
         browserContextLine = { browser.contextLine() },
-        systemInstruction = systemInstruction,
+        promptChoice = promptChoice,
+        customPromptRecipient = customPromptRecipient,
         activityFor = activityFor,
         readAutonomyMode = readAutonomyMode,
-        workspaceIsCurrent = { true },
+        workspaceIsCurrent = { parentAuthorityIsLive() && workspaceIsCurrent() },
+        parentAuthorityIsLive = parentAuthorityIsLive,
+        workerJournal = parentSessionId?.let { id -> workerJournal(id, runId) },
         commandBlocker = {
             try {
                 runtime.commandBlocker()

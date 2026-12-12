@@ -82,9 +82,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
     LaunchedEffect(chatViewModel) {
         chatViewModel.approvalLapses.collect { lapse ->
             val approval = lapse.request
-            android.util.Log.i("RivetApproval",
-                "Approval ended token=${approval.approvalToken} session=${approval.sessionId} reason=${lapse.reason}")
-            val message = approval.sessionTitle?.let { "Approval ended in $it." } ?: "The pending approval ended."
+            val message = if (lapse.reason == "approval_expired") "Review expired. Nothing was sent."
+                else approval.sessionTitle?.let { "Approval ended in $it." } ?: "The pending approval ended."
             android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -424,6 +423,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     val conversation by chatViewModel.uiState.collectAsState()
                                     val skillCatalog by chatViewModel.skillCatalog.collectAsState()
                                     SettingsScreen(
+                                        userPromptChat = chatViewModel,
                                         conversationUsage = conversation.usage,
                                         skillCatalog = skillCatalog,
                                         memoryLines = conversation.memoryLines,

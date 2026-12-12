@@ -48,7 +48,7 @@ class LocalTreeForTermux : DocumentsProvider() {
         ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.parseMode(mode))
 
     fun id(file: File): String {
-        if (!termuxIds) return "primary:" + file.relativeTo(volume).invariantSeparatorsPath
+        if (!termuxIds) return "primary:" + file.canonicalFile.relativeTo(volume.canonicalFile).invariantSeparatorsPath
         val (logical, actual) = termuxDataMount ?: return file.absolutePath
         return "$logical/${file.relativeTo(actual).invariantSeparatorsPath}"
     }

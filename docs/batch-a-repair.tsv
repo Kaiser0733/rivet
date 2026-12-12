@@ -1,0 +1,56 @@
+method	parent	candidate	required_parent_frame	required_parent_assertion_substring
+com.kaiser.rivet.agent.BrowserDispatchJiTTest.confirmedControlStillCompletes	pass	pass	-	-
+com.kaiser.rivet.agent.BrowserDispatchJiTTest.deadlineAfterDispatchIsUnknownNotARetryHint	failure	pass	BrowserDispatchJiTTest.kt:96	A sent action is not a retryable timeout
+com.kaiser.rivet.agent.BrowserDispatchJiTTest.deadlineBeforeHandoffDoesNotFenceAFreshAttempt	failure	pass	BrowserDispatchJiTTest.kt:107	The first call never reached the page
+com.kaiser.rivet.agent.BrowserDispatchJiTTest.missingCallbackKeepsTheUnknownReceiptAndWithholdsNewCallIds	failure	pass	BrowserDispatchJiTTest.kt:52	No second click after a lost callback
+com.kaiser.rivet.agent.BrowserDispatchJiTTest.missingResponseStaysUnknownAcrossJournalOrTranscriptRecovery	failure	pass	BrowserDispatchJiTTest.kt:85	Recovery cannot turn an unanswered click into another action
+com.kaiser.rivet.agent.BrowserDispatchJiTTest.targetRefusalIsRecordedAsNotSent	failure	pass	BrowserDispatchJiTTest.kt:116	A pre-dispatch refusal isn't an attempted submission
+com.kaiser.rivet.agent.BrowserDispatchJiTTest.uncertainPageActionBlocksOtherWaysToRepeatItButAllowsInspection	failure	pass	BrowserDispatchJiTTest.kt:70	Only the original action and safe read may run
+com.kaiser.rivet.agent.MemoryConsentJiTTest.askReviewsTheExactBatchOnce	failure	pass	MemoryConsentJiTTest.kt:88	Each committed fact must be displayed exactly once
+com.kaiser.rivet.agent.MemoryConsentJiTTest.basicYoloWaitsForTheNativeDecision	failure	pass	MemoryConsentJiTTest.kt:79	Unreviewed or withdrawn memory must remain untouched
+com.kaiser.rivet.agent.MemoryConsentJiTTest.deniedAskWritesNothing	pass	pass	-	-
+com.kaiser.rivet.agent.MemoryConsentJiTTest.lossOfGrantDuringTheReceiptWriteStillBlocksTheBatch	pass	pass	-	-
+com.kaiser.rivet.agent.MemoryConsentJiTTest.oneFactWithoutABatchWriterNeedsConsentToo	failure	pass	MemoryConsentJiTTest.kt:23	A direct memory write still needs a review in BasicYolo
+com.kaiser.rivet.agent.MemoryConsentJiTTest.readingMemoryDoesNotAsk	pass	pass	-	-
+com.kaiser.rivet.agent.MemoryConsentJiTTest.yoloReviewsTheExactBatchOnce	failure	pass	MemoryConsentJiTTest.kt:80	Each batch needs a single native card
+com.kaiser.rivet.agent.MemoryConsentJiTTest.yoloWaitsForTheNativeDecision	failure	pass	MemoryConsentJiTTest.kt:79	Unreviewed or withdrawn memory must remain untouched
+com.kaiser.rivet.browser.BrowserControlJiTTest.aLostActivationCallbackIsNotASafeRetry	failure	pass	BrowserControlJiTTest.kt:178	A missing reply permits no second dispatch
+com.kaiser.rivet.browser.BrowserControlJiTTest.aSameAddressReloadInvalidatesBothReviews	failure	pass	BrowserControlJiTTest.kt:110	Approval belongs to one document, not its URL
+com.kaiser.rivet.browser.BrowserControlJiTTest.atomicTargetRefusalIsNotASentAction	failure	pass	BrowserControlJiTTest.kt:187	The final target guard refused before activation
+com.kaiser.rivet.browser.BrowserControlJiTTest.changedControlFailsTheLiveGrantCheck	failure	pass	BrowserControlJiTTest.kt:125	A card cannot approve different details
+com.kaiser.rivet.browser.BrowserControlJiTTest.handBackDoesNotRestoreAnOldReview	failure	pass	BrowserControlJiTTest.kt:119	Taking control retired the earlier review
+com.kaiser.rivet.browser.BrowserControlJiTTest.missingKeyConfirmationNeverSendsASyntheticDuplicate	failure	pass	BrowserControlJiTTest.kt:196	A native key must not be followed by a synthetic retry
+com.kaiser.rivet.browser.BrowserControlJiTTest.routineControlsAreRecheckedBeforeDispatch	failure	pass	BrowserControlJiTTest.kt:136	A changed routine target was not refused
+com.kaiser.rivet.browser.BrowserControlJiTTest.unchangedReviewedAndRoutineControlsStillActOnce	pass	pass	-	-
+com.kaiser.rivet.browser.BrowserControlJiTTest.unknownRiskIsNotAnOrdinaryControl	failure	pass	BrowserControlJiTTest.kt:143	Missing risk is not a routine control
+com.kaiser.rivet.chat.CoordinatorRouteJiTTest.changedProviderAtDispatchWithdrawsTheCoordinatorScope	failure	pass	CoordinatorRouteJiTTest.kt:79	The last local gate must see the current provider
+com.kaiser.rivet.chat.CoordinatorRouteJiTTest.retryNeedsTheOriginalMessageRoute	failure	pass	CoordinatorRouteJiTTest.kt:78	An unpinned retry needs a new user turn
+com.kaiser.rivet.chat.CoordinatorRouteJiTTest.stableProviderAtDispatchKeepsTheCoordinatorScope	pass	pass	-	-
+com.kaiser.rivet.chat.MovedChatCompactionJiTTest.fallbackAtTheExactHardCeilingIsNotSendable	failure	pass	MovedChatCompactionJiTTest.kt:280	Do not commit a retry at the hard ceiling
+com.kaiser.rivet.chat.MovedChatCompactionJiTTest.movingALegacyChatDoesNotAdoptItsUntaggedSourceOnReopen	failure	pass	MovedChatCompactionJiTTest.kt:289	A real folder move isolates even pre-scope rows
+com.kaiser.rivet.chat.MovedChatCompactionJiTTest.newFolderCanCompactAutomaticallyBeforeTheNextProviderRequest	failure	pass	MovedChatCompactionJiTTest.kt:214	Only the current folder crossed the trigger
+com.kaiser.rivet.chat.MovedChatCompactionJiTTest.noCurrentBoundPromptCannotSummarizeTheSource	pass	pass	-	-
+com.kaiser.rivet.chat.MovedChatCompactionJiTTest.providerOverflowRetriesASmallerScopedFallbackWhenTheSummaryFails	failure	pass	MovedChatCompactionJiTTest.kt:228	A sendable smaller projection exists
+com.kaiser.rivet.chat.MovedChatCompactionJiTTest.shortContinuationKeepsTheSamePrefixAndNeedsNoHelperEvenAfterReopen	pass	pass	-	-
+com.kaiser.rivet.chat.MovedChatCompactionJiTTest.slashCompactsTheNewFolderOnlyAndReopensWithoutReactivatingTheOldArchive	failure	pass	MovedChatCompactionJiTTest.kt:189	A verified new folder must not be locked out of /compact
+com.kaiser.rivet.chat.RetryScopeJiTTest.changedGoalRouteCannotBorrowEarlierApproval	failure	pass	RetryScopeJiTTest.kt:76	Retry needs the interrupted turn's own route
+com.kaiser.rivet.chat.RetryScopeJiTTest.goalRoundUsesItsOwnRoute	failure	pass	RetryScopeJiTTest.kt:76	Retry needs the interrupted turn's own route
+com.kaiser.rivet.chat.RetryScopeJiTTest.incidentalObservationIsNotTheRetryTarget	pass	pass	-	-
+com.kaiser.rivet.chat.RetryScopeJiTTest.oldUnpinnedRoundCannotBorrowEarlierApproval	failure	pass	RetryScopeJiTTest.kt:76	Retry needs the interrupted turn's own route
+com.kaiser.rivet.chat.SlowLocalSwitchJiTTest.firstMessageStaysVisibleBeforeLookupAndAfterBothTurnsFinish	failure	pass	SlowLocalSwitchJiTTest.kt:155	Selected B must update without another switch
+com.kaiser.rivet.chat.SlowLocalSwitchJiTTest.providerFailureEndsLoadingOnTheSelectedHistory	failure	pass	SlowLocalSwitchJiTTest.kt:198	expected:<[old B, old reply B, ask B]> but was:<[old B, old reply B]>
+com.kaiser.rivet.chat.SlowLocalSwitchJiTTest.reopeningWhileLookupIsHeldReattachesTheAcceptedTurn	failure	pass	SlowLocalSwitchJiTTest.kt:207	expected:<[old B, old reply B, ask B]> but was:<[old B, old reply B]>
+com.kaiser.rivet.chat.SlowLocalSwitchJiTTest.savedHistoryAndAcceptedMessageStayTogetherThroughTheLocalQueue	failure	pass	SlowLocalSwitchJiTTest.kt:163	First B frame while lookup is held
+com.kaiser.rivet.chat.SlowLocalSwitchJiTTest.stopAfterSwitchCannotSendTheHeldMessageOrBlockTheNextSend	failure	pass	SlowLocalSwitchJiTTest.kt:183	expected:<[old B, old reply B]> but was:<[old B, old reply B, ask B]>
+com.kaiser.rivet.subagent.WorkerHandoffJiTTest.pauseBeforeFirstDispatchReleasesTheAssignment	failure	pass	WorkerHandoffJiTTest.kt:49	Honor the owner's decision before dispatch
+com.kaiser.rivet.subagent.WorkerHandoffJiTTest.stopBeforeFirstDispatchReleasesTheAssignment	failure	pass	WorkerHandoffJiTTest.kt:49	Honor the owner's decision before dispatch
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.aChangedPromptRevisionRequiresANewAssignment	failure	pass	WorkerRouteJiTTest.kt:126	Resume needs the same assigned recipient and prompt
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.anEffortChangeAloneKeepsTheRecipient	pass	pass	-	-
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.anOldUnpinnedWorkerNeedsANewAssignment	failure	pass	WorkerRouteJiTTest.kt:87	A provider ID alone does not establish continuity
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.anUntickedWorkerCannotResume	failure	pass	WorkerRouteJiTTest.kt:126	Resume needs the same assigned recipient and prompt
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.assignedAccountIsFrozenBeforeTheApprovalWait	failure	pass	WorkerRouteJiTTest.kt:97	An assignment cannot follow a replacement account
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.blankCannotResumeOnAReplacementAccount	failure	pass	WorkerRouteJiTTest.kt:126	Resume needs the same assigned recipient and prompt
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.customCannotResumeOnAReplacementAccount	failure	pass	WorkerRouteJiTTest.kt:126	Resume needs the same assigned recipient and prompt
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.defaultsCannotResumeOnAReplacementEndpoint	failure	pass	WorkerRouteJiTTest.kt:126	Resume needs the same assigned recipient and prompt
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.defaultsRechecksTheAccountAtTheFinalGate	failure	pass	WorkerRouteJiTTest.kt:106	The worker must recheck the route at dispatch
+com.kaiser.rivet.subagent.WorkerRouteJiTTest.sameRecipientResumesAfterReopen	pass	pass	-	-

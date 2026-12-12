@@ -124,4 +124,21 @@
         <item quantity="one">%d day ago</item>
         <item quantity="other">%d days ago</item>
     </plurals>
+    <string name="user_prompt_title">System prompt</string>
+    <string name="user_prompt_defaults">Defaults</string>
+    <string name="user_prompt_blank">Blank</string>
+    <string name="user_prompt_custom">Custom</string>
+    <string name="user_prompt_editor">Your instructions</string>
+    <string name="user_prompt_description">Choose the starting instructions for new chats. Rivet keeps its safety rules. Custom text is sent to the chat model and to workers on the same provider. Never put keys here.</string>
+    <string name="user_prompt_save">Save for new chats</string>
+    <string name="user_prompt_saved">Saved for new chats.</string>
+    <string name="user_prompt_failed">Couldn’t read or save the prompt. Choose a setting and try again.</string>
+    <string name="user_prompt_invalid">Shorten the prompt to 4,096 UTF-8 bytes or remove unsupported characters.</string>
+    <string name="user_prompt_unknown">Unavailable</string>
+    <string name="user_prompt_current">This chat: %1$s</string>
+    <string name="user_prompt_apply_hint">Applies the saved choice. The next turn starts a fresh prompt. Finish or stop any pending work first.</string>
+    <string name="user_prompt_apply">Apply to this chat</string>
+    <string name="user_prompt_applied">Applied to this chat. The next turn starts a fresh prompt.</string>
+    <string name="attachment_scope_chat">Chat only</string>
+    <string name="attachment_scope_project">Use project</string>
 </resources>

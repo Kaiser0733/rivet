@@ -53,8 +53,14 @@ internal class RoutedAgentWorkspace(
     private suspend fun <T> route(raw: String, write: Boolean = false, operation: suspend (AgentWorkspace, GrantPath) -> T): T {
         val path = GrantPath.parse(grantAlias(raw))
         val workspace = target(path, write)
-        return try { operation(workspace, path) }
-        catch (e: AgentWorkspaceFailure) {
+        return try {
+            // Routing can wait on a SAF grant lookup.
+            if (write) {
+                requireCurrentAction()
+                markActionDispatched()
+            }
+            operation(workspace, path)
+        } catch (e: AgentWorkspaceFailure) {
             if (path.grantId != null && e.code == "permission") {
                 // Recheck live access to distinguish revocation from provider-specific errors.
                 target(path, write)

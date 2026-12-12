@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 class LocalFailure(message: String) : Exception(message)
+internal class LocalPromptCapacityUnavailable : Exception()
 
 /**
  * Refresh the detected local limit without turning a previous user edit into
@@ -87,6 +88,8 @@ class LocalModelManager(val app: Application) {
             contents: List<String>,
             addAssistant: Boolean,
         ): String = LlamaBridge.applyTemplate(model, roles, contents, addAssistant)
+        fun promptTokens(model: LlamaModel, prompt: String): Int =
+            LlamaBridge.tokenize(model, prompt, addSpecial = true).size
         fun generate(
             model: LlamaModel,
             prompt: String,
@@ -100,7 +103,7 @@ class LocalModelManager(val app: Application) {
 
     internal var runner: NativeRunner = object : NativeRunner {}
 
-    private data class LoadedLocal(val entry: LocalModelEntry, val model: LlamaModel)
+    private data class LoadedLocal(val entry: LocalModelEntry, val model: LlamaModel, val contextTokens: Int)
 
     fun entry(id: String?): LocalModelEntry? =
         _installed.value.firstOrNull { it.entry.id == id }?.entry
@@ -230,9 +233,17 @@ class LocalModelManager(val app: Application) {
         topP: Float,
         grammar: String?,
         owner: Any? = null,
+        expectExactPrompt: Boolean = false,
         onToken: (String) -> Unit,
     ): String = synchronized(nativeLock) {
         val model = ensureLoadedLocked(entry)
+        if (expectExactPrompt) {
+            // Older packaged native builds can trim an oversized middle. Use that exact
+            // tokenizer with the loaded context before sending any chosen text to generation.
+            val room = checkNotNull(active).contextTokens - maxTokens.coerceAtLeast(64)
+            val tokens = runner.promptTokens(model, prompt)
+            if (tokens !in 1..room) throw LocalPromptCapacityUnavailable()
+        }
         generatingOwner = owner
         try {
             runner.generate(model, prompt, maxTokens, temperature, topP, grammar, onToken)
@@ -301,7 +312,7 @@ class LocalModelManager(val app: Application) {
         val effective = minOf(ceiling, requestedContextTokens ?: ceiling)
         val loaded = runner.load(file.absolutePath, effective, threads)
             ?: throw LocalFailure("Rivet couldn't load this model. The file may be damaged.")
-        active = LoadedLocal(entry, loaded)
+        active = LoadedLocal(entry, loaded, effective.coerceAtLeast(512))
         _loadedId.value = entry.id
         // The delta is noisy and can be negative after GC. Keep the weights size as a
         // floor so the governor never reserves less than the file it just loaded.

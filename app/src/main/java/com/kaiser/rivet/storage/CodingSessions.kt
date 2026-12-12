@@ -2,6 +2,7 @@ package com.kaiser.rivet.storage
 
 import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.recordedPresentationsAt
+import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.agent.isTranscriptEvent
 import android.content.ContentValues
 import android.content.Context
@@ -17,6 +18,7 @@ import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.ProjectInstructionFile
+import com.kaiser.rivet.agent.MovedProjectHistory
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
@@ -33,6 +35,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -139,13 +142,69 @@ internal class CodingSessions(
             } else null
         }
 
+    suspend fun userPrompt(id: String): UserPromptChoice = onDatabase { db ->
+        check(header(db, id).id == id)
+        userPrompt(db, id)
+    }
+
+    suspend fun setUserPrompt(id: String, choice: UserPromptChoice) = onDatabase { db ->
+        check(header(db, id).id == id)
+        db.beginTransaction()
+        try {
+            writeUserPrompt(db, id, choice)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun userPrompt(db: SQLiteDatabase, id: String): UserPromptChoice {
+        val revision = meta(db, "user-prompt-session/$id") ?: return UserPromptChoice.Defaults
+        val choice = UserPromptChoice.decode(checkNotNull(meta(db, "user-prompt-revision/$revision")))
+        check(choice.revision() == revision)
+        return choice
+    }
+
+    private fun writeUserPrompt(db: SQLiteDatabase, id: String, choice: UserPromptChoice) {
+        val key = "user-prompt-session/$id"
+        val old = meta(db, key)
+        val revision = choice.revision()
+        if (old == revision && meta(db, "user-prompt-revision/$revision") == choice.encoded()) return
+        // A given text is held once even when many conversations use it. Live and paused
+        // runs keep their session ref; Apply is barred until that work is finished/stopped.
+        putMeta(db, "user-prompt-revision/$revision", choice.encoded())
+        putMeta(db, key, revision)
+        discardUnusedUserPrompt(db, old)
+    }
+
+    private fun discardUnusedUserPrompt(db: SQLiteDatabase, revision: String?) {
+        if (revision != null) db.delete("metadata",
+            "key=? AND NOT EXISTS (SELECT 1 FROM metadata WHERE key LIKE 'user-prompt-session/%' AND value=?)",
+            arrayOf("user-prompt-revision/$revision", revision))
+    }
+
     override suspend fun save(messages: List<AgentMessage>, interrupted: Boolean) =
         save(messages, interrupted, expectedSessionId = null)
 
     suspend fun setWorkspace(id: String, workspaceId: String) = onDatabase { db ->
-        val values = ContentValues().apply { put("workspace_id", workspaceId) }
-        check(db.update("sessions", values, "id=?", arrayOf(id)) == 1) { "Unknown conversation" }
+        db.beginTransaction()
+        try {
+            val old = header(db, id).workspaceId
+            val values = ContentValues().apply { put("workspace_id", workspaceId) }
+            check(db.update("sessions", values, "id=?", arrayOf(id)) == 1) { "Unknown conversation" }
+            // A future checkpoint for the new folder cannot justify trimming the old folder.
+            if (!com.kaiser.rivet.workspace.sameWorkspaceTree(old, workspaceId)) {
+                // Pre-Batch-A user messages need not have a workspace tag. Persist
+                // the move itself, not a guess about the provenance of old rows.
+                db.execSQL("INSERT OR REPLACE INTO metadata(key,value) SELECT ?, '1' " +
+                    "WHERE EXISTS(SELECT 1 FROM events WHERE session_id=?)", arrayOf(movedKey(id), id))
+                db.execSQL("UPDATE events SET summary_covered=0 WHERE session_id=? AND summary_covered=1", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
+
+    suspend fun hasMovedHistory(id: String): Boolean = onDatabase { db -> meta(db, movedKey(id)) != null }
 
     suspend fun setModelSelection(id: String, selection: SessionModelSelection) = onDatabase { db ->
         val values = ContentValues().apply {
@@ -213,7 +272,7 @@ internal class CodingSessions(
     }
 
     internal suspend fun enqueueComposerMessage(sessionId: String, message: AgentMessage) = onDatabase { db ->
-        require(message.role == AgentRole.User)
+        require(message.isHumanUserTurn)
         db.insertOrThrow("composer_inbox", null, ContentValues().apply {
             put("session_id", sessionId)
             put("payload", json.encodeToString(AgentMessage.serializer(), message))
@@ -295,6 +354,7 @@ internal class CodingSessions(
             db.delete("usage", "session_id=?", arrayOf(id))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+            db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             db.execSQL("UPDATE sessions SET interrupted=0, summary='', active_generation=active_generation+1, updated_at=? WHERE id=?",
@@ -358,6 +418,7 @@ internal class CodingSessions(
             require(row != null && row.kind == StarterBrief.KIND && row.workspaceId == workspaceId)
         }
         val title = starterTitle ?: "New session"
+        val defaultPrompt = UserPromptStore(context).choice.first()
         if (reuseEmpty && starterBrief == null) {
             val binding = if (workspaceId == null) "workspace_id IS NULL" else "workspace_id=?"
             val empty = db.rawQuery(
@@ -367,7 +428,7 @@ internal class CodingSessions(
                     "ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                 workspaceId?.let { arrayOf(it) },
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-            if (empty != null) {
+            if (empty != null && runCatching { userPrompt(db, empty) }.getOrNull() == defaultPrompt) {
                 setActive(db, empty)
                 return@onDatabase AgentSession(emptyList(), id = empty, title = title, workspaceId = workspaceId)
             }
@@ -376,6 +437,7 @@ internal class CodingSessions(
         db.beginTransaction()
         try {
             insertSession(db, id, title, workspaceId, false)
+            writeUserPrompt(db, id, defaultPrompt)
             if (starterBrief == null) {
                 putMeta(db, "auto_title-$id", "eligible")
             } else {
@@ -501,18 +563,27 @@ internal class CodingSessions(
     suspend fun delete(id: String): AgentSession = delete(id, liveSessionId = null)
 
     suspend fun delete(id: String, liveSessionId: String?): AgentSession = onDatabase { db ->
+        val newPrompt = try { UserPromptStore(context).choice.first() }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
         db.beginTransaction()
         try {
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+            db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
+            val promptKey = "user-prompt-session/$id"
+            val oldPrompt = meta(db, promptKey)
+            db.delete("metadata", "key=?", arrayOf(promptKey))
+            discardUnusedUserPrompt(db, oldPrompt)
             if (db.delete("sessions", "id=?", arrayOf(id)) != 1) throw IllegalArgumentException("Unknown session")
             val next = db.rawQuery("SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 1", null).use {
                 if (it.moveToFirst()) it.getString(0) else null
             } ?: UUID.randomUUID().toString().also {
                 insertSession(db, it, "New session", null, false)
+                newPrompt?.let { choice -> writeUserPrompt(db, it, choice) }
                 putMeta(db, "auto_title-$it", "eligible")
             }
             if (activeId(db) == id) setActive(db, next)
@@ -587,7 +658,11 @@ internal class CodingSessions(
                     val message = decode(cursor.getString(1))
                     if (message.internalContext != null) continue
                     val (source, body) = when (message.role) {
-                        AgentRole.User -> { turn++; "You" to message.text }
+                        AgentRole.User -> {
+                            if (!message.isHumanUserTurn) continue
+                            turn++
+                            "You" to message.text
+                        }
                         AgentRole.Assistant -> "Rivet" to message.text
                         AgentRole.Tool -> "Tool" to message.toolResults.joinToString("\n") {
                             AgentContext.redact("${it.name}: ${it.content}")
@@ -729,8 +804,16 @@ internal class CodingSessions(
         require(bytes <= MAX_SUMMARY_BYTES)
         val oldSummary = this.summary(db, id)
         require(retained != expected || summary != oldSummary)
-        require(validProjection(expected, retained))
-        val projected = ProjectContext.projection(expected, retained, summary, target.workspaceId)
+        // Validate and hash against the *whole* active generation, but never rebuild a
+        // scoped projection from the old project's snapshots or the chat-wide summary.
+        val moved = target.workspaceId?.takeIf {
+            MovedProjectHistory.boundary(expected, it) >= 0 || meta(db, movedKey(id)) != null
+        }?.let(::MovedProjectHistory)
+        val source = moved?.view(expected) ?: expected
+        if (moved != null) require(source.isNotEmpty())
+        require(validProjection(source, retained))
+        val next = ProjectContext.projection(source, retained, summary, target.workspaceId)
+        val projected = if (moved == null) next else listOf(moved.fence()) + next
         require(AgentContext.validGroups(projected))
         val activeHash = hashMessages(projected)
         val summaryHash = hash(summary)
@@ -740,7 +823,9 @@ internal class CodingSessions(
             val through = db.rawQuery("SELECT MAX(id) FROM events WHERE session_id=?", arrayOf(id)).use {
                 it.moveToFirst(); if (it.isNull(0)) 0L else it.getLong(0)
             }
-            if (summaryCoversRemoved && summary.isNotBlank() && summary != oldSummary) {
+            // The mixed archive is not available to the model. Keep its rows for
+            // the user; a summary of one segment is not a summary of a chat prefix.
+            if (moved == null && summaryCoversRemoved && summary.isNotBlank() && summary != oldSummary) {
                 markSummarizedPrefix(db, id, expected, retained)
             }
             val prefixHash = canonicalPrefixHash(db, id, through)
@@ -1078,7 +1163,7 @@ internal class CodingSessions(
     ) {
         val source = expected.filter { it.role != AgentRole.Context }
         val firstKept = retained.firstOrNull { it.role != AgentRole.Context }
-        val currentTurn = source.indexOfLast { it.role == AgentRole.User && it.goalRound == null && it.internalContext == null }
+        val currentTurn = source.indexOfLast { it.isHumanUserTurn }
         val end = minOf(currentTurn, if (firstKept == null) source.size else
             source.indexOfFirst { InterruptedTurnRecovery.sameOrPruned(it, firstKept) })
         if (end <= 0 || source.take(end).none { it.role == AgentRole.Assistant || it.role == AgentRole.Tool }) return
@@ -1335,6 +1420,7 @@ internal class CodingSessions(
 
     private fun turnMetricsKey(sessionId: String) = "turn-metrics-$sessionId"
     private fun trimmedPrefixKey(sessionId: String) = "trimmed-prefix-$sessionId"
+    private fun movedKey(sessionId: String) = "moved-history-$sessionId"
 
     private fun decodeTurnMetrics(raw: String?): Map<Int, StoredTurnMetric> = try {
         raw?.let { json.decodeFromString(TurnMetrics.serializer(), it).entries }

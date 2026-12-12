@@ -439,7 +439,7 @@ class SubagentSupervisorTest {
         val gate = CompletableDeferred<Unit>()
         val services = testServices(
             workerStore = store,
-            configs = listOf(local),
+            configs = listOf(local, cloudConfig("coord")),
             clientFactory = { _, _ -> ControllableClient(gate) },
             coordinatorConfig = cloudConfig("coord"),
         )
@@ -891,23 +891,24 @@ class SubagentSupervisorTest {
             coordinatorConfig = { cloud },
         )
 
+        val pin = requireNotNull(services.providerSource.composerRoutePin(cloud))
         for (i in 1..3) {
-            store.saveWorker(
-                WorkerRecord(
-                    id = "w-paused-$i",
-                    runId = "test-run",
-                    parentSessionId = "test-session",
-                    workspaceId = "test-workspace",
-                    job = "job-$i",
-                    brief = "do $i",
-                    configId = cloud.id,
-                    model = cloud.model,
-                    modelLabel = "OpenAI",
-                    state = RunPhase.Paused,
-                    pauseReason = RunPauseReason.NetworkLost,
-                    createdAt = i.toLong(),
-                ),
+            val worker = WorkerRecord(
+                id = "w-paused-$i",
+                runId = "test-run",
+                parentSessionId = "test-session",
+                workspaceId = "test-workspace",
+                job = "job-$i",
+                brief = "do $i",
+                configId = cloud.id,
+                model = cloud.model,
+                modelLabel = "OpenAI",
+                state = RunPhase.Paused,
+                pauseReason = RunPauseReason.NetworkLost,
+                createdAt = i.toLong(),
             )
+            assertTrue(services.routes.verify(worker, pin, fresh = true))
+            store.saveWorker(worker)
         }
 
         services.checkpointGate.beginTurn("test-workspace", "test-run", "test-session")

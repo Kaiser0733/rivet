@@ -1,5 +1,8 @@
 package com.kaiser.rivet.provider
 
+import com.kaiser.rivet.agent.ActionAuthority
+import com.kaiser.rivet.agent.ActionDispatch
+import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.SpendAccounting
@@ -46,4 +49,23 @@ private fun estimate(request: AgentRequest, response: AgentResponse): AgentUsage
     val output = response.text.length.toLong() + (response.reasoning?.text?.length ?: 0) +
         response.toolCalls.sumOf { it.arguments.length.toLong() }
     return SpendAccounting.estimatedUsage(input, output)
+}
+
+// Summary and archive calls use the same admitted data scope as the main request.
+internal fun ProviderClient.inActionScope(authority: ActionAuthority): ProviderClient {
+    val client = this
+    return object : ProviderClient by client {
+        override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                                         onDelta: (String) -> Unit): AgentResponse {
+            val dispatch = ActionDispatch { if (authority.isLive()) null else "workspace_changed" }
+            return try {
+                withContext(dispatch) {
+                    requireCurrentAction()
+                    client.streamAgent(request, onReasoning, onDelta)
+                }
+            } finally {
+                dispatch.close()
+            }
+        }
+    }
 }

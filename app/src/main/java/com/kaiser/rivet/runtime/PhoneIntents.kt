@@ -6,6 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import com.kaiser.rivet.agent.AgentApprovalRequest
+import com.kaiser.rivet.agent.ActionNoLongerAuthorized
+import com.kaiser.rivet.agent.ActionReplay
+import com.kaiser.rivet.agent.markActionDispatched
+import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentToolEffect
@@ -63,13 +67,15 @@ internal class PhoneIntents(
                     val url = string("url")?.let(PhoneIntentSpec::https) ?: return invalid(call, "invalid_url")
                     Launch("Open your browser?", url, "browser_open_requested", "app_not_found") {
                         withContext(Dispatchers.Main.immediate) {
+                            requireCurrentAction()
+                            markActionDispatched()
                             if (!customTabOpener(url)) start(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         }
                     }
                 }
                 "open_file" -> {
                     val path = string("path")?.takeIf { it.isNotBlank() } ?: return invalid(call)
-                    Launch("Open a file in another app?", path, "file_open_requested", "no_app_for_file") {
+                    Launch("Choose an app to open this file?", path, "file_open_requested", "no_app_for_file") {
                         openFile(resolveFile(path) ?: error("File unavailable"))
                     }
                 }
@@ -77,7 +83,8 @@ internal class PhoneIntents(
                     val path = string("path")?.takeIf { it.isNotBlank() }
                     val text = string("text")?.takeIf { it.isNotBlank() }
                     if ((path == null) == (text == null)) return invalid(call)
-                    Launch("Share", "", "share_sheet_shown", "share_unavailable") {
+                    Launch("Share", path?.let { "Choose an app to receive $it." }
+                        ?: "Choose an app to receive the text.", "share_sheet_shown", "share_unavailable") {
                         if (path != null) shareFile(resolveFile(path) ?: error("File unavailable"))
                         else showShareSheet(Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_TEXT, text))
@@ -101,12 +108,15 @@ internal class PhoneIntents(
         } catch (_: IllegalArgumentException) {
             return invalid(call)
         }
-        val approval = if (call.name == "share_out") null else AgentApprovalRequest(call, launch.title, launch.detail)
-        return PreparedAgentTool(call, approval) {
+        val approval = AgentApprovalRequest(call, launch.title, launch.detail)
+        return PreparedAgentTool(call, approval, replay = ActionReplay.SingleAttempt,
+            requiresNativeConsent = call.name != "open_app") {
             try {
                 launch.execute()
                 AgentToolResult(call.id, call.name, buildJsonObject { put("status", launch.success) }.toString(),
                     summary = launch.title.removeSuffix("?"))
+            } catch (e: ActionNoLongerAuthorized) {
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AgentWorkspaceFailure) {
@@ -129,19 +139,18 @@ internal class PhoneIntents(
     private suspend fun openFile(file: ContentFile) = withContext(Dispatchers.Main.immediate) {
         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(file.uri, file.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val handler = app.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            ?.activityInfo
-        val packageName = handler?.packageName?.takeIf { file.projectFile && it != "android" }
-        packageName?.let { app.grantUriPermission(it, file.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        try {
-            start(intent)
-        } catch (e: Exception) {
-            packageName?.let { app.revokeUriPermission(it, file.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            throw e
+            .apply { clipData = ClipData.newRawUri("Rivet file", file.uri) }
+        if (app.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) == null) {
+            error("No display target")
         }
+        // No permission to whatever happens to be the current default app.
+        // Android grants this URI only to the handler the user selects.
+        start(Intent.createChooser(intent, null))
     }
 
     private suspend fun start(intent: Intent) = withContext(Dispatchers.Main.immediate) {
+        requireCurrentAction()
+        markActionDispatched()
         app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 

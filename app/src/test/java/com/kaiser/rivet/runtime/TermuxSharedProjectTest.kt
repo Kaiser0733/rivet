@@ -47,6 +47,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
@@ -166,6 +167,24 @@ class TermuxSharedProjectTest {
         return Json.parseToJsonElement(result.content).jsonObject
     }
 
+    @Test fun primaryDocumentsRoundTripWhenTheHostTempDirectoryIsASymlink() = runBlocking {
+        val oldVolume = Environment.getExternalStorageDirectory()
+        val disk = home.resolve("physical/nested/volume").apply { mkdirs() }
+        val link = Files.createSymbolicLink(home.resolve("logical-volume").toPath(), disk.toPath())
+        ShadowEnvironment.setExternalStorageDirectory(link)
+        try {
+            val chosen = link.resolve("project").toFile().apply { mkdir() }
+            val tree = grantedTree("test.linked.volume", chosen, chosen)
+            val path = WorkspacePath.parse("proof.txt")
+            tree.createToolFile(path, "same document")
+            assertEquals("same document", disk.resolve("project/proof.txt").readText())
+            assertEquals("same document", tree.readTextFile(path).text)
+        } finally {
+            ShadowEnvironment.setExternalStorageDirectory(oldVolume.toPath())
+            Files.delete(link)
+        }
+    }
+
     @Test fun reopenedUnboundChatDoesNotWriteToTermuxHomeAndExplainsHowToBindItsOwnFolder() = runBlocking {
         val db = CodingSessions(app)
         val id = requireNotNull(db.create(null).id)
@@ -206,7 +225,7 @@ class TermuxSharedProjectTest {
             val alias = if (n % 2 == 1) "/sdcard" else "/storage/self/primary"
             val receipt = run("cat \"\$RIVET_WORKSPACE/input\" > reply; pwd", "$alias/${sub.relativeTo(primary).path}", active)
             assertEquals(receipt.toString(), project.path, receipt["workspace_path"]?.jsonPrimitive?.content)
-            assertEquals(sub.path, receipt.getValue("stdout").jsonPrimitive.content.trim())
+            assertEquals(sub.canonicalPath, receipt.getValue("stdout").jsonPrimitive.content.trim())
             assertEquals(n.toString(), workspace.readTextFile(WorkspacePath.parse("scripts/reply")).text)
         }
         assertEquals(chatIds, CodingSessions(app).list().map { it.id })
