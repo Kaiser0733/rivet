@@ -1,3 +1,86 @@
+# Batch D | Model alarms and API chess · 12 December 2026
+
+**Host suite passed on rerun. Handset checks pending. Not cleared for signing or distribution.** No APK, version bump, updater or release change. [Distribution review](scripts/batch_d_jit/distribution.md) is a separate inherited blocker. The previous Batch C report is preserved below.
+
+`fix/rivet-3-batch-d` from [fdffb6b9](https://github.com/Kaiser0733/rivet/commit/fdffb6b96d6524fda8e231925765ac0dbea1f86a), published C tree `854aadc714ed4a5909d6663cc4f5d9ec3613b708`. Tested code/test snapshot before this report and replay files: `bffdd8329967c9c0b30fee000f44463114b96133`. [Input ledger](scripts/batch_d_jit/ledger.json) pins the app, runtime, build files and matched tests.
+
+## What happens on a phone
+
+**AI alarm is a model wake, not a reminder to tap.** In an idle chat, open **AI alarm → Allow in this chat**. Ask the model to set a time and its own note, e.g. “in 10hr, check note.txt” or “6:22pm, check the notebook.” Only eligible opted-in turns gain `set_alarm`. The tool can also list or cancel by ID. The panel shows the saved target, note, outcome and Stop controls. Ask reviews the alarm; the selected autonomy mode still applies. YOLO can allow commands and edits without a second prompt. Changing mode does not grant an armed task more authority.
+
+- [Time and message](app/src/main/java/com/kaiser/rivet/alarm/AlarmTool.kt): 1 minute–30 days; local times or an explicit offset for ambiguous clock times. A target is an instant, not a daily recurrence. One active alarm per chat, eight pending across chats, four settings per chat and sixteen overall in a rolling 24 hours. Canceling does not replenish those limits. The note is a validated observation, not a human message, policy or approval.
+- [Android delivery](app/src/main/java/com/kaiser/rivet/alarm/AndroidAlarmScheduler.kt): a persisted network job plus an inexact RTC signal. The private receiver reconciles on boot, app update and wall-clock/zone changes. Only Android can bind the job via BIND_JOB_SERVICE. RECEIVE_BOOT_COMPLETED is the only added permission. No exact-alarm permission, wake lock, new foreground service or public alarm action. Neither job extras nor the immutable signal carries the note or credentials.
+- Never before the saved target. [Inexact delivery](https://developer.android.com/develop/background-work/services/alarms) can be an hour or more late. A powered-off phone cannot work; an unavailable network, Doze, battery restrictions, system limits and OEM policies can delay or prevent background execution. [Force stop](https://developer.android.com/about/versions/15/behavior-changes-all#stopped-state) is different from leaving the app or ordinary process loss. Reopen after Force stop. A late wake reports how late. No exact wall-time or unconditional reboot guarantee.
+- [Admission](app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt) reopens the **owning** chat without selecting it in the UI. An active owner, occupied project or unavailable network can defer work. Changed project/grants, account, model, prompt, goal state, mode or interrupted history can cancel or block it. A fresh goal counts its current round before promising the next. A valid native Plan session uses its own grant without a background token refresh or fallback; an eligible API chat uses its saved route. No Responses API background flag.
+- [Claim](app/src/main/java/com/kaiser/rivet/alarm/AlarmStore.kt) and the observation are saved in one database transaction before inference. A pre-claim deferral may be tried again. After claim, an interrupted or uncertain result is not automatically replayed. Avoiding a duplicate can mean a missed reply. Stop is not rollback. Already-sent work may be billed. Reopening after ordinary task interruption is not a guarantee of full process-death recovery.
+- Wake budget: at most six model requests, twelve proposed tool calls and an eight-minute runner timeout. These are local limits, not money caps. No extra title, compaction, worker, phone, browser, Termux or nested-alarm call on that wake. Approved project reads and bounded work can continue on their own; sensitive actions still needing review may wait or stop. Current scope excludes moved-history and local-model wakes.
+- A separate, private build option enables **Test in 1 minute**. It creates an isolated disposable session, a fixed reply and no network call or model download. The receipt requires the app to have gone out of view by the target, no return yet and a completed reply. A reply after returning is inconclusive. This checks scheduling and the coordinator, not inference quality or actual process death. Off by default in both debug and release. Do not enable for ordinary distribution.
+
+**Tools → Chess.** White is the user. Choose a configured API and model, or type a model ID under that API. Play e2–e4 and tap **Ask for one move**. No Plan, local engine, catalogue request or automatic first move. Supports eligible API-key routes for OpenAI, compatible providers, OpenRouter, Gemini and Anthropic; the service decides which IDs work.
+
+- [API opponent](app/src/main/java/com/kaiser/rivet/chess/ApiOpponent.kt) sends a fixed instruction, current position and legal moves, not the task, tools, project or chat history. It checks the displayed account, model, route, credential revision and rate. Illegal or malformed output is not played. No silent retry. The one optional retry per Black turn is another possible charge. At most 100 attempts per game, 20 seconds per ask and up to 64 requested output tokens. No promise about billed tokens.
+- [Board](app/src/main/java/com/kaiser/rivet/ui/chess/ChessViewModel.kt) has its own job and move counters. A task approval pauses a move and routes review back to its owner. Leaving the board or stopping chess invalidates the outstanding response. Restore checks moves and counters, not credentials. Reopening never automatically asks. A removed task or killed process need not retain the board. Separate jobs do **not** isolate shared provider quota, network or device resources. Per-move estimates aren't a complete expense ledger.
+- Original Kotlin rules and drawn pieces. No downloaded assets, library or engine. Legal checks include castling, en passant, promotions, pins, check, mate and stalemate. Automatic threefold and 50-move draws for casual play, not full tournament adjudication. Legal-tree counts: start 20/400/8,902/197,281; Kiwipete 48/2,039/97,862.
+
+## What was measured
+
+| Check | Result |
+| --- | --- |
+| Full application JVM, Robolectric, Compose | 2,740/2,740 across 464 result files on the final code and test snapshot. One worker, 6m36s, no skips. All 2,674 prior C method names retained, plus 66 in 16 new test classes. First run and repeated timing failures below. |
+| Terminal JVM | 2/2 in each complete run, no skips. |
+| CPython 3.12.16 | 133 passed, 3 skipped of 136 on the default host. With matching shared SSL and Unicode extensions: 136/136. Parent 129 + 3 skipped, then 132/132. |
+| Host native command fixtures | Shell and detached descendant died with their owner. 12 legacy + 12 state-channel commands passed, including NUL isolation, exit 7 and descriptor count. Not Android child-lifetime proof. |
+| Matched app overlays | C 3/9 → D 9/9. Six expected parent assertions, three controls. No errors or skips. |
+| Python overlays | Parent 2/6 → 6/6. The old manifest guards rejected boot recovery in debug and release; source checks found the missing alarm notice and header slot. Two negative controls stayed green. Parent rejection can precede the more specific guard. |
+| Merged Android manifests | Debug and release each verified in default and explicit trial configurations. Only manifests and resources, not packaged APKs. |
+
+**Matched app assertions.** The same Kotlin test sources were compiled against each runtime with K2 and run through JUnit and Robolectric. Two C requests lacked the model tool after opt-in attempts, Tools lacked Chess while a real test task streamed, and two one-shot transport probes each saw two POSTs instead of one. These are **five behavioral assertions**. One additional static assertion is the receiver count. The three controls are unchanged ordinary send/body, no alarm schema without opt-in and Termux-only package visibility. Neither a missing class nor a compile failure counts as a red. The Android source test now requires both receivers private, no filter on Termux and exactly four recovery actions on the alarm receiver.
+
+**Working through a task, not just a timer.** [A loopback Plan exercise](app/src/test/java/com/kaiser/rivet/alarm/AlarmPlanProjectTest.kt) used synthetic credentials, the actual Plan serializer and a test document provider. The server got two setup POSTs, then two more after the first view model was gone: read the notebook and use the newly changed contents. The saved counts showed four POSTs and zero retries. Repeating delivery added none. A changed account, expired token, withdrawn scope or revoked project grant each held the wake at two total. No real model or sign-in service received traffic.
+
+**Closed UI and duplicate callbacks.** [Scheduler boundary](app/src/test/java/com/kaiser/rivet/alarm/AlarmOsBoundaryTest.kt) checked persisted job and immutable signal, removed both and rebuilt them with a boot broadcast. It checked early and offline holds, a new registry, one late stored reply and switching away and back. [Service boundary](app/src/test/java/com/kaiser/rivet/alarm/AlarmJobServiceTest.kt) fed a stale ID, the actual scheduled extras and a duplicate to the Android JobService on Robolectric. Only the matching delivery completed the isolated check. Tests moved the persisted target after testing the original schedule rather than sleeping ten hours. This is a host simulation, not a physical boot or a killed Linux process.
+
+**While work is in progress.** [Concurrent sockets](app/src/test/java/com/kaiser/rivet/ui/chess/ConcurrentChessTest.kt) held a real coordinator request and a separate game request on two local servers. Checked distinct headers, keys and bodies; double Ask; Stop game; restore and deliberately ask again; switch session/model; Stop task; release late callbacks and read saved sessions. One chat request and two explicitly requested game attempts, no game move in either transcript. Real provider limits and phone responsiveness remain open.
+
+**Ordinary calls.** The ordinary project send, tool-result continuation and chat-only attachment used three POSTs on C and D. With only the clock normalized, the same three SHA-256 digests matched at 21,787 / 22,168 / 1,183 UTF-8 bytes and 54 / 54 / 1 tools. The [wire test](app/src/test/java/com/kaiser/rivet/chat/BatchBWireControlTest.kt) also checks the stable prefix, tool results and absence of unused tools. The opted-in alarm schema, its separate wake and a requested chess move are extra, visible work. Tests measure request bytes and call counts, not tokenizer totals, cache hits, quota savings or cost.
+
+### Failures retained
+
+- Two earlier unfiltered Gradle daemons disappeared, one on C and one on an intermediate D. No totals from those attempts. On C, `NativeGrantEgressJiTTest` had missed the **revoked** title reply at line 160; on intermediate D it missed the **retained** one at line 164. The HTTP assertions for zero and one arrivals respectively had passed. An unchanged targeted C run passed 37/37 app checks plus 2/2 terminal. The complete D runs used separate compile and test invocations.
+- The first complete D app run passed 2,738/2,740. A new manifest test sorted only the actual action list, putting TIMEZONE_CHANGED before TIME_SET. Another test closed the process registry after a service callback, leaving a canceled scope for the next simulated boot. Running those service and receiver classes in order reproduced the same eight-second timeout: 2/3. Sorting both lists and giving each fixture a fresh application registry fixed the checks without changing production, timeouts or expected behavior. Eight repetitions of the same order: 24/24. Both complete D runs covered identical method names.
+- **Inherited timing issue, still open.** Both title methods passed in both complete D runs, but repeating each unchanged method 18 times gave retained/revoked passes of 18/17 on C and 17/16 on D. The failures were confined to the earlier UI snapshot. The [fixture](app/src/test/java/com/kaiser/rivet/chat/NativeGrantEgressJiTTest.kt#L150) accepts any idle state for title cases, before waiting for title completion. A separate diagnostic overlay kept those assertions and also checked the later idle UI, stored conversation and a freshly opened store. The original snapshot missed the answer in 1/48 C and 2/48 D diagnostics. All 96 showed the reply by title completion, exactly one saved reply, one on the later idle screen and one on reopening, with zero arrivals after revocation or one with access. The original test is unchanged. Diagnostic repetitions are not additional suite methods.
+
+- One intermediate alarm test left YOLO on for unrelated Ask cases. The fixture now restores the previous mode. A test using a simulated OS clock did not advance the JVM wall clock; the delivery checks instead make the stored ticket due. The existing turn coroutine was already 64,964 bytes on C. Splitting admission and coordinator work into suspend frames avoided the JVM method-size failure without adding a second coordinator or dispatcher.
+- Two static Python assertions initially still assumed the old header and transcript. Both now pin the exact extension and earlier controls. The first integrated Gradle attempt also encountered the old single-receiver assumption. These were source checks, not user actions or grant bypasses.
+- Two new goal probes caught an intermediate defect even though ordinary alarms passed: round 1 of 2 saved 1 instead of reserving 2, and the final round still offered a timer. Same direct alarm set on the intermediate implementation: 27/29 → 29/29 after the fix. Not another 29 parent reds.
+
+## Reproduction and open gates
+
+Linux, JDK 21, Android SDK 35, Gradle 8.13, offline dependencies including Robolectric, Python and the host C compiler. Set `RIVET_GRADLE` to an installed Gradle path or use the wrapper. `RIVET_INIT_SCRIPT` may point to an offline Robolectric init file. Both Git objects must be present. The [replay helper](scripts/batch_d_jit/replay.py) stages clean trees, overlays only the pinned test sources and checks named assertion sites. Input staging and Python replay were checked here; the matching Android run used Gradle-built classes and direct K2, not a second run of the helper's full Gradle path.
+
+```sh
+python3 -B scripts/batch_d_jit/replay.py --inputs-only
+python3 -B scripts/batch_d_jit/replay.py --python-only
+python3 -B scripts/batch_d_jit/replay.py
+./gradlew --offline --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process \
+  '-Dorg.gradle.jvmargs=-Xmx1360m -Dfile.encoding=UTF-8 -XX:ActiveProcessorCount=4' \
+  :app:compileDebugUnitTestKotlin :app:bundleDebugClassesToRuntimeJar \
+  :app:processDebugMainManifest :app:processReleaseMainManifest :app:mergeReleaseResources
+python3 -B scripts/batch_d_jit/verify_alarm_variant.py
+./gradlew --offline --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process \
+  '-Dorg.gradle.jvmargs=-Xmx1360m -Dfile.encoding=UTF-8 -XX:ActiveProcessorCount=4' \
+  :app:testDebugUnitTest --rerun :terminal-emulator:testDebugUnitTest --rerun --continue
+python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+python3 terminal-emulator/src/test/native/command-owner-death.py
+python3 terminal-emulator/src/test/native/command-shell-state.py
+python3 -B scripts/batch_d_jit/source_preflight.py
+```
+
+Unverified: actual device scheduler timing, reboot, process death, screen-off and memory pressure, install-over and signer, Termux provider interaction, network/provider quality and billing. No live Astra/Plan, API model, local inference, remote CI, merge or release. After the source/licensing and build decisions, use **one** approved combined phone update and one A–D tester report. Only the owner should consider a separately budgeted live Plan check; reporting coverage, read-token share and billed allowance are different.
+
+<details>
+<summary>Historical Batch C report at fdffb6b9, including earlier work</summary>
+
 # Batch C | Built-in terminal and Termux · 12 December 2026
 
 **The focused terminal checks passed. The full rerun passed, but two observations remain intermittent.** The host checks below do not establish a handset parity percentage. The 80–90% target is about useful tasks, not the fraction of green tests.
@@ -522,6 +605,8 @@ The project read, its tool follow-up and the next Chat only attachment together 
 In the separate empty 53-tool coordinator fixture, both sides measured 660 system bytes, 15,840 tool bytes and estimated inputs of 7,243 or 7,250 tokens depending on the model label. Its two loopback JSON bodies were 20,554 and 20,634 bytes on both sides, with the first differing byte at offset 780. The no-rise result applies only to the measured ordinary fixtures. Robolectric also printed SQLite CloseGuard warnings in both JUnit runs; passing request checks do not establish resource cleanup.
 
 These are local checks, **not** provider tokenization, cache-hit or billed-cost measurements. No paid or live model comparisons, actual local inference, handset, install-over, real account or WebView trial, low-RAM/device QA, hosted CI result or release verdict is claimed. A green local run cannot establish those or prove the earlier CI timing issue never recurs. Batch B runtime, credential isolation, pack revision and result-publication checks remain separate gates.
+
+</details>
 
 </details>
 
