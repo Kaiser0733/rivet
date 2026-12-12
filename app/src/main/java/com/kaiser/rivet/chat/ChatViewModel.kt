@@ -4107,7 +4107,7 @@ class ChatViewModel internal constructor(
             AgentStopReason.Completed -> null
             AgentStopReason.EmptyResponse -> ProviderError.EmptyResponse.text()
             AgentStopReason.WorkspaceChanged ->
-                "The project changed while Rivet was working, so it stopped. Completed changes remain."
+                "Rivet could no longer confirm the project or model connection, so it stopped. Completed changes remain."
             AgentStopReason.CheckpointUnavailable ->
                 "Rivet couldn't save its record of this step, so it stopped. Completed changes remain."
             AgentStopReason.ContextUnavailable -> contextUnavailableMessage()

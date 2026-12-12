@@ -7,7 +7,6 @@ import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
-import com.kaiser.rivet.provider.withModelId
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -147,6 +146,9 @@ internal class SubagentSupervisor(
                 "This chat's custom instructions are only approved for its current provider. Choose a worker on that provider.")
         }
 
+        val route = services.providerSource.composerRoutePin(entry.config)
+            ?: return SpawnValidation.Rejected("provider_changed", WORKER_ROUTE_CHANGED)
+        val assigned = entry.copy(assignedRoute = route)
         val loadResult = services.providerSource.loadFor(entry.config.id)
         if (loadResult is ProviderRuntimeResult.Failure) {
             return SpawnValidation.Rejected(
@@ -155,8 +157,25 @@ internal class SubagentSupervisor(
             )
         }
 
-        return SpawnValidation.Valid(brief, entry, skill)
+        if (!services.routes.matchesLoaded(assigned, (loadResult as ProviderRuntimeResult.Ready).config)) {
+            return SpawnValidation.Rejected("provider_changed", WORKER_ROUTE_CHANGED)
+        }
+        return SpawnValidation.Valid(brief, assigned, skill)
     }
+
+    suspend fun assignmentIsCurrent(entry: ResolvedPoolEntry): Boolean {
+        val route = entry.assignedRoute ?: return false
+        return services.workspaceIsCurrent() && services.routes.current(entry.config, route)
+    }
+
+    private fun routeRefused() = SpawnExecutionResult(
+        json = buildJsonObject {
+            put("error", "provider_changed")
+            put("retryable", false)
+            put("required_action", WORKER_ROUTE_CHANGED)
+        }.toString(),
+        error = true,
+    )
 
     suspend fun executeSpawn(
         brief: WorkerBrief,
@@ -243,6 +262,10 @@ internal class SubagentSupervisor(
                         retryOf = brief.retryOf,
                         createdAt = System.currentTimeMillis(),
                     )
+                    val route = entry.assignedRoute ?: return@withLock routeRefused()
+                    if (!assignmentIsCurrent(entry) || !services.routes.verify(worker, route, fresh = true)) {
+                        return@withLock routeRefused()
+                    }
                     updateWorker(worker)
                     services.workerStore.saveWorker(worker)
                     services.checkpointGate.beginRunBoundary("Before subagent: ${worker.job}")
@@ -288,7 +311,12 @@ internal class SubagentSupervisor(
                 workerJob.cancel()
             }
             try {
-                val loaded = services.providerSource.loadFor(entry.config.id)
+                val result = if (assignmentIsCurrent(entry)) services.providerSource.loadFor(entry.config.id)
+                    else ProviderRuntimeResult.Failure(WORKER_ROUTE_CHANGED)
+                val loaded = if (result is ProviderRuntimeResult.Ready &&
+                    !services.routes.matchesLoaded(entry, result.config)) {
+                    ProviderRuntimeResult.Failure(WORKER_ROUTE_CHANGED)
+                } else result
                 if (loaded is ProviderRuntimeResult.Failure) {
                     val failedRun = worker.toWorkerRun().finish(RunPhase.Failed, failure = loaded.message)
                     val failedRecord = worker.withWorkerRun(failedRun).copy(
@@ -311,7 +339,7 @@ internal class SubagentSupervisor(
                     return@launch
                 }
                 val apiKey = (loaded as ProviderRuntimeResult.Ready).apiKey
-                val runner = WorkerRunner(services)
+                val runner = WorkerRunner(services, requireNotNull(entry.assignedRoute))
                 val publisher = requireNotNull(coroutineContext[ContinuationInterceptor])
                 val finalRecord = withContext(Dispatchers.Default) {
                     runner.run(
@@ -612,7 +640,9 @@ internal class SubagentSupervisor(
         currentPauseReason = null
         val storedWorkers = services.workerStore.recoverWorkersForRun(runId, activeJobs.keys.toSet())
         val configs = services.providerSource.configs()
-        val resolvedPool = SubagentPool.resolve(services.poolState(), configs)
+        val pool = services.poolState()
+        val resolvedPool = SubagentPool.resolve(pool, configs)
+        val active = if (pool.allowAgentChoice) resolvedPool.entries else listOfNotNull(resolvedPool.fixed)
         val toSave = mutableListOf<WorkerRecord>()
         queueLock.withLock {
             for (record in storedWorkers) {
@@ -625,9 +655,11 @@ internal class SubagentSupervisor(
                     skill = record.skill,
                     retryOf = record.retryOf,
                 )
-                val config = configs.firstOrNull { it.id == record.configId }
-                if (config == null) {
-                    val missingMsg = "Provider config '${record.configId}' is unavailable."
+                val match = active.singleOrNull { it.config.id == record.configId && it.config.model == record.model }
+                val route = match?.let { services.providerSource.composerRoutePin(it.config) }
+                if (match == null || route == null || !services.routes.verify(record, route) ||
+                    !services.routes.current(match.config, route)) {
+                    val missingMsg = WORKER_ROUTE_CHANGED
                     val failedRun = record.toWorkerRun().finish(RunPhase.Failed, failure = missingMsg)
                     val failedRecord = record.withWorkerRun(failedRun).copy(
                         activity = null,
@@ -648,20 +680,9 @@ internal class SubagentSupervisor(
                     toSave += failedRecord
                     continue
                 }
-                val entry = resolvedPool.entries.firstOrNull {
-                    it.entry.configId == config.id && it.entry.model == record.model
-                } ?: resolvedPool.fixed?.takeIf {
-                    it.entry.configId == config.id && it.entry.model == record.model
-                } ?: SubagentPool.resolvedEntry(
-                    alias = "resumed",
-                    entry = PoolEntry(config.id, record.model),
-                    config = if (config.type == ProviderType.Local || config.model == record.model) config
-                        else config.withModelId(record.model),
-                    local = config.type == ProviderType.Local,
-                )
+                val entry = match.copy(assignedRoute = route)
                 val skill = record.skill?.let(::findSkill)
-                val resuming = record.state == RunPhase.Paused
-                val queuedRecord = if (resuming) {
+                val queuedRecord = if (record.state == RunPhase.Paused) {
                     record.copy(
                         state = RunPhase.Queued,
                         pauseReason = null,
@@ -675,7 +696,7 @@ internal class SubagentSupervisor(
                     record
                 }
                 if (queue.none { it.worker.id == queuedRecord.id }) {
-                    queue += QueuedWorker(queuedRecord, brief, entry, skill, resuming = resuming)
+                    queue += QueuedWorker(queuedRecord, brief, entry, skill, resuming = true)
                 }
             }
         }

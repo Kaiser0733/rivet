@@ -251,6 +251,17 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
         json.decodeFromString(RunRecord.serializer(), it).also { record -> check(record.id == id) }
     }
 
+    // Keep the digest separate from action outcomes: losing a receipt must not create a fresh assignment.
+    internal suspend fun verifyWorkerRoute(id: String, expected: String, fresh: Boolean): Boolean {
+        val file = "${directory(id)}/worker-route"
+        val prior = storage.read(file)
+        if (fresh && prior == null) {
+            storage.write(file, expected)
+            return storage.read(file) == expected
+        }
+        return prior == expected
+    }
+
     internal suspend fun deleteForSession(sessionId: String) {
         for (id in storage.directories(ROOT)) {
             if (loadForDispatch(id)?.sessionId == sessionId) storage.delete(path(id))
@@ -320,7 +331,9 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
         return recovered
     }
 
-    private fun path(id: String): String {
+    private fun path(id: String) = "${directory(id)}/run.json"
+
+    private fun directory(id: String): String {
         require(
             id.isNotEmpty() &&
                 id != "." &&
@@ -328,7 +341,7 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
                 !id.contains("..") &&
                 id.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }
         ) { "Invalid run id" }
-        return "$ROOT/$id/run.json"
+        return "$ROOT/$id"
     }
 
     companion object { const val ROOT = ".rivet/runs" }

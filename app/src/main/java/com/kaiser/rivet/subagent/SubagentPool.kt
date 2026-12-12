@@ -1,5 +1,6 @@
 package com.kaiser.rivet.subagent
 
+import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
@@ -38,6 +39,7 @@ data class ResolvedPoolEntry(
     val local: Boolean,
     val windowTokens: Int?,
     val priceTier: PriceTier,
+    internal val assignedRoute: ComposerRoutePin? = null,
 )
 
 enum class PriceTier(val wire: String?) {

@@ -1,6 +1,7 @@
 package com.kaiser.rivet.subagent
 
 import com.kaiser.rivet.agent.AgentApprovalGate
+import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.ActionAuthority
 import com.kaiser.rivet.agent.RunJournal
 import com.kaiser.rivet.agent.ScopedActionReceipts
@@ -120,7 +121,9 @@ internal class RunServices(
         { _, _, _, _ -> },
     val recordSpend: suspend (config: ProviderConfig, usage: AgentUsage?, estimated: Boolean) -> Unit =
         { _, _, _ -> },
-)
+) {
+    val routes = WorkerRoutes(this)
+}
 
 internal suspend fun RunServices.customPromptCanUse(config: ProviderConfig): Boolean =
     promptChoice.mode != UserPromptMode.Custom || customPromptRecipient?.allows(config) == true
@@ -131,6 +134,7 @@ internal suspend fun RunServices.customPromptCanUse(config: ProviderConfig): Boo
  */
 internal class WorkerRunner(
     private val services: RunServices,
+    private val assignedRoute: ComposerRoutePin? = null,
 ) {
     suspend fun run(
         initialWorker: WorkerRecord,
@@ -148,6 +152,11 @@ internal class WorkerRunner(
     ): WorkerRecord {
         var currentWorker = initialWorker
         val parentAuthority = services.parentAuthorityIsLive
+        val route = assignedRoute ?: services.providerSource.composerRoutePin(config)
+        if (route == null || !services.routes.current(config, route) ||
+            !services.routes.verify(initialWorker, route, fresh = !resuming && assignedRoute == null)) {
+            throw ProviderError.ProviderMessage(WORKER_ROUTE_CHANGED)
+        }
         val receiptLog = try {
             val sessionId = currentWorker.parentSessionId
             val journal = services.workerJournal
@@ -155,17 +164,13 @@ internal class WorkerRunner(
                 ScopedActionReceipts.open(journal, currentWorker.id, sessionId, resuming)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
-        val authority = parentAuthority?.let { live ->
-            ActionAuthority(
-                ownerIsLive = { live() && pauseSignal() == null && !stoppedByUser() },
-                // The same fence wraps the main worker call and summaries, and the
-                // provider adapters recheck it at their actual HTTP hand-off.
-                scopeIsLive = { services.workspaceIsCurrent() && services.customPromptCanUse(config) },
-                canDispatchEffects = !resuming || receiptLog?.ownsActionJournal == true,
-            )
-        }
+        val authority = ActionAuthority(
+            ownerIsLive = { parentAuthority?.invoke() != false && pauseSignal() == null && !stoppedByUser() },
+            scopeIsLive = { services.workspaceIsCurrent() && services.routes.current(config, route) },
+            canDispatchEffects = !resuming || receiptLog?.ownsActionJournal == true,
+        )
         val choice = services.promptChoice
-        if (choice.mode == UserPromptMode.Custom && (authority == null || !services.customPromptCanUse(config))) {
+        if (choice.mode == UserPromptMode.Custom && (parentAuthority == null || !services.customPromptCanUse(config))) {
             throw ProviderError.ProviderMessage("Custom instructions were not sent to a different provider.")
         }
         if (choice.mode == UserPromptMode.Custom && SecretRedactor.redact(choice.text, services.secretValues()) != choice.text) {
@@ -233,7 +238,7 @@ internal class WorkerRunner(
         var activeSummary = loadedTranscript?.summary ?: currentWorker.summary
         val composed = PromptComposition.build(config, workspace = true, tools = tools, choice = choice)
         val meteredClient = client.metered { usage, estimated -> services.recordSpend(config, usage, estimated) }
-        val metered = if (authority == null) meteredClient else meteredClient.inActionScope(authority)
+        val metered = meteredClient.inActionScope(authority)
         val context = ContextPreparation(
             store = services.workerStore,
             sessionId = currentWorker.id,
@@ -442,7 +447,7 @@ internal class WorkerRunner(
                     }
                 },
                 describeDestructive = { req -> executor?.describeDestructive(req) ?: req },
-                workspaceIsCurrent = authority?.let { it::isLive } ?: services.workspaceIsCurrent,
+                workspaceIsCurrent = authority::isLive,
                 mutationBlocker = { call ->
                     when (call.name) {
                         "run_command" -> services.commandBlocker()
