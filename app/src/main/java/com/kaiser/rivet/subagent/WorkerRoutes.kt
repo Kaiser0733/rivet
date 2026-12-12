@@ -13,7 +13,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 
 internal const val WORKER_ROUTE_CHANGED =
-    "Rivet couldn't confirm the original worker model or connection. Check Settings and start a new assignment."
+    "Rivet couldn't confirm the original worker model, connection or skill. Check Settings and start a new assignment."
 
 /** The user may select a different worker provider, but may not silently retarget an assigned job. */
 internal class WorkerRoutes(private val services: RunServices) {

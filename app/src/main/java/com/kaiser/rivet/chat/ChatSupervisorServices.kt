@@ -47,7 +47,7 @@ internal object ChatSupervisorServices {
         coordinatorConfig: () -> ProviderConfig,
         browserTools: BrowserTools,
         browserLease: BrowserDrivingLease,
-        createExecutor: (Set<String>) -> AgentToolExecutor?,
+        createExecutor: (Set<String>, ProviderConfig) -> AgentToolExecutor?,
         storeToolResult: suspend (String) -> String? = { null },
         projectInstructions: ProjectInstructions?,
         namedSkill: suspend (String) -> Skill?,

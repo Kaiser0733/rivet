@@ -49,6 +49,7 @@ import com.kaiser.rivet.browser.BrowserTools
 import com.kaiser.rivet.chat.ContextPreparation
 import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.chat.observeVision
+import com.kaiser.rivet.chat.skillBudgetBytes
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelLimitLearningPolicy
 import com.kaiser.rivet.provider.ProviderClient
@@ -88,7 +89,7 @@ internal class RunServices(
     val coordinatorConfig: () -> ProviderConfig? = { null },
     val browserTools: BrowserTools? = null,
     val browserLease: BrowserDrivingLease = BrowserDrivingLease(),
-    val createExecutor: (loadedSkills: Set<String>) -> AgentToolExecutor? = { null },
+    val createExecutor: (Set<String>, ProviderConfig) -> AgentToolExecutor? = { _, _ -> null },
     val storeToolResult: suspend (String) -> String? = { null },
     val extraTools: List<AgentToolDefinition> = emptyList(),
     val customPrepareTool: (suspend (workerId: String, call: AgentToolCall) -> PreparedAgentTool?)? = null,
@@ -172,7 +173,7 @@ internal class WorkerRunner(
             return skill != null && skill.modelInvocable && services.findSkill(name)?.revision() == skill.revision()
         }
         if (!sameSkill() || skill != null && (skill.renderForModel().toByteArray().size >
-                com.kaiser.rivet.agent.InternalContext.MAX_CONTENT_BYTES || !services.retainSkill(skill))) {
+                config.skillBudgetBytes() || !services.retainSkill(skill))) {
             throw ProviderError.ProviderMessage("Assigned skill changed or unavailable. Choose it again.")
         }
         val receiptLog = try {
@@ -199,7 +200,7 @@ internal class WorkerRunner(
             throw ProviderError.ProviderMessage("Remove keys or other credentials from the system prompt.")
         }
         val loadedSkills = setOfNotNull(skill?.name ?: initialWorker.skill)
-        val executor = services.createExecutor(loadedSkills)
+        val executor = services.createExecutor(loadedSkills, config)
         val tools = buildList {
             if (services.browserTools != null) addAll(BrowserTools.definitions)
             if (executor != null) addAll(AgentToolExecutor.definitions.filterNot {

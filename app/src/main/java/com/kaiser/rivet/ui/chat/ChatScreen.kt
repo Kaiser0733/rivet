@@ -526,7 +526,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     composerAckCount = state.composerAckCount,
                     commandAckCount = state.commandAckCount,
                     error = state.error, notice = state.notice, sessionId = state.currentSessionId,
-                    skills = pickerSkills,
+                    skills = pickerSkills, onPickSkill = chatViewModel::pickSkill,
                     onRequestSkills = chatViewModel::refreshSkillCatalog,
                     folderName = state.projectName,
                     folderPath = com.kaiser.rivet.ui.workspaceFolderPath(state.currentSessionWorkspaceId)
@@ -1999,6 +1999,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      skills: List<Skill> = emptyList(),
                      packs: List<PackChoice> = emptyList(),
                      onPickPack: suspend (PackChoice) -> Boolean = { false },
+                     onPickSkill: (Skill) -> Unit = {},
                      onRequestSkills: suspend () -> Unit = {},
                      folderName: String?, folderPath: String?,
                      onOpenProjects: () -> Unit,
@@ -2105,7 +2106,10 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                         }
                         val nextDraft = when (row.action) {
                             SlashAction.Goal -> "/goal "
-                            null -> row.skill?.let { "/${it.name} " } ?: draft
+                            null -> row.skill?.let {
+                                onPickSkill(it)
+                                "/${it.name} "
+                            } ?: draft
                             else -> ""
                         }
                         drafts = withDraft(drafts, sessionId, nextDraft)

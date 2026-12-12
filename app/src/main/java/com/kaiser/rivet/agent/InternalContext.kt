@@ -249,8 +249,10 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
                   snapshotAnchor: AgentMessage? = null, freezeSentPrefix: Boolean = false): List<AgentMessage> {
     if (freezeSentPrefix) {
         return messages.mapNotNull { message ->
-            if (message.role != AgentRole.Context) message.takeIf { it.internalContext == null }
-            else message.contextForWorkspace(workspace, enforceWorkspace)
+            if (message.role != AgentRole.Context) message.takeIf { it.internalContext == null }?.let {
+                if (it.composerPack == null && it.composerSkillRevision == null) it
+                else it.copy(composerPack = null, composerSkillRevision = null)
+            } else message.contextForWorkspace(workspace, enforceWorkspace)
                 ?.takeUnless(InternalContext::isDisplayOnly)?.toNativeMessage()
         }
     }

@@ -6,6 +6,9 @@ import android.provider.DocumentsContract
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.globalSkillsRoot
+import com.kaiser.rivet.storage.SkillPreferenceStore
+import com.kaiser.rivet.storage.SkillUse
 import com.kaiser.rivet.plugin.PluginPackStore
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
@@ -123,6 +126,7 @@ class PluginCoordinatorTest {
         withTimeout(10_000) { arrived.await() }
         assertEquals(1, requests.single().tools.count { it.name == requestRead.name })
         assertNull(chat.armedPack.value)
+        assertTrue(requests.single().messages.all { it.composerPack == null && it.composerSkillRevision == null })
     }
 
     private suspend fun done(expected: String) {
@@ -193,6 +197,55 @@ class PluginCoordinatorTest {
         chat.setSessionModel(id, SessionModelSelection(config.id, "other-model"))
         assertFalse("A different model needs its own selection", chat.send("Summarize."))
         assertTrue(requests.isEmpty())
+    }
+
+    @Test fun pickedGuideDoesNotFollowAReplacementBeforeSend() = runBlocking<Unit> {
+        val file = File(globalSkillsRoot(app.filesDir).apply { mkdirs() }, "guide.md")
+        val first = "---\nname: guide\ndescription: Test guide.\n---\nFirst body."
+        file.writeText(first)
+        chat.refreshSkillCatalog()
+        chat.pickSkill(chat.pickerSkills.value.single { it.name == "guide" })
+        file.writeText(first.replace("First", "Another"))
+        assertTrue(chat.send("/guide Review."))
+        val end = withTimeout(10_000) { chat.uiState.first { !it.streaming } }
+        assertTrue(end.error.orEmpty().contains("Choose it again"))
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test fun disablingAndRestoringAGuideRequiresANewSelection() = runBlocking<Unit> {
+        val before = chat.pickerSkills.value.single { it.name == "review-diff" }
+        chat.pickSkill(before)
+        val preferences = SkillPreferenceStore(app)
+        val key = preferences.key(before, null)
+        assertTrue(preferences.save(key, SkillUse.Disabled))
+        chat.refreshSkillCatalog()
+        assertFalse(chat.pickerSkills.value.any { it.name == before.name })
+        assertTrue(preferences.save(key, SkillUse.Manual))
+        chat.refreshSkillCatalog()
+        assertTrue(chat.send("/review-diff Review."))
+        val end = withTimeout(10_000) { chat.uiState.first { !it.streaming } }
+        assertTrue(end.error.orEmpty().contains("Choose it again"))
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test fun switchingChatsCannotMoveAReadOrQueueAnUnpinnedGuide() = runBlocking<Unit> {
+        startSelected()
+        assertFalse(chat.send("/review-diff Review."))
+        chat.newSession()
+        val other = withTimeout(10_000) {
+            chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId != id && it.currentSessionId != null }
+        }
+        assertNull(chat.armedPack.value)
+        assertTrue(other.messages.isEmpty())
+        release.complete(Unit)
+        withTimeout(12_000) { chat.runRegistry.activeRuns.first { id !in it } }
+        assertEquals(2, requests.size)
+        assertTrue(chat.uiState.value.messages.isEmpty())
+        chat.resumeSession(id)
+        withTimeout(12_000) {
+            chat.uiState.first { it.currentSessionId == id && it.messages.any { row -> row.text == "Done 2." } }
+        }
+        assertTrue(requests.last().messages.flatMap { it.toolResults }.single().content.contains("build.gradle.kts"))
     }
 
     @Test fun stopBeforeAProjectReadHasNoLateFollowUp() = runBlocking<Unit> {

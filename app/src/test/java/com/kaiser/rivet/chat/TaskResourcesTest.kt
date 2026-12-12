@@ -13,6 +13,8 @@ import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.plugin.PluginPackStore
 import com.kaiser.rivet.plugin.PluginProject
 import com.kaiser.rivet.plugin.notebook
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Rule
@@ -73,6 +75,31 @@ class TaskResourcesTest {
         skill = skill!!.copy(body = "Another.")
         assertFalse(resources.current())
         assertFalse(runtime().restore())
+    }
+
+    @Test fun changedVersionAloneInvalidatesThePinAndAWorkerRespectsItsOwnBudget() = runTest {
+        admit()
+        val selected = requireNotNull(skill).copy(fileDigest = "2".repeat(64), version = "1.0.0")
+        skill = selected
+        val resources = runtime()
+        assertTrue(resources.restore())
+        assertTrue(resources.loader(emptySet(), limit = 10)(call, "guide").error)
+        assertTrue(runtime(route.copy(modelId = "other")).restore())
+        assertTrue(resources.retain(selected))
+        skill = selected.copy(version = "1.0.1")
+        assertFalse(resources.current())
+        assertFalse(runtime().restore())
+    }
+
+    @Test fun parallelToolCallsCannotPublishTwoCopies() = runTest {
+        admit()
+        val resources = runtime()
+        val load = resources.loader(emptySet())
+        val results = List(2) { index ->
+            async { load(call.copy(id = "request-$index"), "guide") }
+        }.awaitAll()
+        assertEquals(1, results.count { "One." in it.content })
+        assertEquals(1, results.count { "already_loaded" in it.content })
     }
 
     @Test fun noNewGrantOnAMissOrOversizedSkill() = runTest {

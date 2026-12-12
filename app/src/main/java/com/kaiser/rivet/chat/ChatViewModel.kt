@@ -157,7 +157,6 @@ import com.kaiser.rivet.provider.providerClient
 import com.kaiser.rivet.provider.recommendedFallbackReasoning
 import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.provider.resolveChatGptAccessToken
-import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import com.kaiser.rivet.runtime.CHECKPOINT_TIMEOUT_MS
 import com.kaiser.rivet.runtime.checkpointDeadline
 import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
@@ -675,6 +674,19 @@ class ChatViewModel internal constructor(
         return true
     }
 
+    private data class PickedSkill(
+        val project: String?, val model: SessionModelSelection?, val name: String, val revision: String,
+    )
+
+    // A menu row is a snapshot, not permission to load whatever later wins that name.
+    private val pickedSkills = mutableMapOf<String?, PickedSkill>()
+    internal fun pickSkill(skill: Skill) {
+        val state = selectedState.value
+        if (armedPack.value?.session == state.currentSessionId) unarmPack()
+        pickedSkills[state.currentSessionId] = PickedSkill(state.currentSessionWorkspaceId,
+            state.modelSelection, skill.name, skill.revision())
+    }
+
     private val _pickerSkills = MutableStateFlow<List<Skill>>(emptyList())
     internal val pickerSkills = _pickerSkills.asStateFlow()
     private val skillPreferences = SkillPreferenceStore(getApplication<Application>())
@@ -851,13 +863,8 @@ class ChatViewModel internal constructor(
         id: String?, workspace: SafWorkspace?, route: ComposerRoutePin,
         project: PluginProject?, config: ProviderConfig,
     ): TaskResources {
-        val budget = when (config.resolvedContextWindowTokens()) {
-            in 1..4096 -> 768
-            in 4097..8192 -> 2048
-            else -> 8192
-        }
         return TaskResources(id?.let(::dataEpochs), scopeKey(workspace), route,
-            { name -> namedSkill(workspace, name) }, packs, project, budget)
+            { name -> namedSkill(workspace, name) }, packs, project, config.skillBudgetBytes())
     }
 
     private fun List<AgentMessage>.lastOtherProject(workspaceId: String?): Int =
@@ -881,6 +888,10 @@ class ChatViewModel internal constructor(
 
     private fun SessionRun.canAdoptLegacyDataScope(folders: List<LiveFolderBinding>): Boolean {
         // A historical reference can disqualify adoption, never grant new authority.
+        // Do not mistake a lost B record for a historical A conversation without a pin.
+        if (activeMessages.any { row ->
+                row.validatedContext()?.kind == com.kaiser.rivet.agent.SKILL_INVOCATION_KIND ||
+                row.toolResults.any { (it.name == PluginRegistry.TOOL || it.name == "skill") && !it.error } }) return false
         val usedExtraFolders = activeMessages.any { row ->
             row.validatedContext()?.takeIf { it.kind == RuntimeSnapshot.KIND }
                 ?.content?.contains("grants/") == true ||
@@ -1098,6 +1109,10 @@ class ChatViewModel internal constructor(
 
     private fun attachRun(owner: SessionRun) {
         showViewedProject(owner)
+        if (selectedRun.value !== owner) {
+            _pickerSkills.value = emptyList()
+            _packChoices.value = emptyList()
+        }
         selectedRun.value = owner
         wakeInbox(owner)
     }
@@ -1462,6 +1477,17 @@ class ChatViewModel internal constructor(
             if (command != BuiltInSlash.Goal) selectedState.update { it.copy(commandAckCount = it.commandAckCount + 1) }
             return true
         }
+        val requested = requestedSkill(trimmed)
+        val picked = pickedSkills[sessionId]?.takeIf { it.name == requested }
+        if (picked != null && (picked.project != project || picked.model != selectedModel ||
+                scope == ComposerProjectScope.ChatOnly)) {
+            owner.update { it.copy(notice = "Check the project and model, then choose the skill again.") }
+            return false
+        }
+        if (requested != null && runRegistry.activeRuns.value.values.any { !it.currentCloud || !it.providerKnown }) {
+            owner.update { it.copy(notice = "Wait for the current reply before choosing a skill.") }
+            return false
+        }
         val armed = armedPack.value?.takeIf { it.session == sessionId }
         if (armed != null) {
             if (armed.project != project || armed.selection != selectedModel ||
@@ -1473,7 +1499,7 @@ class ChatViewModel internal constructor(
         }
         if (owner.value.queuedMessageCount > 0 || inboxWrites[owner]?.isActive == true ||
             !inboxReady(owner.value) || runRegistry.isActive(owner)) {
-            if (requestedSkill(trimmed) != null) {
+            if (requested != null) {
                 owner.update { it.copy(notice = "Wait for this reply before choosing a skill.") }
                 return false
             }
@@ -1481,7 +1507,9 @@ class ChatViewModel internal constructor(
         } else {
             val message = snapshotComposerMessage(text, sessionId, scope, draftKeys, shared)
                 .copy(composerWorkspaceId = project, composerRoute = armed?.route,
+                    composerSkillRevision = picked?.revision,
                     composerPack = armed?.choice?.let { Json.encodeToString(PackChoice.serializer(), it) })
+            pickedSkills.remove(sessionId)
             clearComposerAttachmentDraft(sessionId, draftKeys, shared)
             acceptComposerMessage(owner, message, acknowledge = true)
         }
@@ -3136,6 +3164,11 @@ class ChatViewModel internal constructor(
                 turnSupport("selected skill") { projectDeadline(5_000) { namedSkill(workspace, name) } }
             }
             val gesture = selectedSkill?.let { skillGesture(trimmed, SkillCatalog(listOf(it), emptyList(), it.revision())) }
+            val expectedRevision = acceptedScope?.composerSkillRevision
+            if (!retryingInterrupted && expectedRevision != null && gesture?.skill?.revision() != expectedRevision) {
+                failBeforeStart("Selected skill changed or was disabled. Choose it again. Nothing was sent.", wasInterrupted)
+                return@launchRun
+            }
             val pick = acceptedScope?.composerPack?.let {
                 turnSupport("selected pack") { Json.decodeFromString(PackChoice.serializer(), it) }
             }
@@ -3312,14 +3345,14 @@ class ChatViewModel internal constructor(
             )
             fun externalMutation(call: AgentToolCall) =
                 phone != null && externalFileMutation(call, coordinatorFiles::grantAlias)
-            fun createExecutor(loadedSkills: Set<String>, coordinator: Boolean = false): AgentToolExecutor? {
+            fun createExecutor(loadedSkills: Set<String>, route: ProviderConfig, coordinator: Boolean = false): AgentToolExecutor? {
                 val selectedWorkspace = workspace
                 val files = if (coordinator) coordinatorFiles else projectFiles ?: return null
                 if (selectedWorkspace == null) return AgentToolExecutor(
                     files, downloader = projectDownloader, preparePhoneIntent = phone?.let { it::prepare },
                     prepareTermuxCommand = prepareTermux,
                     preparePhoneShot = prepareCapture,
-                    loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }),
+                    loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }, route.skillBudgetBytes()),
                     loadedSkills = loadedSkills,
                     externalDeletes = externalDeletes,
                     currentSessionId = { sessionId },
@@ -3343,7 +3376,7 @@ class ChatViewModel internal constructor(
                     pluginRead = if (coordinator && pick?.tool == true && plugin != null) {
                         { call -> PluginRegistry(packs, plugin).prepare(call, pick) }
                     } else null,
-                    loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }),
+                    loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }, route.skillBudgetBytes()),
                     loadedSkills = loadedSkills,
                     readCommandOutput = { id, identity -> identity?.let { runtime.cachedCommandOutput(id, it) } },
                     readToolOutput = { id ->
@@ -3385,7 +3418,7 @@ class ChatViewModel internal constructor(
             val executor = turnSupport("project tools") {
                 val loaded = gesture?.skill?.name ?: if (retryingInterrupted)
                     requestedSkill(acceptedScope?.text.orEmpty().trim()) else null
-                createExecutor(setOfNotNull(loaded), coordinator = true)
+                createExecutor(setOfNotNull(loaded), snapshot.config, coordinator = true)
             }
             activeSupervisor = null
             var subagentTools: SubagentTools? = null
@@ -3402,7 +3435,7 @@ class ChatViewModel internal constructor(
                         providerSource = providerSource, clientFactory = clientFactory, approvals = approvals,
                         checkpointGate = checkpoints, coordinatorConfig = { snapshot.config },
                         browserTools = requireNotNull(browserWithFiles(null)), browserLease = browserLease,
-                        createExecutor = { createExecutor(it) },
+                        createExecutor = { loaded, config -> createExecutor(loaded, config) },
                         storeToolResult = { content ->
                             withContext(Dispatchers.IO) {
                                 ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).save(content)

@@ -111,6 +111,7 @@ data class AgentMessage(
     val composerRoute: ComposerRoutePin? = null,
     val composerWorkspaceId: String? = null,
     val composerPack: String? = null,
+    val composerSkillRevision: String? = null,
 ) {
     val imagePaths: List<String> get() = listOfNotNull(userImagePath) + userImagePaths
 

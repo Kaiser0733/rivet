@@ -52,6 +52,7 @@ class PluginRegistryTest {
         assertNull(prepared.approval)
         assertEquals(native, prepared.execute().content)
         assertTrue(registry().prepare(call.copy(arguments = """{"other":"unused"}"""), pick).execute().error)
+        assertTrue(registry().prepare(call.copy(arguments = "not an object"), pick).execute().error)
         assertEquals(listOf(16, 32, 16, 32), reads)
     }
 

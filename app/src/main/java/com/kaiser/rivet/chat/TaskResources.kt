@@ -10,7 +10,6 @@ import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.SKILL_INVOCATION_KIND
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
-import com.kaiser.rivet.agent.SkillContext
 import com.kaiser.rivet.agent.renderForModel
 import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.revision
@@ -19,11 +18,22 @@ import com.kaiser.rivet.plugin.PackChoice
 import com.kaiser.rivet.plugin.PluginPackStore
 import com.kaiser.rivet.plugin.PluginProject
 import com.kaiser.rivet.plugin.validLocalId
+import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.resolvedContextWindowTokens
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+
+// The worker may have a smaller window than its coordinator. Never crop a guide mid-sentence.
+internal fun ProviderConfig.skillBudgetBytes(): Int = when (resolvedContextWindowTokens()) {
+    in 1..4096 -> 768
+    in 4097..8192 -> 2048
+    else -> 8192
+}
 
 /** A pin can disqualify a later dispatch. It can never grant a read. */
 internal class TaskResources(
@@ -97,31 +107,35 @@ internal class TaskResources(
     }
 
     // One selected body per worker or coordinator; retries reuse the recorded event.
-    fun loader(loaded: Set<String>, pick: PackChoice? = null): suspend (AgentToolCall, String) -> AgentToolResult {
-        val chosen = ConcurrentHashMap.newKeySet<String>().apply { addAll(loaded) }
-        return load@{ call, name ->
+    fun loader(loaded: Set<String>, pick: PackChoice? = null, limit: Int = budget):
+            suspend (AgentToolCall, String) -> AgentToolResult {
+        val chosen = loaded.toMutableSet()
+        val oneAtATime = Mutex()
+        suspend fun load(call: AgentToolCall, name: String): AgentToolResult {
             requireCurrentAction()
             fun unavailable() = AgentToolResult(call.id, call.name,
                 """{"error":"skill_not_found","retryable":false,"required_action":"Skill unavailable. Continue without it."}""",
                 error = true, summary = "Skill unavailable")
             if (name.startsWith("resource:")) {
                 val id = name.removePrefix("resource:")
-                if (pick == null || pick.tool || !validLocalId(id)) return@load unavailable()
+                if (pick == null || pick.tool || !validLocalId(id)) return unavailable()
                 val text = withContext(Dispatchers.IO) { packs.resolve(pick.ref).reference(pick.id, id) }
-                    ?: return@load unavailable()
-                if (text.toByteArray().size > budget || !current()) return@load unavailable()
+                    ?: return unavailable()
+                if (text.toByteArray().size > budget || !current()) return unavailable()
                 requireCurrentAction()
-                return@load AgentToolResult(call.id, call.name, text, summary = "Read reference $id")
+                return AgentToolResult(call.id, call.name, text, summary = "Read reference $id")
             }
-            if (pick != null && !pick.tool || chosen.isNotEmpty() && name !in chosen) return@load unavailable()
-            val skill = lookup(name) ?: return@load unavailable()
-            if (skill.modelInvocable && name !in chosen && !retain(skill)) return@load unavailable()
+            if (pick != null && !pick.tool || chosen.isNotEmpty() && name !in chosen) return unavailable()
+            val skill = lookup(name) ?: return unavailable()
+            if (skill.modelInvocable && name !in chosen &&
+                (skill.renderForModel().toByteArray().size > limit || !retain(skill))) return unavailable()
             requireCurrentAction()
             val catalog = SkillCatalog(listOf(skill), emptyList(), skill.revision())
             val result = skillToolResult(call, catalog, name, chosen)
             if (!result.error) chosen += name
-            result
+            return result
         }
+        return { call, name -> oneAtATime.withLock { load(call, name) } }
     }
 
     companion object {
