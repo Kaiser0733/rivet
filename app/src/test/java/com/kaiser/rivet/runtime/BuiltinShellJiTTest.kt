@@ -127,11 +127,11 @@ class BuiltinShellJiTTest {
 
     @Test fun historyIsPrivateRedactedAndResettable() = runBlocking(turn) {
         run("pwd")
-        run("export TRAIN=demo; export API_TOKEN=do-not-clone; export GIT_CONFIG_COUNT=99")
+        run("export TRAIN=demo CLOCK=day; export API_TOKEN=do-not-clone; export GIT_CONFIG_COUNT=99")
         val history = run("history")
         assertTrue(history, "pwd" in history && "export" in history)
         assertFalse("do-not-clone" in history || "demo" in history)
-        assertEquals("demo::", run("printf '%s:%s:%s' \"\$TRAIN\" \"\$API_TOKEN\" \"\$GIT_CONFIG_COUNT\""))
+        assertEquals("demo:day::", run("printf '%s:%s:%s:%s' \"\$TRAIN\" \"\$CLOCK\" \"\$API_TOKEN\" \"\$GIT_CONFIG_COUNT\""))
         withContext(TurnRunContext("other", tree.toString())) {
             assertEquals("", run("history"))
             assertEquals("", run("printf %s \"\$TRAIN\""))

@@ -2,7 +2,6 @@ package com.kaiser.rivet.runtime
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.system.Os
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -192,10 +191,7 @@ internal class Toolchain(context: Context) {
                     python?.takeIf { pythonReady }?.absolutePath, gitBinary?.absolutePath,
                     pipBinary?.takeIf { pythonReady }?.absolutePath).toMutableMap()
                 val fetch = nativeDir?.let { File(it, "librivetfetch.so") }
-                if (pythonReady && fetch?.isFile == true) {
-                    targets["wget"] = fetch.absolutePath
-                    if (!File("/system/bin/curl").canExecute()) targets["curl"] = fetch.absolutePath
-                }
+                targets += downloadTargets(fetch?.takeIf { pythonReady && it.isFile }, File("/system/bin/curl").canExecute())
                 syncLinks(farm, targets, pruneEmpty = true)
                 if (pythonReady) preparePip()
                 entryAudit = ToolchainEntryAudit.audit(
@@ -492,6 +488,14 @@ internal fun gitExecTargets(git: String?, remoteHttps: String?): Map<String, Str
     return targets
 }
 
+internal fun downloadTargets(launcher: File?, systemCurl: Boolean): Map<String, String> {
+    if (launcher == null) return emptyMap()
+    return buildMap {
+        put("wget", launcher.absolutePath)
+        if (!systemCurl) put("curl", launcher.absolutePath)
+    }
+}
+
 /** Compares wanted links with the links already on disk, regardless of target shape. */
 internal fun planLinks(wanted: Map<String, String>, existing: Map<String, String>): FarmPlan =
     FarmPlan(
@@ -519,7 +523,7 @@ private fun publishedLinks(root: File?): Map<String, String> {
     if (root == null || !root.isDirectory) return emptyMap()
     val links = LinkedHashMap<String, String>()
     for (child in root.listFiles().orEmpty()) {
-        links[child.name] = try { Os.readlink(child.absolutePath) }
+        links[child.name] = try { Files.readSymbolicLink(child.toPath()).toString() }
         catch (_: Exception) { child.absolutePath }
     }
     return links
@@ -534,7 +538,7 @@ private fun syncLinks(root: File, wanted: Map<String, String>, pruneEmpty: Boole
     for (directory in directories) {
         directory.listFiles()?.forEach { child ->
             try {
-                existing[child.relativeTo(root).path] = Os.readlink(child.absolutePath)
+                existing[child.relativeTo(root).path] = Files.readSymbolicLink(child.toPath()).toString()
             } catch (_: Exception) {
                 // A real file or directory is not one of our links.
             }
@@ -547,7 +551,7 @@ private fun syncLinks(root: File, wanted: Map<String, String>, pruneEmpty: Boole
         link.parentFile?.mkdirs()
         link.delete()
         try {
-            Os.symlink(wanted.getValue(name), link.absolutePath)
+            Files.createSymbolicLink(link.toPath(), File(wanted.getValue(name)).toPath())
         } catch (_: Exception) {
             // One link that cannot be made must not stop the rest.
         }

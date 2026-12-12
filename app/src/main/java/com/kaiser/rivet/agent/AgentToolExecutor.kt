@@ -520,6 +520,9 @@ class AgentToolExecutor(
                         blockedReason = ApprovalPolicy.blockedCommandReason(args.command),
                     ) {
                         execute(call) {
+                            if (com.kaiser.rivet.runtime.currentShell() !== shell || shell?.state !== reviewed) {
+                                throw ActionNoLongerAuthorized("approval_changed")
+                            }
                             val result = runCommand?.invoke(args.command, cwd, builtinCommandTimeout(args.timeoutMs.toLong()))
                                 ?: throw AgentWorkspaceFailure("runtime_unavailable")
                             commandResult(call, result, args)

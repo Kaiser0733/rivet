@@ -527,7 +527,9 @@ internal class WorkerRunner(
                 },
             )
 
-            val runResult = withContext(com.kaiser.rivet.runtime.TurnRunContext(currentWorker.parentSessionId, currentWorker.workspaceId)) {
+            val workerTurn = com.kaiser.rivet.runtime.TurnRunContext(currentWorker.parentSessionId, currentWorker.workspaceId)
+            workerTurn.shell = null
+            val runResult = withContext(workerTurn) {
                 loop.run(
                     initial = durable.toList(),
                     tools = composed.tools,

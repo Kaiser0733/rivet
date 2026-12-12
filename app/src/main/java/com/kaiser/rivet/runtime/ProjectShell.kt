@@ -88,13 +88,16 @@ internal class ProjectShell(val workspace: String) {
 internal class ShellFrame private constructor(private val names: List<String>) : OutputStream(), CoroutineContext.Element {
     companion object Key : CoroutineContext.Key<ShellFrame> {
         private val mutation = Regex("""(?:^|[;\s|&])(?:cd|export|unset)(?:\s|$)""")
-        private val exported = Regex("""(?:^|[;\s|&])export[ \t]+([A-Za-z][A-Za-z0-9_]{0,47})(?=[=;\s]|$)""")
+        private val exported = Regex("""(?:^|[;\s|&])export[ \t]+([^;\r\n|&]+)""")
+        private val assignment = Regex("""(?:^|[ \t])([A-Za-z][A-Za-z0-9_]{0,47})(?==|$)""")
+        private val permitId = Regex("[0-9a-f]{32}")
         private val reserved = Regex(
             """^(?:RIVET|HOME|PATH|PWD|OLDPWD|CDPATH|SHELL|ENV|BASH|KSH|SHLVL|TERM|TMP|TEMP|LANG|LC_|IFS|LD_|DYLD_|GIT|SSH|SSL|CURL|REQUESTS|PIP|PYTHON|ANDROID|JAVA|NODE|HTTP|HTTPS|NO_PROXY|ALL_PROXY|XDG|BUNDLE|RUBY|PERL|MAKE|EDITOR|PAGER|PS[0-9])|KEY|AUTH|CRED|COOKIE|PASS|TOKEN|SECRET|SESSION|PROXY|CERT|PRIVATE|BEARER|SIGNATURE""",
             RegexOption.IGNORE_CASE)
         fun forCommand(command: String, state: ProjectShell.State): ShellFrame? {
             if (!mutation.containsMatchIn(command)) return null
-            val keys = exported.findAll(command).map { it.groupValues[1] }.filterNot(reserved::containsMatchIn)
+            val keys = exported.findAll(command).flatMap { assignment.findAll(it.groupValues[1].trim()) }
+                .map { it.groupValues[1] }.filterNot(reserved::containsMatchIn)
             return ShellFrame((state.exports.keys.asSequence() + keys).distinct().take(24).toList())
         }
     }
@@ -110,7 +113,7 @@ internal class ShellFrame private constructor(private val names: List<String>) :
     fun wrap(command: String): String {
         // Only identifier names enter this script. Values cross exec as data, never shell text.
         val fields = names.joinToString(" ") { "\"\${$it+x}\" \"\${$it-}\"" }
-        val save = """{ set +x; command printf '%s\0' "$(command pwd -P)" $fields done; } >&9 2>/dev/null"""
+        val save = """{ set +x; command -p printf '%s\0' "$(command -p pwd -P)" $fields done; } >&9 2>/dev/null"""
         return "trap " + "'" + save.replace("'", "'\\''") + "' EXIT\n" + command
     }
 
@@ -127,7 +130,8 @@ internal class ShellFrame private constructor(private val names: List<String>) :
         for ((index, name) in names.withIndex()) {
             val value = fields[2 + index * 2]
             if (fields[1 + index * 2] == "x" && value.length <= 256 &&
-                value.none(Char::isISOControl) && !sensitive(value)) exports[name] = value
+                value.none(Char::isISOControl) && !sensitive(value) && !permitId.containsMatchIn(value) &&
+                "/.python-runs/" !in value && CommandRedactor.redact(value) == value) exports[name] = value
         }
         return ProjectShell.State(relative, worktreeCwdKey(directory.path), exports, history)
     }

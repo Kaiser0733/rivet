@@ -3250,7 +3250,7 @@ class ChatViewModel internal constructor(
             val capturedGrants = grantBindings.associateBy { it.grant.id }
             val folderGrants = grantBindings.map { it.grant }
             val liveFolderBindings = grantBindings.filter { it.grant.read }
-            if (!chatOnly && !lostProject && sessionId != null) {
+            val liveScope = if (!chatOnly && !lostProject && sessionId != null) {
                 val scope = dataScope(admittedProject, liveFolderBindings)
                 val other = activeMessages.lastOtherProject(projectId)
                 val hasCurrentTail = activeMessages.getOrNull(other)?.validatedContext()?.let {
@@ -3265,23 +3265,28 @@ class ChatViewModel internal constructor(
                     safeToPin = (workspaceChangedForHistory && !hasCurrentTail) ||
                         owner.canAdoptLegacyDataScope(liveFolderBindings))
                 if (admission != ActionDataEpochAdmission.Live) {
+                    commandShells.forget(sessionId)
                     val message = if (admission == ActionDataEpochAdmission.Unavailable)
                         "Rivet couldn't verify saved access for this chat. Nothing was sent."
                     else "This chat's folder access changed. Open a new chat to use the current folders. Your history is still here."
                     failBeforeStart(message, wasInterrupted)
                     return@launchRun
                 }
+                scope
+            } else {
+                sessionId?.let(commandShells::forget)
+                null
             }
             actionContext?.let { turn ->
-                turn.shell = if (!chatOnly && !lostProject && sessionId != null && workspaceId != null) {
-                    commandShells.bind(sessionId, workspaceId, dataScope(admittedProject, liveFolderBindings).stamp,
-                        admittedProvider, turnAutonomy)
+                turn.shell = if (liveScope != null && sessionId != null && workspaceId != null) {
+                    commandShells.bind(sessionId, workspaceId, liveScope.stamp, admittedProvider, turnAutonomy)
                 } else null
-                turn.sensitive = { SecretRedactor.redact(it, promptSecrets) != it }
+                turn.sensitive = { value -> SecretRedactor.redact(value, promptSecrets) != value }
             }
             val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
                 admittedProvider, plugin, snapshot.config)
             if (!resources.restore()) {
+                sessionId?.let(commandShells::forget)
                 failBeforeStart(TaskResources.RESELECT, wasInterrupted)
                 return@launchRun
             }
