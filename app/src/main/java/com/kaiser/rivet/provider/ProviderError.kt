@@ -26,6 +26,7 @@ sealed class ProviderError(message: String) : Exception(message) {
     class OutputLimitExceeded(
         val reportedLimitTokens: Int? = null,
         val attemptedTokens: Long? = null,
+        val canClamp: Boolean = true,
     ) : ProviderError("output limit exceeded")
     class ModelNotFound(val model: String) : ProviderError("model not found: $model")
     class UnsupportedEndpoint : ProviderError("endpoint not supported")
@@ -61,7 +62,9 @@ sealed class ProviderError(message: String) : Exception(message) {
         is ResourceExhausted -> "The provider's request capacity is exhausted. Wait before trying again or choose another model."
         is UsageLimit -> "The provider account has reached its usage limit. Check its billing or usage settings."
         is ContextOverflow -> "The model's context is full. Rivet could not reduce this request enough to continue."
-        is OutputLimitExceeded -> "The model's output limit is lower than Rivet requested. Rivet will use the smaller limit next time."
+        is OutputLimitExceeded -> if (canClamp)
+            "The model's output limit is lower than Rivet requested. Rivet will use the smaller limit next time."
+        else "ChatGPT rejected the output limit. Rivet can't lower it on this connection."
         is ModelNotFound -> "Model \"$model\" was not found by this provider."
         is UnsupportedEndpoint -> "This endpoint is not supported by the provider."
         is UnsupportedConfiguration -> "This model's output limit is too small for manual thinking. Select a model with a larger output limit or set reasoning to Provider default."

@@ -28,6 +28,7 @@ import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.StarterBrief
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import com.kaiser.rivet.provider.AgentRequest
+import com.kaiser.rivet.provider.PlanReceipt
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.contextInputTokens
@@ -80,6 +81,7 @@ data class SessionUsage(
     val latestIsCompaction: Boolean = false,
     val titleRequests: Int = 0,
     val latestIsTitle: Boolean = false,
+    val plan: PlanUsage? = null,
 )
 
 data class ContextEstimate(val tokens: Long?, val source: String)
@@ -354,6 +356,7 @@ internal class CodingSessions(
             db.delete("usage", "session_id=?", arrayOf(id))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+            db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
@@ -571,6 +574,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+            db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
@@ -987,6 +991,22 @@ internal class CodingSessions(
         }
     }
 
+    private fun planUsage(db: SQLiteDatabase, id: String): PlanUsage? =
+        meta(db, "plan-posts-$id")?.let { json.decodeFromString(PlanUsage.serializer(), it) }
+
+    internal suspend fun recordPlanReceipt(id: String, receipt: PlanReceipt, worker: Boolean) = onDatabase { db ->
+        db.beginTransaction()
+        try {
+            header(db, id)
+            val next = (planUsage(db, id) ?: PlanUsage()).add(receipt, worker)
+            putMeta(db, "plan-posts-$id", json.encodeToString(PlanUsage.serializer(), next))
+            db.setTransactionSuccessful()
+            next
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     suspend fun usage(sessionId: String): SessionUsage = onDatabase { db ->
         val totals = db.rawQuery("SELECT SUM(input_tokens),SUM(output_tokens)," +
             "SUM(CASE WHEN source='reported' THEN 1 ELSE 0 END)," +
@@ -1027,7 +1047,8 @@ internal class CodingSessions(
         SessionUsage(totals[0], totals[1], requireNotNull(totals[2]).toInt(), requireNotNull(totals[3]).toInt(), latest.first?.inputTokens, latest.second,
             extra[0], extra[1], extra[2], extra[3], extra[4], compaction.first, compaction.second, compaction.third,
             latest.first, latest.third?.startsWith("compaction-") == true, titles,
-            latest.third?.startsWith("title-") == true)
+            latest.third?.startsWith("title-") == true,
+            runCatching { planUsage(db, sessionId) }.getOrNull())
     }
 
     private suspend fun <T> onDatabase(block: suspend (SQLiteDatabase) -> T): T = withContext(Dispatchers.IO) {

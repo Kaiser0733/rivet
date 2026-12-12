@@ -9,8 +9,13 @@ import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.modelMessages
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -23,6 +28,19 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+internal val ProviderConfig.nativePlan: Boolean
+    get() = type == ProviderType.ChatGptPlan &&
+        Endpoints.openAiResponses(baseUrl) == "https://api.openai.com/v1/responses"
+
+private val prefixModels = setOf("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra")
+
+// Only schema object keys are unordered. Arrays, argument strings and tool receipts are not.
+private fun stableSchema(value: JsonElement): JsonElement = when (value) {
+    is JsonObject -> JsonObject(value.toSortedMap().mapValues { stableSchema(it.value) })
+    is JsonArray -> JsonArray(value.map(::stableSchema))
+    is JsonPrimitive -> value
+}
+
 // Sign in with ChatGPT (SIWC) inference client. Talks to the Responses API
 // (POST /v1/responses), NOT /chat/completions — the wire format, SSE events,
 // and model list shape are all different from OpenAiCompatibleClient.
@@ -31,7 +49,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 internal class ChatGptPlanClient(
     private val config: ProviderConfig,
     private val accessToken: String,
+    private val observe: (suspend (PlanReceipt) -> Unit)? = null,
 ) : ProviderClient {
+
+    fun observing(sink: suspend (PlanReceipt) -> Unit): ChatGptPlanClient =
+        if (config.nativePlan) ChatGptPlanClient(config, accessToken, sink) else this
 
     override suspend fun listModels(): List<ModelInfo> {
         val request = base(Endpoints.openAiModels(config.baseUrl)).get().build()
@@ -68,30 +90,36 @@ internal class ChatGptPlanClient(
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
             }
         } else source to emptyMap()
+        // GPT-6.2+ renders top-level instructions after the last cacheable boundary.
+        val prefix = config.nativePlan && request.model in prefixModels
+        val tools = if (prefix) request.tools.sortedBy { it.name } else request.tools
         val body = buildJsonObject {
             put("model", request.model)
-            // Responses API system prompt field; the agent's project
-            // instructions live here, so it must not be dropped.
-            if (request.system.isNotEmpty()) put("instructions", request.system)
+            if (!prefix && request.system.isNotEmpty()) put("instructions", request.system)
             put("store", false)
             put("stream", true)
             put("input", buildJsonArray {
+                if (prefix && request.system.isNotEmpty()) add(buildJsonObject {
+                    put("role", "developer")
+                    put("content", request.system)
+                })
                 messages.forEach { message ->
                     responsesInputItems(message, images).forEach(::add)
                 }
             })
-            if (request.tools.isNotEmpty()) put("tools", buildJsonArray {
-                request.tools.forEach { tool -> add(buildJsonObject {
+            if (tools.isNotEmpty()) put("tools", buildJsonArray {
+                tools.forEach { tool -> add(buildJsonObject {
                     put("type", "function")
                     put("name", tool.name)
                     put("description", tool.description)
-                    put("parameters", tool.parameters)
+                    put("parameters", if (prefix) stableSchema(tool.parameters) else tool.parameters)
                 }) }
             })
             responsesEffort(request.reasoning)?.let { effort ->
                 put("reasoning", buildJsonObject { put("effort", effort) })
             }
-            config.resolvedManualMaxOutputTokens(request.model)?.let {
+            // SIWC preview rejects output caps. Manual values still reserve local context space.
+            if (!config.nativePlan) config.resolvedManualMaxOutputTokens(request.model)?.let {
                 put("max_output_tokens", it)
             }
         }
@@ -99,10 +127,41 @@ internal class ChatGptPlanClient(
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = ResponsesAgentStream(onReasoning = onReasoning, onDelta = onDelta, model = request.model)
-        http.responsesSse(httpRequest) { payload ->
-            stream.accept(payload)
+        val exchanges = if (config.nativePlan) PlanExchanges() else null
+        val transport = if (exchanges == null) http else http.newBuilder()
+            .retryOnConnectionFailure(false).eventListener(exchanges).build()
+        try {
+            transport.responsesSse(httpRequest, onEvent = stream::accept)
+            val result = stream.response()
+            if (config.nativePlan && result.text.isBlank() && result.toolCalls.isEmpty()) {
+                throw ProviderError.InvalidResponse("empty completed response", ProviderError.EmptyResponse.text())
+            }
+            return result
+        } catch (failure: ProviderError) {
+            val error = when {
+                failure is ProviderError.OutputLimitExceeded ->
+                    ProviderError.OutputLimitExceeded(failure.reportedLimitTokens, failure.attemptedTokens, canClamp = false)
+                exchanges == null -> failure
+                // Even a disconnect before the first response byte can hide billed work.
+                exchanges.mayHaveRun() && (failure is ProviderError.Network || failure is ProviderError.Timeout) ->
+                    ProviderError.IncompleteGeneration("interrupted stream")
+                failure is ProviderError.IncompleteGeneration && failure.truncatedToolCalls.isNotEmpty() ->
+                    ProviderError.IncompleteGeneration(failure.reason, failure.partialText)
+                stream.terminal != null && failure is ProviderError.ResourceExhausted ->
+                    ProviderError.InvalidResponse("terminal capacity failure", failure.text())
+                else -> failure
+            }
+            error.retainUsage(stream.finalUsage)
+            throw error
+        } finally {
+            val retry = currentCoroutineContext()[ModelRetry] != null
+            exchanges?.receipt(stream, retry, request.purpose)?.let { receipt ->
+                withContext(NonCancellable) {
+                    try { observe?.invoke(receipt) }
+                    catch (_: Exception) { /* Diagnostics must not replay or invalidate a completed call. */ }
+                }
+            }
         }
-        return stream.response()
     }
 
     private fun base(url: String): Request.Builder {
@@ -210,22 +269,23 @@ internal class ResponsesAgentStream(
         var id: String? = null,
         var name: String? = null,
         val arguments: StringBuilder = StringBuilder(),
-        var done: Boolean = false,
     )
 
     private val text = StringBuilder()
     private val reasoning = StringBuilder()
     private val toolCalls = sortedMapOf<Int, PendingCall>()
-    private var usage: AgentUsage? = null
+    @Volatile var finalUsage: AgentUsage? = null
+        private set
     private var terminalError: ProviderError? = null
-    private var completed = false
-    private var itemDone = false
+    @Volatile var terminal: PlanTerminal? = null
+        private set
 
     fun accept(payload: String) {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
-        when (root["type"]?.str()) {
+        if (terminal != null) throw ProviderError.InvalidResponse("event after terminal response")
+        val type = root["type"]?.str()
+        when (type) {
             "response.output_text.delta", "response.refusal.delta" -> {
-                itemDone = false
                 root["delta"]?.str()?.takeIf { it.isNotEmpty() }?.let { value ->
                     text.append(value); onDelta(value)
                 }
@@ -236,19 +296,9 @@ internal class ResponsesAgentStream(
                     reasoning.append(value); onReasoning(value)
                 }
             }
-            "response.output_text.done", "response.refusal.done" -> {
-                itemDone = true
-            }
-            "response.function_call_arguments.done" -> {
-                val index = root["output_index"]?.jsonPrimitive?.intOrNull
-                if (index != null) toolCalls[index]?.done = true
-                itemDone = true
-            }
-            "response.completed", "response.done" -> {
-                completed = true
-                root["response"]?.obj()?.get("usage")?.obj()?.let { usage = responsesUsage(it) }
-            }
+            "response.completed" -> finish(PlanTerminal.Completed, root)
             "response.failed" -> {
+                finish(PlanTerminal.Failed, root)
                 // Provider-specific error mapping lives here (rivet §13):
                 // subscription_sharing_* codes never reach the generic httpError().
                 val error = root["response"]?.obj()?.get("error")?.obj()
@@ -260,6 +310,7 @@ internal class ResponsesAgentStream(
                 }
             }
             "error" -> {
+                finish(PlanTerminal.Failed, root)
                 val error = root["error"]?.obj()
                 val code = error?.get("code")?.str()
                     ?: error?.get("type")?.str()
@@ -272,6 +323,7 @@ internal class ResponsesAgentStream(
                 }
             }
             "response.incomplete" -> {
+                finish(PlanTerminal.Incomplete, root)
                 val reason = root["response"]?.obj()
                     ?.get("incomplete_details")?.obj()?.get("reason")?.str()
                 terminalError = ProviderError.IncompleteGeneration(reason ?: "incomplete")
@@ -279,15 +331,9 @@ internal class ResponsesAgentStream(
             "response.output_item.added" -> {
                 val item = root["item"]?.obj() ?: return
                 val type = item["type"]?.str()
-                if (type == "message") {
-                    itemDone = false
-                    return
-                }
                 if (type != "function_call") return
                 val index = root["output_index"]?.jsonPrimitive?.intOrNull ?: return
-                itemDone = false
                 val pending = toolCalls.getOrPut(index) { PendingCall() }
-                pending.done = false
                 pending.id = item["call_id"]?.str() ?: item["id"]?.str()
                 pending.name = item["name"]?.str()
                 item["arguments"]?.str()?.let { pending.arguments.append(it) }
@@ -304,24 +350,23 @@ internal class ResponsesAgentStream(
                         if (pending.arguments.isEmpty()) {
                             item["arguments"]?.str()?.let { pending.arguments.append(it) }
                         }
-                        pending.done = true
                     }
-                    itemDone = true
-                } else if (type == "message") {
-                    itemDone = true
                 }
             }
             "response.function_call_arguments.delta" -> {
                 val index = root["output_index"]?.jsonPrimitive?.intOrNull ?: return
-                itemDone = false
                 val pending = toolCalls.getOrPut(index) { PendingCall() }
-                pending.done = false
                 root["delta"]?.str()?.let { pending.arguments.append(it) }
             }
         }
     }
 
-    fun response(): AgentResponse {
+    private fun finish(outcome: PlanTerminal, root: JsonObject) {
+        finalUsage = root["response"]?.obj()?.get("usage")?.obj()?.let(::responsesUsage)
+        terminal = outcome
+    }
+
+    fun response(): AgentResponse = withFinalUsage({ finalUsage }) {
         terminalError?.let { err ->
             if (err is ProviderError.IncompleteGeneration && err.isLengthCut && toolCalls.isNotEmpty()) {
                 val truncatedCalls = toolCalls.entries.mapIndexed { idx, (_, pending) ->
@@ -343,11 +388,9 @@ internal class ResponsesAgentStream(
             }
             throw err
         }
-        val allCallsDone = toolCalls.values.all { it.done }
-        val finishedCleanly = completed ||
-            (allCallsDone && itemDone && (text.isNotEmpty() || toolCalls.isNotEmpty()))
-        if (!finishedCleanly) throw ProviderError.IncompleteGeneration("incomplete stream")
-        return AgentResponse(
+        // An item ending does not certify the response, especially a pending tool call.
+        if (terminal != PlanTerminal.Completed) throw ProviderError.IncompleteGeneration("incomplete stream")
+        AgentResponse(
             text = text.toString(),
             toolCalls = toolCalls.values.map { pending ->
                 AgentToolCall(
@@ -358,7 +401,7 @@ internal class ResponsesAgentStream(
                     pending.arguments.toString(),
                 )
             },
-            usage = usage,
+            usage = finalUsage,
             reasoning = reasoning.takeIf { it.isNotEmpty() }?.let { text ->
                 AgentReasoning("chatgpt", model,
                     listOf(AgentReasoningBlock(text.toString())))
@@ -367,16 +410,25 @@ internal class ResponsesAgentStream(
     }
 }
 
+internal enum class PlanTerminal { Completed, Failed, Incomplete }
+
 private fun responsesUsage(usage: JsonObject): AgentUsage? {
     fun JsonObject.count(key: String): Long? =
-        get(key)?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 }
+        (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it >= 0 }
+
     val input = usage.count("input_tokens")
     val output = usage.count("output_tokens")
-    val total = usage.count("total_tokens")
-    val cached = (usage["input_tokens_details"] as? JsonObject)?.count("cached_tokens")
+    val total = usage.count("total_tokens")?.takeIf {
+        input == null || output == null || (it >= input && it - input == output)
+    }
+    val details = usage["input_tokens_details"] as? JsonObject
+    val read = details?.count("cached_tokens")
+    val written = details?.count("cache_write_tokens")
+    val validCache = input == null || (read ?: 0L) <= input - (written ?: 0L)
     val reasoning = (usage["output_tokens_details"] as? JsonObject)?.count("reasoning_tokens")
-    if (input == null && output == null && total == null && cached == null && reasoning == null) return null
-    return AgentUsage(input, output, cacheReadTokens = cached, reasoningTokens = reasoning, totalTokens = total)
+        ?.takeIf { output == null || it <= output }
+    return AgentUsage(input, output, read.takeIf { validCache }, reasoning, total, written.takeIf { validCache })
+        .takeUnless { it == AgentUsage() }
 }
 
 // SSE reader for the Responses API: same structure, bounds, and cancellation

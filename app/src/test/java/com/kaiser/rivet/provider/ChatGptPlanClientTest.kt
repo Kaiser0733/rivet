@@ -174,12 +174,11 @@ class ChatGptPlanClientTest {
         }
     }
 
-    @Test fun itemDoneWithContentAcceptsResponseWithoutCompletedEvent() {
+    @Test fun itemDoneCannotReplaceTheCompletedEvent() {
         val stream = ResponsesAgentStream {}
         stream.accept("""{"type":"response.output_text.delta","delta":"complete answer"}""")
         stream.accept("""{"type":"response.output_text.done","text":"complete answer"}""")
-        val response = stream.response()
-        assertEquals("complete answer", response.text)
+        org.junit.Assert.assertThrows(ProviderError.IncompleteGeneration::class.java) { stream.response() }
     }
 
     @Test fun streamAccumulatesFunctionCalls() {

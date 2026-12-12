@@ -3,6 +3,7 @@ package com.kaiser.rivet.agent
 import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
 import java.util.concurrent.atomic.AtomicReference
 
+import com.kaiser.rivet.provider.ModelRetry
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.jsonNestingWithinLimit
 import com.kaiser.rivet.provider.requestRetryDelay
@@ -180,7 +181,7 @@ class AgentLoop(
                         messages.addAll(reduced)
                     }
                     if (contextFootprint(messages.toList()) >= before) throw overflow
-                    requestWithRetry(streamed)
+                    requestWithRetry(streamed, retry = true)
                 }
             } catch (_: WorkspaceChangedDuringRetry) {
                 return result(AgentStopReason.WorkspaceChanged)
@@ -189,6 +190,7 @@ class AgentLoop(
             } catch (_: ProviderError.EmptyResponse) {
                 return result(AgentStopReason.EmptyResponse)
             } catch (limit: ProviderError.OutputLimitExceeded) {
+                if (!limit.canClamp) throw limit
                 try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
                 val cap = limit.reportedLimitTokens?.takeIf { it > 0 }
@@ -197,7 +199,7 @@ class AgentLoop(
                     try { applyOutputLimit(cap) } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { throw limit }
                     onRequestRetry()
-                    return applyResponse(requestWithRetry(streamed))
+                    return applyResponse(requestWithRetry(streamed, retry = true))
                 }
                 throw limit
             } catch (incomplete: ProviderError.IncompleteGeneration) {
@@ -296,11 +298,14 @@ class AgentLoop(
             return dsml.finish(requestModel(messages.toList(), tools, dsml::delta), tools)
         }
 
-        private suspend fun requestWithRetry(streamed: StringBuffer): AgentResponse {
+        private suspend fun requestWithRetry(streamed: StringBuffer, retry: Boolean = false): AgentResponse {
             var retries = 0
             while (true) {
                 try {
-                    return requestOnce(streamed).also {
+                    val response = if (retry || retries > 0) {
+                        withContext(ModelRetry) { requestOnce(streamed) }
+                    } else requestOnce(streamed)
+                    return response.also {
                         if (it.toolCalls.isEmpty() && it.text.isBlank()) throw ProviderError.EmptyResponse
                     }
                 } catch (error: ProviderError) {

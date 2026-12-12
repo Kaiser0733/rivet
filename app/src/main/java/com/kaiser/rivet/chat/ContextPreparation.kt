@@ -17,6 +17,7 @@ import com.kaiser.rivet.agent.TokenEstimateSource
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.RequestPurpose
 import com.kaiser.rivet.storage.AgentSessionCodec
 import com.kaiser.rivet.storage.ContextAttempt
 import com.kaiser.rivet.storage.ContextEstimate
@@ -323,7 +324,7 @@ internal class ContextPreparation(
         if (goal.toByteArray(Charsets.UTF_8).size >= summaryLimitBytes) return null
         val instruction = "$CHECKPOINT_INSTRUCTION Aim for at most $summaryLimitBytes UTF-8 bytes."
         val emptyRequest = AgentRequest(config.model, listOf(AgentMessage.user("")),
-            instruction, config.reasoning, emptyList())
+            instruction, config.reasoning, emptyList(), purpose = RequestPurpose.Compaction)
         val allowed = ContextBudget.assess(config, null, TokenEstimateSource.Unknown, learnedPromptCap,
             calibration).allowedInputTokens
         val availableInputBytes = ((allowed.toLong() - ContextBudget.estimateRequestTokens(emptyRequest) - 128L) * 3L)
@@ -362,7 +363,7 @@ internal class ContextPreparation(
                                       id: String): TaskCheckpoint {
         var streamedBytes = 0
         val summarization = AgentRequest(config.model, listOf(AgentMessage.user(input)),
-            instruction, config.reasoning, emptyList())
+            instruction, config.reasoning, emptyList(), purpose = RequestPurpose.Compaction)
         if (ContextBudget.estimateRequestTokens(summarization) >= allowed) {
             throw IllegalStateException("context_headroom_unavailable")
         }

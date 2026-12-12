@@ -72,6 +72,7 @@ import com.kaiser.rivet.ui.FoldReveal
 import com.kaiser.rivet.ui.RivetOutlinedButton
 import com.kaiser.rivet.ui.RivetLayout
 import com.kaiser.rivet.ui.chat.displaySafeText
+import com.kaiser.rivet.provider.nativePlan
 import java.util.Locale
 
 private val MAX_WIDTH = 640.dp
@@ -334,14 +335,17 @@ fun ProviderEditor(
             ProviderEditorField(
                 value = state.maxOutputTokensInput,
                 onValueChange = viewModel::setMaxOutputTokensInput,
-                label = stringResource(R.string.provider_max_output_tokens_label),
+                label = if (config.nativePlan) "Output reserve (tokens)"
+                    else stringResource(R.string.provider_max_output_tokens_label),
                 placeholder = {
                     Text(
                         resolvedOutput?.let { String.format(Locale.US, "%,d (auto-detected)", it.tokens) }
                             ?: stringResource(R.string.provider_max_output_tokens_hint)
                     )
                 },
-                supportingText = if (resolvedOutput == null) null else {
+                supportingText = if (config.nativePlan) {
+                    { Text("For context planning only. ChatGPT does not accept an output cap here.") }
+                } else if (resolvedOutput == null) null else {
                     val source = when (resolvedOutput.source) {
                         com.kaiser.rivet.provider.LimitSource.Manual -> "Manual limit"
                         com.kaiser.rivet.provider.LimitSource.Learned -> "Learned from a provider error"
