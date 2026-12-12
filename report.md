@@ -1,3 +1,57 @@
+# Stop during reasoning · December 12, 2026
+
+**The host reproduced an early “Stopped” notice. The app now waits for the saved reply before showing it.** This fixes the ordering gap, not every process-death case. Phone and live Plan checks remain open. The earlier cache report below retains the original failures and quota caveats.
+
+Branch `fix/rivet-plan-cache`, exact parent [a0b66b7ab85e2c10e582a956374c9a9872f88238](https://github.com/Kaiser0733/rivet/commit/a0b66b7ab85e2c10e582a956374c9a9872f88238), tree `39d4fcbb470c616dffadc9f8f4f7b680d607786a`. Tested pre-report tree `ea2b8cb68a9c52827b68a3fe71036d5a831ff34e`, app/src/main `6942727266237e790d277dfde28ee039f5321fb4`, app/src/test `15da75fec820f73f3808680b2a5847655ae27cc6`. The report step changes only this report and [Stop evidence](scripts/plan_cache_jit/stop.json). GPT-6.3 Astra Max subagents implemented and independently checked this follow-up. Maki coordinated.
+
+## What changed and what did not
+
+The old Stop cleared the recovery marker and announced completion before cancelling the active job. Until that job unwound, SQLite could contain only the user message. The interrupted assistant then briefly armed session recovery before a second write cleared it. This ordering also occurred on [Batch B](https://github.com/Kaiser0733/rivet/commit/5f42341cc59b08c83f7bde0392228410ae2d40ea), not just after the Plan changes. It is not evidence of permanent loss during normal cleanup or an explanation for account usage.
+
+- [ChatViewModel](app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt): when a nonblank live reasoning preview exists, with or without partial answer text, Stop clears the preview and requests cancellation immediately. It keeps the existing run busy while the provider unwinds. No wait for storage or the provider on the Stop caller. The existing writer commits the interrupted assistant and clears session recovery together. The message stays marked partial. No second writer or duplicate final save. A refused insert shows a save error, not success or a suggestion to resend to the provider.
+- [LiveStatus](app/src/main/java/com/kaiser/rivet/chat/LiveStatus.kt): the pending state reads **Stopping**, not Thinking or Stopped. Waiting for approval still takes precedence. A provider that does not unwind can prolong this state. Answer-only streams retain their earlier immediate Stop behavior. No change to the Plan serializer, route, effort, retry policy, approvals, schemas, updater or version. No APK or release.
+
+## Evidence
+
+| Check | Result |
+| --- | --- |
+| [StopDurabilityJiTTest](app/src/test/java/com/kaiser/rivet/chat/StopDurabilityJiTTest.kt), one source compiled against each exact app runtime, direct Kotlin/JUnit/Robolectric | Same **five assertion failures** on both Batch B and the published parent → **5/5 pass** here. Byte-identical compiled probe on all three. |
+| Focused Gradle | **49/49**: the five above, ten existing Stop tests, ten live-status tests and 24 Plan checks. |
+| Unfiltered one-worker Gradle, both tasks executed (5m08s) | **2,633/2,633 app and 2/2 terminal**, no errors, skips or failures. The earlier NativeGrant and HomeStarter failures did not recur in this run; no fix or stability claim for either. |
+| Unchanged `ChatViewModelTest.stopDuringReasoningPersistsAnInterruptedAssistantWithThePlan` (Anthropic stub despite the name) | Original separate repetitions: Batch B 30/30, parent 29/30. New candidate: **30/30**. No edits to the method, assertions or waits. |
+| Separate independent observer, nine scenarios repeated across **46 iterations per build** | Parent **2/46** → candidate **46/46** using stricter immediate-state checks. Not 46 new test methods. |
+| Python 3.12.16 | **126 passed, three skipped of 129**; shared Unicode and TLS fixture extensions unavailable. |
+
+These checks overlap. The five paired assertions cover the visible status, delayed cancellation, partial text plus chat switch and reopen, session flag ordering, and a forced SQLite rollback. A four-method draft was superseded by the five-method fixture; only the matched final source counts. The host printed SQLite CloseGuard warnings during standalone repetitions. This is not a resource cleanup or UI frame-rate certification.
+
+**Walk.** At first idle in 30 ordinary independent runs, the parent still had only a user row once and a saved partial with a transient session Retry flag 29 times. The candidate had the partial and no Retry flag 30/30. With cleanup held, all 14 reasoning trials changed from premature Stopped to Stopping. Repeated Stop, switching chats and returning, and recreating a view model on the live registry did not restart the model. After cleanup, all 44 non-fault trials per side showed one interrupted assistant in SQLite, the UI state and a fresh view model. The two injected failures per side wrote no bogus assistant. Only the candidate reported the save failure. The two text-only controls are included in the 44; they do not prove immediate durability.
+
+**Cold recovery limit.** With a separate registry and database reader while the old job was still held, only the old durable transcript existed. On the candidate, manual Retry appears before durable commit; no automatic dispatch; manual recovery behavior after process kill not certified. This differs from ordinary recreation on the live registry. A separate host probe approved one synthetic file creation before Stop and invoked `retryInterruptedTurn()` on the cold registry. The inert continuation made one explicit call, reusing one user message and one success receipt. An initial extra probe incorrectly expected an approval for a different file. It failed that assertion: the operation was refused before approval, and the mock had also refused a normal tool-result follow-up. In a separate bounded two-case probe, requesting the same creation again returned `already_done`; a different creation returned `outcome_unknown`. Both made one requested continuation and one result follow-up. Neither repeated the original effect or created a second file. The old held job then showed a save error rather than overwriting the newer answer. This artificial overlap tests the guards on one synthetic document operation, not arbitrary external services.
+
+**Reproduce.** Use JDK 21, Gradle 8.13, SDK 35, cached Robolectric API 28 and the same offline init settings described in the historical report. For each baseline, copy only the named new test source to a clean detached worktree. Run commands individually: the baseline test command should exit 1 on the named assertions, not on compilation or setup. The Gradle commands below are the replay recipe; the matched runtime pair above used direct K2, JUnit 4 and Robolectric.
+
+```bash
+base=a0b66b7ab85e2c10e582a956374c9a9872f88238
+tmp=$(mktemp -d)
+git worktree add --detach "$tmp/base" "$base"
+probe=app/src/test/java/com/kaiser/rivet/chat/StopDurabilityJiTTest.kt
+cp "$probe" "$tmp/base/$probe"
+git -C "$tmp/base" diff --exit-code "$base" -- app/src/main
+args=(--offline --no-daemon --max-workers 1 -I "$RIVET_INIT_SCRIPT"
+      '-Dorg.gradle.jvmargs=-Xmx1360m -Dfile.encoding=UTF-8 -XX:ActiveProcessorCount=4'
+      -Pkotlin.compiler.execution.strategy=in-process)
+jit=(:app:testDebugUnitTest --tests '*.StopDurabilityJiTTest')
+(cd "$tmp/base" && gradle "${args[@]}" "${jit[@]}")
+gradle "${args[@]}" "${jit[@]}"
+gradle "${args[@]}" :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest --continue
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+No live provider, real account, tool service, credential, billing or cache-hit evidence. Verify Stop, chat and model changes, Retry, reopening and process interruption on a phone before treating the user flow as certified. The signed-in Plan comparison still needs a supported login and a separately approved later window.
+
+<details>
+<summary>Historical Plan hotfix report at a0b66b7 (verdict and evidence before the Stop follow-up)</summary>
+
 # ChatGPT Plan hotfix · Cacheable guidance and redundant requests
 
 **Review only. The full runs had different failures. The Stop issue below blocks release. No live cache, quality or quota result.** The reported heavy five-hour-window use covered several minutes, not necessarily one turn. These checks reproduce specific unnecessary requests. They cannot establish what happened on that account or what fraction of a plan they consumed.
@@ -372,6 +426,8 @@ The project read, its tool follow-up and the next Chat only attachment together 
 In the separate empty 53-tool coordinator fixture, both sides measured 660 system bytes, 15,840 tool bytes and estimated inputs of 7,243 or 7,250 tokens depending on the model label. Its two loopback JSON bodies were 20,554 and 20,634 bytes on both sides, with the first differing byte at offset 780. The no-rise result applies only to the measured ordinary fixtures. Robolectric also printed SQLite CloseGuard warnings in both JUnit runs; passing request checks do not establish resource cleanup.
 
 These are local checks, **not** provider tokenization, cache-hit or billed-cost measurements. No paid or live model comparisons, actual local inference, handset, install-over, real account or WebView trial, low-RAM/device QA, hosted CI result or release verdict is claimed. A green local run cannot establish those or prove the earlier CI timing issue never recurs. Batch B runtime, credential isolation, pack revision and result-publication checks remain separate gates.
+
+</details>
 
 </details>
 

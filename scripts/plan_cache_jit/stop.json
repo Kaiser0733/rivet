@@ -1,0 +1,164 @@
+{
+  "scope": "Offline UI, persistence and cancellation only. Synthetic models and fixtures. No live credential, actual device, billing or cache evidence.",
+  "parent": {
+    "commit": "a0b66b7ab85e2c10e582a956374c9a9872f88238",
+    "tree": "39d4fcbb470c616dffadc9f8f4f7b680d607786a"
+  },
+  "testedCandidate": {
+    "tree": "ea2b8cb68a9c52827b68a3fe71036d5a831ff34e",
+    "mainTree": "6942727266237e790d277dfde28ee039f5321fb4",
+    "testTree": "15da75fec820f73f3808680b2a5847655ae27cc6"
+  },
+  "fixture": {
+    "path": "app/src/test/java/com/kaiser/rivet/chat/StopDurabilityJiTTest.kt",
+    "sha256": "274701bdcd1adf2fa1ef2eaf590b5788f156a69be6c27b548f0ec61186cbb7bb"
+  },
+  "matched": {
+    "runner": "Kotlin 2.1.10 + JUnit 4 + Robolectric 28, same Kotlin file per side, direct runtime classpaths. Count named methods once, not once per runner.",
+    "parent": {
+      "runtimeSha256": "b5f7fa97359087bacf95f04155069678e66524d617c3361a87cbd36445c0d67e",
+      "probeJarSha256": "fecb5eeeb4cc8cb86023f2a5f49922d8d7ad9ed0c58a51a47fcc20b435f37694",
+      "methods": {
+        "aFailedPartialWriteIsNotReportedAsAStoppedAndSavedTurn": "java.lang.AssertionError",
+        "insertingAStoppedRowDoesNotTemporarilyArmARetry": "java.lang.AssertionError",
+        "pendingSaveDoesNotReadAsThinkingOrLoseAnApproval": "org.junit.ComparisonFailure",
+        "stopDuringReasoningDoesNotAnnounceADurableReplyTooSoon": "java.lang.AssertionError",
+        "stopWithPartialTextThenSwitchAndReopenKeepsOneInterruptedRow": "java.lang.AssertionError"
+      }
+    },
+    "candidate": {
+      "runtimeSha256": "2f542d4dbfa08469f6afd1d0b217de5eaf14c585654d476bba72e46ed360bf27",
+      "probeJarSha256": "fecb5eeeb4cc8cb86023f2a5f49922d8d7ad9ed0c58a51a47fcc20b435f37694",
+      "methods": {
+        "aFailedPartialWriteIsNotReportedAsAStoppedAndSavedTurn": "pass",
+        "insertingAStoppedRowDoesNotTemporarilyArmARetry": "pass",
+        "pendingSaveDoesNotReadAsThinkingOrLoseAnApproval": "pass",
+        "stopDuringReasoningDoesNotAnnounceADurableReplyTooSoon": "pass",
+        "stopWithPartialTextThenSwitchAndReopenKeepsOneInterruptedRow": "pass"
+      }
+    },
+    "earlierB": {
+      "commit": "5f42341cc59b08c83f7bde0392228410ae2d40ea",
+      "runtimeSha256": "17d554613f9c5a39370b01d8d16b26582f6e276d01a2338cfdb6af4e0b921e8d",
+      "probeJarSha256": "fecb5eeeb4cc8cb86023f2a5f49922d8d7ad9ed0c58a51a47fcc20b435f37694",
+      "methods": {
+        "aFailedPartialWriteIsNotReportedAsAStoppedAndSavedTurn": "java.lang.AssertionError",
+        "insertingAStoppedRowDoesNotTemporarilyArmARetry": "java.lang.AssertionError",
+        "pendingSaveDoesNotReadAsThinkingOrLoseAnApproval": "org.junit.ComparisonFailure",
+        "stopDuringReasoningDoesNotAnnounceADurableReplyTooSoon": "java.lang.AssertionError",
+        "stopWithPartialTextThenSwitchAndReopenKeepsOneInterruptedRow": "java.lang.AssertionError"
+      }
+    }
+  },
+  "methodsDigestFormat": "UTF-8 SHA-256 of lexically sorted class#method names, each followed by LF.",
+  "focus": {
+    "total": 49,
+    "passed": 49,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "exceptions": {},
+    "sortedMethodDigestSha256": "0c51c1bc7534e62b7afc4c4ffdacd022c34bb18f0919f5eeac1bb0232708f5f3"
+  },
+  "integrated": {
+    "app": {
+      "total": 2633,
+      "passed": 2633,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "exceptions": {},
+      "sortedMethodDigestSha256": "bd713d2bb22f46d0908ae7f804168fe3f81192ea4cb9ca073d91a88208b1ddbd"
+    },
+    "terminal": {
+      "total": 2,
+      "passed": 2,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "exceptions": {},
+      "sortedMethodDigestSha256": "0960ffec6b291ec296c27a52c149412e210fee0072af3fdc7c0b2a437bbbcb81"
+    },
+    "exit": 0,
+    "duration": "5m 8s"
+  },
+  "python": {
+    "version": "3.12.16",
+    "passed": 126,
+    "skipped": [
+      "test_idna_matches_the_shipped_codec_for_unicode_ace_and_invalid_names",
+      "test_native_objects_work_without_the_data_zone_symlinks",
+      "test_successful_children_share_the_permit_and_a_busy_wait_does_not_latch"
+    ],
+    "failed": 0
+  },
+  "supplementary": {
+    "note": "Separate host probes, not additional methods in the integrated counts. Receipt hashes identify an observed run and may differ on repeat.",
+    "originalMethod": {
+      "source": "app/src/test/java/com/kaiser/rivet/chat/ChatViewModelTest.kt",
+      "sourceSha256": "caabb0e4fc5b1eeae5963288288d9d32c16cc44587ecd52e47cecc1dcff6962d",
+      "method": "stopDuringReasoningPersistsAnInterruptedAssistantWithThePlan",
+      "earlierB": {
+        "passes": 30,
+        "failures": 0,
+        "iterations": 30,
+        "receiptSha256": "dc7a80242175c8685d50d2fba8cc41b3726310667a326421bd99fc95d3588aca"
+      },
+      "parent": {
+        "passes": 29,
+        "failures": 1,
+        "iterations": 30,
+        "receiptSha256": "0f896845e4705079a876edbdc2a3837e1fd35f6d60515f95fa705462be9e1b5a"
+      },
+      "candidate": {
+        "passes": 30,
+        "failures": 0,
+        "iterations": 30,
+        "receiptSha256": "13eda1e2fcd25f4208c89f9ccca9e8fbdf8b77aee8ae7d2a7ea30585d4252745"
+      }
+    },
+    "independent": {
+      "scenarioCount": 9,
+      "note": "Stricter than the original test. Includes two text-only controls and two forced database refusals per arm.",
+      "observerSourceSha256": "0b903c77540fbed4ce1ea7aa8d121d09a253e06875bc5469c9d5c428ca021cc2",
+      "observerDriverSha256": "2b20a59d99e1a76140e903fe5ccc55340ee56a97637161809f8fe508744bdcdf",
+      "parent": {
+        "passes": 2,
+        "failures": 44,
+        "iterations": 46,
+        "receiptSha256": "550b03520264321f845b697c8fa537f5956f01e8a3c3fd93be1daacfc38e1629"
+      },
+      "candidate": {
+        "passes": 46,
+        "failures": 0,
+        "iterations": 46,
+        "receiptSha256": "90f49d0818712447b96532bf348f7209bac6c3f01e684403dad1f0c59243b2b0"
+      }
+    },
+    "manualRetry": {
+      "note": "Artificial simultaneous, independent registries, not an Android process-death test. Separate synthetic probe; no real service or model.",
+      "initialSourceSha256": "3f106d7f3fb4486f2ef27aec9db3b8640cbc53dfe63846fdbdc24c196ab48e25",
+      "oldReceiptContinuation": "pass; no automatic call; one continuation on manual Retry with original success receipt; one file creation total; old job could not overwrite new transcript",
+      "newMutationApproval": "initial assertion failed: a new approval was expected, but an error was observed.",
+      "diagnosticSourceSha256": "72731c33d6ecb9df6284e821fc3fedaf8392688eba1b5509af73df093e086909",
+      "diagnostic": "Same failed approval expectation. The tool was blocked; the mock refused the result follow-up. One original file creation, no additional creation or target write.",
+      "separateReplaySourceSha256": "87bddc6f40abc5ecea55afeb893c3ff3dc4c6a7a5771f87409a452d137fbe1dd",
+      "separateReplay": {
+        "passed": 2,
+        "failed": 0,
+        "repeatedOperation": "already_done",
+        "differentOperation": "outcome_unknown",
+        "observedPerCase": {
+          "automaticCallsWhileHeld": 0,
+          "callsAfterManualRetry": 2,
+          "existingSuccessReceiptsInFirstContinuation": 1,
+          "existingUserMessagesInFirstContinuation": 1,
+          "totalFileCreationsIncludingOriginal": 1,
+          "extraWrites": 0,
+          "staleJobSaveError": true,
+          "newAnswerPreserved": true
+        }
+      }
+    }
+  }
+}
