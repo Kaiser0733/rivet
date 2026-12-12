@@ -225,6 +225,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -704,21 +705,9 @@ class ChatViewModel internal constructor(
     }
 
     @Volatile private var titleRenameRevision = 0L
-    private data class QueuedLocalTurn(
-        val owner: SessionRun,
-        val prompt: String,
-        val retryingInterrupted: Boolean,
-        val acceptedUser: AgentMessage?,
-        val starterOpening: Boolean,
-        val notice: String?,
-        val goalChain: GoalChain?,
-    )
-
-    private val queuedLocalTurns = ArrayDeque<QueuedLocalTurn>()
-    private var activeProviderIsLocal = false
     private val activeRun get() = runRegistry.active.value
     private val liveSession get() =
-        runRegistry.activeRuns.value[selectedState.value.currentSessionId] ?: runRegistry.lastRun
+        runRegistry.liveOwner(selectedState.value.currentSessionId) ?: runRegistry.lastRun
     private var generation = 0L
     @Volatile private var userCancelledTicket = 0L
     @Volatile private var pauseRequestedTicket = 0L
@@ -929,7 +918,9 @@ class ChatViewModel internal constructor(
                 try {
                     val usage = restored.id?.let { sessions?.usage(it) }
                     val restoredDurations = restored.id?.let { sessions?.turnDurations(it) }.orEmpty()
-                    val cached = liveSession?.takeIf { restored.id != null && it.value.currentSessionId == restored.id }
+                    val cached = restored.id?.let { id ->
+                        runRegistry.liveOwner(id) ?: runRegistry.lastRun?.takeIf { it.value.currentSessionId == id }
+                    }
                     val owner = cached ?: selectedState
                     val workspace = if (cached == null) accessibleProject(restored.workspaceId) else null
                     val name = projectName(workspace)
@@ -2647,18 +2638,16 @@ class ChatViewModel internal constructor(
     private fun enqueueLocalTurn(owner: SessionRun, prompt: String, retryingInterrupted: Boolean,
                                  acceptedUser: AgentMessage?, starterOpening: Boolean, notice: String?,
                                  goalChain: GoalChain? = null) {
-        val sessionId = owner.value.currentSessionId
         owner.currentCloud = false
         owner.providerKnown = true
-        queuedLocalTurns.removeAll { it.owner === owner }
-        queuedLocalTurns.addLast(QueuedLocalTurn(owner, prompt, retryingInterrupted, acceptedUser, starterOpening, notice,
-            goalChain))
-        runRegistry.markQueued(sessionId)
+        runRegistry.enqueue(WaitingTurn.Local(owner) {
+            owner.startTurn(prompt, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
+        })
         owner.update { it.copy(streaming = true, activity = "Waiting for the local model…",
             streamingText = "", streamingReasoning = "", toolLifecycle = emptyList(),
             commandRunning = false, error = null, errorAction = null, notice = notice,
             interruptedTurn = false) }
-        viewModelScope.launch {
+        runRegistry.scope.launch {
             try {
                 val durable = if (acceptedUser != null && owner.activeMessages.lastOrNull() != acceptedUser) {
                     (owner.activeMessages + acceptedUser).also { owner.activeMessages = it }
@@ -2669,20 +2658,24 @@ class ChatViewModel internal constructor(
     }
 
     private fun stopQueuedTurn(owner: SessionRun): Boolean {
-        val entry = queuedLocalTurns.firstOrNull { it.owner === owner } ?: return false
-        queuedLocalTurns.remove(entry)
-        runRegistry.clearQueued(owner.value.currentSessionId)
-        owner.update { it.copy(streaming = false, activity = null,
-            notice = "Stopped before the queued turn started.") }
+        val entry = runRegistry.waitingTurn(owner.value.currentSessionId) ?: return false
+        if (entry.owner !== owner || !runRegistry.dequeue(entry)) return false
+        val notice = when (entry) {
+            is WaitingTurn.Provider -> {
+                owner.userCancelled = true
+                entry.lookup.cancel()
+                "Stopped before the turn started."
+            }
+            is WaitingTurn.Local -> "Stopped before the queued turn started."
+        }
+        owner.update { it.copy(streaming = false, activity = null, notice = notice) }
         return true
     }
 
     private fun drainLocalQueue() {
         if (runRegistry.activeRuns.value.values.any { !it.currentCloud }) return
-        val next = queuedLocalTurns.removeFirstOrNull() ?: return
-        runRegistry.clearQueued(next.owner.value.currentSessionId)
-        next.owner.startTurn(next.prompt, next.retryingInterrupted, next.acceptedUser,
-            next.starterOpening, next.notice, next.goalChain)
+        val next = runRegistry.nextLocalTurn() ?: return
+        if (runRegistry.dequeue(next)) next.start()
     }
 
     // A result or Stop can publish before the owner releases its run slot.
@@ -2765,17 +2758,22 @@ class ChatViewModel internal constructor(
             startTurnNow(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
             return
         }
-        // The model can be changed while a local turn runs. Resolve this turn's provider
-        // before deciding whether it needs the local slot, so a cloud turn still starts.
+        // Keep the accepted transcript reachable before the first suspension. A model
+        // lookup can outlast a switch, a second switch back, or even the screen.
         val owner = this
-        viewModelScope.launch {
-            val loaded = try { providerSource.load(owner.value.modelSelection) } catch (e: CancellationException) { throw e }
-                catch (_: Throwable) { null }
-            val local = (loaded as? ProviderRuntimeResult.Ready)?.let {
-                activeProviderIsLocal = SpendStore.isLocal(it.config.baseUrl)
-                activeProviderIsLocal
-            } ?: true
-            if (owner.userCancelled || !owner.value.streaming) return@launch
+        runRegistry.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val pending = WaitingTurn.Provider(owner, coroutineContext.job)
+            runRegistry.enqueue(pending)
+            val loaded = try {
+                providerSource.load(owner.value.modelSelection)
+            } catch (e: CancellationException) {
+                if (runRegistry.dequeue(pending)) {
+                    owner.failBeforeStart("Couldn't load the model. Try again.", owner.value.interruptedTurn)
+                }
+                throw e
+            } catch (_: Throwable) { null }
+            if (!runRegistry.dequeue(pending) || !owner.value.streaming) return@launch
+            val local = (loaded as? ProviderRuntimeResult.Ready)?.let { SpendStore.isLocal(it.config.baseUrl) } ?: true
             if (local && runRegistry.activeRuns.value.values.any { !it.currentCloud }) {
                 enqueueLocalTurn(owner, trimmed, retryingInterrupted, acceptedUser, starterOpening, notice, goalChain)
             } else {
@@ -4315,7 +4313,6 @@ class ChatViewModel internal constructor(
                 interruptedTurn)
         return when (val result = loaded) {
             is ProviderRuntimeResult.Ready -> {
-                activeProviderIsLocal = SpendStore.isLocal(result.config.baseUrl)
                 providerKnown = true
                 result
             }
@@ -4768,11 +4765,10 @@ class ChatViewModel internal constructor(
                 val selection = restoreSessionModel(selected)
                 val history = store.list()
                 if (ticket != generation) return@launch
-                fun liveOwner(): SessionRun? = runRegistry.activeRuns.value[selected.id]
+                fun liveOwner(): SessionRun? = runRegistry.liveOwner(selected.id)
                     ?: backgroundWorkers.value.values.firstOrNull { it.value.currentSessionId == selected.id }
                     ?: inboxDrains.keys.firstOrNull { it.value.currentSessionId == selected.id }
                     ?: inboxWrites.keys.firstOrNull { it.value.currentSessionId == selected.id }
-                    ?: queuedLocalTurns.firstOrNull { it.owner.value.currentSessionId == selected.id }?.owner
                     ?: runRegistry.lastRun?.takeIf { it.value.currentSessionId == selected.id }
                     ?: previous.takeIf {
                         it.value.currentSessionId == selected.id &&
