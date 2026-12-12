@@ -82,28 +82,11 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
             title = { Text("AI alarm") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (saved == null) "Off for this chat" else "On · ${saved.permit.route.modelId}",
-                        style = MaterialTheme.typography.titleSmall)
-                    saved?.ticket?.let { ticket ->
-                        Text("${ticket.timeLabel}\n${ticket.message}\n${saved.result}")
-                    }
-                    pending?.let {
-                        TextButton(onClick = { act {
-                            if (store.cancel(it)) "Alarm canceled." else "Alarm already started or changed."
-                        } }, enabled = !busy) { Text("Cancel alarm") }
-                    }
-                    Text("Let the model wake itself once to continue work in this chat, even with Rivet closed. " +
-                        "One pending alarm, up to 4 per day. Ask it to set a time and a note.")
-                    Text("Up to $MAX_WAKE_REQUESTS model requests per wake. Uses your ChatGPT plan allowance or " +
-                        "API credit, including on mobile data. " +
-                        "Project commands and edits follow your approval mode. No browser, phone actions or workers.")
-                    Text("Android may delay it by an hour or more. Offline, asleep or powered off? It waits for Android " +
-                        "and a connection. After Force stop, open Rivet again. Changing model or access can stop it.")
                     if (hasTrial) {
                         Text("Local check · no API or model download", style = MaterialTheme.typography.titleSmall)
                         if (trialRow?.ticket != null) {
                             Text(if (trialRow.phase == AlarmPhase.Pending)
-                                "Target ${trialRow.ticket.timeLabel}. Swipe Rivet away now. Check here later."
+                                "Target ${trialRow.ticket.timeLabel}. Swipe Rivet away now. Android may delay it. Check here later."
                             else trialRow.result)
                         }
                         if (trialRow?.pending != null) {
@@ -113,10 +96,30 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
                             } }, enabled = !busy) { Text("Cancel local check") }
                         } else {
                             TextButton(onClick = { act { vm.runAlarmTrial() } },
-                                enabled = trialRow?.live != true && !busy) { Text("Test in 1 minute") }
+                                enabled = loaded && trialRow?.live != true && !busy) { Text("Test in 1 minute") }
                         }
                     }
                     message?.let { Text(it) }
+                    val model = saved?.permit?.route?.modelId ?: state.modelSelection?.modelId
+                    val label = if (saved == null) "Off for this chat" else "On for this chat"
+                    Text(model?.let { "$label · ${displaySafeText(it)}" } ?: label,
+                        style = MaterialTheme.typography.titleSmall)
+                    saved?.ticket?.let { ticket ->
+                        Text("${ticket.timeLabel}\n${displaySafeText(ticket.message)}\n${saved.result}")
+                    }
+                    pending?.let {
+                        TextButton(onClick = { act {
+                            if (store.cancel(it)) "Alarm canceled." else "Alarm already started or changed."
+                        } }, enabled = !busy) { Text("Cancel alarm") }
+                    }
+                    Text("Let the model choose a time and note, then resume automatically with Rivet closed. " +
+                        "One pending alarm, up to 4 per day in this chat.")
+                    Text("Up to $MAX_WAKE_REQUESTS requests per wake. Uses ChatGPT plan allowance or API credit " +
+                        "and may use mobile data. Ask still needs approval. YOLO can run project commands " +
+                        "and change files without asking. No browser, phone actions or workers.")
+                    Text("Never before the target. Android can delay it by an hour or more. Offline, asleep or " +
+                        "powered off? It waits for Android and a connection. After Force stop, open Rivet again. " +
+                        "Changing model or access can stop it.")
                 }
             },
             confirmButton = {
