@@ -14,6 +14,14 @@ BROWSER_UPLOADS_SUFFIX = ".browser-uploads"
 PHONE_CAPTURE_SERVICE = "com.kaiser.rivet.ui.phone.PhoneCaptureService"
 TERMUX_PACKAGE = "com.termux"
 TERMUX_RECEIVER = "com.kaiser.rivet.runtime.TermuxResultReceiver"
+ALARM_JOB = "com.kaiser.rivet.alarm.ModelAlarmJob"
+ALARM_RECEIVER = "com.kaiser.rivet.alarm.ModelAlarmReceiver"
+ALARM_ACTIONS = {
+    "android.intent.action.BOOT_COMPLETED",
+    "android.intent.action.MY_PACKAGE_REPLACED",
+    "android.intent.action.TIME_SET",
+    "android.intent.action.TIMEZONE_CHANGED",
+}
 ALLOWED_PERMISSIONS = {
     "android.permission.INTERNET",
     "android.permission.FOREGROUND_SERVICE",
@@ -22,6 +30,7 @@ ALLOWED_PERMISSIONS = {
     "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
     "com.kaiser.rivet.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
     "com.termux.permission.RUN_COMMAND",
 }
@@ -32,6 +41,7 @@ REQUIRED_PERMISSIONS = {
     "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
 }
 FORBIDDEN_PERMISSIONS = {
     "android.permission.MANAGE_EXTERNAL_STORAGE",
@@ -42,7 +52,6 @@ FORBIDDEN_PERMISSIONS = {
     "android.permission.BIND_ACCESSIBILITY_SERVICE",
     "android.permission.SYSTEM_ALERT_WINDOW",
     "android.permission.WAKE_LOCK",
-    "android.permission.RECEIVE_BOOT_COMPLETED",
 }
 
 
@@ -118,12 +127,58 @@ def _valid_phone_capture_types(value: str | None) -> bool:
     return "mediaProjection" in names and names <= {"mediaProjection", "shortService"}
 
 
+def _component_name(component) -> str:
+    name = _attr(component, "name") or ""
+    return "com.kaiser.rivet" + name if name.startswith(".") else name
+
+
+def _attr(component, name: str) -> str | None:
+    if isinstance(component, str):
+        return _own_attribute(component, "android:" + name)
+    return component.get(ANDROID + name)
+
+
+def _children(component, tag: str):
+    if isinstance(component, str):
+        return _elements(component, tag)
+    return component.findall(tag)
+
+
+def _check_alarms(root, services, receivers):
+    jobs = [node for node in services if _component_name(node) == ALARM_JOB]
+    alarms = [node for node in receivers if _component_name(node) == ALARM_RECEIVER]
+    assert len(jobs) == len(alarms) == 1, "require one alarm job and one private boot receiver"
+    job, alarm = jobs[0], alarms[0]
+    assert _is_true(_attr(job, "exported")) and _attr(job, "permission") == "android.permission.BIND_JOB_SERVICE", (
+        "only JobScheduler may bind the alarm job")
+    assert not _children(job, "intent-filter") and _attr(job, "foregroundServiceType") is None, (
+        "the alarm job must be explicit and cannot run as a foreground service")
+    assert _is_false(_attr(alarm, "exported")), "alarm receiver must be non-exported"
+    for component in (job, alarm):
+        for attr in ("process", "isolatedProcess", "externalService", "directBootAware", "enabled"):
+            assert _attr(component, attr) is None, "unexpected alarm attribute: " + attr
+
+    filters = _children(alarm, "intent-filter")
+    assert len(filters) == 1 and not any(_children(filters[0], x) for x in ("category", "data")), (
+        "expected a single unqualified alarm recovery filter")
+    actions = [_attr(item, "name") for item in _children(filters[0], "action")]
+    assert len(actions) == len(ALARM_ACTIONS) and set(actions) == ALARM_ACTIONS, "wrong alarm recovery actions"
+    all_actions = _elements(root, "action") if isinstance(root, str) else root.iter("action")
+    names = [_attr(item, "name") for item in all_actions]
+    assert all(names.count(name) == 1 for name in ALARM_ACTIONS) and (
+        "android.intent.action.LOCKED_BOOT_COMPLETED" not in names), "unexpected boot or clock filter"
+    services.remove(job)
+    receivers.remove(alarm)
+
+
 def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     assert REQUIRED_PERMISSIONS <= permissions, "APK lacks foreground service permissions"
     assert permissions <= ALLOWED_PERMISSIONS, f"unexpected APK permissions: {sorted(permissions - ALLOWED_PERMISSIONS)}"
     assert not permissions & FORBIDDEN_PERMISSIONS, f"forbidden APK permissions: {sorted(permissions & FORBIDDEN_PERMISSIONS)}"
 
     services = _elements(xmltree, "service")
+    receivers = _elements(xmltree, "receiver")
+    _check_alarms(xmltree, services, receivers)
     matches = [service for service in services if EXPECTED_SERVICE in service]
     downloads = [service for service in services if MODEL_DOWNLOAD_SERVICE in service]
     assert len(matches) == 1 and len(downloads) == 1 and len(services) in (2, 3), (
@@ -168,8 +223,6 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     assert len(subtype) == 1, "specialUse service must declare its subtype"
     value = _attribute(subtype[0], "android:value") or ""
     assert "loopback-only preview" in value.lower(), "specialUse subtype must describe local preview use"
-    assert "BOOT_COMPLETED" not in xmltree, "process service must not resume on boot"
-    receivers = _elements(xmltree, "receiver")
     providers = _elements(xmltree, "provider")
     profile = [item for item in receivers if _own_attribute(item, "android:name") == EXISTING_PROFILE_RECEIVER]
     callbacks = [item for item in receivers if _own_attribute(item, "android:name") == TERMUX_RECEIVER]
@@ -225,7 +278,8 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
         manifest = ElementTree.fromstring(manifest_xml)
     except ElementTree.ParseError as error:
         raise AssertionError("invalid release merged manifest") from error
-    permissions = {node.get(ANDROID + "name") for node in manifest.findall("uses-permission")}
+    permissions = {node.get(ANDROID + "name") for node in manifest
+                   if node.tag in ("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")}
     assert REQUIRED_PERMISSIONS <= permissions, "release merged manifest lacks foreground service permissions"
     assert permissions <= ALLOWED_PERMISSIONS, f"unexpected release permissions: {sorted(permissions - ALLOWED_PERMISSIONS)}"
     assert not permissions & FORBIDDEN_PERMISSIONS, f"forbidden release permissions: {sorted(permissions & FORBIDDEN_PERMISSIONS)}"
@@ -233,6 +287,8 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     application = manifest.find("application")
     assert application is not None
     services = application.findall("service")
+    receivers = application.findall("receiver")
+    _check_alarms(manifest, services, receivers)
     assert len(services) in (2, 3), (
         "release must declare only Rivet's process, model-download, and phone-capture services")
     service = next((item for item in services if item.get(ANDROID + "name", "").endswith(
@@ -265,9 +321,6 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     assert len(subtypes) == 1 and "loopback-only preview" in subtypes[0].get(ANDROID + "value", "").lower(), (
         "release specialUse subtype must describe local preview use"
     )
-    assert not any(node.get(ANDROID + "name") == "android.intent.action.BOOT_COMPLETED"
-                   for node in manifest.iter()), "release must not resume processes on boot"
-    receivers = application.findall("receiver")
     providers = application.findall("provider")
     profile = [item for item in receivers if item.get(ANDROID + "name") == EXISTING_PROFILE_RECEIVER]
     callbacks = [item for item in receivers if item.get(ANDROID + "name") in (
