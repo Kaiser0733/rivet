@@ -1,7 +1,8 @@
-# Local packs: v1 preview
+# Local packs: format v1 and project reads
 
 Open **Settings → Plugins → Review sample** for the [Project overview example](../app/src/main/resources/rivet-packs/project-overview.rivetpack.json).
-The example shows a fictional Android project. It never looks at your files.
+Review shows a fictional Android project. It does not read your files.
+The separate **Try on this project** button reads a real project after you enable the pack.
 
 **Import local file** opens Android's document picker in local-only mode. Pick a
 `*.rivetpack.json` file from device storage or Downloads. Rivet accepts the
@@ -11,9 +12,33 @@ version, SHA-256 and requested reads. Cancel to keep the old copy. Choose
 **Install disabled** or **Replace disabled** to store this exact copy. Open an
 installed entry to review it again or remove it.
 
-This build cannot enable a pack, issue a project read, run its tools, or
-supply a pack skill to a model. There is no plugin registry on the chat
-path. The declared reads below describe the proposed format, not grants.
+## Use in a project
+
+1. Open a chat with access to the project. In **Settings → Plugins**, open
+   the installed entry, check the project name, and tap **Enable for this
+   project**. This uses the existing Android folder grant, not a new grant.
+   At most four packs can be active per project and one pack can have up to
+   64 project activations. A replacement always starts disabled.
+2. **Try on this project** returns a copyable, local JSON summary without
+   contacting a model. You can try again after changing the project. A
+   result is a snapshot, not an ongoing watch.
+3. To use a pack in the chat, type `/` and pick one qualified
+   `pack-id / item-id` under Plugins. For a project read the selected tool
+   is available to the coordinator only for this task. A model can choose
+   not to call it. For a guide, the selected instructions go into the first
+   normal request as attributed data. The selection never adds a system
+   prompt or a catalogue. **Remove** on the composer clears the pending
+   selection; **Remove pack** in Settings deletes it from this device.
+4. For a local model use **Try on this project**, not the chat tool. Pack
+   actions are unavailable to local routes, workers and chat-only attachment
+   turns. A native selection cannot grant writes, command access or keys.
+
+Disabling, removing, replacing or losing the project grant invalidates the
+old selection. Re-enabling identical bytes does not restore it. An already
+sent result cannot be taken back. If protected history cannot be sent under
+its saved route and permissions, Rivet keeps that transcript and asks you
+to choose a new chat rather than silently rewriting or resending it.
+
 Do not put secrets in packs. A digest identifies bytes, not the publisher.
 App-private storage does not protect data from another process with the
 same Android identity.
@@ -61,8 +86,18 @@ integer `version: 1` and one fixed `input` object:
 | `project.manifestSummary` | `{"projection":"android"}` or `{"projection":"node"}` |
 
 No arbitrary schemas, paths, string expansion, remote lookups or operation
-callbacks. The bundled illustration filters a fixed list of known example
-names and build types. It neither opens nor parses a real manifest.
+callbacks. For this one selected tool, the coordinator receives only
+`plugin_read` with empty arguments. The host chooses the actual project
+and rechecks the approved pack revision and activation before each step
+and before returning a result. Each step uses an Android directory page,
+not a file open. The JSON result is limited to 2 KiB.
+
+The name projection recognizes only `app`, `src`, `lib`, `README.md`,
+`build.gradle.kts`, `settings.gradle.kts` and `package.json`. A manifest
+summary reports a fixed Android build marker (`build.gradle` or
+`build.gradle.kts`) or Node marker (`package.json`) among the first 32
+entries. “Not seen” does not mean absent. No file contents or arbitrary
+path names are included.
 
 ## Skills and references
 
@@ -96,6 +131,18 @@ Opening the list reads the short headers; opening a pack checks the selected
 body and its digest. No document URI is kept. Packs do not install standalone
 skills or change existing skill precedence.
 
-Enabling real reads requires the same native project scope, route and
-revocation checks as the main agent, including a final check before sharing
-read results. That integration is outside this preview.
+Only a user-invocable pack skill appears in the picker. If it declares a
+reference, the existing `skill` tool can request `resource:ID` during
+that selection. It cannot read siblings or another pack. The per-body
+UTF-8 ceilings, including the guide framing, are 768 bytes for windows up
+to 4,096 tokens, 2,048 for windows up to 8,192 and 8,192 otherwise. A
+larger selected guide is refused instead of truncated. These byte limits
+are not tokenizer measurements.
+
+Normal standalone skills keep their precedence: project `.rivet/skills`,
+project `.agents/skills`, user-installed, then bundled. **Settings → Skills**
+lets you preview them locally and choose their use. The two new built-in
+guides, `review-diff` and `diagnose-test-failure`, are manual only. Type
+`/review-diff Check this change.` or select a row and add a task. Choose
+a guide after the current turn, not in a queued message. The legacy
+`rivet-manual` asset remains unchanged.
