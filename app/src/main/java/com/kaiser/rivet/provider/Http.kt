@@ -1,6 +1,7 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.requireCurrentAction
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -338,8 +339,13 @@ internal suspend fun OkHttpClient.sse(
     onEvent: (String) -> Unit,
 ): Boolean {
     requireCurrentAction()
+    val context = currentCoroutineContext()
+    val reply = context[SingleReply]
+    reply?.claim()
+    val limit = minOf(reply?.maxBytes ?: MAX_SSE_RESPONSE_BYTES, MAX_SSE_RESPONSE_BYTES)
+    val once = reply != null || context[SingleAttempt] != null
     return suspendCancellableCoroutine { cont ->
-        val call = newCall(request)
+        val call = if (once) SingleAttempt.call(this, request) else newCall(request)
         val terminal = AtomicBoolean(false)
         cont.invokeOnCancellation {
             terminal.set(true)
@@ -372,7 +378,7 @@ internal suspend fun OkHttpClient.sse(
                             }
                             val now = clockMillis()
                             responseBytes += line.toByteArray(Charsets.UTF_8).size + 2
-                            if (responseBytes > MAX_SSE_RESPONSE_BYTES) {
+                            if (responseBytes > limit) {
                                 throw ProviderError.ResponseTooLarge()
                             }
                             if (line.startsWith("data:")) {
