@@ -1,3 +1,60 @@
+# Batch E0 · inert browser control and engine preflight
+
+**Host checks passed. Browser and device gates remain on hold.** This is not an installable browser. Rivet still uses the built-in WebView. The companion is a separate, disabled build with no engine, launcher or network permission. Signed-in agent access stays off. The A–D handset verdict below has not changed.
+
+| Input | Git object |
+|---|---|
+| Repaired A–D parent | `b1f6e178a5717db2801565d7342157f604c7ef83` |
+| Control and recovery lane | `10708ac1ee89d9d20e7d1909d7070a49982051cc` |
+| Scaffold and engine review lane | `4f8cd0159692443edf8c4236842f56940d88cc97` |
+| Combined product | `8240851cbe659ac3bfb854f4223e7ae7cc7fae9f` |
+| Combined product tree | `057c4fb75f61a7a7f61e8d50a43fdd028b7d4b33` |
+
+All 35 files (15 control, 20 scaffold) matched the integrated test input byte for byte and the two product snapshots. This commit differs from the parent only in `browser-ipc/` and `rivet-browser/`. A Git comparison of every other path returned no changes. The primary `app/` tree is still `e205307296ec5ee0fb8dd37898c26b7dad8e8dc9`. No primary Gradle settings, provider payloads, prompt, tool order, permissions, browser selection, signing, version or updater changes. The parent's 2,780 app tests were not rerun here; there was no new live token or quota measurement.
+
+## E0 control, ownership and recovery
+
+- **E01.** The canonical AIDL in `browser-ipc/` has fixed method IDs and fixed primitive fields plus a callback reference. One-way connection challenge and ordered status use one fresh binding, a 1 KiB ceiling, a four-entry worker queue and checked callback identity. Package records must name the intended app, a separate, unshared UID in the same profile, one pinned current signer and the right build channel. No deployment pin is installed. The service is disabled in both merged variants. Opening a service in a test grants no task lease. No action, page content, password, script or file transfer exists over this wire.
+- **E02.** A local dispatcher admits one native approval at a time. A bounded, single-writer journal stores only opaque attempt IDs and dispositions. A forced record precedes the last local handoff; normal acknowledgments do not confirm success. A corrupt or full journal blocks new effects. Verification requires separate receipt evidence. A prepared action can be cancelled before handoff, not by a timeout or a process restart after the uncertainty boundary.
+- **E03.** The local owner gate separates human input, revoking, hand-back and watch states. Take/Stop invalidate old work and data exports before a local barrier unlocks input. Same-task hand-back requires a current, settled public page and fresh full-snapshot callback. New handles do not revive old ones. Private, ambiguous, sign-in and signed-in states stay closed. These are inert owner/row/receipt tests, not UI, rendered content, native input or live run integration.
+
+| Check | Observed |
+|---|---|
+| Accepted parent | No companion or AIDL project, no bridge permission or pair to negotiate. New capability, not a D regression. Absence and compiler errors are not behavioral reds. |
+| Same host tests with selected fences removed in a discarded copy | 14/20 failed, 6 controls passed: peer identity, protocol/sequence, final owner check, current row, page eligibility and unresolved-result admission. A second copy removing only row and page checks failed 2/20, 18 controls passed. The two sets overlap. Intact commit: 20/20. |
+| Integrated debug and release **unit-test** variants | **37/37 each**, zero errors/skips. Per variant: 20 direct cases, 14 Robolectric cases (seven on API 28 and 35), three scaffold diagnostics. The same tests repeated across variants are not distinct device checks. Both merged resource/manifest checks passed. |
+| Writer exited in an independent JVM without journal cleanup | Before mark, after mark, after inert handoff and after proof: cancelled / unknown / unknown / verified. The inert counter recorded 0 / 0 / 1 / 1 arrivals. No re-offer after reopen. This was not Android process kill, physical storage loss, a Gecko submit or an independent web origin. |
+| Delayed action and data reply | Take unlocked human input before the blocked callback resumed. Old save reached the inert sink zero times, late export refused. After explicit fresh grant, a different action reached the sink once. |
+
+Reproduce from the integrated `rivet-browser/` root with cached SDK 35, Gradle 8.13, Kotlin 2.1.10 and offline Robolectric 4.14.1 artifacts. The test runner used the shared lock and these Gradle tasks:
+
+```sh
+./gradlew --offline --no-daemon --max-workers 2 -Pkotlin.compiler.execution.strategy=in-process \
+  :app:testDebugUnitTest :app:testReleaseUnitTest
+python3 qa/verify-pair.py inert
+```
+
+See `app/src/test/java/com/kaiser/rivet/browser/companion/` in that build. Direct host checks used SDK 35 AIDL, javac targeting 17, Kotlin K2 2.1.10 and JUnit 4.13.2 against BrowserWireTest, BrowserTakeoverJiTTest, BrowserDispatchJournalTest and BrowserProcessDeathTest. Fault variants were local copies of this inert fixture only and are not shipped.
+
+## Companion scaffold and engine hold
+
+- **Standalone checks.** [Build and QA](rivet-browser/qa/README.md) uses a separate AGP 8.9.2 project. Three diagnostics checks passed in each variant and are included in the integrated counts above. In a discarded copy, removing the 255 count cap and adding a string input failed 2/3 checks (1,024 instead of 255, three entry points instead of two). Adding JUnit at runtime separately failed the dependency pin. No test dependency ships.
+- **Merged policy.** The inert checker rejected 12/12 single faults: weaker permission, wrong export, Internet, wrong peer, backup enabled, an added activity, enabled bridge, cleartext, user CA, a lost legacy root exclusion, incomplete transfer exclusion and wrong cross-platform mode. These are structural checks, not device, Binder or backup proof.
+- **Historical GeckoView.** [Provenance](rivet-browser/NOTICE-GeckoView.md) and [source/JAR/DEX witness](rivet-browser/third_party/geckoview/README.md). Both historical ARM64 DEXs pass URI data to Android logging before app callbacks. The exact P6 input returned HOLD (exit 1). Substituting Quick for the original returned unverified (exit 2). A review-only source diff applied to a disposable upstream file with three deletions and the expected postimage. No modified engine was compiled. The old phone observations do not certify OS, native or crash sinks.
+- **Before real loads.** Qualify a supported upstream fix or an independently repeatable source build, assign an update owner and response window, verify dependencies and notices, then check every sink on the exact pair. The current 20 GiB volume cannot meet Mozilla's 30 GB free prerequisite. Reconfirm the package, signer, platform and ABI, and the chosen window-frame icon source, rights and hash. No alternate art or automatic login path.
+
+**Not established:** installed cross-UID Binder, production signer or install order, physical preemption, service/renderer death, real storage durability, account or profile isolation, live provider or history gating, G1–G3 handset acceptance, engine privacy, RAM or token cost. No claim that approval, a fake receipt, a local callback or a host pass proves a real site write. No launcher, engine, paid call, APK, push, merge or release.
+
+## Reproduce the portable product delta
+
+```sh
+git diff --binary --full-index --find-copies-harder -C100% \
+  b1f6e178a5717db2801565d7342157f604c7ef83 8240851cbe659ac3bfb854f4223e7ae7cc7fae9f > e0-product.patch
+sha256sum e0-product.patch
+```
+
+Expected SHA-256: `944b956c9750c7099788b5954047eb3afdd998704d582d9c7d8a5f964cedaee7`. The patch copies the unchanged wrapper from the parent. In a clean checkout of that parent, `git apply --index e0-product.patch` followed by `git write-tree` must reproduce the combined product tree above. This report is a later documentation-only change.
+
 # Build 45 handset follow-up · A–D together · 13 December 2026
 
 **Integrated host gate passed on rerun.** The device result remains FAIL until a new device run. These repairs ride with E; no separate repair APK, release, merge or live cache test.
