@@ -67,7 +67,7 @@ internal class AlarmStore(
         }
     }
 
-    suspend fun read(session: String) = sessions.withAlarmDatabase { slot(it, session) }
+    suspend fun read(session: String) = sessions.readAlarmDatabase { slot(it, session) }
 
     suspend fun trial() = sessions.withAlarmDatabase { db -> get(db, TRIAL)?.let { slot(db, it) } }
 

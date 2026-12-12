@@ -1148,9 +1148,14 @@ class ChatViewModel internal constructor(
         if (alarmRunner) viewModelScope.cancel()
     }
 
+    // Each JobService invocation owns a fresh headless runner, never shared by two jobs.
+    private var alarmOnline: () -> Boolean = { false }
+    private var alarmDeferred = false
+
     // Return true only while the OS may safely retry before the durable claim.
     internal suspend fun resumeAlarm(ticket: AlarmTicket, network: () -> Boolean): Boolean {
         check(alarmRunner)
+        alarmOnline = network
         val db = checkNotNull(sessions)
         val alarms = checkNotNull(modelAlarms)
         val id = ticket.session
@@ -1228,9 +1233,12 @@ class ChatViewModel internal constructor(
         try {
             task?.join()
         } finally {
+            val osStopped = !currentCoroutineContext().isActive
             withContext(NonCancellable) {
-                if (task?.isActive == true && owner.job === task) {
-                    stopRun(owner)
+                // A job losing its network/quota isn't a user Stop. Before the claim it can be
+                // rescheduled. After the claim never replay, even if no reply was persisted.
+                if (task != null && !task.isCompleted && owner.job === task) {
+                    task.cancel()
                     task.join()
                 }
                 if (owner.alarmId == ticket.id) owner.alarmId = null
@@ -1247,12 +1255,12 @@ class ChatViewModel internal constructor(
                         else -> "Resumed and saved the reply."
                     }
                     alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome)
-                } else if (phase == AlarmPhase.Pending) {
+                } else if (phase == AlarmPhase.Pending && !osStopped && !alarmDeferred) {
                     block("Could not confirm access or save the wake. No request sent.")
                 }
             }
         }
-        return false
+        return alarmDeferred && alarms.read(id)?.pending == ticket
     }
 
     internal fun loadOlderMessages() {
@@ -1911,7 +1919,8 @@ class ChatViewModel internal constructor(
         val changesGoal = command != GoalCommand.Status && command != GoalCommand.InvalidRoundLimit
         val replacingGoalRound = owner.inGoalRound
         if (changesGoal) {
-            if (owner.alarmId != null) stopRun(owner) else revokeAlarm(sessionId)
+            if (owner.alarmId != null) stopRun(owner)
+            else if (command !is GoalCommand.Set || owner.value.goal != null) revokeAlarm(sessionId)
             if (command !is GoalCommand.SetRoundLimit) owner.goalCommandRevision++
             if (command in setOf(GoalCommand.Pause, GoalCommand.Done, GoalCommand.Clear)) {
                 owner.goalIgnitionPending = false
@@ -3908,6 +3917,10 @@ class ChatViewModel internal constructor(
                     var transcriptSaved = if (alarm == null) saveTranscript(durable, interrupted = true) else {
                         val store = checkNotNull(sessions)
                         if (!alarm.probe && readAutonomyMode() != alarm.permit.mode) return@execute
+                        if (System.currentTimeMillis() < alarm.due || !alarm.probe && !alarmOnline()) {
+                            alarmDeferred = true
+                            return@execute
+                        }
                         store.save(durable, interrupted = true, alarm.session, alarm = alarm)
                         activeMessages = durable.toList()
                         owner.update { it.appendTranscript(checkNotNull(acceptedUser)) }
@@ -4368,13 +4381,13 @@ class ChatViewModel internal constructor(
                     } catch (e: CancellationException) {
                         withContext(NonCancellable) {
                             if (runRegistry.isActive(owner)) {
-                                if (!stoppedReplySaved) persistTurn(durable, interrupted = !userCancelled)
+                                if (!stoppedReplySaved) persistTurn(durable, interrupted = alarm == null && !userCancelled)
                                 val pendingProjectChanges = owner.runtimeContext?.commandChangesPending?.get() == true
                                 releaseTurn()
                                 owner.update { it.copy(streaming = false, streamingText = "", streamingReasoning = "",
                                     pendingApproval = null, activity = null,
                                     toolLifecycle = emptyList(), commandRunning = false,
-                                    interruptedTurn = !userCancelled && durable.isNotEmpty(),
+                                    interruptedTurn = alarm == null && !userCancelled && durable.isNotEmpty(),
                                     notice = when {
                                         pendingProjectChanges -> null
                                         else -> "Stopped. Any saved project changes remain."
@@ -4389,7 +4402,7 @@ class ChatViewModel internal constructor(
                         val recommended = recommendedFallbackReasoning(requested)
                         // Only an effort this provider actually sends can be refused by it.
                         val effortSent = offeredReasoning(snapshot.config).contains(requested)
-                        if (recommended != null && isUnsupportedReasoningError(e, requested, effortSent)) {
+                        if (alarm == null && recommended != null && isUnsupportedReasoningError(e, requested, effortSent)) {
                             // The model refused this effort. Offer the way down instead of a
                             // dead end, and keep the prompt so the user never retypes it.
                             releaseTurn()
@@ -4651,7 +4664,7 @@ class ChatViewModel internal constructor(
         val history = turnSupport("conversation list") { sessions?.list() }
         if (renameRevision == titleRenameRevision && history != null) publishHistory(history)
         val usage = turnSupport("conversation usage") { value.currentSessionId?.let { sessions?.usage(it) } }
-        val errorAction = error?.let { ChatErrorAction.RetryTurn }
+        val errorAction = error?.takeIf { alarmId == null }?.let { ChatErrorAction.RetryTurn }
         val startedWallClock = value.turnStartedWallClock
         var completedDuration: Long? = null
         var completedTurnIndex: Int? = null
@@ -4823,8 +4836,8 @@ class ChatViewModel internal constructor(
                 pendingApproval = null, activity = null,
                 toolLifecycle = emptyList(), commandRunning = false,
                 error = if (persistenceError) "Could not update conversation storage. Check available space before continuing." else message,
-                errorAction = if (persistenceError) null else action,
-                unsupportedReasoning = if (persistenceError) null else reasoningNotice)
+                errorAction = if (persistenceError || alarmId != null && action == ChatErrorAction.RetryTurn) null else action,
+                unsupportedReasoning = if (persistenceError || alarmId != null) null else reasoningNotice)
         }
     }
 

@@ -123,6 +123,8 @@ internal class CodingSessions(
         load(db, id, recover = id != liveSessionId)
     }
 
+    internal suspend fun <T> readAlarmDatabase(block: (SQLiteDatabase) -> T): T = onDatabase { block(it) }
+
     internal suspend fun <T> withAlarmDatabase(block: (SQLiteDatabase) -> T): T = onDatabase { db ->
         db.beginTransaction()
         try {
@@ -279,6 +281,7 @@ internal class CodingSessions(
             val count = db.rawQuery("SELECT COUNT(*) FROM active_events WHERE session_id=?", arrayOf(id)).use {
                 it.moveToFirst(); it.getInt(0)
             }
+            if (alarm != null) check(messages.size > count)
             val tail = db.rawQuery("SELECT id,payload FROM active_events WHERE session_id=? ORDER BY id DESC LIMIT 2", arrayOf(id)).use {
                 buildList { while (it.moveToNext()) add(it.getLong(0) to decode(it.getString(1))) }
             }

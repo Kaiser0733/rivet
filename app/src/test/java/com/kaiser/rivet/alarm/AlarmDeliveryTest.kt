@@ -2,10 +2,11 @@ package com.kaiser.rivet.alarm
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
-import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AutonomyMode
+import com.kaiser.rivet.agent.GoalDocument
+import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.MessageProvenance
 import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.chat.ChatViewModel
@@ -20,6 +21,7 @@ import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.storage.AutonomyStore
+import com.kaiser.rivet.storage.SessionGoalStore
 import com.kaiser.rivet.storage.SessionModelSelection
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
@@ -49,7 +51,14 @@ class AlarmDeliveryTest {
     private class Fixture(val app: Application) : ProviderClient {
         var config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Notebook",
             "https://cloud.invalid/v1", "small-model")
-        val source = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "test-key") }
+        var beforeSnapshot: suspend () -> Unit = {}
+        val source = object : ProviderRuntimeSource {
+            override suspend fun load() = ProviderRuntimeResult.Ready(config, "test-key")
+            override suspend fun loadForAlarm(selection: SessionModelSelection): ProviderRuntimeResult {
+                beforeSnapshot()
+                return load()
+            }
+        }
         val registry = SessionRunRegistry(app)
         val db = registry.sessions
         val alarms = AlarmStore(app, db)
@@ -70,10 +79,14 @@ class AlarmDeliveryTest {
             }
         }
 
-        suspend fun arm() {
+        suspend fun arm(withGoal: Boolean) {
             val id = checkNotNull(db.create(null).id)
             db.rename(id, "Training")
             db.setModelSelection(id, SessionModelSelection(config.id, config.model))
+            if (withGoal) {
+                SessionGoalStore(app).save(id, GoalDocument("Wait for notebook", GoalState.Active,
+                    "2026-12-12", id, roundsStarted = 1, maxRounds = 2, id = "goal-fixture"))
+            }
             vm = ChatViewModel(app, db, source, { _, _ -> this }, runRegistry = registry)
             vm.uiState.first { it.ready && it.currentSessionId == id && !it.projectLoading }
             check(vm.enableModelAlarm(id))
@@ -86,8 +99,9 @@ class AlarmDeliveryTest {
             assertEquals(2, calls.size)
         }
 
-        suspend fun run(online: Boolean = true, runs: SessionRunRegistry = registry) =
-            runAlarm(app, ticket.id, ticket.jobId, runs, network = { online }) {
+        suspend fun run(online: Boolean = true, runs: SessionRunRegistry = registry,
+                        checkNetwork: () -> Boolean = { online }) =
+            runAlarm(app, ticket.id, ticket.jobId, runs, network = checkNetwork) {
                 ChatViewModel(app, runs.sessions, source, { _, _ -> this }, runRegistry = runs, alarmRunner = true)
             }
 
@@ -97,11 +111,11 @@ class AlarmDeliveryTest {
         }
     }
 
-    private fun fixture(block: suspend Fixture.() -> Unit) = runBlocking<Unit> {
+    private fun fixture(withGoal: Boolean = false, block: suspend Fixture.() -> Unit) = runBlocking<Unit> {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val holder = Fixture(RuntimeEnvironment.getApplication())
         try {
-            withTimeout(30_000) { holder.arm(); holder.block() }
+            withTimeout(30_000) { holder.arm(withGoal); holder.block() }
         } finally {
             holder.dispose()
             Dispatchers.resetMain()
@@ -225,6 +239,68 @@ class AlarmDeliveryTest {
         assertEquals(MAX_WAKE_REQUESTS, results.size)
         assertTrue(results.toString(), results.all { it.name == AlarmTool.NAME && it.summary.startsWith("Stopped") })
         assertTrue(results.first().error)
+    }
+
+    @Test fun lostNetworkAtCommitDefersWithoutASendThenWakesOnce() = fixture {
+        ticket = ticket.makeDue(db)
+        var checks = 0
+        assertTrue(run(checkNetwork = { ++checks < 3 }))
+        assertEquals(ticket, alarms.read(ticket.session)?.pending)
+        assertEquals(2, calls.size)
+        assertFalse(run())
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun jobStoppedBeforeClaimAndSecondConcurrentJobLeaveAnUnsentTicket() = fixture {
+        ticket = ticket.makeDue(db)
+        val entered = CompletableDeferred<Unit>()
+        beforeSnapshot = { entered.complete(Unit); awaitCancellation() }
+        coroutineScope {
+            val first = async { run() }
+            entered.await()
+            assertTrue(run())
+            first.cancelAndJoin()
+        }
+        assertEquals(ticket, alarms.read(ticket.session)?.pending)
+        assertEquals(2, calls.size)
+        beforeSnapshot = {}
+        assertFalse(run())
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun jobStoppedDuringInferenceLeavesUnknownAndDoesNotReplay() = fixture {
+        ticket = ticket.makeDue(db)
+        val entered = CompletableDeferred<Unit>()
+        reply = { entered.complete(Unit); awaitCancellation() }
+        coroutineScope {
+            val first = async { run() }
+            entered.await()
+            first.cancelAndJoin()
+        }
+        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+        assertFalse(run())
+        assertFalse(vm.retryInterruptedTurn())
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun pendingGoalWaitsThenConsumesItsLastRoundOnlyOnce() = fixture(withGoal = true) {
+        val goals = SessionGoalStore(app)
+        assertNotNull(ticket.goal)
+        assertEquals(2, ticket.round)
+        assertEquals(1, goals.load(ticket.session)?.roundsStarted)
+        ticket = ticket.makeDue(db)
+        assertFalse(run())
+        assertFalse(run())
+        assertEquals(2, goals.load(ticket.session)?.roundsStarted)
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun pausingGoalCancelsAnArmedWake() = fixture(withGoal = true) {
+        ticket = ticket.makeDue(db)
+        vm.pauseGoal(checkNotNull(vm.uiState.value.goal).editKey())
+        vm.uiState.first { it.goal?.state == GoalState.Paused }
+        assertFalse(run())
+        assertEquals(2, calls.size)
     }
 
     @Test fun sessionEditAndDeleteNeverRecreateTheOwner() = fixture {

@@ -29,7 +29,7 @@ internal class AlarmTool(
         const val NAME = "set_alarm"
         val definition = AgentToolDefinition(
             NAME, "Wake this chat once to resume work. Set time (10hr, 6:22pm local or ISO offset; 1 min–30 days) " +
-                "and your own message (≤512 bytes). Android may run late. Or action=list/cancel (cancel needs id).",
+                "and your own message (≤512 bytes). Android may run an hour or more late. Or action=list/cancel (cancel needs id).",
             buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {

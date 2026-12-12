@@ -152,10 +152,15 @@ internal suspend fun runAlarm(
 ): Boolean {
     val alarms = AlarmStore(app, registry.sessions)
     val ticket = alarms.pending().singleOrNull { it.jobId == jobId && it.id == token } ?: return false
+    if (ticket.probe && !AlarmTrial.available(app)) {
+        alarms.finish(ticket, AlarmPhase.Blocked, "Private local check unavailable.", pendingOnly = true)
+        return false
+    }
     if (System.currentTimeMillis() < ticket.due || !ticket.probe && !network()) return true
     val vm = runner(ticket)
     try {
-        val retry = withTimeoutOrNull(8 * 60_000L) { vm.resumeAlarm(ticket, network) } ?: false
+        val retry = withTimeoutOrNull(8 * 60_000L) { vm.resumeAlarm(ticket, network) }
+            ?: (alarms.read(ticket.session)?.pending == ticket)
         if (!retry) withContext(Dispatchers.IO) {
             AndroidAlarmScheduler(app).cancel(ticket, includeJob = false)
         }
