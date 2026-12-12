@@ -1,0 +1,385 @@
+name: GeckoView ARM64 source probe
+
+on:
+  push:
+    branches: [probe/gv162-arm64-e0-f3369018]
+    paths: ['.github/workflows/gv162-arm64-probe.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: >-
+      github.repository == 'Kaiser0733/rivet' &&
+      github.event.repository.private == false &&
+      github.event.before == 'f33690189d7c19269a84de97689f42f70e6f8ec0' &&
+      github.event.created == false && github.event.forced == false &&
+      github.event.deleted == false && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check URI callbacks and attempt the ARM64 library only
+        shell: bash
+        run: |
+          set -eu
+          for var in RUNNER_TEMP ANDROID_HOME JAVA_HOME_25_X64; do
+            if [[ -z "${!var:-}" || ! -d "${!var}" ]]; then
+              echo "HOLD stage=preflight reason=missing_$var privacy_pass=no"
+              exit 1
+            fi
+          done
+          /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            /usr/bin/python3 -I -u - "$RUNNER_TEMP" "$ANDROID_HOME" "$JAVA_HOME_25_X64" <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import shutil
+          import signal
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          from zipfile import ZipFile
+
+          REV = "28eab01ab96ba4885f9f693a946bf027b7d15658"
+          TREE = "2495f811483ce8b540cf5bdda1f170dfc8b12530"
+          SOURCE = "mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSession.java"
+          ORIGINAL = "9b61fb4b0c3f4d9bf533515a7e0892fc0a70ee9944396c0b8326cf729c413cb0"
+          CHANGED = "281df449cb8cdeaf60a3f08b6814ad49049ad5be6c5eb32395196b65eb16823d"
+          NATIVE = "2e030ec0ac5ef2f273956206106941d08e7cfc83bf590f509280e164ec3d7fa0"
+          TASKS = "https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/"
+          BUILD = TASKS + "ZmDFno6BTU-Y3AnA1qF-Ug/artifacts/public/build/"
+          GOOGLE = "https://dl.google.com/dl/android/maven2/androidx/annotation/"
+          MIB = 1024 * 1024
+          start = time.monotonic()
+          stage = "setup"
+
+
+          class Hold(Exception):
+              pass
+
+
+          def require(condition, reason):
+              if not condition:
+                  raise Hold(reason)
+
+
+          def space(minimum=1536):
+              free = shutil.disk_usage(root).free // MIB
+              require(free >= minimum, "disk_guard")
+              return free
+
+
+          def begin(name, minimum=1536):
+              global stage
+              stage = name
+              print(f"stage={stage} seconds={int(time.monotonic()-start)} free_MiB={space(0)}")
+              space(minimum)
+
+
+          def sha(file):
+              with file.open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+          def run(args, cwd=None, limit=240):
+              with tempfile.TemporaryFile(dir=root) as log:
+                  p = subprocess.Popen(args, cwd=cwd or root, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                  deadline = min(time.monotonic() + limit, start + 4800)
+                  try:
+                      while p.poll() is None:
+                          space()
+                          require(time.monotonic() < deadline, "deadline")
+                          require(os.fstat(log.fileno()).st_size < 128 * MIB, "log_limit")
+                          time.sleep(1)
+                  finally:
+                      if p.poll() is None:
+                          os.killpg(p.pid, signal.SIGKILL)
+                          p.wait()
+                  log.seek(max(0, log.tell() - MIB))
+                  tail = log.read()
+              if p.returncode:
+                  hints = {
+                      b"apk_task_denied": "forbidden_task",
+                      b"androidmanifest_overlay": "generated_manifest",
+                      b"geckochildprocessservices": "generated_process_services",
+                      b"xpcomerror": "generated_xpcom",
+                      b"crashreport.java": "generated_crash",
+                      b"omni.ja": "generated_omnijar",
+                      b"config.status": "configuration_state",
+                      b"no space left": "disk",
+                      b"outofmemory": "memory",
+                      b"could not resolve": "resolution",
+                      b"could not find": "dependency",
+                      b"offline mode": "offline_dependency",
+                      b"command line tools": "sdk_cli",
+                      b"cmdline-tools": "sdk_cli",
+                      b"unrecognized option": "configuration",
+                      b"modulenotfounderror": "python_module",
+                      b"cannot find symbol": "java_symbol",
+                      b"not found": "missing_input",
+                  }
+                  hint = next((v for k, v in hints.items() if k in tail.lower()), "command")
+                  raise Hold(f"{hint}_exit_{p.returncode}")
+              return tail
+
+
+          def fetch(name, url, expected, max_bytes):
+              begin(name)
+              target = root / name
+              run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                   "--max-redirs", "5", "--connect-timeout", "20", "--max-time", "600",
+                   "--max-filesize", str(max_bytes), "-o", target, url], limit=630)
+              require(sha(target) == expected, "sha256_mismatch")
+              print(f"verified_bytes={target.stat().st_size}")
+              return target
+
+
+          def check_native(aar):
+              libs = {}
+              with ZipFile(aar) as archive:
+                  for entry in archive.infolist():
+                      if not entry.filename.endswith(".so"):
+                          continue
+                      folder, name = entry.filename.rsplit("/", 1)
+                      require(folder == "jni/arm64-v8a" and name not in libs, "abi_or_duplicate")
+                      with archive.open(entry) as stream:
+                          libs[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+              proof = "".join(f"{name}:{libs[name]}\n" for name in sorted(libs))
+              require(len(libs) == 15 and hashlib.sha256(proof.encode()).hexdigest() == NATIVE,
+                      "native_set_mismatch")
+              print("arm64_native_hashes=15/15")
+
+
+          def witness(classes, original):
+              callbacks = {4: b".onLocationChange:", 7: b".onSlowScript:", 8: b".onPageStart:"}
+              for slot, callback in callbacks.items():
+                  handler = "org.mozilla.geckoview.GeckoSession$" + str(slot)
+                  out = run([jdk / "bin/javap", "-p", "-c", "-cp", classes, handler])
+                  require(out.count(callback) == 1, "callback_missing")
+                  require(out.count(b"android/util/Log.d:") == int(original), "log_call_count")
+                  name = handler.replace(".", "/") + ".class"
+                  if classes.is_dir():
+                      code = (classes / name).read_bytes()
+                  else:
+                      with ZipFile(classes) as jar:
+                          code = jar.read(name)
+                  require((b" uri=" in code) == original, "uri_witness")
+              print(f"uri_log_sites={3 if original else 0} callbacks=3/3")
+
+
+          def java_control(source, stock):
+              annotation = fetch("annotation.jar", GOOGLE + "annotation-jvm/1.11.0/annotation-jvm-1.11.0.jar",
+                                 "a83b827cc17fd6b41c7bf5e7a2a2b40a0895b00b3e30fdfdb820b49dc7b667f3", MIB)
+              experimental = fetch("annotation.aar", GOOGLE + "annotation-experimental/1.6.0/annotation-experimental-1.6.0.aar",
+                                   "86ca66e1b758b439918140f87f6513d4d806d3d5637dfdac04495f3b1f5ed102", MIB)
+              kotlin = fetch("kotlin.jar", "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.4.21/kotlin-stdlib-2.4.21.jar",
+                             "bd8250210584cb659847dce9cda660f8e9906e5def7fbebcea93dc6dcb6a88a3", 4 * MIB)
+              annotations = root / "experimental.jar"
+              with ZipFile(experimental) as archive:
+                  annotations.write_bytes(archive.read("classes.jar"))
+              cp = os.pathsep.join(map(str, [platform, stock, annotation, annotations, kotlin]))
+              begin("java_original")
+              raw = source.read_bytes()
+              log_call = b'          Log.d(LOGTAG, "handleMessage " + event + " uri=" + message.getString("uri"));\n'
+              require(raw.count(log_call) == 3, "source_sites")
+              for label in ("original", "changed"):
+                  classes = root / label
+                  if label == "changed":
+                      begin("java_changed")
+                      source.write_bytes(raw.replace(log_call, b""))
+                      require(sha(source) == CHANGED, "changed_hash")
+                  run([jdk / "bin/javac", "-proc:none", "-implicit:none", "-Xlint:none",
+                       "--release", "17", "-encoding", "UTF-8", "-cp", cp, "-d", classes, source])
+                  witness(classes, label == "original")
+              print("JAVA_CONTROL_ONLY=pass rebuilt_aar=no privacy_pass=no")
+
+          def checkout(candidate):
+              begin("source_checkout", 10240)
+              src = root / "firefox"
+              run(["git", "init", "-q", src])
+              run(["git", "remote", "add", "origin", "https://github.com/mozilla-firefox/firefox.git"], src)
+              run(["git", "fetch", "--no-tags", "--depth=1", "--quiet", "origin", REV], src, 1200)
+              require(run(["git", "rev-parse", "FETCH_HEAD^{tree}"], src).strip().decode() == TREE,
+                      "tree_mismatch")
+              run(["git", "checkout", "--quiet", "--detach", REV], src, 480)
+              require(sha(src / SOURCE) == ORIGINAL, "checkout_source_mismatch")
+              shutil.copyfile(candidate, src / SOURCE)
+              require(sha(src / SOURCE) == CHANGED, "changed_checkout_mismatch")
+              return src
+
+
+          def sdk_tools():
+              begin("sdk", 6000)
+              sdk = root / "sdk"
+              (sdk / "cmdline-tools").mkdir(parents=True)
+              for name in ("platforms", "build-tools", "platform-tools", "emulator", "licenses"):
+                  if (system_sdk / name).is_dir():
+                      (sdk / name).symlink_to(system_sdk / name, target_is_directory=True)
+              for tool in ("build-tools/37.0.0/zipalign", "platform-tools/adb", "emulator/emulator"):
+                  require((sdk / tool).is_file(), "sdk_component_" + tool)
+              cli = sdk / "cmdline-tools/23.0"
+              if (system_sdk / "cmdline-tools/23.0/bin/android").is_file():
+                  cli.symlink_to(system_sdk / "cmdline-tools/23.0", target_is_directory=True)
+              else:
+                  archive = fetch("cli.zip", "https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip",
+                                  "0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8", 181052239)
+                  run(["unzip", "-q", archive, "-d", "tooling"])
+                  (root / "tooling/cmdline-tools").rename(cli)
+                  archive.unlink()
+              require((cli / "bin/android").is_file(), "cli_layout")
+              bundletool = fetch("bundletool.jar",
+                                 "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar",
+                                 "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29", 32520401)
+              env["ANDROID_BUNDLETOOL_PATH"] = str(bundletool)
+              return sdk
+
+
+          def offline_gradle():
+              begin("dependency_space", 5700)
+              pack = fetch("gradle.tar.zst",
+                           TASKS + "IR20e-1MSzKmC6BopLn59g/artifacts/public/build/android-gradle-dependencies.tar.zst",
+                           "ecd9f31487339ef97a0f64394be4f4c88fad1d226547539ea5d6f5797c72ec84", 1384545282)
+              begin("dependency_unpack")
+              run(["tar", "--zstd", "--no-same-owner", "-xf", pack], limit=600)
+              pack.unlink()
+              deps = root / "android-gradle-dependencies"
+              gradle = deps / "gradle-dist/bin/gradle"
+              require(gradle.is_file(), "gradle_layout")
+              for name in ("mozilla", "google", "central"):
+                  require((deps / name).is_dir(), "repo_layout_" + name)
+              gh = root / "gradle-home"
+              gh.mkdir()
+              guard = root / "library-only.gradle"
+              guard.write_text("""
+          gradle.startParameter.offline = true
+          gradle.startParameter.maxWorkerCount = 2
+          gradle.taskGraph.whenReady { graph ->
+              graph.allTasks.each { task ->
+                  if (task.project.plugins.hasPlugin('com.android.application') ||
+                      task.project.plugins.hasPlugin('com.android.dynamic-feature') ||
+                      task.name ==~ /(?i).*(AndroidTest|Signing|Apk|Publish|Upload|Install|BundleRelease).*/ ||
+                      task.name ==~ /(?i)sign.*/) {
+                      throw new GradleException('apk_task_denied')
+                  }
+              }
+              if (graph.hasTask(':geckoview:assembleDebug')) {
+                  new File(gradle.gradleUserHomeDir, 'library-graph.checked').text = 'checked'
+              }
+          }
+          """)
+              (gh / "init.gradle").symlink_to(guard)
+              (gh / "gradle.properties").write_text(
+                  "org.gradle.daemon=false\norg.gradle.configuration-cache=false\n"
+                  "org.gradle.java.installations.auto-download=false\norg.gradle.workers.max=2\n"
+                  "org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\n")
+              repos = ("mozilla", "google", "central", "gradle-plugins")
+              env.update(GRADLE_USER_HOME=str(gh),
+                         GRADLE_MAVEN_REPOSITORIES=",".join((deps / r).as_uri() for r in repos),
+                         NIMBUS_FML_REPOSITORY=str(deps / "nimbus-fml"))
+              wrapper = root / "library-gradle"
+              wrapper.write_text(
+                  "#!/bin/sh\n"
+                  f'exec "{gradle}" --gradle-user-home "{gh}" --init-script "{guard}" '
+                  '--no-configuration-cache --offline --no-daemon "$@"\n')
+              wrapper.chmod(0o700)
+              return wrapper
+
+
+          def build(src, sdk, gradle, archives):
+              begin("configure", 3200)
+              obj = root / "obj"
+              (src / "mozconfig").write_text(
+                  "ac_add_options --enable-project=mobile/android\n"
+                  "ac_add_options --enable-android-subproject=geckoview_example\n"
+                  "ac_add_options --enable-artifact-builds\n"
+                  "ac_add_options --disable-bootstrap\n"
+                  "ac_add_options --disable-tests\n"
+                  "ac_add_options --target=aarch64\n"
+                  f"ac_add_options --with-android-sdk={sdk}\n"
+                  f"ac_add_options --with-java-bin-path={jdk}/bin\n"
+                  f"ac_add_options --with-gradle={gradle}\n"
+                  f"mk_add_options MOZ_OBJDIR={obj}\n")
+              env.update(ANDROID_HOME=str(sdk), ANDROID_SDK_ROOT=str(sdk),
+                         MOZ_ARTIFACT_FILE=os.pathsep.join(map(str, archives)),
+                         MOZBUILD_STATE_PATH=str(root / "mozbuild"),
+                         MOZCONFIG=str(src / "mozconfig"), MACH_TELEMETRY_DISABLE="1")
+              run(["./mach", "configure"], src, 600)
+              begin("artifact_install")
+              run(["./mach", "artifact", "install", "--no-tests", "--job", "android-aarch64-opt"], src, 360)
+              require(sha(obj / "dist/bin/libxul.so") ==
+                      "abc1891861025721d378af644ed085bdd6e6ebcf34231e439a3482b8e538f153",
+                      "staged_native_mismatch")
+              begin("generate_sources")
+              # Generated header and Android Java/manifest tier only. Do not invoke export or archive.
+              run(["make", "-C", obj, "-j2", "buildid.h", "pre-export"], src, 720)
+              require((obj / "buildid.h").is_file(), "missing_buildid")
+              inputs = obj / "mobile/android/geckoview/src/main"
+              for name in ("AndroidManifest_overlay.xml", "java/org/mozilla/gecko/process/GeckoChildProcessServices.java",
+                           "java/org/mozilla/gecko/util/XPCOMError.java", "java/org/mozilla/geckoview/CrashReport.java"):
+                  require((inputs / name).is_file(), "missing_generated_" + Path(name).name)
+              begin("library_only")
+              run(["./mach", "gradle", ":geckoview:assembleDebug"], src, 1350)
+              require((root / "gradle-home/library-graph.checked").is_file(), "guard_not_observed")
+              begin("verify_library")
+              outputs = list((obj / "gradle/build/mobile/android/geckoview/outputs/aar").glob("*.aar"))
+              require(len(outputs) == 1, "aar_count")
+              aar = outputs[0]
+              check_native(aar)
+              rebuilt = root / "rebuilt.jar"
+              with ZipFile(aar) as archive:
+                  require("assets/omni.ja" in archive.namelist(), "omnijar_missing")
+                  rebuilt.write_bytes(archive.read("classes.jar"))
+              witness(rebuilt, False)
+              print(f"LIBRARY_BUILT sha256={sha(aar)} bytes={aar.stat().st_size} privacy_pass=no")
+
+
+          def probe():
+              begin("preflight", 2048)
+              require((jdk / "bin/javac").exists(), "jdk_missing")
+              require(platform.exists() and sha(platform) ==
+                      "2507cf762abe2171a8cb3c289837fc71f2e66e598f396f1cc10bb7dc10020329",
+                      "sdk_37_2_rev2_mismatch")
+              source = fetch("GeckoSession.java",
+                             f"https://raw.githubusercontent.com/mozilla-firefox/firefox/{REV}/{SOURCE}",
+                             ORIGINAL, 400000)
+              package = fetch("target.maven.zip", BUILD + "target.maven.zip",
+                              "9b0c0ea1c24fa87ddfd9bf2f432cf4af2a2848f1d2103d075a1647657c9cbcd5", 100595767)
+              begin("official_arm64")
+              aar = root / "input.aar"
+              with ZipFile(package) as z:
+                  found = [a for a in z.namelist() if a.endswith("geckoview-omni-arm64-v8a-162.0.20261204170453.aar")]
+                  require(len(found) == 1, "aar_layout")
+                  aar.write_bytes(z.read(found[0]))
+              require(sha(aar) == "fb5e59afe697c42499addd2aa43842b15d1d12104539e124d8c4aeff93ea22d1",
+                      "aar_input_mismatch")
+              check_native(aar)
+              stock = root / "upstream.jar"
+              with ZipFile(aar) as z:
+                  stock.write_bytes(z.read("classes.jar"))
+              witness(stock, True)
+              java_control(source, stock)
+              src = checkout(source)
+              sdk = sdk_tools()
+              xpt = fetch("target.xpt_artifacts.zip", BUILD + "target.xpt_artifacts.zip",
+                          "a77d433c4d8aa7c0be48af01b6f69c0dfb076342afc3955d024423190b7a2031", 256121)
+              build(src, sdk, offline_gradle(), [package, xpt])
+
+
+          tmp, system_sdk, jdk = map(Path, sys.argv[1:])
+          platform = system_sdk / "platforms/android-37.2/android.jar"
+          with tempfile.TemporaryDirectory(dir=tmp) as folder:
+              root = Path(folder)
+              env = dict(PATH=f"{jdk}/bin:/usr/local/bin:/usr/bin:/bin", LANG="C.UTF-8",
+                         JAVA_HOME=str(jdk), HOME=folder, TMPDIR=folder,
+                         GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+                         PIP_NO_INDEX="1", UV_OFFLINE="1")
+              try:
+                  probe()
+              except Exception as error:
+                  reason = str(error) if isinstance(error, Hold) else type(error).__name__
+                  print(f"HOLD stage={stage} reason={reason} free_MiB={space(0)} privacy_pass=no")
+                  sys.exit(1)
+          PY
