@@ -16,25 +16,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Rule 6 poll cadence. The first walk is immediate so a command that forks a burst
- * and exits is still seen, and later walks are short enough for the memory cap to
- * stop an allocation loop before system pressure builds. */
-// A fast allocation loop can add a gigabyte between two slow samples. The old
-// two-second poll saw the tree under the cap once and over it only after the
-// device was already reclaiming memory. Keep the loop's own interval short; the
-// PSS read is a handful of files for a normal command tree.
+// A fast allocator can add a gigabyte between slower PSS samples.
 private const val TREE_POLL_MS = 100L
-private const val FIRST_TREE_POLL_MS = 100L
 
-/** RLIMIT_AS is a backstop, not the PSS comparison. Virtual address space is
- * always larger than PSS/RSS, and threaded interpreters can carry several times
- * their resident size in mappings. Leave headroom so a normal CPython process
- * does not fail before the 100 ms watchdog sees its true PSS. */
-internal const val ADDRESS_SPACE_HEADROOM = 3L
+// The linker maps whole ELF segments. Leave address room even near the
+// virtual backstop; this is not part of the tree's resident memory budget.
+private const val LINKER_MARGIN_BYTES = 128L * 1024 * 1024
 
-/** Zero means no rlimit, matching a missing/zero PSS cap. */
 internal fun addressSpaceLimitBytes(memoryCapBytes: Long?): Long =
-    memoryCapBytes?.takeIf { it > 0L }?.let { it * ADDRESS_SPACE_HEADROOM } ?: 0L
+    memoryCapBytes?.takeIf { it > 0L }?.let {
+        3 * it.coerceAtMost(MEMORY_CAP_MAX_BYTES) + LINKER_MARGIN_BYTES
+    } ?: 0L
 
 internal enum class TreeWatchStop { TooManyChildren, MemoryLimit }
 
@@ -57,10 +49,8 @@ internal suspend fun watchCommandTree(
     monitorChildren: Int = 0,
 ): TreeWatchStop {
     var memorySamples = 0
-    var first = true
     while (true) {
-        delay(if (first) FIRST_TREE_POLL_MS else TREE_POLL_MS)
-        first = false
+        delay(TREE_POLL_MS)
         val tree = try { descendants(root, ProcTree.parents()) }
             catch (_: Exception) { emptySet<Int>() }
         if (tree.isNotEmpty()) onSample(tree)
@@ -90,8 +80,6 @@ internal object CommandNative {
     external fun start(command: String, cwd: String, environment: Array<String>,
                        addressSpaceLimitBytes: Long): IntArray
     external fun waitFor(pid: Int): Int
-    external fun signalGroup(pid: Int, signal: Int)
-    external fun signalLeader(pid: Int, signal: Int)
     external fun stop(pid: Int, signal: Int)
     external fun reapStaleMonitors()
     external fun closeFd(fd: Int)
@@ -133,10 +121,6 @@ internal open class CommandProcess {
                     onChunk: ((Boolean, ByteArray, Int) -> Unit)? = null,
                     onStarted: () -> Unit = {}): CommandOutput =
         coroutineScope {
-            // The PSS watchdog compares the true cap. The rlimit only stops a process
-            // that allocates faster than the sampler can run, so it gets 3x headroom
-            // for virtual mappings; setting it to the PSS cap false-kills normal
-            // threaded interpreters whose VSZ is naturally larger than their RSS.
             val addressSpaceLimit = addressSpaceLimitBytes(memoryCapBytes)
             val started = CommandNative.start(command, cwd, environment, addressSpaceLimit)
             check(started.size == 3 && started[0] > 0)
@@ -174,39 +158,8 @@ internal open class CommandProcess {
                     catch (_: Exception) { /* Display failures do not interrupt the command. */ }
                 }
             } }
-            val strays = java.util.concurrent.ConcurrentHashMap<Int, Long>()
             val tooManyChildren = AtomicBoolean(false)
             val memoryLimit = AtomicBoolean(false)
-            fun remember(tree: Set<Int>) {
-                for (child in tree) {
-                    if (strays.containsKey(child)) continue
-                    ProcTree.startTime(child)?.let { strays.putIfAbsent(child, it) }
-                }
-            }
-            fun rememberCurrentTree() {
-                try { remember(descendants(pid, ProcTree.parents())) } catch (_: Exception) { }
-            }
-            fun sweepStrays() {
-                for ((child, started) in strays) {
-                    if (ProcTree.startTime(child) == started) ProcTree.kill(child)
-                }
-            }
-            // The watcher samples every 2 s; a burst that exits before the first sample
-            // is still counted here, and the whole session is ended in one place.
-            fun endSession() {
-                val members = ProcTree.sessionMembers(pid)
-                if (overSessionCap(pid, members)) tooManyChildren.set(true)
-                for (member in members) ProcTree.kill(member)
-            }
-            val unregister = coroutineContext[TurnRunContext]?.registerProcess {
-                if (!exited.isCompleted) {
-                    rememberCurrentTree()
-                    CommandNative.signalGroup(pid, OsConstants.SIGKILL)
-                    CommandNative.signalLeader(pid, OsConstants.SIGKILL)
-                    endSession()
-                }
-                sweepStrays()
-            }
             val treeWatch = launch(Dispatchers.IO) {
                 watchCommandTree(
                     root = pid,
@@ -233,7 +186,7 @@ internal open class CommandProcess {
                 }
                 CommandOutput(exitCode, stdout.text(), stderr.text(), stdout.truncated,
                     stderr.truncated, timedOut, tooManyChildren.get(),
-                    memoryLimit.get() || reportsMemoryFailure(stderr.text()))
+                    memoryLimit.get() || (exitCode != 0 && reportsMemoryFailure(stderr.text())))
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
                     terminate(pid, exited)
@@ -243,7 +196,6 @@ internal open class CommandProcess {
                 }
                 throw e
             } finally {
-                unregister?.invoke()
                 treeWatch.cancel()
                 outputPublisher?.cancel()
                 if (!exited.isCompleted) CommandNative.stop(pid, OsConstants.SIGKILL)

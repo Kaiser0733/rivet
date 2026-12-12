@@ -30,7 +30,7 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [28])
 @OptIn(ExperimentalCoroutinesApi::class)
 class TermuxBridgeTimeoutTest {
-    @Test fun termuxReturnsATerminalTimeoutAtTheSameCapAsAProjectCommand() = runTest {
+    @Test fun termuxKeepsItsOwnCapWhenTheBuiltinForegroundWindowGrows() = runTest {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app.packageManager).installPackage(PackageInfo().apply {
             packageName = TermuxCommand.PACKAGE
@@ -62,7 +62,8 @@ class TermuxBridgeTimeoutTest {
             for (definition in listOf(command, termux)) {
                 val timeout = definition.parameters.jsonObject.getValue("properties").jsonObject
                     .getValue("timeout_ms").jsonObject
-                assertEquals("120000", timeout.getValue("maximum").jsonPrimitive.content)
+                assertEquals(if (definition == command) "1800000" else "120000",
+                    timeout.getValue("maximum").jsonPrimitive.content)
             }
         } finally {
             Dispatchers.resetMain()

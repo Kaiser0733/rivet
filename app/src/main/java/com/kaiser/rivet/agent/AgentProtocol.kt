@@ -195,8 +195,14 @@ data class AgentApprovalRequest(
     val actionReview: ActionReview? = null,
 )
 
-/** Execution effects drive integrity work independently from human confirmation. */
 internal const val FOREGROUND_COMMAND_TIMEOUT_MS = 120_000
+internal const val BUILTIN_COMMAND_MAX_MS = 1_800_000
+
+// The external bridge has a separate wait contract; it cannot stop Termux children.
+internal fun builtinCommandTimeout(requested: Long?): Long {
+    require(requested == null || requested > 0)
+    return (requested ?: FOREGROUND_COMMAND_TIMEOUT_MS.toLong()).coerceAtMost(BUILTIN_COMMAND_MAX_MS.toLong())
+}
 
 internal fun foregroundCommandTimeout(requested: Long?): Long {
     require(requested == null || requested > 0)

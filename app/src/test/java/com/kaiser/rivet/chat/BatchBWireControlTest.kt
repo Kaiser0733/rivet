@@ -138,7 +138,12 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String) {
         val bytes = fixed.encodeToByteArray().size
         println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
         assertEquals(listOf(54, 54, 1)[i], tools)
-        assertEquals(listOf(21803, 22184, 1183)[i], bytes)
-        assertEquals("Changed ordinary request $i", baseline[i], digest)
+        assertEquals(listOf(21787, 22168, 1183)[i], bytes)
+        // Undo only Batch C's approved run_command delta; keep the previous full-body hashes.
+        val prior = if (i == 2) fixed else fixed
+            .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",
+                "Run one foreground command (up to two minutes) or page cached output with output_id.")
+            .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")
+        assertEquals("Unexpected wire change at $i", baseline[i], WorkspaceText.sha256(prior.encodeToByteArray()))
     }
 }

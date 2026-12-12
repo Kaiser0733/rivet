@@ -10,7 +10,7 @@ import com.kaiser.rivet.workspace.WorkspaceSelection
 import java.io.File
 import com.kaiser.rivet.agent.ActionNoLongerAuthorized
 import com.kaiser.rivet.agent.actionDispatchContext
-import com.kaiser.rivet.agent.foregroundCommandTimeout
+import com.kaiser.rivet.agent.builtinCommandTimeout
 import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.markActionDispatched
 import java.util.concurrent.atomic.AtomicBoolean
@@ -171,7 +171,7 @@ class RuntimeController(
     internal suspend fun runCheckpointedCommand(command: String, cwd: String, timeoutMs: Long,
                                                 checkpointId: String?, onOutput: ((String, String) -> Unit)? = null): RuntimeCommandResult {
         val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "workspace_unavailable")
-        val commandTimeout = foregroundCommandTimeout(timeoutMs)
+        val commandTimeout = builtinCommandTimeout(timeoutMs)
         val readings = governor.readings()
         managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
         commandGate(commandTimeout, readings)?.let {
@@ -284,18 +284,30 @@ class RuntimeController(
             }
         }
         val id = processId
+        // The detached runner must still hear the owning chat's Stop. Cancelling
+        // its job lets the native monitor reap the group and adopted children.
+        fun stop() {
+            if (id == null || registry?.stop(id) != true) running.cancel()
+        }
+        val unregister = currentCoroutineContext()[TurnRunContext]?.registerProcess(::stop)
         launchSignal.complete(Unit)
         var outcome: CommandOutput? = null
         var result: RuntimeCommandResult? = null
         try {
             outcome = running.await()
+        } catch (cancelled: CancellationException) {
+            stop()
+            throw cancelled
         } finally {
             withContext(NonCancellable) {
+                unregister?.invoke()
                 running.cancelAndJoin()
                 result = finishForeground(plan, id, cwd, outcome, spool, dispatched.get())
             }
         }
-        return checkNotNull(result)
+        val receipt = checkNotNull(result)
+        val pip = pipFailureHint(command, receipt) ?: return receipt
+        return receipt.copy(toolchainWarning = pip)
     }
 
     private suspend fun shellWorktree(active: WorkspaceMirror, identity: String, prepared: MirrorReady? = null): MirrorReady {

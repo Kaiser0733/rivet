@@ -598,6 +598,8 @@ internal fun extractCaBundle(input: InputStream, target: File): Boolean {
     }
 }
 
+private val CERTIFICATE_VARIABLES = setOf("SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE")
+
 /** Python may be unavailable before its home and temporary directory are prepared. */
 internal fun pythonEnvironment(
     base: List<String>,
@@ -618,8 +620,20 @@ internal fun pythonEnvironment(
     }
     if (!temporaryReplaced) environment += "TMPDIR=${temporary.absolutePath}"
     environment += "PYTHONHOME=${home.absolutePath}"
-    environment.removeAll { it.startsWith("SSL_CERT_FILE=") }
-    environment += "SSL_CERT_FILE=${certificates?.absolutePath ?: SYSTEM_CA_PATH}"
+    environment.removeAll { entry ->
+        entry.startsWith("PIP_") || entry.substringBefore('=') in CERTIFICATE_VARIABLES
+    }
+    // pip 24 uses vendored requests, which does not read SSL_CERT_FILE.
+    if (certificates != null) {
+        environment += "SSL_CERT_FILE=${certificates.absolutePath}"
+        environment += "PIP_CERT=${certificates.absolutePath}"
+        environment += "CURL_CA_BUNDLE=${certificates.absolutePath}"
+    } else {
+        environment += "SSL_CERT_DIR=$SYSTEM_CA_PATH"
+    }
+    environment += "PIP_CONFIG_FILE=/dev/null"
+    environment += "PIP_DISABLE_PIP_VERSION_CHECK=1"
+    environment += "PIP_DEFAULT_TIMEOUT=30"
     return environment
 }
 

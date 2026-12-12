@@ -507,7 +507,7 @@ class AgentToolExecutor(
                         blockedReason = ApprovalPolicy.blockedCommandReason(args.command),
                     ) {
                         execute(call) {
-                            val result = runCommand?.invoke(args.command, cwd, args.timeoutMs.toLong())
+                            val result = runCommand?.invoke(args.command, cwd, builtinCommandTimeout(args.timeoutMs.toLong()))
                                 ?: throw AgentWorkspaceFailure("runtime_unavailable")
                             commandResult(call, result, args)
                         }
@@ -1287,9 +1287,9 @@ class AgentToolExecutor(
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
             AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
-            AgentToolDefinition("run_command", "Run one foreground command (up to two minutes) or page cached output with output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines.",
+            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines.",
                 schema(emptyList(), "command" to string, "output_id" to string, "cwd" to string,
-                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", FOREGROUND_COMMAND_TIMEOUT_MS) },
+                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", BUILTIN_COMMAND_MAX_MS) },
                     "offset" to nonNegativeInteger,
                     "byte_offset" to nonNegativeInteger, "output_stream" to string,
                     "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
