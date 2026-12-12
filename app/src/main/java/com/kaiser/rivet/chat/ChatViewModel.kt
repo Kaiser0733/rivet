@@ -1085,7 +1085,7 @@ class ChatViewModel internal constructor(
         if (!ownsProject()) return
         val run = if (selectedState.value.streaming) currentSessionRun() else {
             try {
-                val lastPrompt = activeMessages.lastOrNull { it.role == AgentRole.User }?.text
+                val lastPrompt = activeMessages.retryPrompt()?.text
                 journal?.recoverLatest(sessionId, lastPrompt)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
@@ -2559,12 +2559,18 @@ class ChatViewModel internal constructor(
         true
     }
 
+    // Native goal rounds own a route too. A transport observation with user
+    // role is not the interrupted request and cannot supply or displace its pin.
+    private fun List<AgentMessage>.retryPrompt(): AgentMessage? = lastOrNull {
+        it.role == AgentRole.User && it.provenance == null && it.internalContext == null
+    }
+
     // The model refused an effort. Saving the chosen level and running the same prompt
     // again is the whole recovery: the user never retypes the message.
     fun chooseReasoningLevel(level: ReasoningLevel) {
         val owner = selectedState
         val notice = selectedState.value.unsupportedReasoning ?: return
-        val lastUser = owner.activeMessages.lastOrNull { it.role == AgentRole.User }?.text?.trim().orEmpty()
+        val lastUser = owner.activeMessages.retryPrompt()?.text?.trim().orEmpty()
         if (lastUser.isEmpty()) return
         selectedState.update { it.copy(unsupportedReasoning = null, error = null, errorAction = null) }
         viewModelScope.launch {
@@ -2588,7 +2594,7 @@ class ChatViewModel internal constructor(
         val state = value
         if (!state.ready || state.recoveringProjectChanges || state.undoing ||
             !state.interruptedTurn) return false
-        val lastUser = activeMessages.lastOrNull { it.role == AgentRole.User }?.text?.trim().orEmpty()
+        val lastUser = activeMessages.retryPrompt()?.text?.trim().orEmpty()
         if (lastUser.isEmpty()) {
             if (selectedState === this) openPendingStarter(allowRestored = true)
             return false
@@ -2603,7 +2609,7 @@ class ChatViewModel internal constructor(
     fun retryFailedTurn() {
         val state = selectedState.value
         if (!state.ready || state.recoveringProjectChanges || state.undoing) return
-        val lastUser = activeMessages.lastOrNull { it.role == AgentRole.User }?.text?.trim().orEmpty()
+        val lastUser = activeMessages.retryPrompt()?.text?.trim().orEmpty()
         if (lastUser.isEmpty()) {
             openPendingStarter(allowRestored = true)
             return
@@ -2854,7 +2860,7 @@ class ChatViewModel internal constructor(
             }
             try {
             val acceptedScope = acceptedUser ?: if (retryingInterrupted)
-                activeMessages.lastOrNull { it.role == AgentRole.User } else null
+                activeMessages.retryPrompt() else null
             val existingPin = acceptedScope?.composerRoute ?: goalChain?.route
             val selectedAtStart = current.modelSelection
             val locked = if (existingPin != null || acceptedScope?.composerProjectScope == null) existingPin else
