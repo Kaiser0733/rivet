@@ -1,5 +1,14 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.workspace.WorkspaceFailure
+import com.kaiser.rivet.workspace.WorkspaceText
+import java.io.IOException
+import java.io.InputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
 /**
  * One discovered but unusable skill: a malformed SKILL.md, a name that does not match its
  * folder/file, an unreadable file, or a same-root duplicate. Surfaced by the Skills screen
@@ -19,6 +28,7 @@ data class SkillCatalog(
     val skills: List<Skill>,
     val errors: List<SkillError>,
     val digest: String,
+    val shadowedRoots: Map<String, Set<SkillRootKind>> = emptyMap(),
 ) {
     val isEmpty: Boolean get() = skills.isEmpty() && errors.isEmpty()
 }
@@ -37,4 +47,69 @@ internal fun skillCatalogDigest(skills: List<Skill>): String {
         }
     }
     return InternalContext.digest(canonical)
+}
+
+@Serializable
+internal data class BuiltInSkillRef(
+    val id: String,
+    val title: String,
+    val version: String,
+    val asset: String,
+    val description: String,
+    val sha256: String,
+)
+
+// Settings previews stay outside SkillCatalog: its winners feed chat, slash commands and workers.
+internal class BuiltInSkillIndex private constructor(
+    val entries: List<BuiltInSkillRef>,
+    private val open: (String) -> InputStream?,
+) {
+    suspend fun preview(ref: BuiltInSkillRef): String? = withContext(Dispatchers.IO) {
+        if (ref !in entries) return@withContext null
+        val bytes = read(open, ref.asset) ?: return@withContext null
+        if (WorkspaceText.sha256(bytes) != ref.sha256) return@withContext null
+        val text = decode(bytes) ?: return@withContext null
+        val skill = (parseSkill(text) as? SkillParseResult.Parsed)?.skill
+        skill?.takeIf { it.name == ref.id && it.description == ref.description }?.body
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    companion object {
+        private val ids = setOf("rivet-manual", "review-diff", "diagnose-test-failure")
+        private val version = Regex("[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}")
+        private val digest = Regex("[0-9a-f]{64}")
+
+        suspend fun load(
+            open: (String) -> InputStream? = { SkillDiscovery::class.java.getResourceAsStream("/rivet-skills/$it") },
+        ): BuiltInSkillIndex = withContext(Dispatchers.IO) {
+            val text = read(open, "built-in-index.json")?.let(::decode)
+            val entries = try {
+                text?.let { Json.decodeFromString<List<BuiltInSkillRef>>(it) }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            BuiltInSkillIndex(entries?.takeIf(::valid).orEmpty(), open)
+        }
+
+        private fun valid(entries: List<BuiltInSkillRef>): Boolean =
+            entries.size == ids.size && entries.map { it.id }.toSet() == ids && entries.all {
+                it.asset == "${it.id}.md" && version.matches(it.version) && digest.matches(it.sha256) &&
+                    it.title.isNotBlank() && it.title.length <= 64 &&
+                    it.description.isNotBlank() && it.description.length <= 256
+            }
+
+        private fun read(open: (String) -> InputStream?, file: String): ByteArray? = try {
+            open(file)?.use { WorkspaceText.readBounded(it, 8 * 1024) }
+        } catch (_: IOException) {
+            null
+        } catch (_: WorkspaceFailure) {
+            null
+        }
+
+        private fun decode(bytes: ByteArray): String? = try {
+            WorkspaceText.decode(bytes)
+        } catch (_: WorkspaceFailure) {
+            null
+        }
+    }
 }
