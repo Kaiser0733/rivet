@@ -11,7 +11,10 @@ import android.content.pm.ProviderInfo
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
+import com.kaiser.rivet.agent.ActionAuthority
+import com.kaiser.rivet.agent.AgentLoop
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.SafAgentWorkspace
@@ -58,6 +61,8 @@ class TermuxSharedProjectTest {
     private lateinit var app: Context
     private lateinit var workspace: SafWorkspace
     private var starts = 0
+    private var longestRequest = 0
+    private var longestReply = 0
     private var denyTermux = false
     private var beforeCallback: (Bundle) -> Unit = {}
     private val shellMounts = linkedMapOf<String, String>()
@@ -102,6 +107,8 @@ class TermuxSharedProjectTest {
                     putString("stdout", out)
                     putString("stderr", err)
                 }
+                longestRequest = maxOf(longestRequest, args[1].toByteArray().size)
+                longestReply = maxOf(longestReply, out.toByteArray().size)
                 beforeCallback(reply)
                 val receipt = service.getParcelableExtra<PendingIntent>("com.termux.RUN_COMMAND_PENDING_INTENT")!!
                 TermuxResultReceiver().onReceive(this, Intent(shadowOf(receipt).savedIntent).putExtra("result", reply))
@@ -165,6 +172,69 @@ class TermuxSharedProjectTest {
         val args = buildJsonObject { put("command", command); cwd?.let { put("cwd", it) } }
         val result = prepare(AgentToolCall("id", name, args.toString())).execute()
         return Json.parseToJsonElement(result.content).jsonObject
+    }
+
+    private suspend fun checkedTerminal(tool: String, command: String, approve: Boolean = true): JsonObject {
+        val executor = executor(workspace, workspace)
+        val args = buildJsonObject { put("command", command); put("cwd", "data set") }
+        val call = AgentToolCall("paired", tool, args.toString())
+        var approved = 0
+        var requests = 0
+        val run = AgentLoop(
+            requestModel = { _, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(call)) else AgentResponse(text = "Done")
+            },
+            prepareTool = executor::prepare,
+            requestApproval = { request ->
+                assertEquals(call, request.call)
+                assertTrue(request.dangerous)
+                assertTrue(request.reviewAtGrant?.invoke() != false)
+                approved++
+                if (approve) requireNotNull(request.actionReview).attest { true }
+                approve
+            },
+            actionAuthority = ActionAuthority({ true }, { true }),
+        ).run(listOf(AgentMessage.user("Check the selected folder")),
+            AgentToolExecutor.definitions + TermuxBridge.definition)
+        assertEquals(1, approved)
+        assertEquals(2, requests)
+        val result = run.messages.flatMap { it.toolResults }.single()
+        assertEquals(result.content, !approve, result.error)
+        return Json.parseToJsonElement(result.content).jsonObject
+    }
+
+    @Test fun pairedProjectCommandsUseTheChosenFolderAndRespectDenial() = runBlocking {
+        val nested = project.resolve("data set").apply { mkdir() }
+        nested.resolve("source.txt").writeText("नमस्ते\n")
+        for (tool in listOf("run_command", "termux_command")) {
+            checkedTerminal(tool, "printf refused > denied", approve = false)
+            assertFalse(nested.resolve("denied").exists())
+            val receipt = checkedTerminal(tool, "cat source.txt > $tool.txt && cat $tool.txt")
+            assertEquals("0", receipt.getValue("exit_code").jsonPrimitive.content)
+            assertEquals("नमस्ते", receipt.getValue("stdout").jsonPrimitive.content.trim())
+            assertEquals("नमस्ते\n", nested.resolve("$tool.txt").readText())
+            assertFalse(project.resolve("$tool.txt").exists())
+        }
+        assertEquals(1, starts)
+    }
+
+    @Test fun pairedPythonPreflightReadsLocalDataAndSavesTheSameResult() = runBlocking {
+        val nested = project.resolve("data set").apply { mkdir() }
+        nested.resolve("scores.csv").writeText("row,value\nA,4\nB,7\n")
+        nested.resolve("check.py").writeText("""
+            import csv
+            with open('scores.csv', newline='') as f:
+                rows = list(csv.DictReader(f))
+            assert len(rows) == 2 and all(row['value'].isdecimal() for row in rows)
+            print(sum(int(row['value']) for row in rows))
+        """.trimIndent())
+        for (tool in listOf("run_command", "termux_command")) {
+            val receipt = checkedTerminal(tool, "python3 -I check.py > $tool.txt && cat $tool.txt")
+            assertEquals("0", receipt.getValue("exit_code").jsonPrimitive.content)
+            assertEquals("11", receipt.getValue("stdout").jsonPrimitive.content.trim())
+            assertEquals("11\n", nested.resolve("$tool.txt").readText())
+        }
+        assertEquals(1, starts)
     }
 
     @Test fun primaryDocumentsRoundTripWhenTheHostTempDirectoryIsASymlink() = runBlocking {
@@ -832,15 +902,295 @@ class TermuxSharedProjectTest {
         assertEquals("keep", retained.parentFile!!.resolve("private-note").readText())
     }
 
-    @Test fun unrecoveredCopiesBlockTheFourthCloudCommandWithoutDeletingEarlierWork() = runBlocking {
+    @Test fun batchCBuildAndModelTreeRoundTripsAtTheByteLimit() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val build = project.resolve("build").apply { mkdir() }
+        val model = project.resolve("model").apply { mkdir() }
+        val leaf = "generated-source-with-a-long-name-"
+        repeat(509) { build.resolve("$leaf$it").writeText("x") }
+        val size = 8 * 1024 * 1024 - 509
+        model.resolve("net.bin").writeBytes(ByteArray(size) { it.toByte() })
+        val tools = executor(tree, tree)
+        val receipt = tools.call("termux_command",
+            "test -f build/${leaf}508 && wc -c < model/net.bin && printf y > build/${leaf}508")
+        assertEquals(receipt.toString(), "0", receipt["exit_code"]?.jsonPrimitive?.content)
+        assertEquals(size.toString(), receipt.getValue("stdout").jsonPrimitive.content.trim())
+        assertEquals("y", build.resolve("${leaf}508").readText())
+        assertEquals(509, build.list()!!.size)
+        assertEquals(size.toLong(), model.resolve("net.bin").length())
+        assertTrue(home.listFiles()!!.isEmpty())
+    }
+
+    @Test fun batchCIncompressibleInputAndNewOutputCrossSeveralCallbacksOnce() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val bytes = ByteArray(240 * 1024).also { java.util.Random(73).nextBytes(it) }
+        project.resolve("input").writeBytes(bytes)
+        val receipt = executor(tree, tree).call("termux_command",
+            "echo run >> \"\$HOME/calls\"; cp input output && printf done; exit 7")
+        assertEquals(receipt.toString(), "7", receipt["exit_code"]?.jsonPrimitive?.content)
+        assertEquals("done", receipt.getValue("stdout").jsonPrimitive.content)
+        assertArrayEquals(bytes, project.resolve("output").readBytes())
+        assertEquals("run\n", home.resolve("calls").readText())
+        assertTrue("expected several bounded transfers, got $starts", starts > 2)
+        assertTrue("oversized argument: $longestRequest", longestRequest <= 96 * 1024)
+        assertTrue("oversized result: $longestReply", longestReply <= 96 * 1024)
+        assertEquals(listOf("calls"), home.list()!!.toList())
+    }
+
+    @Test fun batchCLegacyAndUnrelatedFoldersDoNotDisablePrivateCommands() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val old = (0..3).map { n ->
+            val path = home.resolve(".rivet-sync-${java.util.UUID.randomUUID()}/files").apply { mkdirs() }
+            path.resolve("user.txt").apply { writeText("kept $n") }
+        }
+        val alias = home.resolve(".rivet-sync-not-ours")
+        Files.createSymbolicLink(alias.toPath(), project.toPath())
+        val receipt = run("printf fresh > result", tree = tree)
+        assertEquals(receipt.toString(), "0", receipt["exit_code"]?.jsonPrimitive?.content)
+        assertEquals("fresh", project.resolve("result").readText())
+        old.forEachIndexed { n, f -> assertEquals("kept $n", f.readText()) }
+        assertTrue(Files.isSymbolicLink(alias.toPath()))
+        Files.delete(alias.toPath())
+    }
+
+    private suspend fun interruptCleanup(tree: SafWorkspace): File {
+        beforeCallback = { denyTermux = true }
+        val result = try { run("printf copied > result", tree = tree) }
+        finally { beforeCallback = {}; denyTermux = false }
+        assertEquals(result.toString(), "termux_copy_retained", result["error"]?.jsonPrimitive?.content)
+        assertEquals("copied", project.resolve("result").readText())
+        return home.resolve(result.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+            .also { assertEquals("copied", it.resolve("result").readText()) }
+    }
+
+    @Test fun batchCReopenedChatReapsItsVerifiedAbandonedCheckoutOnly() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val db = CodingSessions(app)
+        val id = requireNotNull(db.create(tree.tree.toString()).id)
+        val abandoned = interruptCleanup(tree)
+        val other = project.resolve("different").apply { mkdir() }
+        assertEquals("0", run("true", other.name, tree)["exit_code"]?.jsonPrimitive?.content)
+        assertTrue("wrong cwd cleaned a different copy", abandoned.exists())
+        val reopened = CodingSessions(app).load(id)
+        val active = WorkspaceSelection(app).openTree(android.net.Uri.parse(reopened.workspaceId))
+        val result = withContext(TurnRunContext(id, reopened.workspaceId)) {
+            executor(active, active).call("termux_command", "cat result")
+        }
+        assertEquals(result.toString(), "copied", result["stdout"]?.jsonPrimitive?.content)
+        assertFalse("verified abandoned checkout still occupies Termux HOME", abandoned.parentFile!!.exists())
+    }
+
+    @Test fun batchCBusyCheckoutIsNotDeletedUntilTheOwningProcessExits() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        var owner: Process? = null
+        beforeCallback = {
+            if (owner == null) {
+                val stage = home.listFiles()!!.single()
+                owner = ProcessBuilder("python3", "-c", """
+                    import os, sys, fcntl
+                    fd = os.open(sys.argv[1], os.O_DIRECTORY)
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    print("ready", flush=True)
+                    sys.stdin.read()
+                """.trimIndent(), stage.path).start()
+                assertEquals("ready", owner!!.inputStream.bufferedReader().readLine())
+            }
+        }
+        val retained = try {
+            val receipt = run("printf here > result", tree = tree)
+            assertEquals(receipt.toString(), "termux_copy_retained", receipt["error"]?.jsonPrimitive?.content)
+            val files = home.resolve(receipt.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+            assertEquals("here", run("cat result", tree = tree)["stdout"]?.jsonPrimitive?.content)
+            assertEquals("here", files.resolve("result").readText())
+            files
+        } finally {
+            beforeCallback = {}
+            owner?.outputStream?.close()
+            owner?.waitFor()
+        }
+        assertEquals("here", run("cat result", tree = tree)["stdout"]?.jsonPrimitive?.content)
+        assertFalse(retained.exists())
+    }
+
+    @Test fun batchCReplacedEditedOrRedirectedCheckoutsRemainUntouched() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val changed = interruptCleanup(tree)
+        changed.resolve("result").writeText("edited")
+        val replaced = interruptCleanup(tree)
+        val detached = home.resolve("detached")
+        check(replaced.renameTo(detached))
+        Files.createSymbolicLink(replaced.toPath(), project.toPath())
+        try {
+            val receipt = run("cat result", tree = tree)
+            assertEquals(receipt.toString(), "copied", receipt["stdout"]?.jsonPrimitive?.content)
+            assertEquals("edited", changed.resolve("result").readText())
+            assertTrue(Files.isSymbolicLink(replaced.toPath()))
+            assertEquals("copied", detached.resolve("result").readText())
+            assertEquals("copied", project.resolve("result").readText())
+        } finally { Files.delete(replaced.toPath()) }
+    }
+
+    @Test fun batchCStoppedActionCannotPublishAnAlreadyReturnedCheckout() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val original = project.resolve("result").apply { writeText("provider") }
+        var stopped = false
+        beforeCallback = { stopped = true }
+        val dispatch = com.kaiser.rivet.agent.ActionDispatch { if (stopped) "action_revoked" else null }
+        val result = withContext(dispatch) { run("printf new > result", tree = tree) }
+        assertEquals("copy-back after Stop", "provider", original.readText())
+        assertEquals(result.toString(), "termux_copy_pending", result["error"]?.jsonPrimitive?.content)
+        val files = home.resolve(result.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+        assertEquals("new", files.resolve("result").readText())
+        assertEquals(1, starts)
+    }
+
+    @Test fun batchCTruncatedPageAfterCommandNeverPublishesOrReplays() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val bytes = ByteArray(160 * 1024).also { java.util.Random(74).nextBytes(it) }
+        project.resolve("input").writeBytes(bytes)
+        val marker = home.resolve("calls")
+        var responses = 0
+        beforeCallback = { reply ->
+            if (marker.exists() && ++responses == 2) reply.putString("stdout", "private transfer fragment")
+        }
+        val receipt = run("echo run >> \"\$HOME/calls\"; cp input output", tree = tree)
+        assertEquals(receipt.toString(), "termux_copy_unconfirmed", receipt["error"]?.jsonPrimitive?.content)
+        assertEquals(2, responses)
+        assertFalse(receipt.toString().contains("private transfer fragment"))
+        assertEquals("run\n", marker.readText())
+        assertFalse(project.resolve("output").exists())
+        val files = home.resolve(receipt.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+        assertArrayEquals(bytes, files.resolve("output").readBytes())
+    }
+
+    @Test fun batchCOneOverTheEntryLimitNeverRunsOnAnIncompleteTree() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        repeat(4097) { check(project.resolve("file-$it").createNewFile()) }
+        val result = run("touch wrong", tree = tree)
+        assertEquals("termux_copy_not_started", result["error"]?.jsonPrimitive?.content)
+        assertEquals(0, starts)
+        assertFalse(project.resolve("wrong").exists())
+    }
+
+    @Test fun batchCOverCapExplainsHowToKeepTheLargeTreeAndUseItsSourceFolder() = runBlocking {
+        val remote = grantedTree("rivet.test.cloud", project)
+        val generated = project.resolve("model.bin")
+        java.io.RandomAccessFile(generated, "rw").use { it.setLength(500L * 1024 * 1024) }
+        val src = project.resolve("src").apply { mkdir() }
+        val call = AgentToolCall("large", "termux_command", """{"command":"touch wrong"}""")
+        val refusal = TermuxBridge(app).prepare(call, remote) { error("No grants") }.execute()
+        val detail = Json.parseToJsonElement(refusal.content).jsonObject.getValue("detail").jsonPrimitive.content
+        assertEquals(0, starts)
+        assertTrue(detail, "8 MiB" in detail && "cwd" in detail && "Termux" in detail)
+        assertTrue(refusal.summary.orEmpty(), "cwd" in refusal.summary.orEmpty())
+        val smaller = run("printf local > answer", "src", remote)
+        assertEquals(smaller.toString(), "src", smaller["file_tool_root"]?.jsonPrimitive?.content)
+        assertEquals("local", src.resolve("answer").readText())
+        val direct = run("wc -c < model.bin")
+        assertEquals(direct.toString(), generated.length().toString(), direct["stdout"]?.jsonPrimitive?.content?.trim())
+        assertEquals(project.path, direct["workspace_path"]?.jsonPrimitive?.content)
+        assertFalse(project.resolve("wrong").exists())
+        assertEquals(500L * 1024 * 1024, generated.length())
+    }
+
+    @Test fun batchCStoppedUploadDoesNotRunAndItsVerifiedSeedCanBeReaped() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val bytes = ByteArray(150 * 1024).also { java.util.Random(75).nextBytes(it) }
+        project.resolve("model").writeBytes(bytes)
+        val dispatch = com.kaiser.rivet.agent.ActionDispatch { if (starts > 0) "action_revoked" else null }
+        val stopped = withContext(dispatch) { run("touch \"\$HOME/ran\"", tree = tree) }
+        assertEquals(stopped.toString(), "termux_copy_not_started", stopped["error"]?.jsonPrimitive?.content)
+        assertEquals(1, starts)
+        assertFalse(home.resolve("ran").exists())
+        val retry = run("wc -c < model", tree = tree)
+        assertEquals(retry.toString(), bytes.size.toString(), retry["stdout"]?.jsonPrimitive?.content?.trim())
+        assertTrue(home.listFiles()!!.isEmpty())
+        assertArrayEquals(bytes, project.resolve("model").readBytes())
+    }
+
+    @Test fun batchCProviderGrantRemapAfterCallbackCannotPublishToEitherTree() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val original = project.resolve("value").apply { writeText("old") }
+        val other = project.resolve("other").apply { mkdir() }
+        val next = grantedTree("rivet.test.cloud.other", other)
+        val call = AgentToolCall("remap", "termux_command",
+            """{"command":"printf local > value","cwd":"grants/data","timeout_ms":2500}""")
+        var current = tree
+        beforeCallback = { current = next }
+        val result = TermuxBridge(app).prepare(call, null) { current }.execute()
+        val receipt = Json.parseToJsonElement(result.content).jsonObject
+        assertEquals("old", original.readText())
+        assertFalse(other.resolve("value").exists())
+        assertEquals(receipt.toString(), "termux_copy_pending", receipt["error"]?.jsonPrimitive?.content)
+        val recovery = receipt.getValue("recovery_path").jsonPrimitive.content
+        assertTrue(result.summary.orEmpty(), recovery in result.summary.orEmpty())
+        assertEquals("local", home.resolve(recovery.removePrefix("~/")).resolve("value").readText())
+    }
+
+    @Test fun batchCReplacingAFileWithEqualBytesDoesNotAuthorizeDeletingItsNewInode() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        beforeCallback = {
+            if (starts == 1) {
+                val file = home.listFiles()!!.single().resolve("files/result")
+                val replacement = home.resolve("new").apply { writeBytes(file.readBytes()) }
+                check(replacement.renameTo(file))
+            }
+        }
+        val receipt = run("printf local > result", tree = tree)
+        assertEquals(receipt.toString(), "termux_copy_retained", receipt["error"]?.jsonPrimitive?.content)
+        val retained = home.resolve(receipt.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+        assertEquals("local", retained.resolve("result").readText())
+        assertEquals("local", run("cat result", tree = tree)["stdout"]?.jsonPrimitive?.content)
+        assertEquals("local", retained.resolve("result").readText())
+    }
+
+    @Test fun batchCRecoverySelectedAsAProjectCannotBeReaped() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val selected = interruptCleanup(tree)
+        val uri = DocumentsContract.buildTreeDocumentUri("com.termux.documents",
+            "/data/data/com.termux/files/home/${selected.parentFile!!.name}/files")
+        app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        assertEquals("copied", run("cat result", tree = tree)["stdout"]?.jsonPrimitive?.content)
+        assertEquals("copied", selected.resolve("result").readText())
+    }
+
+    @Test fun batchCLargeGeneratedOutputStaysInRecoveryAndDoesNotBlockLaterCommands() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val result = run("printf safe > result; truncate -s 8388609 oversized", tree = tree)
+        assertEquals(result.toString(), "termux_copy_unconfirmed", result["error"]?.jsonPrimitive?.content)
+        assertFalse(project.resolve("result").exists() || project.resolve("oversized").exists())
+        val retained = home.resolve(result.getValue("recovery_path").jsonPrimitive.content.removePrefix("~/"))
+        assertEquals("ready", run("printf ready", tree = tree)["stdout"]?.jsonPrimitive?.content)
+        assertEquals(8388609L, retained.resolve("oversized").length())
+        assertEquals("safe", retained.resolve("result").readText())
+    }
+
+    @Test fun batchCRecoveryReachedThroughAHomeAliasSurvivesUnrelatedCleanup() = runBlocking {
+        val tree = grantedTree("rivet.test.cloud", project)
+        val selected = interruptCleanup(tree)
+        val data = home.resolve("termux-data")
+        val alias = data.resolve("files/home/project").apply { check(parentFile!!.mkdirs()) }
+        Files.createSymbolicLink(alias.toPath(), selected.toPath())
+        try {
+            termuxTree(data, alias)
+            val abandoned = interruptCleanup(tree)
+            val receipt = run("cat result", tree = tree)
+            assertEquals(receipt.toString(), "copied", receipt["stdout"]?.jsonPrimitive?.content)
+            assertTrue("alias lost its selected project", alias.resolve("result").isFile)
+            assertEquals("copied", alias.resolve("result").readText())
+            assertFalse("disjoint abandoned checkout not cleaned", abandoned.parentFile!!.exists())
+        } finally { Files.delete(alias.toPath()) }
+    }
+
+    @Test fun unrecoveredCopiesStayIntactWithoutBlockingTheFourthCloudCommand() = runBlocking {
         val tree = grantedTree("rivet.test.cloud", project)
         repeat(3) { n ->
             val result = run("echo $n > only-in-termux; ln -s absent blocked", tree = tree)
             assertEquals(result.toString(), "termux_copy_unconfirmed", result["error"]?.jsonPrimitive?.content)
         }
-        val fourth = run("touch ../ran-again", tree = tree)
-        assertEquals(fourth.toString(), "termux_copy_not_started", fourth["error"]?.jsonPrimitive?.content)
-        assertTrue(fourth.getValue("detail").jsonPrimitive.content.contains("Three Termux copies remain"))
+        val fourth = run("printf fresh > ran-again", tree = tree)
+        assertEquals(fourth.toString(), "0", fourth["exit_code"]?.jsonPrimitive?.content)
+        assertEquals("fresh", project.resolve("ran-again").readText())
         val copies = home.listFiles().orEmpty()
         assertEquals(setOf("0", "1", "2"), copies.map { it.resolve("files/only-in-termux").readText().trim() }.toSet())
         assertFalse(copies.any { it.resolve("ran-again").exists() })
@@ -848,7 +1198,7 @@ class TermuxSharedProjectTest {
 
     @Test fun anOversizeOrReadOnlyCloudTreeDoesNotDispatch() = runBlocking {
         val tree = grantedTree("rivet.test.cloud", project)
-        project.resolve("big").writeBytes(ByteArray(32 * 1024 + 1))
+        project.resolve("big").writeBytes(ByteArray(8 * 1024 * 1024 + 1))
         val result = run("touch wrong", tree = tree)
         assertEquals(result.toString(), "termux_copy_not_started", result["error"]?.jsonPrimitive?.content)
         app.contentResolver.releasePersistableUriPermission(tree.tree, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)

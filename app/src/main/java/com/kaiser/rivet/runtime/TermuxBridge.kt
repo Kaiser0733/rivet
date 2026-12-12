@@ -178,7 +178,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         if (root == null) {
             if (workspace.tree.authority == TERMUX_DOCUMENTS) throw AgentWorkspaceFailure("termux_project_subfolder_required")
             return Location("", toolRoot = route.qualify(route.path.value).ifEmpty { "." },
-                copy = TermuxFolderCopy(app, workspace, route.path), checkAccess = checkAccess)
+                copy = TermuxFolderCopy(app, workspace, route.path, checkAccess, ::termuxProjects), checkAccess = checkAccess)
         }
         val local = if (route.path.isRoot) root.directory else File(root.directory, route.path.value)
         val token = UUID.randomUUID().toString()
@@ -187,6 +187,15 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         val files = OutputFiles(workspace, path, route.qualify(path.value), folder.path, token)
         return Location(local.path, files, root.directory.path, route.prefix ?: ".",
             sharedRoot = root, aliasCwd = aliasToVerify?.takeUnless { it == local.path }, checkAccess = checkAccess)
+    }
+
+    private fun termuxProjects(): List<String>? = buildList {
+        for (permission in app.contentResolver.persistedUriPermissions) {
+            if (!permission.isReadPermission || permission.uri.authority != TERMUX_DOCUMENTS) continue
+            // Only the installed Termux provider's own paths can be checked inside its UID.
+            val root = runCatching { sharedRoot(permission.uri) }.getOrNull() ?: return null
+            add(root.selected.path)
+        }
     }
 
     private fun guardedPrivateCwd(cwd: String, project: Uri?, afterLoss: Boolean = false): Location {
@@ -431,6 +440,9 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         val summary = when (failure) {
             null -> "Termux command finished"
             "termux_nonzero_exit" -> "Termux exited with code ${result.exitCode}"
+            "termux_copy_not_started" -> result.detail ?: "Termux command not started."
+            "termux_copy_pending", "termux_copy_unconfirmed", "termux_copy_retained" ->
+                listOfNotNull(AgentToolError.action(failure), location?.copy?.recoveryPath).joinToString(" ")
             else -> AgentToolError.action(failure) ?: failure
         }
         return AgentToolResult(call.id, call.name, content, error = failure != null, summary = summary)
