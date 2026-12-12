@@ -10,6 +10,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.UUID
 
 internal enum class PackSource { Local, Sample }
 
@@ -30,10 +31,10 @@ internal class PackReview internal constructor(
 )
 
 // A record contains its own short index. Listing never opens all the skill bodies.
-// No grants, activation state or URIs are persisted alongside imported data.
+// Scope stamps and activation IDs live in the host header, never the imported JSON.
 internal class PluginPackStore(private val root: File) {
     fun installed(): List<PackIndex> = synchronized(lock) {
-        records().map { file -> open(file) { index, _ -> index } }.sortedBy { it.packId }
+        records().map { file -> open(file) { header, _ -> header.index } }.sortedBy { it.packId }
     }
 
     fun reviewSample(): PackReview = review(sample(), PackSource.Sample)
@@ -47,17 +48,71 @@ internal class PluginPackStore(private val root: File) {
         PackReview(checked, candidate, existing?.let(::preview))
     }
 
+    private data class Header(
+        val index: PackIndex,
+        val grants: Map<String, String>,
+        val tools: List<String>,
+        val skills: List<String>,
+    )
+
+    private fun header(index: PackIndex) = open(record(index.packId)) { header, _ ->
+        checkPack(index == header.index, CHANGED)
+        header
+    }
+
     fun preview(selected: PackIndex): PackDetails = synchronized(lock) {
-        open(record(selected.packId)) { index, input ->
-            checkPack(index == selected, CHANGED)
-            val checked = CheckedPack.read(input)
-            val details = checked.details(index.source)
-            checkPack(details.index == index, "Pack contents changed.")
-            if (index.source == PackSource.Sample) {
-                checkPack(sample().digest == index.digest, "Bundled sample changed.")
-            }
-            details
+        checked(selected).details(selected.source)
+    }
+
+    private fun checked(selected: PackIndex): CheckedPack = open(record(selected.packId)) { header, input ->
+        checkPack(header.index == selected, CHANGED)
+        val checked = CheckedPack.read(input)
+        checkPack(checked.details(selected.source).index == selected, "Pack contents changed.")
+        if (selected.source == PackSource.Sample) {
+            checkPack(sample().digest == selected.digest, "Bundled sample changed.")
         }
+        checked
+    }
+
+    fun activation(index: PackIndex, scope: String): String? = synchronized(lock) {
+        header(index).grants[scope]
+    }
+
+    fun enable(index: PackIndex, scope: String): String = synchronized(lock) {
+        checkPack(scope.matches(HEX))
+        val data = checked(index)
+        val grants = header(index).grants
+        grants[scope]?.let { return it }
+        checkPack(installed().count { scope in header(it).grants } < 4,
+            "Disable another pack first. The limit is four per project.")
+        checkPack(grants.size < MAX_SCOPES, "Too many projects for this pack.")
+        val generation = UUID.randomUUID().toString()
+        publish(index, data, grants + (scope to generation)) {}
+        generation
+    }
+
+    fun disable(index: PackIndex, scope: String) = synchronized(lock) {
+        val grants = header(index).grants
+        if (scope in grants) publish(index, checked(index), grants - scope) {}
+    }
+
+    fun choices(scope: String): List<PackChoice> = synchronized(lock) {
+        installed().flatMap { index ->
+            val record = header(index)
+            val generation = record.grants[scope] ?: return@flatMap emptyList()
+            val ref = PackRef(index.packId, index.version, index.digest, scope, generation)
+            record.tools.map { PackChoice(ref, it, tool = true) } +
+                record.skills.map { PackChoice(ref, it, tool = false) }
+        }
+    }
+
+    fun resolve(ref: PackRef): CheckedPack = synchronized(lock) {
+        val index = open(record(ref.packId)) { header, _ ->
+            checkPack(header.grants[ref.scope] == ref.generation && header.index.digest == ref.digest &&
+                header.index.version == ref.version, "Plugin disabled or replaced.")
+            header.index
+        }
+        checked(index)
     }
 
     fun install(review: PackReview, checkCancelled: () -> Unit = {}) = synchronized(lock) {
@@ -67,6 +122,10 @@ internal class PluginPackStore(private val root: File) {
         checkPack(current == review.previous?.index, CHANGED)
         if (current != null) preview(current)
         checkPack(current != null || installed.size < MAX_PACKS, "Remove a pack first. The limit is 16.")
+        publish(index, review.checked, emptyMap(), checkCancelled)
+    }
+
+    private fun publish(index: PackIndex, data: CheckedPack, grants: Map<String, String>, checkCancelled: () -> Unit) {
         val target = record(index.packId)
         val staging = File.createTempFile(".pending-", ".tmp", root)
         try {
@@ -77,7 +136,17 @@ internal class PluginPackStore(private val root: File) {
                 output.writeUTF(index.label)
                 output.writeUTF(index.digest)
                 output.writeUTF(index.source.name)
-                review.checked.writeTo(output)
+                output.writeInt(grants.size)
+                for ((scope, generation) in grants) {
+                    output.writeUTF(scope)
+                    output.writeUTF(generation)
+                }
+                val skills = data.manifest.skills.filter { data.skill(it.id)?.userInvocable == true }
+                output.writeInt(data.manifest.tools.size)
+                data.manifest.tools.forEach { output.writeUTF(it.id) }
+                output.writeInt(skills.size)
+                skills.forEach { output.writeUTF(it.id) }
+                data.writeTo(output)
                 output.flush()
                 file.fd.sync()
             }
@@ -91,7 +160,7 @@ internal class PluginPackStore(private val root: File) {
 
     fun remove(selected: PackIndex) = synchronized(lock) {
         val target = record(selected.packId)
-        open(target) { index, _ -> checkPack(index == selected, CHANGED) }
+        header(selected)
         Files.delete(target.toPath())
     }
 
@@ -117,11 +186,12 @@ internal class PluginPackStore(private val root: File) {
         return File(root, id + SUFFIX)
     }
 
-    private fun <T> open(file: File, read: (PackIndex, DataInputStream) -> T): T {
+    private fun <T> open(file: File, read: (Header, DataInputStream) -> T): T {
         val id = file.name.removeSuffix(SUFFIX)
         checkPack(validPackId(id) && Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS))
         return DataInputStream(Files.newInputStream(file.toPath(), NOFOLLOW_LINKS)).use { input ->
-            checkPack(input.readInt() == MAGIC)
+            val magic = input.readInt()
+            checkPack(magic == MAGIC || magic == DISABLED_MAGIC)
             val version = input.readUTF()
             val label = input.readUTF()
             val digest = input.readUTF()
@@ -129,7 +199,19 @@ internal class PluginPackStore(private val root: File) {
             val source = PackSource.entries.firstOrNull { it.name == sourceName }
                 ?: throw PackProblem("Invalid pack source.")
             checkPack(validVersion(version) && validLabel(label, 64) && digest.matches(HEX))
-            read(PackIndex(id, version, label, digest, source), input)
+            fun count(max: Int) = if (magic == DISABLED_MAGIC) 0 else input.readInt().also { checkPack(it in 0..max) }
+            val grants = mutableMapOf<String, String>()
+            repeat(count(MAX_SCOPES)) {
+                val scope = input.readUTF()
+                val generation = input.readUTF()
+                checkPack(scope.matches(HEX) && generation.matches(ACTIVATION) && scope !in grants)
+                grants[scope] = generation
+            }
+            val ids = mutableSetOf<String>()
+            fun ids(max: Int) = List(count(max)) {
+                input.readUTF().also { checkPack(validLocalId(it) && ids.add(it)) }
+            }
+            read(Header(PackIndex(id, version, label, digest, source), grants, ids(4), ids(8)), input)
         }
     }
 
@@ -142,7 +224,10 @@ internal class PluginPackStore(private val root: File) {
     private companion object {
         val lock = Any()
         val HEX = Regex("[0-9a-f]{64}")
-        const val MAGIC = 0x52565031
+        val ACTIVATION = Regex("[a-f0-9-]{36}")
+        const val DISABLED_MAGIC = 0x52565031
+        const val MAGIC = 0x52565032
+        const val MAX_SCOPES = 64
         const val SUFFIX = ".pack"
         const val MAX_PACKS = 16
         const val CHANGED = "Installed pack changed. Review it again."

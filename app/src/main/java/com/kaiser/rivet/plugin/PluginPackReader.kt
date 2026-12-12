@@ -1,5 +1,6 @@
 package com.kaiser.rivet.plugin
 
+import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillParseResult
 import com.kaiser.rivet.agent.parseSkill
 import com.kaiser.rivet.workspace.WorkspaceFailure
@@ -16,9 +17,16 @@ import kotlinx.serialization.json.intOrNull
 internal class CheckedPack private constructor(
     val manifest: PluginPackManifest,
     private val bytes: ByteArray,
+    private val skills: Map<String, Skill>,
+    private val references: Map<String, String>,
 ) {
     val digest = WorkspaceText.sha256(bytes)
     fun writeTo(output: OutputStream) = output.write(bytes)
+
+    fun skill(id: String): Skill? = skills[id]
+
+    fun reference(skillId: String, id: String): String? =
+        if (manifest.skills.any { it.id == skillId && id in it.resources }) references[id] else null
 
     companion object {
         fun read(input: InputStream, checkCancelled: () -> Unit = {}): CheckedPack {
@@ -29,7 +37,9 @@ internal class CheckedPack private constructor(
             }
             return try {
                 val json = PackJson(bytes.decodeToString(throwOnInvalidSequence = true)).read()
-                CheckedPack(manifest(json), bytes)
+                val skills = mutableMapOf<String, Skill>()
+                val refs = mutableMapOf<String, String>()
+                CheckedPack(manifest(json, skills, refs), bytes, skills, refs)
             } catch (_: CharacterCodingException) {
                 throw PackProblem("Invalid UTF-8 or Unicode in pack.")
             }
@@ -37,7 +47,8 @@ internal class CheckedPack private constructor(
     }
 }
 
-private fun manifest(json: JsonObject): PluginPackManifest {
+private fun manifest(json: JsonObject, bodies: MutableMap<String, Skill>,
+                     references: MutableMap<String, String>): PluginPackManifest {
     json.only("formatVersion", "packId", "label", "publisher", "description", "version",
         "hostProtocol", "tools", "skills", "resources")
     checkPack(json.number("formatVersion") == 1, "Unsupported pack format.")
@@ -68,7 +79,7 @@ private fun manifest(json: JsonObject): PluginPackManifest {
     val resources = json.items("resources", 16).map {
         val resource = it.fields("id", "text")
         checkPack(resource.text("text").isNotBlank(), "Empty resource.")
-        newId(resource)
+        newId(resource).also { id -> references[id] = resource.text("text") }
     }
     val skills = json.items("skills", 8).map {
         val entry = it.fields("id", "markdown", "resources")
@@ -79,6 +90,7 @@ private fun manifest(json: JsonObject): PluginPackManifest {
         val parsed = parseSkill(entry.text("markdown"))
         checkPack(parsed is SkillParseResult.Parsed && parsed.skill.name == name && parsed.skill.body.isNotBlank(),
             "Invalid SKILL.md or skill name doesn't match its ID.")
+        bodies[name] = (parsed as SkillParseResult.Parsed).skill
         PackSkill(name, refs)
     }
     checkPack(tools.isNotEmpty() || skills.isNotEmpty(), "Pack has no tools or skills.")
