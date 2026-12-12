@@ -3,6 +3,7 @@ package com.kaiser.rivet.runtime
 import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.provider.DocumentsContract
+import com.kaiser.rivet.agent.ActionNoLongerAuthorized
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.SafAgentWorkspace
@@ -42,6 +43,7 @@ class BuiltinShellJiTTest {
     private val waiting = CompletableDeferred<Unit>()
     private lateinit var executor: AgentToolExecutor
     private var starts = 0
+    private var beforeSink: (suspend () -> Unit)? = null
 
     @Before fun setup() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
@@ -97,7 +99,10 @@ class BuiltinShellJiTTest {
             }
         }
         executor = AgentToolExecutor(SafAgentWorkspace(SafWorkspace(app.contentResolver, tree)),
-            runCommand = runtime::runCommand)
+            runCommand = { command, cwd, timeout ->
+                beforeSink?.also { beforeSink = null }?.invoke()
+                runtime.runCommand(command, cwd, timeout)
+            })
     }
 
     private suspend fun prepare(command: String, cwd: String? = null) =
@@ -123,6 +128,18 @@ class BuiltinShellJiTTest {
         assertFalse(reviewed.validateTarget())
         run("unset COLOR")
         assertEquals("unset", run("printf %s \"\${COLOR-unset}\""))
+    }
+
+    @Test fun aDifferentExportBeforeTheLeaseInvalidatesTheEarlierApproval() = runBlocking(turn) {
+        val pending = prepare("pwd")
+        beforeSink = { run("export COLOR=red") }
+        try {
+            pending.execute()
+            fail("stale approval ran against a different environment")
+        } catch (rejected: ActionNoLongerAuthorized) {
+            assertEquals("approval_changed", rejected.code)
+        }
+        assertEquals(1, starts)
     }
 
     @Test fun historyIsPrivateRedactedAndResettable() = runBlocking(turn) {

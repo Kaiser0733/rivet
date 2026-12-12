@@ -243,6 +243,9 @@ class RuntimeController(
         val turn = currentCoroutineContext()[TurnRunContext]
         val shell = currentShell()?.takeIf { it.workspace == active.workspaceIdentity }
         val state = shell?.state
+        currentCoroutineContext()[ShellReview]?.let {
+            if (it.state !== state) throw ActionNoLongerAuthorized("approval_changed")
+        }
         val plan = projectLock(active.workspaceIdentity).withLock {
             val identity = active.workspaceIdentity
             if (currentCoroutineContext()[TurnRunContext] == null && selection.currentIdentity() != identity) {

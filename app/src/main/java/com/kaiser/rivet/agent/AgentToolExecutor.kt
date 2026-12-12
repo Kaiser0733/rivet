@@ -523,8 +523,9 @@ class AgentToolExecutor(
                             if (com.kaiser.rivet.runtime.currentShell() !== shell || shell?.state !== reviewed) {
                                 throw ActionNoLongerAuthorized("approval_changed")
                             }
-                            val result = runCommand?.invoke(args.command, cwd, builtinCommandTimeout(args.timeoutMs.toLong()))
-                                ?: throw AgentWorkspaceFailure("runtime_unavailable")
+                            val result = withContext(com.kaiser.rivet.runtime.ShellReview(reviewed)) {
+                                runCommand?.invoke(args.command, cwd, builtinCommandTimeout(args.timeoutMs.toLong()))
+                            } ?: throw AgentWorkspaceFailure("runtime_unavailable")
                             commandResult(call, result, args)
                         }
                     }

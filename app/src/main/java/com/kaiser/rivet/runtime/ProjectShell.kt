@@ -37,6 +37,13 @@ internal suspend fun currentShell(): ProjectShell? {
     return turn.shell?.takeIf { it.workspace == turn.workspaceId }
 }
 
+// Preparation can suspend on a mirror or host gate after the initial approval check.
+// Carry the exact reviewed snapshot until we hold the command lease.
+internal class ShellReview(val state: ProjectShell.State?) : CoroutineContext.Element {
+    companion object Key : CoroutineContext.Key<ShellReview>
+    override val key: CoroutineContext.Key<*> get() = Key
+}
+
 internal class ProjectShell(val workspace: String) {
     class State(
         val cwd: String = "",
