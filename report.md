@@ -132,3 +132,94 @@ On fully offline hosts, pass Robolectric’s test JVM properties `robolectric.of
 Read `app/build/test-results/testDebugUnitTest/TEST-*.xml` and the terminal module's matching directory for counts and per-method outcomes. Measure a run before rerunning with a filter; Gradle replaces XML for that task. Missing Python shared extensions yield skips, not passes. An Android JVM test, a loopback server or a mock platform receipt is not a handset or a real model.
 
 **Still on hold:** a same-signer, no-wipe install-over of the owner's existing build; real SAF/Termux grants, OS/OEM handoff and process-death behavior; long-session and low-RAM performance; and the per-route quality and cost checks above. An owner phone walkthrough must be install/tap only. No USB, ADB, shell commands or model download should be required.
+
+# Rivet 3.0 Batch B: offline groundwork only
+
+**Not ready for a phone build or release.** This section is separate from the historical Batch A report above. Base: [d4509a6879e78efaa9adc9a35dba10bfdcfb387a](https://github.com/Kaiser0733/rivet/tree/d4509a6879e78efaa9adc9a35dba10bfdcfb387a). Branch: `fix/rivet-3-batch-b`. Plan SHA-256: `ad5725868456c2f850367ec3187e7e9f25d3a95f691398cecd49602dace9f40e`.
+
+| Surface | Present | Still off |
+| --- | --- | --- |
+| B1 · Settings → Plugins | Review the [bundled example](app/src/main/resources/rivet-packs/project-overview.rivetpack.json) against fictional data, or pick a local `.rivetpack.json` file. Inspect claimed publisher, source, digest and requested reads. Cancel, install or replace **disabled**, reopen or remove. The private record stores the original bytes, not a URI or a grant. [Provisional format](docs/rivetpack-v1.md). | No enabling, project access, registry, model inventory, downloaded code or native tool execution. The example isn't a read of your project. |
+| B2 · Settings → Skills | Read **Review a diff** and **Diagnose a failed test** one at a time from digest-checked assets. A standalone copy keeps priority. The index also identifies A’s existing manual. | These two bundled copies cannot enter chat, a worker, a slash command or a tool. Independently installed skills with those names still follow A’s precedence. No pack skill registration. A’s existing skill listing and manual remain; this is not a zero-byte claim for A. |
+| B3 · Settings → Credentials | An explicitly offline GitHub example with fixed repository and simulated replies. Review, decline or use once. A public result does not prove private access. | No key input or storage, real authentication, recipient call, model request, or live success. No credential is handled. Existing Git and provider settings remain separate. |
+
+**B0 remains incomplete.** A’s final action check and effect marker are not a single-use grant bound to a B revision, worker, actual model route and approved operation. B still needs the live pre-send fence, revocation-safe context epoch, durable unknown-outcome handling and no replay. A same-UID terminal is not proven isolated from live credentials. No second dispatcher, approval system or journal was added. No Gradle, package, version, updater, signer or permission change.
+
+## Evidence for the exact app sources
+
+Compare `git rev-parse HEAD:app/src/main HEAD:app/src/test` against `8c3662175fc19b4df3f9de93570a013bab7e2e7d` and `021b25e9682ff4f8c542c26c5315be4a81da4c6f`. The report is outside both trees. No unpublished commit ID is required to replay.
+
+**Matched scope.** Five test files compiled on the exact parent with no production overlays. The combined Kotlin/JUnit run had **26 methods: 4 expected assertion failures and 22 passing controls**. The same files in B: **26/26 on the direct Kotlin/JUnit replay**. Separate Gradle lane results agree on the four parent assertions. Counts overlap the full suite below. Neither absent candidate APIs nor broken setups count as behavioral failures.
+
+| Parent assertion reached | What passing on B proves |
+| --- | --- |
+| `PluginSettingsTest.kt:59`, no Plugins entry | The sample review, cancellation, disabled install, Settings reopen and removal flow works. Not a real project read or process-death trial. |
+| `SkillSettingsTest.kt:129`, no Review a diff | Both preview dialogs open individually without selecting a chat skill. |
+| `SkillSettingsTest.kt:147`, no Takes priority over Built in | A standalone manual still wins and the built-in copy is readable. |
+| `CredentialSettingsTest.kt:51`, no Credentials entry | The simulation remains a native review in YOLO. Denial and one approved mock check show distinct receipts. |
+
+Test paths relative to `app/src/test/java/com/kaiser/rivet/`, with SHA-256 of the identical sources used on both sides:
+
+```text
+1f7ca978d1c604a215a4e6fd0fd7458d1be8124e0283c1ff6b4b0c85caaedc9a  chat/BatchBWireControlTest.kt
+742219ff142e06e2157e8b4e248b113c33fa434d01ad3eb7963610afeb2598bc  ui/provider/CredentialSettingsTest.kt
+7e9ec014cf85c21fcc90b595f910fbe597dfca8440d92c26789f2e08defe36df  ui/provider/PluginSettingsTest.kt
+bfa82994c147549a825c45a43e9e258659a7b8fe00275fa9571976470c1ff182  agent/SkillDiscoveryTest.kt
+a10f24e40df320c2a487f0cdf88b753e3b7f0bdacb077cadeb1f2e600fce73c7  ui/provider/SkillSettingsTest.kt
+```
+
+To replay, use separate clean checkouts of the base and this branch. Copy only those five files from B over the base tests at the same paths. Run on both, with the Android SDK and cached Gradle/Robolectric dependencies available:
+
+```sh
+./gradlew --offline :app:testDebugUnitTest \
+  --tests '*.PluginSettingsTest' --tests '*.CredentialSettingsTest' \
+  --tests '*.SkillSettingsTest' --tests '*.SkillSettingsJiTTest' \
+  --tests '*.SkillDiscoveryTest' --tests '*.BatchBWireControlTest'
+```
+
+The parent must reach those exact assertions. Inspect the XML before rerunning a filtered task. The combined parent replay here used the parent’s compiled classes, the Compose compiler and JUnitCore. Individual Gradle XML confirmed the same parent assertions: Plugins 0/1, Skills 103/105, Credentials 0/1. The integrated Kotlin preflight compiled all changed Kotlin files against A’s unchanged classes. All 65 methods in changed test files passed, including the same 26.
+
+The first ad hoc launch used the wrong working directory: 13 Robolectric methods could not find the test resources. Those were setup errors, not red witnesses. The corrected launch used the same compiled files. An earlier draft of the wire fixture also assumed a filename rather than checking the staged name; only the final hashed fixture counts on either side.
+
+**Candidate-only coverage** (not parent failures): 39 of those 65 tests (25 pack, 5 skill index, 8 mock-card and 1 disabled-pack wire). These exercise bounded parse/storage, picker restrictions, malformed assets, precedence, mock receipt and lifecycle behavior and a disabled-pack wire repeat. No live isolation, device or performance claim follows.
+
+## Ordinary wire, not a token or cache measurement
+
+`BatchBWireControlTest` sends a project turn through `ChatViewModel` and the real HTTP serializer to a loopback server. The first response asks for `read_file`; the follow-up contains the fixture text and preserves the preceding messages and tools. A Chat only turn then refers to the staged attachment without the project file contents. `BatchBDisabledPackWireTest` repeats with the sample installed disabled on B only.
+
+| Outgoing request | A | B, no pack | B, installed disabled | Tools in each request |
+| --- | ---: | ---: | ---: | ---: |
+| Project file read | 22,370 B | 22,370 B | 22,370 B | 54 |
+| Tool follow-up | 22,751 B | 22,751 B | 22,751 B | 54 |
+| Chat only attachment | 1,183 B | 1,183 B | 1,183 B | 1 |
+
+Three requests in every run, no added call. All three clock-normalized digests matched in each state.
+
+The test pins SHA-256 for each whole serialized request body after replacing only A’s clock reading. This is not a raw byte equality claim across different clocks. It does not measure provider tokenization, billing, completion quality or cache hits. A separate set of 14 existing prompt controls passed on both sides. The legacy skill listing (445 UTF-8 bytes) and manual result (3,558 bytes) retain the parent digests. The empty project budget test is a different, 53-tool fixture; it is not the effective read captured above.
+
+## Unfiltered host suites and remaining gates
+
+The integrated Gradle run used JDK 21, Gradle 8.13 and cached Android/Robolectric dependencies. Exit 0. These are distinct test methods from the original unfiltered XML, not a sum of reruns.
+
+| Suite | Passed / run | Failed | Errors | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| B app JVM/Robolectric/Compose | 2,513/2,513 | 0 | 0 | 0 |
+| B terminal emulator JVM | 2/2 | 0 | 0 | 0 |
+| CPython 3.12.10, shared TLS + Unicode, separately on A and B | 129/129 each | 0 | 0 | 0 |
+| CPython 3.12.16, static modules, separately on A and B | 126/129 each | 0 | 0 | 3 |
+| CPython 3.13.5, separately on A and B | 116/129 each | 0 | 0 | 13 |
+
+The full B app XML includes all 26 matched and 39 candidate-only methods passing. Separate focused Gradle runs passed 26/26 (packs), 110/110 (skills), 43/43 (mock with Settings route). They include unchanged controls and are not added to the full figure. The Python skips were interpreter and module requirements, not passes. The script tree was identical on A and B.
+
+The first integrated Gradle invocation completed in 8m 15s with all 60 tasks executed. Its 417 app XML files contained no duplicate method names within a class. All 151 ChatViewModel methods passed, including `conversationSwitchKeepsTheOriginalTurnLiveAndDurable`. This one pass does not resolve its earlier timing failures. No isolated retry was substituted.
+
+This report was appended after testing. The two app trees above identify the tested production and test files independently of commit IDs. To check the report-only step, compare the two app trees with the preceding commit and check that `git diff --name-only HEAD^ HEAD` lists only `report.md`.
+
+A supplemental 320 × 640 dp host smoke covered Plugins, Credentials and A’s existing prompt settings with only test viewport qualifiers changed. Those three passes are not extra witnesses. A check of 95 direct class references from 19 compiled mock and demo-screen classes found no matches for the checked network, file, provider, secret-store or execution dependencies. This is not a transitive or runtime privacy audit.
+
+```sh
+./gradlew --offline --continue :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+No enabled, selected or revoked B runtime exists here. The provider-tier trials (including edit/check, worker, retry and reopen), actual tokenizer and cache accounting, independently verified completions, floor-device RAM and latency, install-over and handset QA are open. This branch makes no change to the A chat-switch implementation or its test. No paid traffic, live credential, handset run or installable APK in this work.
