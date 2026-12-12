@@ -354,6 +354,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     autonomyMode = autonomyMode,
                     canStartChat = canStartChat,
                     onOpenSidebar = onOpenSidebar,
+                    alarm = { AlarmControl(chatViewModel, state) },
                     onNewChat = chatViewModel::newSession,
                 )
 
@@ -544,7 +545,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
 
 @Composable
 private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: Boolean, onOpenSidebar: () -> Unit,
-                       onNewChat: () -> Unit) {
+                       alarm: @Composable () -> Unit, onNewChat: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onOpenSidebar) {
@@ -564,6 +565,7 @@ private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: 
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
+        alarm()
         IconButton(onClick = onNewChat, enabled = canStartChat) {
             Icon(painterResource(R.drawable.ic_new_chat), stringResource(R.string.new_conversation))
         }
