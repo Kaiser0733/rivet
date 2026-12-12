@@ -188,9 +188,15 @@ internal class Toolchain(context: Context) {
                     }
                 }
                 val pipBinary = pip?.takeIf { it.isFile }
-                syncLinks(farm, farmTargets(BUSYBOX_APPLETS, binary?.absolutePath,
+                val targets = farmTargets(BUSYBOX_APPLETS, binary?.absolutePath,
                     python?.takeIf { pythonReady }?.absolutePath, gitBinary?.absolutePath,
-                    pipBinary?.takeIf { pythonReady }?.absolutePath), pruneEmpty = true)
+                    pipBinary?.takeIf { pythonReady }?.absolutePath).toMutableMap()
+                val fetch = nativeDir?.let { File(it, "librivetfetch.so") }
+                if (pythonReady && fetch?.isFile == true) {
+                    targets["wget"] = fetch.absolutePath
+                    if (!File("/system/bin/curl").canExecute()) targets["curl"] = fetch.absolutePath
+                }
+                syncLinks(farm, targets, pruneEmpty = true)
                 if (pythonReady) preparePip()
                 entryAudit = ToolchainEntryAudit.audit(
                     farmLinks = publishedLinks(farm),
@@ -280,7 +286,7 @@ internal class Toolchain(context: Context) {
         val failures = File(stdlib, ".rivet-native")
         if (Files.isSymbolicLink(failures.toPath())) throw IOException("invalid module status directory")
         if (!failures.exists()) failures.mkdir()
-        for (name in listOf("_rivet_native.py", "_ssl.py", "unicodedata.py", "encodings/idna.py")) {
+        for (name in listOf("_rivet_native.py", "_rivet_fetch.py", "_ssl.py", "unicodedata.py", "encodings/idna.py")) {
             val bytes = app.assets.open("python-network/$name").use { it.readBytes() }
             val target = File(stdlib, name)
             val parent = requireNotNull(target.parentFile)
