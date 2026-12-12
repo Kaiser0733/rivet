@@ -3953,8 +3953,6 @@ class ChatViewModelTest {
         assertNull(viewModel.uiState.value.error)
     }
 
-    // A conversation picked while a reply is streaming must not fight the running turn
-    // for the storage pointer: the choice waits, then opens when the turn is done.
     @Test fun conversationSwitchKeepsTheOriginalTurnLiveAndDurable() = runBlocking {
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
@@ -4005,10 +4003,13 @@ class ChatViewModelTest {
         await(viewModel) { it.currentSessionId == other }
 
         release.complete(Unit)
-        withTimeout(5_000) {
-            while (sessions.recent(first).lastOrNull()?.text != "Done") delay(10)
-        }
+        // First finishing says nothing about the second turn's database commit.
+        val otherDone = await(viewModel) { it.currentSessionId == other && !it.streaming }
+        assertEquals("Done", otherDone.messages.lastOrNull()?.text)
+        withTimeout(5_000) { viewModel.runRegistry.activeRuns.first { first !in it } }
+        assertEquals("Done", sessions.recent(first).lastOrNull()?.text)
         assertTrue(sessions.recent(other).any { it.text == "Second turn" })
+        assertEquals("Done", sessions.recent(other).lastOrNull()?.text)
         viewModel.resumeSession(first)
         val finished = await(viewModel) { !it.streaming && it.currentSessionId == first }
         assertEquals("Done", finished.messages.lastOrNull()?.text)
