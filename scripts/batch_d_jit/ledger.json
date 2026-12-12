@@ -1,0 +1,40 @@
+{
+  "base": "fdffb6b96d6524fda8e231925765ac0dbea1f86a",
+  "baseTree": "854aadc714ed4a5909d6663cc4f5d9ec3613b708",
+  "candidateTrees": {
+    "app/src/main": "b2c66e1e7eeccf1af1f3a7ca8582bfad3f0b5575",
+    "app/src/test": "bcecc2dd9953de7b36d1ced9f4da296d81f18e30",
+    "app/build.gradle.kts": "98a73dfbaa2eba202849b3cf2eb7411fd455a16c",
+    "terminal-emulator/src/main": "ba4815d944a73a46d6c3a55a50d0656e133a2a2e",
+    "toolchain": "93d1ee55fccc69ff8acaadb688ab006f09ae2db2",
+    "scripts/runtime_manifest.py": "a936535394b368e29e1e1610007f5b310950ddef",
+    "scripts/test_runtime_manifest.py": "81ad46e317ee854af1cc0837e8b3bc9c577d8d6f",
+    "scripts/test_improvements.py": "eaab87d731f907929cb7b8be9db6dac87566d408",
+    "scripts/test_redesign_navigation.py": "ed9e8f8eff04b81e1cd597185e741b0fdbc688f2",
+    "build.gradle.kts": "37f888487312cf6adaab561701f5ed9734cce75b",
+    "gradle": "e3b3b1a9fff570c4a5ec31d1e66a0fcec6268cbf",
+    "settings.gradle.kts": "fcdcf65395397ed8950b54b5caba3a5ef2fb7644"
+  },
+  "probes": {
+    "app/src/test/java/com/kaiser/rivet/provider/SingleReplyJiTTest.kt": "fe5429f18b958f3a6d2c501d4c9e26d9b302d1b918f8ff308bbdee41935ca4fb",
+    "app/src/test/java/com/kaiser/rivet/chat/AlarmChatJiTTest.kt": "9ec259110297b95c0eacadf849745512c7b6e28a7238c4fff711e359fbe5ea7f",
+    "app/src/test/java/com/kaiser/rivet/ui/ChessEntryJiTTest.kt": "3d10fb114b14decd1505f49c4ebe99dbbf7a9e68de5810ee32625e4ce1aeb5e9",
+    "app/src/test/java/com/kaiser/rivet/runtime/TermuxVisibilityTest.kt": "7a71a7af98f3bc5fa3de32764de41c2778b0bf22a68b63e06aee176de53c5211",
+    "scripts/test_runtime_manifest.py": "25cc66fc7aefe2502de1aac34c7c9e19a800dbb73fa28d5d9b08d0b6562a94af",
+    "scripts/test_improvements.py": "5c4326263da00b369bb1894b5631998f7ef2098b372d3fd0c598f66f6d5bae7e",
+    "scripts/test_redesign_navigation.py": "25a7c8921e99176aec45b7560b347d32fb63c2f58453dd8f7ceb46e1a5a594d4"
+  },
+  "parentAssertions": {
+    "chat.AlarmChatJiTTest#optInExposesToolAndApprovalCanArmOneAndroidJob": "AlarmChatJiTTest.kt:81",
+    "chat.AlarmChatJiTTest#optInLetsAskRejectBeforeAnyAlarmIsArmed": "AlarmChatJiTTest.kt:81",
+    "provider.SingleReplyJiTTest#aLostReplyDoesNotEntitleAnotherAdapterAttempt": "SingleReplyJiTTest.kt:53",
+    "provider.SingleReplyJiTTest#retryAfterZeroCannotReplayAPaidMoveOrWake": "SingleReplyJiTTest.kt:40",
+    "runtime.TermuxVisibilityTest#theTermuxResultReceiptHasNoPublicAndroidEntryPoint": "TermuxVisibilityTest.kt:36",
+    "ui.ChessEntryJiTTest#toolsOpensChessWithoutTouchingRunningTask": "ChessEntryJiTTest.kt:86"
+  },
+  "controls": [
+    "chat.AlarmChatJiTTest#noAlarmToolInOrdinaryChat",
+    "provider.SingleReplyJiTTest#theNextOrdinarySendIsIndependentAndKeepsItsExactBody",
+    "runtime.TermuxVisibilityTest#queriesDeclareTheTermuxPackageForVisibility"
+  ]
+}
