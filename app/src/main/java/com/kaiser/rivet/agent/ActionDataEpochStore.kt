@@ -91,7 +91,7 @@ internal class ActionDataEpochStore(private val root: File) {
                 if (add == null || add in prior) return@withLock prior
                 if (prior.size >= 64) return@withLock null
                 val next = ResourcePin(route, prior + add)
-                val text = format + pin.stamp + "\n" + Json.encodeToString(ResourcePin.serializer(), next)
+                val text = protectedFormat + pin.stamp + "\n" + Json.encodeToString(ResourcePin.serializer(), next)
                 if (text.toByteArray().size > MAX_BYTES) return@withLock null
                 writer.write(name, text)
                 next.resources
@@ -103,11 +103,14 @@ internal class ActionDataEpochStore(private val root: File) {
             val bytes = com.kaiser.rivet.workspace.WorkspaceText.readBounded(input, MAX_BYTES)
             val text = bytes.decodeToString(throwOnInvalidSequence = true)
             val tag = text.substringBefore('\n')
-            val stamp = tag.removePrefix(format).takeIf { tag.startsWith(format) && digest.matches(it) }
+            // A truncated protected record must never reopen as an unrestricted v1 pin.
+            val prefix = if (text == tag) format else protectedFormat
+            val stamp = tag.removePrefix(prefix).takeIf { tag.startsWith(prefix) && digest.matches(it) }
                 ?: throw IOException("Invalid data scope pin")
-            val ref = if (text == tag) null else
+            val ref = if (prefix == format) null else
                 Json.decodeFromString(ResourcePin.serializer(), text.substringAfter('\n')).also {
                     require(digest.matches(it.route) && it.resources.size in 1..64)
+                    require(it.resources.all { ref -> digest.matches(ref.digest) && ref.name.length in 1..128 })
                 }
             EpochPin(stamp, ref)
         }
@@ -123,6 +126,7 @@ internal class ActionDataEpochStore(private val root: File) {
         const val MAX_BYTES = 64 * 1024
         val lock = Mutex()
         const val format = "rivet-data-epoch/v1:"
+        const val protectedFormat = "rivet-data-epoch/v2:"
         val digest = Regex("[0-9a-f]{64}")
     }
 }

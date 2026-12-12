@@ -1,5 +1,6 @@
 package com.kaiser.rivet.plugin
 
+import com.kaiser.rivet.agent.ActionNoLongerAuthorized
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentToolEffect
@@ -86,8 +87,13 @@ internal class PluginRegistry(private val store: PluginPackStore, private val pr
             AgentToolResult(call.id, call.name, read(choice), summary = "Read project overview")
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (revoked: ActionNoLongerAuthorized) {
+            throw revoked
         } catch (problem: PackProblem) {
             AgentToolResult(call.id, call.name, problem.message ?: "Plugin unavailable.", error = true)
+        } catch (_: Exception) {
+            // Provider and parse errors can include file paths or input text.
+            AgentToolResult(call.id, call.name, "Project read unavailable.", error = true)
         }
     }
 

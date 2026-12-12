@@ -73,12 +73,12 @@ internal class BuiltInSkillIndex private constructor(
         val text = decode(bytes) ?: return@withContext null
         val skill = (parseSkill(text) as? SkillParseResult.Parsed)?.skill
         skill?.takeIf { it.name == ref.id && it.description == ref.description && it.body.isNotBlank() }
-            ?.copy(source = SkillSource("rivet-skills", SkillRootKind.Bundled), fileDigest = ref.sha256)
+            ?.copy(source = SkillSource("rivet-skills", SkillRootKind.Bundled), version = ref.version, fileDigest = ref.sha256)
     }
 
     fun pickerEntry(ref: BuiltInSkillRef): Skill =
         Skill(ref.id, ref.title, "", source = SkillSource("rivet-skills", SkillRootKind.Bundled),
-            fileDigest = ref.sha256, disableModelInvocation = ref.id != "rivet-manual")
+            version = ref.version, fileDigest = ref.sha256, disableModelInvocation = ref.id != "rivet-manual")
 
     companion object {
         private val ids = setOf("rivet-manual", "review-diff", "diagnose-test-failure")

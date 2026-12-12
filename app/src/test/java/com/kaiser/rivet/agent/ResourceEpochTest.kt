@@ -40,7 +40,11 @@ class ResourceEpochTest {
         one.await()
         two.await()
         assertEquals(setOf(skill, pack), store.resources(project, route)?.toSet())
-        temp.root.listFiles()!!.single().appendText("bad")
+        val file = temp.root.listFiles()!!.single()
+        val saved = file.readText()
+        file.appendText("bad")
+        assertEquals(ActionDataEpochAdmission.Unavailable, store.admit(project, scope, true))
+        file.writeText(saved.substringBefore('\n'))
         assertEquals(ActionDataEpochAdmission.Unavailable, store.admit(project, scope, true))
     }
 }

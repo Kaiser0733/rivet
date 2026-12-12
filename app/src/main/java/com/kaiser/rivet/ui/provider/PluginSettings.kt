@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
+import com.kaiser.rivet.plugin.PackChoice
 import com.kaiser.rivet.plugin.PackDetails
+import com.kaiser.rivet.plugin.PackRef
 import com.kaiser.rivet.plugin.PackIndex
 import com.kaiser.rivet.plugin.PackProblem
 import com.kaiser.rivet.plugin.PackRead
@@ -74,8 +77,10 @@ private fun PluginPackStore.reviewDocument(context: Context, uri: Uri, checkCanc
 private sealed interface PackPage {
     class Listing(val entries: List<PackIndex>, val enabled: Set<PackIndex>) : PackPage
     class Review(val review: PackReview) : PackPage
-    class Preview(val details: PackDetails, val project: PluginProject?, val enabled: Boolean,
-                  val result: String? = null) : PackPage
+    class Preview(val details: PackDetails, val project: PluginProject?, val activation: PackRef?,
+                  val result: String? = null) : PackPage {
+        val enabled get() = activation != null
+    }
     class Remove(val details: PackDetails) : PackPage
 }
 
@@ -118,7 +123,12 @@ internal fun PluginSettings(projectForChat: suspend () -> PluginProject? = { nul
 
     suspend fun PluginPackStore.details(entry: PackIndex): PackPage.Preview {
         val project = projectForChat()
-        return PackPage.Preview(preview(entry), project, project != null && activation(entry, project.stamp) != null)
+        val ref = project?.let { selection ->
+            activation(entry, selection.stamp)?.let { generation ->
+                PackRef(entry.packId, entry.version, entry.digest, selection.stamp, generation)
+            }
+        }
+        return PackPage.Preview(preview(entry), project, ref)
     }
 
     fun list() = load { listing() }
@@ -194,14 +204,16 @@ internal fun PluginSettings(projectForChat: suspend () -> PluginProject? = { nul
                         Text("Project: ${project.name}")
                         if (current.enabled) {
                             Text("Type / in this chat to choose a plugin for one task.")
-                            current.result?.let { Text(it) }
+                            current.result?.let { result ->
+                                Text("Project read complete · No model call")
+                                SelectionContainer { Text(result) }
+                            }
                             for (tool in current.details.manifest.tools) {
                                 RivetOutlinedButton(onClick = {
                                     load {
-                                        val pick = choices(project.stamp).single { it.ref.packId == index.packId &&
-                                            it.ref.digest == index.digest && it.tool && it.id == tool.id }
+                                        val pick = PackChoice(requireNotNull(current.activation), tool.id, tool = true)
                                         val result = PluginRegistry(this, project).read(pick)
-                                        PackPage.Preview(current.details, project, true, result)
+                                        PackPage.Preview(current.details, project, current.activation, result)
                                     }
                                 }) {
                                     Text(if (current.details.manifest.tools.size == 1) "Try on this project" else "Try ${tool.id}")
@@ -211,6 +223,8 @@ internal fun PluginSettings(projectForChat: suspend () -> PluginProject? = { nul
                         RivetOutlinedButton(onClick = {
                             load {
                                 checkPack(project.current(), "Project changed. Open the pack again.")
+                                checkPack(current.activation?.generation == activation(index, project.stamp),
+                                    "Plugin changed. Open the pack again.")
                                 if (current.enabled) disable(index, project.stamp) else enable(index, project.stamp)
                                 details(index)
                             }
@@ -256,7 +270,7 @@ private fun PackInfo(details: PackDetails, enabled: Boolean = false) {
         }
         if (pack.skills.isNotEmpty()) Text("Skills: " + pack.skills.joinToString { it.id })
         if (pack.resources.isNotEmpty()) Text("References: " + pack.resources.joinToString())
-        if (details.index.source == PackSource.Sample) {
+        if (!enabled && details.index.source == PackSource.Sample) {
             val example = ProjectOverview.preview(pack.tools.single(),
                 listOf("app", "README.md", "build.gradle.kts"), setOf(Projection.Android))
             Text("Example only · Fictional project", style = MaterialTheme.typography.titleSmall)

@@ -28,13 +28,14 @@ data class Skill(
     val userInvocable: Boolean = true,
     val source: SkillSource? = null,
     val fileDigest: String? = null,
+    val version: String? = null,
     val preferenceRevision: String? = null,
 ) {
     val modelInvocable: Boolean get() = !disableModelInvocation
 }
 
 internal fun Skill.revision(): String = InternalContext.digest(listOf(
-    source?.kind?.name, source?.baseDir, name, fileDigest ?: InternalContext.digest(body),
+    source?.kind?.name, source?.baseDir, name, version, fileDigest ?: InternalContext.digest(body),
     preferenceRevision, userInvocable.toString(), modelInvocable.toString(),
 ).joinToString("") { "${it?.length ?: -1}:${it.orEmpty()}" })
 

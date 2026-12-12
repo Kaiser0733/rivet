@@ -85,12 +85,10 @@ class SkillDiscovery(private val globalRoot: File) {
                 list = workspace::list, read = workspace::read)
         }
         located += scanDirectory(globalRoot, SkillRootKind.Global, errors)
-        val manual = SkillDiscovery::class.java.getResourceAsStream("/rivet-skills/rivet-manual.md")
-            ?.bufferedReader()?.use { it.readText() }
-        manual?.let {
-            acceptSkill("rivet-manual", "rivet-skills/rivet-manual.md", "rivet-skills",
-                SkillRootKind.Bundled, it, errors)
-        }?.let(located::add)
+        val index = BuiltInSkillIndex.load()
+        index.entries.firstOrNull { it.id == "rivet-manual" }?.let { index.resolve(it) }?.let {
+            located += LocatedSkill(it, SkillRootKind.Bundled.rank(), "rivet-skills/rivet-manual.md")
+        }
         catalogOf(located, errors)
     }
 }
@@ -149,7 +147,7 @@ private suspend fun loadWorkspaceSkill(
         errors += SkillError(expectedName, path, "larger than ${MAX_SKILL_BYTES / 1024} KB")
         return null
     }
-    return acceptSkill(expectedName, path, baseDir, kind, snapshot.text, errors)
+    return acceptSkill(expectedName, path, baseDir, kind, snapshot.text, errors, snapshot.sha256)
 }
 
 /** Scan one java.io.File root, shaped like [scanWorkspace]. */
@@ -205,6 +203,7 @@ private fun acceptSkill(
     kind: SkillRootKind,
     text: String,
     errors: MutableList<SkillError>,
+    digest: String = InternalContext.digest(text),
 ): LocatedSkill? = when (val parsed = parseSkill(text)) {
     is SkillParseResult.Invalid -> {
         errors += SkillError(expectedName, path, parsed.reason)
@@ -217,7 +216,7 @@ private fun acceptSkill(
                 "name \"${skill.name}\" must match \"$expectedName\"")
             null
         } else {
-            LocatedSkill(skill.copy(source = SkillSource(baseDir, kind), fileDigest = InternalContext.digest(text)), kind.rank(), path)
+            LocatedSkill(skill.copy(source = SkillSource(baseDir, kind), fileDigest = digest), kind.rank(), path)
         }
     }
 }

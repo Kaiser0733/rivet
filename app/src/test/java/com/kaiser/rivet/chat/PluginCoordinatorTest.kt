@@ -206,4 +206,3 @@ class PluginCoordinatorTest {
         assertNull(chat.armedPack.value)
     }
 }
-
