@@ -103,6 +103,7 @@ import kotlinx.coroutines.launch
 internal enum class SettingsSection {
     Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills, Plugins,
     Updates, About, Usage, EditMemory, BrowserMemory, UserPrompt,
+    Credentials,
 }
 
 @Composable
@@ -280,6 +281,7 @@ fun SettingsScreen(
                     }
                     SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { section = SettingsSection.PhoneAddOn })
                     SettingsSection.PhoneAddOn -> PhoneAddOnDetail()
+                    SettingsSection.Credentials -> CredentialSettings()
                     SettingsSection.Subagents -> {
                         val catalogs by viewModel.workerModelCatalogs.collectAsState()
                         LaunchedEffect(state.configs) { viewModel.loadWorkerModelCatalogs(state.configs) }
@@ -351,6 +353,7 @@ internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.PhoneAddOn -> "Phone access add-on"
     SettingsSection.Subagents -> "Subagents"
     SettingsSection.Memory -> "Memory & compaction"
+    SettingsSection.Credentials -> "Credentials"
     SettingsSection.GitHub -> "GitHub"
     SettingsSection.GitHubConnect -> "Connect GitHub"
     SettingsSection.EditMemory -> "Edit project memory"
@@ -399,6 +402,8 @@ private fun SectionList(
             SettingsGroup {
                 SectionListItem(R.drawable.ic_subagents, SettingsSection.Subagents.title(), subagentSummary,
                     { onSelect(SettingsSection.Subagents) }, true)
+                SectionListItem(R.drawable.ic_profile, SettingsSection.Credentials.title(), "Offline demo",
+                    { onSelect(SettingsSection.Credentials) }, true)
                 SectionListItem(R.drawable.ic_appearance, SettingsSection.Appearance.title(), themeSummary,
                     { onSelect(SettingsSection.Appearance) }, true)
                 SectionListItem(R.drawable.ic_browser, SettingsSection.BrowserMemory.title(), browserMemorySummary,
