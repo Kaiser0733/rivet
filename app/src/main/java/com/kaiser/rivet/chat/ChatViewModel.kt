@@ -3655,6 +3655,7 @@ class ChatViewModel internal constructor(
                     persistTurn(messages, interrupted)
                     true
                 } == true
+            var stoppedReplySaved = false
             var transcriptSaved = saveTranscript(durable, interrupted = true)
             acceptedPersisted = transcriptSaved
             if (!transcriptSaved && owner.inboxAccepted != null) {
@@ -4010,8 +4011,17 @@ class ChatViewModel internal constructor(
                             if (runRegistry.isActive(owner)) {
                                 val candidate = durable + message
                                 val startsToolCall = message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty()
-                                if (startsToolCall || (transcriptSaved && message.role != AgentRole.Context)) {
-                                    persistTurn(candidate, interrupted = true)
+                                val stoppedReply = userCancelled && message.role == AgentRole.Assistant &&
+                                    message.interrupted && message.reasoning != null && message.toolCalls.isEmpty()
+                                if (startsToolCall || stoppedReply || (transcriptSaved && message.role != AgentRole.Context)) {
+                                    // The row is partial, but a user Stop must not arm conversation recovery.
+                                    try {
+                                        persistTurn(candidate, interrupted = !stoppedReply)
+                                    } catch (error: Exception) {
+                                        if (stoppedReply) throw StoppedReplySaveFailure(error)
+                                        throw error
+                                    }
+                                    stoppedReplySaved = stoppedReply
                                     transcriptSaved = true
                                     acceptedPersisted = true
                                 } else {
@@ -4095,7 +4105,7 @@ class ChatViewModel internal constructor(
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
                     if (runRegistry.isActive(owner)) {
-                        persistTurn(durable, interrupted = !userCancelled)
+                        if (!stoppedReplySaved) persistTurn(durable, interrupted = !userCancelled)
                         val pendingProjectChanges = owner.runtimeContext?.commandChangesPending?.get() == true
                         releaseTurn()
                         owner.update { it.copy(streaming = false, streamingText = "", streamingReasoning = "",
@@ -4140,6 +4150,11 @@ class ChatViewModel internal constructor(
                 } else ChatErrorAction.RetryTurn
                 releaseTurn()
                 stableFailure(durable, message, action)
+            } catch (_: StoppedReplySaveFailure) {
+                releaseTurn()
+                withContext(NonCancellable) {
+                    stableFailure(durable, "Rivet couldn't save the interrupted reply. Check available storage.")
+                }
             } catch (e: Exception) {
                 Log.w("RivetChat", "agent turn failed: ${e.javaClass.simpleName}")
                 releaseTurn()
@@ -4589,6 +4604,8 @@ class ChatViewModel internal constructor(
 
     fun cancel() = stop()
 
+    private class StoppedReplySaveFailure(cause: Exception) : Exception(cause)
+
     private fun stopRun(owner: SessionRun) {
         owner.stopGeneration++
         if (stopQueuedTurn(owner)) return
@@ -4602,13 +4619,15 @@ class ChatViewModel internal constructor(
         }
         if (owner.userCancelled) return
         owner.userCancelled = true
-        // Clear the durable interrupt marker before publishing the stopped UI, so a
-        // reload right after Stop does not race the cancellation coroutine.
-        runCatching { sessions?.clearInterruptedNow(owner.value.currentSessionId) }
+        // A reasoning preview has no durable row yet. Keep the visible run reserved until
+        // cancellation writes the interrupted reply or reports a save failure.
+        val savingReply = owner.value.streamingReasoning.isNotBlank()
+        if (!savingReply) runCatching { sessions?.clearInterruptedNow(owner.value.currentSessionId) }
         owner.update { it.copy(streaming = false, streamingText = "", streamingReasoning = "",
-            activity = null, pendingApproval = null, toolLifecycle = emptyList(), commandRunning = false,
-            notice = "Stopped. Any completed changes remain in the project.") }
-        owner.reserveTurn(false)
+            activity = if (savingReply) "Stopping…" else null, pendingApproval = null,
+            toolLifecycle = emptyList(), commandRunning = false,
+            notice = if (savingReply) null else "Stopped. Any completed changes remain in the project.") }
+        if (!savingReply) owner.reserveTurn(false)
         browserFor(owner.value.currentSessionWorkspaceId).dismissChatPreview()
         owner.runtimeContext?.let { run -> runRegistry.scope.launch(Dispatchers.IO) { run.stopProcesses() } }
         approvals.cancelSession(owner.value.currentSessionId)
