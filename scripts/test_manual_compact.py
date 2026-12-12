@@ -39,7 +39,14 @@ class ManualCompactTest(unittest.TestCase):
         body = model.split("fun compactHistory()", 1)[1].split("/** Move a no-project goal", 1)[0]
         self.assertIn("ContextPreparation(sql, sessionId", body)
         self.assertIn('context.prepare(owner.activeMessages, force = true, reason = "manual")', body)
-        self.assertIn("savedGoal = { owner.value.goal.ownedBy(sessionId)?.text }", body)
+        # The goal must still belong to the session. After a move it must also
+        # belong to the current workspace, not the folder left behind.
+        self.assertIn(
+            "savedGoal = { owner.value.goal.ownedBy(sessionId)?.takeIf { "
+            "moved == null || it.workspaceId == workspaceId }?.text }",
+            " ".join(body.split()),
+        )
+        self.assertNotIn("savedGoal = { owner.value.goal.ownedBy(sessionId)?.text }", body)
         self.assertIn("owner.publishCompactionNotices()", body)
         self.assertNotIn("messages = visible", body)
         self.assertIn("compactionNoticesSince(id, value.transcriptNoticeId)", model)
