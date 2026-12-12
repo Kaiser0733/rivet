@@ -1,3 +1,69 @@
+# Rivet 3.0 Batch B · Local packs and on-demand skills
+
+**For hb review, not release. One unresolved full-run timeout. Live credentials are OFF.** Settings has a clearly marked offline demo. It never accepts a key, reads an existing credential or makes a credential request. No APK, version change, merge or release.
+
+## Review target
+
+- Branch: `fix/rivet-3-batch-b-runtime`. Exact accepted A parent: [3312bd51189efd2b1a7b2ce6b139c76661db26f9](https://github.com/Kaiser0733/rivet/commit/3312bd51189efd2b1a7b2ce6b139c76661db26f9), tree `46b1c54bab34209b432c6f613b53152c52e727b6`.
+- The first seven commits replay the [prior offline B work](https://github.com/Kaiser0733/rivet/tree/fb45076befe96544e0aa191c2d2c9aeabe4937ef) with original commit references. Its eighth, report-only commit did not replace A's evidence. The old branch is unchanged.
+- Tested **local** implementation `9664637229729562b2c19190cf8c01c5cf15fadd`, tree `f15206611ed59a337ae789cafcf1a02ac8038a4f`. Main sources `6efa052a573d5f571f556d1df0e922a9d255e9d8`; test sources `7dc84e268eddf1dd54e832444353415015f2de25`. Later commits add only the guide, independent replay materials and this report. Published commit IDs may differ; tree IDs identify the tested bytes.
+- The seven prior offline groundwork commits came from GPT-6.2 Astra subagents. GPT-6.3 Astra Max subagents handled both runtime integration and independent verification, coordinated by Maki. No terminal, cache hotfix, provider transport, database schema, updater, build or signing change. The old A report appears below as history, not a verdict on B.
+
+## What changed and where to check
+
+| Slice | Entry point | Boundary |
+| --- | --- | --- |
+| Local packs | [Format and tap guide](docs/rivetpack-v1.md), [sample](app/src/main/resources/rivet-packs/project-overview.rivetpack.json), `PluginSettings`, `PluginPackStore` | Local-only document import. Strict JSON, ≤512 KiB. Review and replacement do not run a tool. Installation and replacement start disabled. Limit 16 installed, four enabled per project, one chosen per task. |
+| Project read | `PluginRegistry`, `ChatViewModel`, `AgentToolExecutor` | Try and the selected `plugin_read` share one native read implementation. Only fixed root-name and build-marker projections, ≤32 entries per step, ≤2 KiB output. No manifest contents. Ordinary sessions and workers receive no pack schema. Unsupported local routes can use native Try. |
+| Skills | `SkillDiscovery`, `SkillSettings`, `SkillPreferenceStore`, `TaskResources` | Legacy name priority stays intact. The manual asset is unchanged. `/review-diff` and `/diagnose-test-failure` are manual-only; a picker choice is checked again at Send. Qualified pack guides can read declared references only. No full catalogue on a new request or miss, no LLM picker. |
+| Revocation and restart | `ActionDataEpochStore`, `WorkerRoutes`, `WorkerRunner` | B narrows A's existing scope and final dispatch checks. It binds the actual source, version, digest, preference or pack activation, project grant and model route. A changed assignment cannot silently load another file on resume. A protected chat that no longer matches stays visible but requires a new chat for further use. Already transmitted data cannot be withdrawn. |
+
+The new guides fit a byte ceiling, not a measured tokenizer gate. Oversized selected bodies are refused. Rivet refuses to queue a skill while a turn runs. Select it again after that turn. Pack updates or enabling again do not restore old selections. Selected reads can cost an ordinary tool follow-up. The [host receipt](scripts/batch_b_jit/host.json) pins the bundled sample (format 1, version 1.0.0, both operations v1) and three [indexed guides](app/src/main/resources/rivet-skills/built-in-index.json), each version 1.0.0, by size and SHA-256.
+
+## Measured on December 12, 2026
+
+| Run | Result | Interpretation |
+| --- | --- | --- |
+| Full application JVM, Robolectric and Compose | First: 2,603/2,604. Replay: 2,604/2,604. | Unchanged code and test selection. 10m 36s then 5m 35s; each has 435 XML files, no errors or skips. |
+| Terminal JVM | 2/2 passed (forced fresh, 22s) | Unchanged module. |
+| Python | 126 passed, 3 skipped of 129 | CPython 3.12.16 lacked the shared Unicode and TLS extensions for three checks. No failures. |
+| [Matched A/B replay](scripts/batch_b_jit/README.md) | 22 assertion reds → green; 40 green controls | Identical fixture bytes per side. These are method outcomes, not a count of distinct defects. Do not add them to the full suite. |
+
+The [host receipt](scripts/batch_b_jit/host.json) records the full-run counts and sorted test-name digests. The separate [matched ledger](scripts/batch_b_jit/ledger.json) covers 62 methods per side (48 in the app suite, 14 additional). The two Settings tests hitting the missing Plugins row are overlapping capability witnesses, not two defects. Unchanged worker body-once behavior is a control. Candidate-only APIs and negative checks are not claimed as parent failures.
+
+**Unresolved first-run timeout.** `ChatViewModelTest.theUndoRowComesBackAfterARestartFromTheSavedCheckpoint` timed out at `undoFixture` line 3734 waiting 15 seconds for the selected project to load. It had not reached the write, Undo or restart. The fixture, wait and assertion are unchanged. The class rerun passed 151/151. The target completed in 279 ms in that rerun. The initial standalone A JVM stayed open after its listener reported 20/20 and was stopped. With a runner that exits explicitly after JUnit reports, both A and B finished cleanly at 20/20 each. The test and timeout were unchanged. No production or timeout change was made for this result. A green repetition does not explain the original timeout.
+
+**Stop investigation.** The first local candidate (6e510b1) had 2,597/2,597 passing. The hardened provisional candidate (9c15212) had 2,601/2,602 passing. The unmodified two-worker Stop test timed out once in 60 targeted repetitions on A and once in 60 on that candidate. A [controlled interleaving](app/src/test/java/com/kaiser/rivet/subagent/WorkerStopBoundaryJiTTest.kt) exposed a real status bug on both: while the second admission held the queue lock, Stop closed the first worker's gate before cancellation arrived. No model call escaped, but its status was Failed (workspacechanged) rather than Stopped. B now recognizes that specific owner denial before any model response or tool call. Actual workspace revocation still fails, the second worker completes and the stopped worker's saved and visible state agree. On the corrected candidate the unchanged Stop target passed 60/60 repetitions and its full class passed 10/10. The original 3-second test is unchanged. Timeouts are not counted as matched assertion failures.
+
+**Entry-point checks.** On host fixtures: Settings → import/review/cancel or install disabled; enable the sample for one bound project; Try twice with changed directory contents; disable, exit and reopen. Directory projections changed, with zero file opens or model calls on Try. In the composer, pick a pack, send, Stop before its read, then select Review a diff without carrying the pack. Changing the model, replacing a picked file or disabling then re-enabling requires a fresh choice. Switching chats does not transfer a running read. Revoking a pack after a read keeps the old answer visible after reopen but blocks the next protected send. Ordinary project setup may still query directory metadata; no later plugin read or provider dispatch was observed in the revoked case. Settings → Credentials → Review mock check → Not now shows “Not sent”; repeating with Use once shows only a demo result. Pausing or reopening discards the pending mock approval.
+
+**Ordinary requests.** Loopback OpenAI-compatible HTTP with a real request serializer and synthetic SSE responses. The clock string alone is normalized. A carried a catalogue at message index 2 on each of the first two requests. Removing that one message and its comma from A gives exactly B's SHA-256 on both. The attachment body is unchanged. Measured B absent, installed-disabled and enabled-but-unused had identical normalized hashes, tool counts and three requests per run.
+
+| Request | A normalized bytes | B normalized bytes | Tools on both |
+| --- | ---: | ---: | ---: |
+| Read `note.txt` | 22,342 | 21,803 | 54 |
+| Read follow-up | 22,723 | 22,184 | 54 |
+| Chat-only attachment | 1,183 | 1,183 | 1 |
+
+That 539-byte subtraction can change the first applicable cache prefix after upgrade. Previously sent turns are not edited to remove old snapshots. The [component checks](scripts/batch_b_jit/components.json) kept retry bodies identical after clock normalization and appended after reopen without duplicating guides. Worker message text on both initial and resumed requests dropped from 1,031 to 614 bytes without a guide and 1,564 to 1,119 with one. Selecting Review a diff added 755 normalized request-component bytes over B's greeting and no selector call on all four synthetic routes (GPT-6.2/6.3 Astra, DeepSeek V4.1 Flash 1017 and local Llama 3.2 1B labels). A separate selected-pack loopback added 199 bytes to the initial request (198-byte schema plus comma). Removing just that entry recovered the unarmed request's normalized hash. The typed result was 103 bytes. That task used two requests rather than the unarmed control's one. The next ordinary turn had no pack schema. These are byte checks, not paid usage, provider cache hits or quality evidence.
+
+## Reproduce and limits
+
+JDK 21, Gradle 8.13, Android SDK 35, dependencies and Robolectric images cached. The host used one Gradle worker, one test JVM (480 MiB), local Robolectric artifacts, IPv4 loopback and temporary module output directories. From a prepared checkout, point `RIVET_INIT_SCRIPT` at a local Gradle init script setting `maxParallelForks = 1`, `maxHeapSize = '480m'` on `Test` tasks, and test system properties `robolectric.offline=true`, `robolectric.dependency.dir` set to the cached artifacts directory and `java.net.preferIPv4Stack=true`:
+
+```sh
+./gradlew --offline --no-daemon --max-workers 1 --continue -I "$RIVET_INIT_SCRIPT" \
+  -Dorg.gradle.jvmargs='-Xmx1360m -Dfile.encoding=UTF-8 -XX:ActiveProcessorCount=4' \
+  -Pkotlin.compiler.execution.strategy=in-process \
+  :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+These runs did not test a parallel Gradle worker matrix. The direct matched replay used compiled Gradle classpaths plus Kotlin/JUnitCore; the supplied Gradle replay helper was input-checked, not counted as another full replay. A provisional retry fixture read the previous error before cleanup; its final version waits for the old run to leave the active set and keeps the assertions. No physical install-over, OEM document provider, low-RAM PSS/latency, OS process-kill matrix, real tokenizer, device model, provider bill or live cache hit was measured. Host reopen recreates owners and storage; it is not phone process-death proof. The built-in shell shares the app identity, so there is no demonstrated OS vault boundary. No live card enrollment, device key authentication, TLS adapter or credential egress/isolation collector is claimed. Before freezing the format, confirm that one local data-only file is enough. Before any live card work, choose the exact recipient and operation and prove isolation separately.
+
+<details>
+<summary>Historical Batch A report at 3312bd51 (unchanged text)</summary>
+
 # Rivet 3.0 Batch A: PR #57 verification
 
 **Review status: hold.** hb did not establish a new production defect in [PR #57](https://github.com/Kaiser0733/rivet/pull/57). This round corrects the tests and their evidence. The next step is independent re-audit, not deployment. Offline tests can verify specific app behavior. They cannot qualify a release or prove cost, cache hits, model quality or a safe install-over on a phone.
@@ -229,3 +295,5 @@ The project read, its tool follow-up and the next Chat only attachment together 
 In the separate empty 53-tool coordinator fixture, both sides measured 660 system bytes, 15,840 tool bytes and estimated inputs of 7,243 or 7,250 tokens depending on the model label. Its two loopback JSON bodies were 20,554 and 20,634 bytes on both sides, with the first differing byte at offset 780. The no-rise result applies only to the measured ordinary fixtures. Robolectric also printed SQLite CloseGuard warnings in both JUnit runs; passing request checks do not establish resource cleanup.
 
 These are local checks, **not** provider tokenization, cache-hit or billed-cost measurements. No paid or live model comparisons, actual local inference, handset, install-over, real account or WebView trial, low-RAM/device QA, hosted CI result or release verdict is claimed. A green local run cannot establish those or prove the earlier CI timing issue never recurs. Batch B runtime, credential isolation, pack revision and result-publication checks remain separate gates.
+
+</details>
