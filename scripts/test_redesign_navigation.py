@@ -8,10 +8,15 @@ UI = Path(__file__).resolve().parents[1] / "app/src/main/java/com/kaiser/rivet/u
 class RedesignNavigationTest(unittest.TestCase):
     def test_home_header_and_composer_are_the_only_main_entry_points(self):
         chat = (UI / "chat/ChatScreen.kt").read_text()
-        header = chat.split("private fun ChatHeader(", 1)[1].split("@Composable", 1)[0]
+        header = chat.split("private fun ChatHeader(", 1)[1].split("\n@Composable", 1)[0]
         self.assertEqual(header.count("IconButton("), 2)
         self.assertIn("onClick = onOpenSidebar", header)
         self.assertIn("onClick = onNewChat", header)
+        self.assertEqual(header.count("alarm()"), 1)
+        self.assertIn("alarm = { AlarmControl(chatViewModel, state) }", chat)
+        alarm = (UI / "chat/AlarmControl.kt").read_text()
+        self.assertEqual(alarm.count("IconButton("), 1)
+        self.assertIn('painterResource(R.drawable.ic_ai_alarm), "AI alarm"', alarm)
         self.assertNotIn("clickable", header)
         self.assertIn("WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)", chat)
         self.assertIn("selector?.invoke()", chat)

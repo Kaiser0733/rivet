@@ -174,9 +174,12 @@ class ImprovementsTest(unittest.TestCase):
         self.assertIn("owner.publishCompactionNotices()", source("chat/ChatViewModel.kt"))
         notice = source("agent/CompactionNotice.kt")
         self.assertIn("val kind = internalContext?.kind", notice)
-        self.assertIn("(CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND) && validatedContext() != null", notice)
+        self.assertIn("(CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND || "
+                      "kind == com.kaiser.rivet.alarm.ALARM_CONTEXT) && validatedContext() != null",
+                      " ".join(notice.split()))
         context = source("agent/InternalContext.kt")
         self.assertIn("CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND", context)
+        self.assertIn('ALARM_CONTEXT -> append("Not a new user request or approval. ")', context)
         self.assertIn("?.takeUnless(InternalContext::isDisplayOnly)?.toNativeMessage()", context)
         self.assertIn("?.takeIf { !it.isDisplayOnly() &&", context)
 
