@@ -132,3 +132,100 @@ On fully offline hosts, pass Robolectric’s test JVM properties `robolectric.of
 Read `app/build/test-results/testDebugUnitTest/TEST-*.xml` and the terminal module's matching directory for counts and per-method outcomes. Measure a run before rerunning with a filter; Gradle replaces XML for that task. Missing Python shared extensions yield skips, not passes. An Android JVM test, a loopback server or a mock platform receipt is not a handset or a real model.
 
 **Still on hold:** a same-signer, no-wipe install-over of the owner's existing build; real SAF/Termux grants, OS/OEM handoff and process-death behavior; long-session and low-RAM performance; and the per-route quality and cost checks above. An owner phone walkthrough must be install/tap only. No USB, ADB, shell commands or model download should be required.
+
+# Batch A · One repair round on PR #57
+
+**Scope:** `fix/rivet-3-batch-a` only, from [d4509a6879e78efaa9adc9a35dba10bfdcfb387a](https://github.com/Kaiser0733/rivet/tree/d4509a6879e78efaa9adc9a35dba10bfdcfb387a). Everything above this point is historical. This round compares the repair to that exact base. No Batch B product code, version bump, updater change, signing, packaging, release or merge.
+
+## What to expect in the app
+
+| Flow | Working path | When a check fails |
+| --- | --- | --- |
+| Switch chats while a local model is starting | Send in B with A still busy. B keeps its history and accepted message during provider lookup, while queued, after reattaching and through completion. A finishes in A. | B shows its own lookup failure. Stop while waiting cancels that turn and clears the slot so a fresh send can run. |
+| Move a chat to a new project | A short conversation needs no extra summary. After a new project-bound message, manual `/compact`, automatic trimming and overflow recovery can use the current project's segment. The mixed transcript and archive remain in the app. | No current bound turn, unverified scope or changed recipient: do not submit the old material. No replay of the old project's summary or untagged rows on reopen. A fallback must be smaller and below the hard limit to be tried. |
+| Save memory | Review the exact normalized facts once before saving, including in Basic YOLO and YOLO. The same native review applies to direct and batched saves. | Denial, stale approval or loss of the project grant prevents the write. |
+| Coordinator and workers | An unchanged recipient and allowed model can continue. Effort alone does not change the recipient. Worker assignments remember the route and prompt revision. Stop and Pause work even before first dispatch. | Reject a changed connection or withdrawn worker choice. A legacy worker missing an assignment receipt needs a new assignment. Retry needs the interrupted request's own route, including a goal round. An observation cannot supply one. |
+| Browser controls | An unchanged control can still run. A reviewed control is bound to the tab, document revision and target. | A reload, changed target or user takeover retires the old review. Refusal before activation means not sent. A lost reply after activation stays unknown: no automatic repeat, including on recovery. Safe inspection remains available. Opaque frames, canvases and touch-only controls may need manual takeover. |
+
+The switch and move checks drive the chat coordinator with held callbacks, local storage and fake providers. Manual compaction checks both the live route and the current project segment. A separate temporary check used a synthetic registered value: the old checkpoint request included it, the repair masked it. Four additional memory checks exercised allow with a stale follow-up, deny, Stop and lost folder access. Those diagnostics are outside the matched counts. Browser checks use callback stubs and recorded state, not a live page. A callback confirms local activation, not that the site accepted a submission. Page-world JavaScript is not isolated from page code.
+
+## Evidence against the actual parent
+
+The [method ledger](docs/batch-a-repair.tsv) names each matched test, required parent assertion and source frame. Parent Gradle ran with **only nine new test files** over untouched d4509a6 production. The 55 distinct methods yielded **44 expected assertion failures, 11 passing controls** (exit 1, no errors or skips). The repair passed **55/55** with the same test bytes and method IDs in the full Gradle XML. A separate Kotlin 2.1.10 overlay on the compiled parent also passed 55/55 under JUnit. It is a cross-check, not an additional 55.
+
+| Test group | Parent red | Parent green | Repair pass / run |
+| --- | ---: | ---: | ---: |
+| Held local lookup, queue and selection | 5 | 0 | 5/5 |
+| Moved history and compaction | 5 | 2 | 7/7 |
+| Browser review and uncertain replies | 14 | 2 | 16/16 |
+| Memory, coordinator and worker route | 15 | 6 | 21/21 |
+| Early Stop or Pause, and Retry of goal rounds | 5 | 1 | 6/6 |
+| **Total** | **44** | **11** | **55/55** |
+
+The `ChatViewModelTest.conversationSwitchKeepsTheOriginalTurnLiveAndDurable` CI assertion at old line 4011 is a **separate test synchronization correction**, not a production red. Previously the first chat finishing was taken as proof the second had committed. It now waits for both and checks both durable replies, using the same five-second limit per event with no polling or sleeps. With the revised wait, the single method passed 50/50 on unchanged d4509a6 code and 50/50 on the isolated switch fix. The five held-lookup tests above demonstrate the separate visible-state defect. They passed ten repetitions each in the switch lane. Repetitions are not added to suite totals.
+
+The 48- and 49-case drafts were superseded, not added. The final set fixes the fake provider's prompt selection, covers pre-scope history and includes the six handoff and Retry cases. Two existing worker fixtures now provide the actual coordinator or a valid prior assignment. Their original behavioral assertions remain in place.
+
+Provisional worker checks caught a lost shell-specific refusal message and two lifecycle races. Cleanup is now registered before exposing the task and finishes before restore. A denied shell tool still gives its specific refusal without preparing or running it. The revised worker checks also keep a native goal round's route separate from a previous human request.
+
+Full test-file SHA-256, relative to `app/src/test/java/com/kaiser/rivet/`:
+
+```text
+9b6d33c214629db5bd096c29945ba9d343e83b620a19139cb73ced78026724e6  chat/SlowLocalSwitchJiTTest.kt
+4ed1665c769c182dc674a6548af226f504cea56f03c639ebf38531d6f4fd12bd  chat/MovedChatCompactionJiTTest.kt
+dfc2199048fd9c81de81726aa8ad1c5ab5b7e4f383ecc1b42d60a74a13ffd2f5  agent/MemoryConsentJiTTest.kt
+7f2f8ec7f9ce318cdcbbf1789046ed84bb4dc37e13eb063130fde993108ffdf2  subagent/WorkerRouteJiTTest.kt
+73d8783fd00e1cf691bf011f2c91dc37f813af5276e36bd7f011a49bebf71462  chat/CoordinatorRouteJiTTest.kt
+3230e523784d9396b77fe163121119e1a0ee15fee607d64871d12664feeb6ca3  browser/BrowserControlJiTTest.kt
+cd30bf8adb28e6a357b87b3c186b178fa6cb2f11e3cf581f542b12d2856352dd  agent/BrowserDispatchJiTTest.kt
+c3fe3a241b9706073e21d948e004875f853858bf2c370cb921b80364c0078def  subagent/WorkerHandoffJiTTest.kt
+81a0a6171d38c4b5cae7ab02369a6ac2f90769f9b56db346062fd60d983ecdad  chat/RetryScopeJiTTest.kt
+```
+
+To replay, take clean separate checkouts of the base and repair. Copy exactly those nine test files from the repair onto the base at the same paths. Do not copy any production, fixture or synchronization change. From each checkout with the SDK and dependencies ready:
+
+```sh
+./gradlew --offline :app:testDebugUnitTest \
+  --tests '*.SlowLocalSwitchJiTTest' --tests '*.MovedChatCompactionJiTTest' \
+  --tests '*.BrowserDispatchJiTTest' --tests '*.BrowserControlJiTTest' \
+  --tests '*.MemoryConsentJiTTest' --tests '*.CoordinatorRouteJiTTest' \
+  --tests '*.WorkerRouteJiTTest' --tests '*.WorkerHandoffJiTTest' \
+  --tests '*.RetryScopeJiTTest'
+```
+
+Keep the XML from each invocation separately. Each red must be the named assertion at the specified file and line. Compilation, fixture failure, timeout, wrong assertion, skip or a candidate-only API does not count. The older `scripts/batch_a_jit` matrix uses a different baseline. Of its 29 names, 28 passed in the regular app suite. J14 is a separate overlay, not a method in that suite. None are counted as new repair witnesses.
+
+## Combined source and host suites
+
+Git tree IDs of the tested code, independent of commit metadata:
+
+- `app/src/main`: `625e316a6126de8c2131893c08dcc1420ba120da`
+- `app/src/test`: `0ce384d09ce74414db426048947621c6cd2dfd4a`
+- `scripts`: `284b184f45712198d81d80937a2c489355cd81b4`
+
+Check with `git rev-parse HEAD:app/src/main HEAD:app/src/test HEAD:scripts`. The final documentation step changes only this report and its TSV ledger.
+
+The unfiltered offline run passed **2,523/2,523 app** methods (415 XML files), including **151/151** in `ChatViewModelTest`, and **2/2 terminal** methods. No failures, errors, duplicates or skips. Gradle 8.13 on JDK 21 used one worker, an in-process Kotlin compile (2,700 MiB heap) and a fresh test invocation (800 MiB daemon). Both test tasks ran rather than reusing up-to-date results. Robolectric used an offline SDK cache. The test invocation finished in 5m21s after a 4m37s compile.
+
+An earlier provisional full run lost its Gradle daemon before app XML was available. It contributes no app result. A first Python run passed 128/129: a source check explicitly required the old session-only goal filter. The updated check requires **both** the original session check and the new workspace check after a move, and rejects the old expression. Using CPython 3.12.10 with shared TLS and Unicode extensions, **129/129 passed on each side**, no skips. No new full Android parent run is implied by the focused parent replay.
+
+```sh
+./gradlew --offline --continue :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+## Ordinary wire and open gates
+
+The [external test-only fixture](https://github.com/Kaiser0733/rivet/blob/fb45076befe96544e0aa191c2d2c9aeabe4937ef/app/src/test/java/com/kaiser/rivet/chat/BatchBWireControlTest.kt) (SHA-256 `1f7ca978d1c604a215a4e6fd0fd7458d1be8124e0283c1ff6b4b0c85caaedc9a`) runs the actual chat coordinator and HTTP serializer against a loopback stub. It adds no Batch B product code. Run that test alongside `CoordinatorBudgetTest`, `LocalPromptBudgetTest`, `PromptRegressionJiTTest`, `UserPromptWireJiTTest` and `ScopedPromptJiTTest` under `com.kaiser.rivet.chat`. The separate JUnit run passed 15/15 on each side, not additive to the suite above.
+
+The project read, its tool follow-up and the next Chat only attachment together made exactly three HTTP requests per side. The first message array remained a prefix of the second and tools stayed unchanged. The file reference was present in the third request without the previous project's result. Body SHA-256 matched pairwise after normalizing **only the clock observation**. The byte counts below are before normalization.
+
+| Body | Bytes on both | Tools | Matching normalized SHA-256 |
+| --- | ---: | ---: | --- |
+| Project read | 22,370 | 54 | `b6b05f123e15c7912da7b15298631391f9d24433f9bc9e0d12de52bf402d5f59` |
+| Tool follow-up | 22,751 | 54 | `0f0546b93622bb53a5ad23460e9d47ebfee24c182ea621e5aecc8a3551bbbb9b` |
+| Chat only attachment | 1,183 | 1 | `54cc5cde9afd7688c90b1f59845c1e184dca71ba49e7287f657191ab3606b511` |
+
+In the separate empty 53-tool coordinator fixture, both sides measured 660 system bytes, 15,840 tool bytes and estimated inputs of 7,243 or 7,250 tokens depending on the model label. Its two loopback JSON bodies were 20,554 and 20,634 bytes on both sides, with the first differing byte at offset 780. The no-rise result applies only to the measured ordinary fixtures. Robolectric also printed SQLite CloseGuard warnings in both JUnit runs; passing request checks do not establish resource cleanup.
+
+These are local checks, **not** provider tokenization, cache-hit or billed-cost measurements. No paid or live model comparisons, actual local inference, handset, install-over, real account or WebView trial, low-RAM/device QA, hosted CI result or release verdict is claimed. A green local run cannot establish those or prove the earlier CI timing issue never recurs. Batch B runtime, credential isolation, pack revision and result-publication checks remain separate gates.
