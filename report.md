@@ -1,3 +1,146 @@
+# Build 45 handset follow-up · A–D together · 13 December 2026
+
+**Integrated host gate passed on rerun.** The device result remains FAIL until a new device run. These repairs ride with E; no separate repair APK, release, merge or live cache test.
+
+Code and tests: `78d4062e488665694fbff937f9c729dc8d2e2538`, directly on D product `b2cbc493a524745f865a617b823f1134281d4ed6`. All 45 changed files matched the tested working tree byte for byte. The parent for failures was the actual owner build's source `7a10d1355acf90ea4e9f3925f9b790bdb7531edd` (run 48967619897), with only test overlays. Its debug manifest showed versionCode 45 and ALARM_TRIAL=true. Neither the version bump nor the distribution workflow or envelope was copied into the product. Both combined candidate manifests, debug and release, showed ALARM_TRIAL=true in the trial configuration.
+
+## What the checks establish
+
+| Host run | Result |
+|---|---|
+| Initial pooled parent | 60 run: 24 passed, 36 failed. Three fixture misses excluded (one virtual clock, two drawer lookups). The other 33 were behavioral assertion failures. |
+| Corrected matched parent tests | A 16 failures / 26; B 7 / 67; C 8 / 13; D 8 / 11. These count assertions, not separate defects. The sections below identify the fixtures, follow-ups and controls. |
+| Focused integrated Gradle | 649/649 passed, no errors or skips. These are included in the broader suite. |
+| First full Gradle | App 2,778/2,780. Two outdated test contracts failed. Terminal emulator 2/2. No errors or skips. |
+| Full Gradle on the final tree | App **2,780/2,780** in 467 XML suites; terminal emulator **2/2** in one suite. No failures, errors or skips. |
+| Python discovery | Initially 132 passed, three extension skips and one outdated header-count failure. With the three named controls checked and host extensions available: 136/136, no skips. |
+| Native host checks | Both command-owner-death and command-shell-state passed. The shell and detached descendant exited with the fixture owner. Twelve legacy and twelve state runs preserved NUL framing and exit status with no descriptor growth. |
+
+**Why the full suite ran again.** `FeedbackDoorTest` matched a four-argument call. Chess adds a fifth callback. The revised guard still requires the existing feedback entry and dispatch, separately from Chess. `ShellUserFlowJiTTest` expected the next call to inherit a folder without permission to persist. It now first checks a fresh command and its approval location, then opts in with `rivet-session` before testing retention, owner switching and model changes. Both revised guards failed behaviorally against code 45 and passed on the combined tree when recompiled for each side. A preflight with mismatched compiled signatures was excluded. Only these two test files changed between the full Gradle runs.
+
+**Reproduction.** JDK 21, Gradle 8.13, Android SDK 35, offline Robolectric, one test fork (640 MiB), Kotlin in process. The runner redirected build outputs out of the checkout. CPython 3.12.16 used matching host `_ssl` and `unicodedata` extensions for discovery; no Python package or shell was added to Rivet.
+
+```sh
+./gradlew --offline --no-daemon --max-workers 6 -PrivetAlarmTrial=true \
+  -Pkotlin.compiler.execution.strategy=in-process \
+  '-Dorg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8 -XX:ActiveProcessorCount=6' \
+  :app:testDebugUnitTest --rerun :terminal-emulator:testDebugUnitTest --rerun --continue
+python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+python3 -B terminal-emulator/src/test/native/command-owner-death.py
+python3 -B terminal-emulator/src/test/native/command-shell-state.py
+```
+
+**Handset handoff.** On the E build, exercise each change from its real entry point, interrupt it where relevant, switch chat and model, try again, then close and reopen. Keep a command that did not run distinct from one whose outcome is unknown. The no-resend check concerns ambiguous transport loss and timeout, not a completed but blank provider reply, an explicit rejection or a deliberate Retry. Do not infer an alarm wake just from opening the app or a provider failure just from a slow turn. Device and OEM behavior, live replies and billing remain unverified. Cache was not part of this handset report and is last, at the owner's discretion.
+
+The per-lane commit references below identify isolated development work. The integrated code above is the single product base for E.
+
+## A–D handset follow-up · A: silent turns, command receipts and moved chats
+
+Product base `b2cbc493a524745f865a617b823f1134281d4ed6`. Tests first on the exact code-45 source `7a10d1355acf90ea4e9f3925f9b790bdb7531edd`, with `-PrivetAlarmTrial=true`. Its merged debug manifest showed versionCode 45 and ALARM_TRIAL true. Only tests were overlaid. The D-based candidate does not copy the trial workflow, envelope or version bump.
+
+- **Silent turns** (`f0bf69a3189fbb725e62d5b8c511e1588bfc1efe`). The progress check required another complete line. It could not expire a socket waiting for headers, a missing next byte or half a line. A cancellable timer now applies the existing two-minute idle budget from dispatch and resets with actual progress. The OpenAI-compatible decoder counts reply, reasoning and tool fragments, not empty metadata. The timer ends with that stream, not the surrounding tool, approval or turn. Stop stays cancellation. One-shot request bodies block hidden HTTP replays. A timeout or dropped response no longer silently resends the prompt. A deliberate Retry reuses its one saved user row. Explicit provider rejection and pre-send connection failures retain their separate policy. The old transient-retry control now uses DNS instead of treating an ambiguous progress timeout as safe.
+- **Command result** (`fce3311db29fb6c6e26375dc236132a37e270913`). In the fixture a five-minute review expired and dispatched nothing. The inner activity still said “Ran commands”; the outer fold could show completion above a retry question. Both now use the stored receipt. Expiry says the command did not run. A missing or uncertain receipt says the outcome is unknown. Denial, cancellation and failure stay distinct. Successful execution still reads as run. No model prompt or native permission was added.
+- **Moved chats** (`d7e56e13976483c22392aa584be43108cbb01fee`). With no new-project turn, `/compact` used to report a scope error. A tiny new segment could leave no lasting reply. Both now leave a local, transcript-only “Nothing to compact in this project” receipt; a real reduction still shows the actual token estimate. No old-folder history goes to either model. A separately authorized global grant was advertised by name and could shadow a relative path in the new project. Moved chats now resolve relative names in the project and require the explicit `grants/<id>` route for a saved external folder. Listing `grants` and live permission checks remain available. This reproduced a real path ambiguity, **not** an unauthorized read on the phone.
+
+**JiTTest.** Against the exact parent, 16 distinct behavioral failures and 10 passing controls across `ThinkingIdleJiTTest`, `ReopenedCommandJiTTest`, `MovedChatCompactionJiTTest` and `TranscriptActivityUpdateTest`. Reapply only those four test files for red, omitting `gatewayMetadataAndBlankDeltasCannotKeepThinkingAlive` and `replyReasoningAndToolFragmentsAllCountAsProgress`. Those two checks use a new decoder API. Run `./gradlew --offline --no-daemon -PrivetAlarmTrial=true -Pkotlin.compiler.execution.strategy=in-process :app:testDebugUnitTest --tests '*ThinkingIdleJiTTest' --tests '*ReopenedCommandJiTTest' --tests '*MovedChatCompactionJiTTest' --tests '*TranscriptActivityUpdateTest'` with JDK 21, Gradle 8.13, Android SDK 35 and offline Robolectric. Two loopback cases use a 250 ms idle limit against delayed headers and a split line. The VM red was two sends for “Say OK.” instead of one. The initial VM fixture froze its own virtual backoff; it is excluded. Direct Kotlin 2.1.10/JUnit against the same Gradle parent classes with real backoff reproduced the duplicate and the folded Compose failure. The first expiry fixture also needed a consistent virtual clock before counting it.
+
+| Matched host checks | Parent behavioral failures | Parent passes | Candidate passes |
+|---|---:|---:|---:|
+| `ThinkingIdleJiTTest` | 5 | 1 | 6 |
+| `MovedChatCompactionJiTTest` | 5 | 7 | 12 |
+| `ReopenedCommandJiTTest` | 5 | 1 | 6 |
+| `TranscriptActivityUpdateTest` | 1 | 1 | 2 |
+
+**Candidate.** Direct A preflight 42/42. The integrated Gradle run passed all 28 checks in the four classes, including two additional decoder controls. These overlap the combined results; do not add their totals. The same ordinary moved-chat sample on both sides estimated 7,796 then 7,961 tokens with 1,301 then 1,407 serialized message bytes and the same prefix. No new helper call or prompt text on this route. This is not a live cache or quota measurement.
+
+**Still open for E.** Repeat both short turns, Stop, switch, reopen and deliberate Retry on the handset. Check approval expiry and a real command exit, move the chat, compact before and after a substantial new-project exchange, then reopen. No device trace established the reason for the two original stalls or whether the original five-minute command ran. No live provider, handset, APK, push, merge or release in this lane.
+
+## A–D handset follow-up · B: local project overview
+
+Product/testing commit `37edba674ead3a06cbc0909d6da1bccb71d9b087` on D `b2cbc493`. No phone wrapper, version, signing, prompt, model or pack-format changes.
+
+**What reproduced.** The Build 45 button said **Install disabled**, meaning install with access off. Its handler was enabled. A touch on the real review control in Robolectric (Android 13, 360 × 720 dp) stored an off record; Cancel correctly stored nothing. A permanently dead tap did **not** reproduce on the host. Installation dropped back to the list with no direct Enable step. A slow local read hid Disable. Separately, revoking a pack could leave the pending selection looking armed; that did not grant the stale choice runtime access.
+
+**Change.** Review now separates the access explanation from **Install pack** or **Replace pack**. Installation opens the off entry with the selected project and explicit **Enable for this project**. Fictional names stay in review. **Try on this project** uses the existing bounded registry and no model call. Disable stays available; leaving the activation discards a late result. A successful disable drops that project's matching pick, and removal or replacement drops picks for that pack. Cancel leaves the prior grant and selection alone.
+
+**JiTTest.** Exact parent `7a10d1355acf90ea4e9f3925f9b790bdb7531edd`, Gradle debug unit runtime, merged versionCode 45 and `-PrivetAlarmTrial=true`. Direct JUnit/Robolectric ran the original four UI classes **7/7**. K2 2.1.10 then compiled the same final test sources against the parent and changed classes. Matched result: **60/67 → 67/67** across 15 classes, including **4/11 → 11/11** in the four UI classes. The candidate UI subset also passed 11/11 in a different order. Seven assertion sites, not seven independent product bugs:
+
+- `PluginSettingsTest:72` and `PluginImportTest:85`: review action wording and access explanation.
+- `ProjectPackSettingsJiTTest:150,198`: direct Enable after a simulated touch stored the disabled record; accessible Disable while a document query is held.
+- `ChatPackPickerTest:206,218,232`: stale selection after same-byte replacement, removal and disable/re-enable.
+
+Other controls cover two fresh metadata-only reads, no source-file opens or model sends during that flow, slash removal, Stop, grant loss, stale generation refusal, coordinator revocation, manual skills and the offline credential mock. Both loopback wire classes matched all nine requests: three sequences of 21,787 / 22,168 / 1,183 clock-normalized bytes with 54 / 54 / 1 tools and identical hashes. No live quota/cache measurement.
+
+**Test accounting.** An earlier pooled Gradle parent subset had seven passes, three intended assertions and two API 33 drawer-navigation misses out of 12. The final probe uses semantic drawer navigation, still sends a touch to Install, and adds replacement/removal. The two navigation misses are excluded, not product failures. Initial preflight also needed recompilation against the changed composable signature and a Compose-aware wait for the held read. SQLite close warnings appeared on both sides. The host runs are not the device verdict.
+
+**Next handset check, in E only:** In a project chat open Settings → Plugins → Review sample → Cancel. Reopen Review sample, scroll to **Install pack**, verify **Installed** and **Disabled**, check the project name, then **Enable for this project → Try on this project**. Only the real JSON should show recognized project entries and the build marker. Repeat after a file change. Pick the overview with `/ove`, remove the selection, select again, disable, reopen and check it is not armed. No standalone APK, merge or release.
+
+## A–D handset follow-up · C: shell and Running tools (C4 and C6)
+
+Source and tests: `22574ccdce2ef5da00402da33409b821ab34a659`, based on D `b2cbc493a524745f865a617b823f1134281d4ed6`. This section supersedes the older C working-state example below.
+
+- **Agent shell.** Independent `run_command` calls start at the selected project root, or the explicit `cwd`, with a fresh environment. To keep a folder and allowed exports, first run `rivet-session` by itself. Only the same chat, project, grant, model route and autonomy mode can reuse that in-memory state. The interactive terminal is still separate. Opening a session does not copy a terminal's environment or history.
+- **Controls.** `history` lists up to 24 redacted command summaries; `history -c` clears them. `rivet-reset` clears the folder, exports and history and turns persistence off. These are built into the foreground shell, not installed child-process binaries. They also work in shell lists and are visible to `command -v`. With no chat owner, history and reset report that the command is one-off.
+- **Tools.** On narrow screens an active Running list comes first. Its collapsed rows show the project and a Stop button tied to the displayed process ID. The terminal card explains opt-in and reset. No new tool, provider call or schema change.
+
+**Evidence.** The exact code-45 parent `7a10d1355acf90ea4e9f3925f9b790bdb7531edd` plus tests only, Gradle `-PrivetAlarmTrial=true :app:testDebugUnitTest --tests '*BuiltinShellJiTTest' --tests '*RunningToolsJiTTest'` in the pooled red run: **8 new failures, 5 existing passes, 0 errors or skips**. The failures were inherited cwd, inherited export, chained history, chained reset, unbound controls, opt-in and reopen, visible Stop, and the terminal hint. To replay red, copy only the six new methods before `omittedFolderAndExportsSurviveButApprovalPinsTheExactTarget` and the new Running test class. The five existing persistence tests explicitly opt in on the candidate.
+
+Direct K2/JUnit/Robolectric preflight over the compiled parent: **13/13** passed on the C candidate. A separate temporary fixture changed only the host shell from `/bin/sh` to Debian mksh R59 (59c-41+b2). It reproduced the reported `fc: history functions not available` error; six parent failures became **11/11** passing shell tests. This repeats coverage, not 11 extra tests. No shell package was added to Rivet.
+
+Additional direct checks: **163/163** terminal, process, Termux, fetch, existing Chess entry and wire controls. A first mixed run also included D's two new entry tests, still red without the D repair (163/165). Robolectric logged SQLite CloseGuard warnings at `CodingSessions.kt:1119`. Loopback requests stayed at 20,538 and 20,618 bytes, first change at byte 780. These are host checks, not a live cache or quota measurement.
+
+**Still to verify on the combined E build:** actual Android shell and process cleanup; Stop, switch and reopen on the handset; interrupted-command reporting (A); Termux read, edit and 140-file sync. No independent APK, merge or release.
+
+## A–D handset follow-up · D: alarm and Chess
+
+**Host evidence only. The next device verdict belongs to E.** No separate APK, merge, tag or release. The failing owner build was code 45 with the private alarm probe enabled, not a regular build. Reference: `7a10d1355acf90ea4e9f3925f9b790bdb7531edd`, product `b2cbc493a524745f865a617b823f1134281d4ed6`. The repair changes source and tests only, not the code-45 packaging wrapper.
+
+| Report | Reproduced on the exact parent | Candidate behavior |
+|---|---|---|
+| D1 · local wake | One indistinct receipt, no probe deadline, no offscreen alert or disabled-alert status. | A persisted **offline** job asks Android for a deadline 15 seconds after the target. Android can still delay it. A saved offscreen reply before reopening earns an offscreen PASS, never a killed-process or exact-time PASS. A foreground, post-return or late-exit result says why it cannot prove background delivery. The private check alone posts a generic receipt after completion if allowed. No model call, download, real alarm slot or tap to wake. |
+| D2 · no alarm tool | With the chat moved Q1 → Q2 → Q1, opt-in succeeded but the provider request omitted `set_alarm`. A fresh project exposed only one overloaded function. | A move still revokes old consent. A fresh opt-in uses only the currently granted project's fenced context. The model sees `set_alarm(time, message)`, `list_alarms()` and `cancel_alarm(id)` only on eligible ordinary turns. Ask still requires review. The OS wake rechecks the route, credentials, project, grants, autonomy, prompt, pending messages and goal. A durable claim precedes inference. No recursive alarm or automatic post-claim retry. |
+| D3 · no visible Chess | The existing **sidebar → Tools → Chess** path passed on a 360 dp host activity. There was no direct Tools button in chat and no local `/chess`. | Chat now has a Tools button while a task runs. Chess stays in the Tools header, above any process list. `/chess` opens the same picker directly and Back returns to the originating screen. Neither route queues a prompt. Select an eligible saved API and model, or enter a model ID under that account. Only an explicit move request can contact it. |
+
+### Evidence
+
+With only the three changed test files overlaid on the phone parent, **8/11 failed behaviorally and 3/11 controls passed**: `AlarmTrialTest` 4 red / 2 controls, `AlarmPlanProjectTest.river*` 2 red, `ChessEntryJiTTest` 2 red / 1 control. The merged parent manifest says versionCode=45 and ALARM_TRIAL=true. The River tests run the OpenAI-compatible stream client for `deepseek-ai/DeepSeek-V4.1-Flash` against a loopback interceptor, not a live account. They check the HTTP payload, not a model's claim about its tools.
+
+**Candidate D slice: 83/83 Android host tests**, 0 skips, errors or failures, including **11/11** matched tests (do not add them twice). Commit `49bb6ce7e6bfaed6f89f7e67b6ed013bd102e71a` supplied the D code and JVM tests for the pooled run. No other lane's tests are included in that count.
+
+- 43 alarm tests. The moved-chat mock wire excluded foreign text before and during a cold wake, retained it on disk, and made four expected posts (ordinary turn, setter, response, one wake). A repeated callback made no second wake. The unmoved route checked list, approved cancellation, opt-out and equality of the ordinary tool menu before and after. The local test exercises the actual alarm store, scheduler and callback; test time moves the stored target, not the OS clock. Existing tests cover Stop, expiry, grant loss, failed requests and non-replay.
+- 26 chess/entry tests. Both direct routes reached the opponent picker during a live fixture turn without creating a second model request. Established board, API, lifecycle and concurrency tests ran alongside them.
+- 14 slash/navigation/header tests. Separately, the Python navigation guard in `4c1378e20a0196d20427ecc2d6f27eba2ab7c732` requires the three exact header controls, separate alarm, pinned Chess button and slash route. Overlay that test alone on the phone parent: **13/16 → 16/16** on the D candidate with `python3 -B -m unittest scripts.test_redesign_navigation`.
+
+The candidate uses the pooled A–D source tree on `b2cbc49`. The same D tests are present on the overlay and candidate. Both candidate debug and release merged manifests pass `python3 scripts/batch_d_jit/verify_alarm_variant.py --trial`; a merged manifest is not an installed APK.
+
+Reproduce the D slices on JDK 21, Gradle 8.13, SDK 35 and cached Robolectric dependencies. The runner used the D filters below alongside the other lanes, a single test fork and the local offline dependency directory. To reproduce the red run, overlay only `alarm/AlarmTrialTest.kt`, `alarm/AlarmPlanProjectTest.kt` and `ui/ChessEntryJiTTest.kt` from this change under `app/src/test/java/com/kaiser/rivet/` on the phone parent. The ordinary slash-menu order test is updated on the candidate only.
+
+```sh
+# Phone parent with the test-only overlay
+./gradlew --offline --no-daemon --max-workers 6 -PrivetAlarmTrial=true \
+  -Pkotlin.compiler.execution.strategy=in-process :app:testDebugUnitTest \
+  --tests '*AlarmTrialTest*' --tests '*AlarmPlanProjectTest.river*' --tests '*ChessEntryJiTTest*'
+
+# Combined candidate
+./gradlew --offline --no-daemon --max-workers 6 -PrivetAlarmTrial=true \
+  -Pkotlin.compiler.execution.strategy=in-process \
+  '-Dorg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8 -XX:ActiveProcessorCount=6' \
+  :app:processReleaseMainManifest :app:testDebugUnitTest \
+  --tests 'com.kaiser.rivet.alarm.*' --tests '*AlarmChatJiTTest' \
+  --tests 'com.kaiser.rivet.chess.*' --tests 'com.kaiser.rivet.ui.chess.*' \
+  --tests '*ChessEntryJiTTest' --tests '*ChatAutonomyIndicatorTest' --tests '*SkillCommandSheetTest' \
+  --tests '*BuiltInSlashTest' --tests '*RivetDestinationTest'
+python3 scripts/batch_d_jit/verify_alarm_variant.py --trial
+```
+
+### Phone check with E only
+
+1. In an idle chat tap **AI alarm → Test in 1 minute**. Press Home before the target and wait for the local receipt before reopening. Repeat with a swipe from Recents instead. If notifications are off, read the saved status later. Record the result and delay; opening early, a blocked notification or a late job is not proof that Android ran the check while closed. Force stop is different: Android can block work until the next open. Don't use it to simulate Home.
+2. In a separate chat that moved away and back, choose a saved cloud API and **Allow in this chat**. Ask for one 10-hour alarm with a harmless note, review the time and note, list it and cancel that test alarm. Stop and turn off, reopen and check it stays off. Do not cancel any pre-existing alarm. A real model wake uses plan allowance or credit and can use mobile data; the free check does not prove provider availability or live inference.
+3. While a task runs, open **Tools → Chess**, return, then try `/chess`. Check the API/model picker, Back, a second open, Stop and chat switch. An API move is optional and billable. No phone screenshots, credentials or cache benchmark required here.
+
+Not measured: OEM job batching, actual process death, notification display or delivery time on the Samsung, live provider behavior, cache hit rate, token billing or quota. Android can delay both paths; no exact-alarm permission, battery bypass or force-stop workaround was added.
+
 # Batch D | Model alarms and API chess · 12 December 2026
 
 **Host suite passed on rerun. Handset checks pending. Not cleared for signing or distribution.** No APK, version bump, updater or release change. [Distribution review](scripts/batch_d_jit/distribution.md) is a separate inherited blocker. The previous Batch C report is preserved below.
