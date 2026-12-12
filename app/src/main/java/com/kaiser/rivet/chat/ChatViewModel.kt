@@ -3009,1207 +3009,1216 @@ class ChatViewModel internal constructor(
                 turnToken = null
                 turnSupport("notification cleanup") { runtimeController.finishTurn(token) }
             }
-            try {
-            val acceptedScope = acceptedUser ?: if (retryingInterrupted)
-                activeMessages.retryPrompt() else null
-            val existingPin = acceptedScope?.composerRoute ?: goalChain?.route
-            val selectedAtStart = current.modelSelection
-            val locked = if (existingPin != null || acceptedScope?.composerProjectScope == null) existingPin else
-                if (retryingInterrupted) null else providerSource.captureComposerRoute(selectedAtStart)
-            if ((retryingInterrupted || acceptedScope?.composerProjectScope != null) && locked == null) {
-                failBeforeStart("Rivet couldn't confirm this message's model. Pick a model and send it again.", wasInterrupted)
-                return@launchRun
-            }
-            if (locked != null && acceptedUser != null && acceptedUser.composerRoute != locked) {
-                val pinned = acceptedUser.copy(composerRoute = locked)
-                acceptedWithPin = pinned
-                owner.update { state ->
-                    val index = state.messages.indexOfLast { it === acceptedUser }
-                    if (index < 0) state else state.copy(messages = state.messages.toMutableList().apply {
-                        set(index, pinned)
-                    })
+            // Early exits must share a single cleanup block; duplicating it overflows the JVM method limit.
+            val runAdmitted: suspend () -> Unit = admit@{
+                val acceptedScope = acceptedUser ?: if (retryingInterrupted)
+                    activeMessages.retryPrompt() else null
+                val existingPin = acceptedScope?.composerRoute ?: goalChain?.route
+                val selectedAtStart = current.modelSelection
+                val locked = if (existingPin != null || acceptedScope?.composerProjectScope == null) existingPin else
+                    if (retryingInterrupted) null else providerSource.captureComposerRoute(selectedAtStart)
+                if ((retryingInterrupted || acceptedScope?.composerProjectScope != null) && locked == null) {
+                    failBeforeStart("Rivet couldn't confirm this message's model. Pick a model and send it again.", wasInterrupted)
+                    return@admit
                 }
-                // The inbox is acknowledged with the very event being persisted. Keep the
-                // original event when already pinned, including after a process restart.
-                owner.inboxAccepted?.takeIf { it.message === acceptedUser }?.let {
-                    owner.inboxAccepted = it.copy(message = pinned)
-                }
-            }
-            val routeSelection = locked?.let { SessionModelSelection(it.providerId, it.modelId) } ?: selectedAtStart
-            val snapshot = goalChain?.provider ?: providerSnapshot(wasInterrupted, routeSelection) ?: return@launchRun
-            val admittedProvider = providerSource.composerRoutePin(snapshot.config)
-            if (admittedProvider == null || (locked != null && admittedProvider != locked)) {
-                failBeforeStart("This message's model or connection changed. Nothing was sent. Review it before sending again.",
-                    wasInterrupted)
-                return@launchRun
-            }
-            val choice = try { owner.promptChoice() } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
-                    failBeforeStart("This chat's prompt couldn't be loaded. Repair it in Settings.", wasInterrupted)
-                    return@launchRun
-                }
-            val promptSecrets = secrets.sensitiveValues().toList()
-            if (choice.mode == UserPromptMode.Custom && SecretRedactor.redact(choice.text, promptSecrets) != choice.text) {
-                failBeforeStart("Remove keys or other credentials from this chat's system prompt.", wasInterrupted)
-                return@launchRun
-            }
-            val turnAutonomy = goalChain?.autonomy ?: readAutonomyMode()
-            suspend fun turnApprovalMode(): AutonomyMode {
-                val live = readAutonomyMode()
-                return if (goalChain != null && live != turnAutonomy) AutonomyMode.Ask else live
-            }
-            currentCloud = !SpendStore.isLocal(snapshot.config.baseUrl)
-            providerKnown = true
-            apiKey = snapshot.apiKey
-            val client = owner.trackedClient(snapshot.config, snapshot.apiKey, sessionId)
-            providerSource.observeVision(client, snapshot.config)
-            fun visionSupport() = (client as? OpenAiCompatibleClient)?.visionSupport(snapshot.config.model)
-                ?: VisionCapability.assess(snapshot.config)
-            val runPool = turnSupport("worker settings") { subagentPoolStore.state.first() } ?: SubagentPoolState()
-            _subagentPool.value = runPool
-            turnToken = turnSupport("notification startup") {
-                runtimeController.startTurn(owner.sessionDisplayName,
-                    onStop = { stopRun(owner) }, onPause = { pauseRun(owner, it) })
-            }
-            // A failed result write can leave a committed mutation without durable
-            // outcome evidence. Recover it before a new user event can bury the call.
-            val pendingCall = activeMessages.lastOrNull()?.takeIf { it.role == AgentRole.Assistant && it.toolCalls.isNotEmpty() }
-            if (pendingCall != null) {
-                val restored = turnSupport("previous task recovery") { loadRunSession(sessionId) }
-                if (restored != null) {
-                    activeMessages = restored.messages
-                    activeSummary = restored.summary
-                    val receipt = restored.messages.lastOrNull()?.takeIf { it.role == AgentRole.Tool &&
-                        it.toolResults.map { result -> result.callId to result.name } ==
-                            pendingCall.toolCalls.map { call -> call.id to call.name } }
-                    if (receipt != null) owner.update { it.insertTranscriptBefore(receipt, acceptedWithPin) }
-                }
-            }
-            val supportNotice = when (val support = visionSupport()) {
-                is VisionSupport.Unsupported -> support.reason
-                VisionSupport.Unknown -> "Rivet could not confirm that this model accepts images."
-                VisionSupport.Supported -> null
-            }
-            val imagePaths = activeMessages.flatMap { it.imagePaths }
-            val imageNotice = when {
-                imagePaths.isEmpty() -> null
-                imagePaths.any { !File(it).isFile } -> "Shared image no longer available."
-                else -> supportNotice
-            }
-            if (imageNotice != null && activeMessages.none { message ->
-                    message.validatedContext()?.let {
-                        it.kind == CompactionNotice.IMAGE_KIND && it.content == imageNotice
-                    } == true
-                }) {
-                val event = CompactionNotice.imageNotice(imageNotice)
-                val nextUser = acceptedWithPin.takeUnless { activeMessages.lastOrNull() === it }
-                activeMessages = activeMessages + event
-                owner.update { it.insertTranscriptBefore(event, nextUser) }
-            }
-            val chatOnly = acceptedScope?.composerProjectScope == ComposerProjectScope.ChatOnly
-            val projectId = current.currentSessionWorkspaceId.takeUnless { chatOnly }
-            val acceptedProject = acceptedScope?.composerWorkspaceId
-            if (!chatOnly && acceptedScope?.composerProjectScope != null &&
-                projectId != acceptedProject && !sameWorkspaceTree(projectId, acceptedProject)) {
-                failBeforeStart("This message's project changed. Nothing was sent. Review the folder and send it again.",
-                    wasInterrupted)
-                return@launchRun
-            }
-            val selectedWorkspace = accessibleProject(projectId)
-            val lostProject = projectId != null && selectedWorkspace == null
-            if (lostProject && retryingInterrupted) {
-                failBeforeStart("This chat lost its project access. Grant it again before resuming. Nothing was sent.",
-                    interruptedTurn = true)
-                return@launchRun
-            }
-            val workspaceChangedForHistory = owner.hasMovedHistory(projectId)
-            val restrictedHistory = chatOnly || lostProject || workspaceChangedForHistory
-            val localToolBlock = if (selectedWorkspace != null && snapshot.config.type == ProviderType.Local &&
-                !starterOpening) {
-                turnSupport("local tool support") {
-                    com.kaiser.rivet.local.LocalRuntime.models()?.entry(snapshot.config.model)
-                        ?.let(com.kaiser.rivet.local.LocalToolProtocol::agentBlockReason)
-                }
-            } else null
-            val workspace = selectedWorkspace.takeIf { localToolBlock == null }
-            val workspaceId = workspace?.tree?.toString()
-            val movedHistory = workspaceId?.takeIf { workspaceChangedForHistory }?.let(::MovedProjectHistory)
-            if (goalChain != null && (goalChain.workspaceId != workspaceId || !goalRoundAllowed(revision))) {
-                return@launchRun
-            }
-            owner.runtimeContext?.workspaceId = workspaceId
-            val actionContext = owner.runtimeContext
-            val actionGeneration = owner.stopGeneration
-            val admittedProject = projectGrant(selectedWorkspace)
-            fun projectGrantIsCurrent(write: Boolean = false): Boolean =
-                projectGrantMatches(admittedProject, selectedWorkspace, requireWrite = write)
-            val ownsBinding = {
-                // A folder selected for the next turn is not a revocation of this SAF handle.
-                owner.stopGeneration == actionGeneration && owner.value.currentSessionId == sessionId
-            }
-            val ownsLiveRun = {
-                ownsBinding() && runRegistry.isActive(owner) && owner.runtimeContext === actionContext
-            }
-            val projectNotice = localToolBlock ?: if (projectId != null && selectedWorkspace == null) {
-                PROJECT_ACCESS_LOST_MESSAGE
-            } else null
-            val externalTurnId = UUID.randomUUID().toString()
-            val runBrowser = if (chatOnly) null else turnSupport("browser setup") {
-                val browserProject = workspaceId ?: projectId.takeUnless { lostProject }
-                browserFor(browserProject).also { it.bindProject(browserProject ?: "unbound") }
-            }
-            fun browserWithFiles(inbox: File?) = runBrowser?.let {
-                BrowserTools(it, getApplication<Application>(), workspace, inbox, externalTurnId)
-            }
-            val browserTools = turnSupport("browser tools") {
-                browserWithFiles(sessionId?.let { SharedFileCopy.sessionInbox(getApplication<Application>(), it) })
-            }
-            val runtime = runtimeController
-            val project = workspace?.let { ProjectInstructions(it, java.io.File(getApplication<Application>().filesDir, "AGENTS.md")) }
-            val observedPaths = linkedMapOf(WorkspacePath.ROOT to true)
-            val omittedPaths = turnSupport("observed project paths") {
-                if (workspaceId != null) ProjectContext.current(activeMessages, workspaceId)
-                    .values.filterNot { it.removed }.forEach { instruction ->
-                        observedPaths[WorkspacePath.parse(instruction.scope).parent()] = true
+                if (locked != null && acceptedUser != null && acceptedUser.composerRoute != locked) {
+                    val pinned = acceptedUser.copy(composerRoute = locked)
+                    acceptedWithPin = pinned
+                    owner.update { state ->
+                        val index = state.messages.indexOfLast { it === acceptedUser }
+                        if (index < 0) state else state.copy(messages = state.messages.toMutableList().apply {
+                            set(index, pinned)
+                        })
                     }
-                ProjectInstructions.observe(observedPaths, emptyMap())
-            }
-            var omittedObservedPaths = omittedPaths ?: false
-            var instructions = turnSupport("project instructions") {
-                project?.let { projectDeadline(5_000) { it.load(observedPaths, omittedObservedPaths) } }
-            }
-            val requested = if (retryingInterrupted || chatOnly || starterOpening || goalChain != null) null
-                else requestedSkill(trimmed)
-            val selectedSkill = requested?.let { name ->
-                turnSupport("selected skill") { projectDeadline(5_000) { namedSkill(workspace, name) } }
-            }
-            val gesture = selectedSkill?.let { skillGesture(trimmed, SkillCatalog(listOf(it), emptyList(), it.revision())) }
-            val expectedRevision = acceptedScope?.composerSkillRevision
-            if (!retryingInterrupted && expectedRevision != null && gesture?.skill?.revision() != expectedRevision) {
-                failBeforeStart("Selected skill changed or was disabled. Choose it again. Nothing was sent.", wasInterrupted)
-                return@launchRun
-            }
-            val pick = acceptedScope?.composerPack?.let {
-                turnSupport("selected pack") { Json.decodeFromString(PackChoice.serializer(), it) }
-            }
-            val plugin = if (workspace != null && admittedProject != null) {
-                boundPluginProject(workspace, admittedProject, current.projectName) {
-                    ownsLiveRun() && projectGrantIsCurrent() && owner.value.currentSessionWorkspaceId == projectId
+                    // The inbox is acknowledged with the very event being persisted. Keep the
+                    // original event when already pinned, including after a process restart.
+                    owner.inboxAccepted?.takeIf { it.message === acceptedUser }?.let {
+                        owner.inboxAccepted = it.copy(message = pinned)
+                    }
                 }
-            } else null
-            if (acceptedScope?.composerPack != null && (pick == null || plugin == null || gesture != null ||
-                    chatOnly || pick.ref.scope != plugin.stamp || snapshot.config.type == ProviderType.Local)) {
-                failBeforeStart("Plugin unavailable for this project or model. Nothing was sent.", wasInterrupted)
-                return@launchRun
-            }
-            val prompt = gesture?.task ?: trimmed
-            val checkpointNotice = turnSupport("run start") {
-                if (workspaceId != null && workspace != null) {
-                    startRun(workspace, workspaceId, prompt, trimmed, sessionId, retryingInterrupted)
+                val routeSelection = locked?.let { SessionModelSelection(it.providerId, it.modelId) } ?: selectedAtStart
+                val snapshot = goalChain?.provider ?: providerSnapshot(wasInterrupted, routeSelection) ?: return@admit
+                val admittedProvider = providerSource.composerRoutePin(snapshot.config)
+                if (admittedProvider == null || (locked != null && admittedProvider != locked)) {
+                    failBeforeStart("This message's model or connection changed. Nothing was sent. Review it before sending again.",
+                        wasInterrupted)
+                    return@admit
+                }
+                val choice = try { owner.promptChoice() } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        failBeforeStart("This chat's prompt couldn't be loaded. Repair it in Settings.", wasInterrupted)
+                        return@admit
+                    }
+                val promptSecrets = secrets.sensitiveValues().toList()
+                if (choice.mode == UserPromptMode.Custom && SecretRedactor.redact(choice.text, promptSecrets) != choice.text) {
+                    failBeforeStart("Remove keys or other credentials from this chat's system prompt.", wasInterrupted)
+                    return@admit
+                }
+                val turnAutonomy = goalChain?.autonomy ?: readAutonomyMode()
+                suspend fun turnApprovalMode(): AutonomyMode {
+                    val live = readAutonomyMode()
+                    return if (goalChain != null && live != turnAutonomy) AutonomyMode.Ask else live
+                }
+                currentCloud = !SpendStore.isLocal(snapshot.config.baseUrl)
+                providerKnown = true
+                apiKey = snapshot.apiKey
+                val client = owner.trackedClient(snapshot.config, snapshot.apiKey, sessionId)
+                providerSource.observeVision(client, snapshot.config)
+                fun visionSupport() = (client as? OpenAiCompatibleClient)?.visionSupport(snapshot.config.model)
+                    ?: VisionCapability.assess(snapshot.config)
+                val runPool = turnSupport("worker settings") { subagentPoolStore.state.first() } ?: SubagentPoolState()
+                _subagentPool.value = runPool
+                turnToken = turnSupport("notification startup") {
+                    runtimeController.startTurn(owner.sessionDisplayName,
+                        onStop = { stopRun(owner) }, onPause = { pauseRun(owner, it) })
+                }
+                // A failed result write can leave a committed mutation without durable
+                // outcome evidence. Recover it before a new user event can bury the call.
+                val pendingCall = activeMessages.lastOrNull()?.takeIf { it.role == AgentRole.Assistant && it.toolCalls.isNotEmpty() }
+                if (pendingCall != null) {
+                    val restored = turnSupport("previous task recovery") { loadRunSession(sessionId) }
+                    if (restored != null) {
+                        activeMessages = restored.messages
+                        activeSummary = restored.summary
+                        val receipt = restored.messages.lastOrNull()?.takeIf { it.role == AgentRole.Tool &&
+                            it.toolResults.map { result -> result.callId to result.name } ==
+                                pendingCall.toolCalls.map { call -> call.id to call.name } }
+                        if (receipt != null) owner.update { it.insertTranscriptBefore(receipt, acceptedWithPin) }
+                    }
+                }
+                val supportNotice = when (val support = visionSupport()) {
+                    is VisionSupport.Unsupported -> support.reason
+                    VisionSupport.Unknown -> "Rivet could not confirm that this model accepts images."
+                    VisionSupport.Supported -> null
+                }
+                val imagePaths = activeMessages.flatMap { it.imagePaths }
+                val imageNotice = when {
+                    imagePaths.isEmpty() -> null
+                    imagePaths.any { !File(it).isFile } -> "Shared image no longer available."
+                    else -> supportNotice
+                }
+                if (imageNotice != null && activeMessages.none { message ->
+                        message.validatedContext()?.let {
+                            it.kind == CompactionNotice.IMAGE_KIND && it.content == imageNotice
+                        } == true
+                    }) {
+                    val event = CompactionNotice.imageNotice(imageNotice)
+                    val nextUser = acceptedWithPin.takeUnless { activeMessages.lastOrNull() === it }
+                    activeMessages = activeMessages + event
+                    owner.update { it.insertTranscriptBefore(event, nextUser) }
+                }
+                val chatOnly = acceptedScope?.composerProjectScope == ComposerProjectScope.ChatOnly
+                val projectId = current.currentSessionWorkspaceId.takeUnless { chatOnly }
+                val acceptedProject = acceptedScope?.composerWorkspaceId
+                if (!chatOnly && acceptedScope?.composerProjectScope != null &&
+                    projectId != acceptedProject && !sameWorkspaceTree(projectId, acceptedProject)) {
+                    failBeforeStart("This message's project changed. Nothing was sent. Review the folder and send it again.",
+                        wasInterrupted)
+                    return@admit
+                }
+                val selectedWorkspace = accessibleProject(projectId)
+                val lostProject = projectId != null && selectedWorkspace == null
+                if (lostProject && retryingInterrupted) {
+                    failBeforeStart("This chat lost its project access. Grant it again before resuming. Nothing was sent.",
+                        interruptedTurn = true)
+                    return@admit
+                }
+                val workspaceChangedForHistory = owner.hasMovedHistory(projectId)
+                val restrictedHistory = chatOnly || lostProject || workspaceChangedForHistory
+                val localToolBlock = if (selectedWorkspace != null && snapshot.config.type == ProviderType.Local &&
+                    !starterOpening) {
+                    turnSupport("local tool support") {
+                        com.kaiser.rivet.local.LocalRuntime.models()?.entry(snapshot.config.model)
+                            ?.let(com.kaiser.rivet.local.LocalToolProtocol::agentBlockReason)
+                    }
+                } else null
+                val workspace = selectedWorkspace.takeIf { localToolBlock == null }
+                val workspaceId = workspace?.tree?.toString()
+                val movedHistory = workspaceId?.takeIf { workspaceChangedForHistory }?.let(::MovedProjectHistory)
+                if (goalChain != null && (goalChain.workspaceId != workspaceId || !goalRoundAllowed(revision))) {
+                    return@admit
+                }
+                owner.runtimeContext?.workspaceId = workspaceId
+                val actionContext = owner.runtimeContext
+                val actionGeneration = owner.stopGeneration
+                val admittedProject = projectGrant(selectedWorkspace)
+                fun projectGrantIsCurrent(write: Boolean = false): Boolean =
+                    projectGrantMatches(admittedProject, selectedWorkspace, requireWrite = write)
+                val ownsBinding = {
+                    // A folder selected for the next turn is not a revocation of this SAF handle.
+                    owner.stopGeneration == actionGeneration && owner.value.currentSessionId == sessionId
+                }
+                val ownsLiveRun = {
+                    ownsBinding() && runRegistry.isActive(owner) && owner.runtimeContext === actionContext
+                }
+                val projectNotice = localToolBlock ?: if (projectId != null && selectedWorkspace == null) {
+                    PROJECT_ACCESS_LOST_MESSAGE
+                } else null
+                val externalTurnId = UUID.randomUUID().toString()
+                val runBrowser = if (chatOnly) null else turnSupport("browser setup") {
+                    val browserProject = workspaceId ?: projectId.takeUnless { lostProject }
+                    browserFor(browserProject).also { it.bindProject(browserProject ?: "unbound") }
+                }
+                fun browserWithFiles(inbox: File?) = runBrowser?.let {
+                    BrowserTools(it, getApplication<Application>(), workspace, inbox, externalTurnId)
+                }
+                val browserTools = turnSupport("browser tools") {
+                    browserWithFiles(sessionId?.let { SharedFileCopy.sessionInbox(getApplication<Application>(), it) })
+                }
+                val runtime = runtimeController
+                val project = workspace?.let { ProjectInstructions(it, java.io.File(getApplication<Application>().filesDir, "AGENTS.md")) }
+                val observedPaths = linkedMapOf(WorkspacePath.ROOT to true)
+                val omittedPaths = turnSupport("observed project paths") {
+                    if (workspaceId != null) ProjectContext.current(activeMessages, workspaceId)
+                        .values.filterNot { it.removed }.forEach { instruction ->
+                            observedPaths[WorkspacePath.parse(instruction.scope).parent()] = true
+                        }
+                    ProjectInstructions.observe(observedPaths, emptyMap())
+                }
+                var omittedObservedPaths = omittedPaths ?: false
+                var instructions = turnSupport("project instructions") {
+                    project?.let { projectDeadline(5_000) { it.load(observedPaths, omittedObservedPaths) } }
+                }
+                val requested = if (retryingInterrupted || chatOnly || starterOpening || goalChain != null) null
+                    else requestedSkill(trimmed)
+                val selectedSkill = requested?.let { name ->
+                    turnSupport("selected skill") { projectDeadline(5_000) { namedSkill(workspace, name) } }
+                }
+                val gesture = selectedSkill?.let { skillGesture(trimmed, SkillCatalog(listOf(it), emptyList(), it.revision())) }
+                val expectedRevision = acceptedScope?.composerSkillRevision
+                if (!retryingInterrupted && expectedRevision != null && gesture?.skill?.revision() != expectedRevision) {
+                    failBeforeStart("Selected skill changed or was disabled. Choose it again. Nothing was sent.", wasInterrupted)
+                    return@admit
+                }
+                val pick = acceptedScope?.composerPack?.let {
+                    turnSupport("selected pack") { Json.decodeFromString(PackChoice.serializer(), it) }
+                }
+                val plugin = if (workspace != null && admittedProject != null) {
+                    boundPluginProject(workspace, admittedProject, current.projectName) {
+                        ownsLiveRun() && projectGrantIsCurrent() && owner.value.currentSessionWorkspaceId == projectId
+                    }
+                } else null
+                if (acceptedScope?.composerPack != null && (pick == null || plugin == null || gesture != null ||
+                        chatOnly || pick.ref.scope != plugin.stamp || snapshot.config.type == ProviderType.Local)) {
+                    failBeforeStart("Plugin unavailable for this project or model. Nothing was sent.", wasInterrupted)
+                    return@admit
+                }
+                val prompt = gesture?.task ?: trimmed
+                val checkpointNotice = turnSupport("run start") {
+                    if (workspaceId != null && workspace != null) {
+                        startRun(workspace, workspaceId, prompt, trimmed, sessionId, retryingInterrupted)
+                    } else {
+                        if (!retryingInterrupted) {
+                            currentRun = null
+                            runResumeContext = false
+                            resetSpend()
+                            update { it.copy(run = null) }
+                        }
+                        null
+                    }
+                }
+                val record = owner.spendRecorder()
+                // The old store has one transcript, not a SQL ID. The null registry
+                // slot still owns it; keep its receipts separate from saved chats.
+                val receiptOwner = sessionId ?: "single-transcript:${InternalContext.digest(scopeKey(workspace))}"
+                val usesProjectJournal = workspace != null && sessionId != null
+                val localReceipts = if (usesProjectJournal) null else {
+                    turnSupport("action journal") {
+                        ScopedActionReceipts.open(localActionJournal(receiptOwner), "coordinator", receiptOwner,
+                            resuming = retryingInterrupted)
+                    }
+                }
+                turnSupport("spend estimate") { updateSpendEstimate(snapshot.config) }
+                val checkpoints = turnSupport("turn Undo setup") {
+                    checkpointGate.also {
+                        it.beginTurn(workspaceId, currentSessionRun()?.takeIf { run -> run.workspaceId == workspaceId }?.id, sessionId)
+                    }
+                }
+                val phone = if (chatOnly || snapshot.config.type == ProviderType.Local) null else turnSupport("phone tools") {
+                    PhoneIntents(
+                        app = getApplication<Application>(),
+                        resolveFile = { rawPath -> resolvePhoneFile(rawPath, workspace) },
+                        customTabOpener = { url -> runBrowser?.customTabOpener?.invoke(url) == true },
+                    )
+                }
+                val grantBindings = if (chatOnly) emptyList() else {
+                    turnSupport("folder grants") { grantedFolders.snapshotForRun() }
+                        ?: run {
+                            failBeforeStart("Rivet couldn't check the saved folder access. Nothing was sent.", wasInterrupted)
+                            return@admit
+                        }
+                }
+                val capturedGrants = grantBindings.associateBy { it.grant.id }
+                val folderGrants = grantBindings.map { it.grant }
+                val liveFolderBindings = grantBindings.filter { it.grant.read }
+                val liveScope = if (!chatOnly && !lostProject && sessionId != null) {
+                    val scope = dataScope(admittedProject, liveFolderBindings)
+                    val other = activeMessages.lastOtherProject(projectId)
+                    val hasCurrentTail = activeMessages.getOrNull(other)?.validatedContext()?.let {
+                        it.kind == MovedProjectHistory.FENCE && it.workspaceId == projectId
+                    } == true || activeMessages.drop(other + 1).any { it.isHumanUserTurn &&
+                        it.composerProjectScope == ComposerProjectScope.BoundProject &&
+                        (it.composerWorkspaceId == projectId || sameWorkspaceTree(it.composerWorkspaceId, projectId))
+                    }
+                    // An explicit new project starts a new model view; the original transcript
+                    // and earlier scopes' pins survive. It doesn't refresh a revoked grant in place.
+                    val admission = dataEpochs(sessionId).admit(scopeKey(selectedWorkspace), scope,
+                        safeToPin = (workspaceChangedForHistory && !hasCurrentTail) ||
+                            owner.canAdoptLegacyDataScope(liveFolderBindings))
+                    if (admission != ActionDataEpochAdmission.Live) {
+                        commandShells.forget(sessionId)
+                        val message = if (admission == ActionDataEpochAdmission.Unavailable)
+                            "Rivet couldn't verify saved access for this chat. Nothing was sent."
+                        else "This chat's folder access changed. Open a new chat to use the current folders. Your history is still here."
+                        failBeforeStart(message, wasInterrupted)
+                        return@admit
+                    }
+                    scope
                 } else {
-                    if (!retryingInterrupted) {
-                        currentRun = null
-                        runResumeContext = false
-                        resetSpend()
-                        update { it.copy(run = null) }
-                    }
+                    sessionId?.let(commandShells::forget)
                     null
                 }
-            }
-            val record = owner.spendRecorder()
-            // The old store has one transcript, not a SQL ID. The null registry
-            // slot still owns it; keep its receipts separate from saved chats.
-            val receiptOwner = sessionId ?: "single-transcript:${InternalContext.digest(scopeKey(workspace))}"
-            val usesProjectJournal = workspace != null && sessionId != null
-            val localReceipts = if (usesProjectJournal) null else {
-                turnSupport("action journal") {
-                    ScopedActionReceipts.open(localActionJournal(receiptOwner), "coordinator", receiptOwner,
-                        resuming = retryingInterrupted)
+                actionContext?.let { turn ->
+                    turn.shell = if (liveScope != null && sessionId != null && workspaceId != null) {
+                        commandShells.bind(sessionId, workspaceId, liveScope.stamp, admittedProvider, turnAutonomy)
+                    } else null
+                    turn.sensitive = { value -> SecretRedactor.redact(value, promptSecrets) != value }
                 }
-            }
-            turnSupport("spend estimate") { updateSpendEstimate(snapshot.config) }
-            val checkpoints = turnSupport("turn Undo setup") {
-                checkpointGate.also {
-                    it.beginTurn(workspaceId, currentSessionRun()?.takeIf { run -> run.workspaceId == workspaceId }?.id, sessionId)
+                val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
+                    admittedProvider, plugin, snapshot.config)
+                if (!resources.restore()) {
+                    sessionId?.let(commandShells::forget)
+                    failBeforeStart(TaskResources.RESELECT, wasInterrupted)
+                    return@admit
                 }
-            }
-            val phone = if (chatOnly || snapshot.config.type == ProviderType.Local) null else turnSupport("phone tools") {
-                PhoneIntents(
-                    app = getApplication<Application>(),
-                    resolveFile = { rawPath -> resolvePhoneFile(rawPath, workspace) },
-                    customTabOpener = { url -> runBrowser?.customTabOpener?.invoke(url) == true },
-                )
-            }
-            val grantBindings = if (chatOnly) emptyList() else {
-                turnSupport("folder grants") { grantedFolders.snapshotForRun() }
-                    ?: run {
-                        failBeforeStart("Rivet couldn't check the saved folder access. Nothing was sent.", wasInterrupted)
-                        return@launchRun
-                    }
-            }
-            val capturedGrants = grantBindings.associateBy { it.grant.id }
-            val folderGrants = grantBindings.map { it.grant }
-            val liveFolderBindings = grantBindings.filter { it.grant.read }
-            val liveScope = if (!chatOnly && !lostProject && sessionId != null) {
-                val scope = dataScope(admittedProject, liveFolderBindings)
-                val other = activeMessages.lastOtherProject(projectId)
-                val hasCurrentTail = activeMessages.getOrNull(other)?.validatedContext()?.let {
-                    it.kind == MovedProjectHistory.FENCE && it.workspaceId == projectId
-                } == true || activeMessages.drop(other + 1).any { it.isHumanUserTurn &&
-                    it.composerProjectScope == ComposerProjectScope.BoundProject &&
-                    (it.composerWorkspaceId == projectId || sameWorkspaceTree(it.composerWorkspaceId, projectId))
+                if (gesture != null && !resources.retain(gesture.skill)) {
+                    failBeforeStart("Skill unavailable, changed or too large for this model. Nothing was sent.", wasInterrupted)
+                    return@admit
                 }
-                // An explicit new project starts a new model view; the original transcript
-                // and earlier scopes' pins survive. It doesn't refresh a revoked grant in place.
-                val admission = dataEpochs(sessionId).admit(scopeKey(selectedWorkspace), scope,
-                    safeToPin = (workspaceChangedForHistory && !hasCurrentTail) ||
-                        owner.canAdoptLegacyDataScope(liveFolderBindings))
-                if (admission != ActionDataEpochAdmission.Live) {
-                    commandShells.forget(sessionId)
-                    val message = if (admission == ActionDataEpochAdmission.Unavailable)
-                        "Rivet couldn't verify saved access for this chat. Nothing was sent."
-                    else "This chat's folder access changed. Open a new chat to use the current folders. Your history is still here."
-                    failBeforeStart(message, wasInterrupted)
-                    return@launchRun
-                }
-                scope
-            } else {
-                sessionId?.let(commandShells::forget)
-                null
-            }
-            actionContext?.let { turn ->
-                turn.shell = if (liveScope != null && sessionId != null && workspaceId != null) {
-                    commandShells.bind(sessionId, workspaceId, liveScope.stamp, admittedProvider, turnAutonomy)
-                } else null
-                turn.sensitive = { value -> SecretRedactor.redact(value, promptSecrets) != value }
-            }
-            val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
-                admittedProvider, plugin, snapshot.config)
-            if (!resources.restore()) {
-                sessionId?.let(commandShells::forget)
-                failBeforeStart(TaskResources.RESELECT, wasInterrupted)
-                return@launchRun
-            }
-            if (gesture != null && !resources.retain(gesture.skill)) {
-                failBeforeStart("Skill unavailable, changed or too large for this model. Nothing was sent.", wasInterrupted)
-                return@launchRun
-            }
-            val packEvent = if (pick != null) {
-                try {
-                    resources.select(pick, requireNotNull(workspaceId))
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
-                    failBeforeStart("Plugin disabled, replaced or too large for this model. Nothing was sent.", wasInterrupted)
-                    return@launchRun
-                }
-            } else null
-            val useManualCue = !chatOnly && gesture == null && pick == null && !retryingInterrupted &&
-                "rivet" in trimmed.lowercase() && (trimmed.contains("settings", true) || trimmed.contains("manual", true)) &&
-                turnSupport("manual availability") { namedSkill(workspace, "rivet-manual")?.modelInvocable } == true
-            suspend fun dataScopeIsCurrent() = projectGrantIsCurrent() && grantedFolders.isCurrent(liveFolderBindings) &&
-                providerSource.routeIsCurrent(admittedProvider) && resources.current()
-            val effectsVerified = !retryingInterrupted || if (usesProjectJournal) {
-                currentSessionRun()?.ownsActionJournal == true
-            } else localReceipts?.ownsActionJournal == true
-            val actionAuthority = ActionAuthority(ownsLiveRun, ::dataScopeIsCurrent,
-                canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true)
-            val metered = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
-                .inActionScope(actionAuthority)
-            val grantPaths = folderGrants.filter { it.read }.map { it.toolPath }.sorted()
-            suspend fun liveGrant(id: String, write: Boolean = false): SafWorkspace {
-                val expected = capturedGrants[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
-                return grantedFolders.resolve(id, write, expected.grant.treeUri, expected.revision)
-            }
-            val prepareTermux = phone?.let {
-                { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
-            }
-            val capture = if (phone == null) null else turnSupport("phone capture") {
-                (getApplication<Application>() as? RivetApplication)?.phoneCapture
-            }
-            val saveCapture: (suspend (String) -> AgentFileSnapshot)? = workspace?.let { selected ->
-                { capturePath ->
-                    val file = File(capturePath)
-                    val name = "screenshot-${file.name}"
-                    val gate = checkpoints ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("checkpoint_unavailable")
-                    val save = AgentToolCall("phone-save", "create_file",
-                        buildJsonObject { put("path", name) }.toString())
-                    requireCurrentAction()
-                    gate.beforeMutation(RunCheckpointGate.COORDINATOR, save)?.let { reason ->
-                        throw com.kaiser.rivet.agent.AgentWorkspaceFailure(reason)
-                    }
-                    var saved: AgentFileSnapshot? = null
+                val packEvent = if (pick != null) {
                     try {
+                        resources.select(pick, requireNotNull(workspaceId))
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        failBeforeStart("Plugin disabled, replaced or too large for this model. Nothing was sent.", wasInterrupted)
+                        return@admit
+                    }
+                } else null
+                val useManualCue = !chatOnly && gesture == null && pick == null && !retryingInterrupted &&
+                    "rivet" in trimmed.lowercase() && (trimmed.contains("settings", true) || trimmed.contains("manual", true)) &&
+                    turnSupport("manual availability") { namedSkill(workspace, "rivet-manual")?.modelInvocable } == true
+                suspend fun dataScopeIsCurrent() = projectGrantIsCurrent() && grantedFolders.isCurrent(liveFolderBindings) &&
+                    providerSource.routeIsCurrent(admittedProvider) && resources.current()
+                val effectsVerified = !retryingInterrupted || if (usesProjectJournal) {
+                    currentSessionRun()?.ownsActionJournal == true
+                } else localReceipts?.ownsActionJournal == true
+                val actionAuthority = ActionAuthority(ownsLiveRun, ::dataScopeIsCurrent,
+                    canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true)
+                val metered = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
+                    .inActionScope(actionAuthority)
+                val grantPaths = folderGrants.filter { it.read }.map { it.toolPath }.sorted()
+                suspend fun liveGrant(id: String, write: Boolean = false): SafWorkspace {
+                    val expected = capturedGrants[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
+                    return grantedFolders.resolve(id, write, expected.grant.treeUri, expected.revision)
+                }
+                val prepareTermux = phone?.let {
+                    { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
+                }
+                val capture = if (phone == null) null else turnSupport("phone capture") {
+                    (getApplication<Application>() as? RivetApplication)?.phoneCapture
+                }
+                val saveCapture: (suspend (String) -> AgentFileSnapshot)? = workspace?.let { selected ->
+                    { capturePath ->
+                        val file = File(capturePath)
+                        val name = "screenshot-${file.name}"
+                        val gate = checkpoints ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("checkpoint_unavailable")
+                        val save = AgentToolCall("phone-save", "create_file",
+                            buildJsonObject { put("path", name) }.toString())
                         requireCurrentAction()
-                        if (!projectGrantIsCurrent(write = true)) {
-                            throw com.kaiser.rivet.agent.ActionNoLongerAuthorized("workspace_changed")
+                        gate.beforeMutation(RunCheckpointGate.COORDINATOR, save)?.let { reason ->
+                            throw com.kaiser.rivet.agent.AgentWorkspaceFailure(reason)
                         }
-                        file.inputStream().use { input ->
-                            SafAgentWorkspace(selected).writeDownloaded(name, input, expectedExistingHash = null)
-                                .also { saved = it }
-                        }
-                    } finally {
-                        withContext(NonCancellable) {
-                            val receipt = saved?.let {
-                                AgentToolResult(save.id, save.name, buildJsonObject { put("path", it.path) }.toString())
+                        var saved: AgentFileSnapshot? = null
+                        try {
+                            requireCurrentAction()
+                            if (!projectGrantIsCurrent(write = true)) {
+                                throw com.kaiser.rivet.agent.ActionNoLongerAuthorized("workspace_changed")
                             }
-                            gate.afterMutation(RunCheckpointGate.COORDINATOR, save, receipt)
-                        }
-                    }
-                }
-            }
-            val prepareCapture = capture?.let { coordinator ->
-                { call: AgentToolCall ->
-                    PhoneCaptureTool.prepare(call, ::visionSupport, saveCapture) {
-                        coordinator.capture { status ->
-                            if (status == com.kaiser.rivet.ui.phone.PHONE_SHOT_WAITING_FOREGROUND) owner.update {
-                                it.copy(activity = "Waiting for Rivet to return to the screen to ask for capture permission.")
+                            file.inputStream().use { input ->
+                                SafAgentWorkspace(selected).writeDownloaded(name, input, expectedExistingHash = null)
+                                    .also { saved = it }
+                            }
+                        } finally {
+                            withContext(NonCancellable) {
+                                val receipt = saved?.let {
+                                    AgentToolResult(save.id, save.name, buildJsonObject { put("path", it.path) }.toString())
+                                }
+                                gate.afterMutation(RunCheckpointGate.COORDINATOR, save, receipt)
                             }
                         }
                     }
                 }
-            }
-            val projectFiles = workspace?.let(::SafAgentWorkspace)
-            val coordinatorFiles = RoutedAgentWorkspace(
-                projectFiles,
-                grant = { id, write -> SafAgentWorkspace(liveGrant(id, write)) },
-                inbox = SharedFileCopy.sessionInbox(getApplication<Application>(), sessionId),
-                grants = folderGrants,
-            )
-            fun externalMutation(call: AgentToolCall) =
-                phone != null && externalFileMutation(call, coordinatorFiles::grantAlias)
-            fun createExecutor(loadedSkills: Set<String>, route: ProviderConfig, coordinator: Boolean = false): AgentToolExecutor? {
-                val selectedWorkspace = workspace
-                val files = if (coordinator) coordinatorFiles else projectFiles ?: return null
-                if (selectedWorkspace == null) return AgentToolExecutor(
-                    files, downloader = projectDownloader, preparePhoneIntent = phone?.let { it::prepare },
-                    prepareTermuxCommand = prepareTermux,
-                    preparePhoneShot = prepareCapture,
-                    loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }, route.skillBudgetBytes()),
-                    loadedSkills = loadedSkills,
-                    externalDeletes = externalDeletes,
-                    currentSessionId = { sessionId },
-                    currentTurnId = externalTurnId,
-                )
-                val boundWorkspaceId = workspaceId ?: selectedWorkspace.tree.toString()
-                return AgentToolExecutor(
-                    files,
-                    runCommand = if (coordinator) { command, cwd, timeout ->
-                        runtime.runCheckpointedCommand(command, cwd, timeout, checkpoints?.commandCheckpointId())
-                    } else null,
-                    gitStatus = runtime::gitStatus,
-                    gitDiff = runtime::gitDiff,
-                    managedProcesses = managedProcesses,
-                    startPreview = { root, entry ->
-                        runtime.startPreview(selectedWorkspace, boundWorkspaceId,
-                            owner.value.projectName, root, entry)
-                    },
-                    downloader = projectDownloader,
-                    currentWorkspaceIdentity = { workspaceId },
-                    pluginRead = if (coordinator && pick?.tool == true && plugin != null) {
-                        { call -> PluginRegistry(packs, plugin).prepare(call, pick) }
-                    } else null,
-                    loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }, route.skillBudgetBytes()),
-                    loadedSkills = loadedSkills,
-                    readCommandOutput = { id, identity -> identity?.let { runtime.cachedCommandOutput(id, it) } },
-                    readToolOutput = { id ->
-                        withContext(Dispatchers.IO) {
-                            ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).read(id)
+                val prepareCapture = capture?.let { coordinator ->
+                    { call: AgentToolCall ->
+                        PhoneCaptureTool.prepare(call, ::visionSupport, saveCapture) {
+                            coordinator.capture { status ->
+                                if (status == com.kaiser.rivet.ui.phone.PHONE_SHOT_WAITING_FOREGROUND) owner.update {
+                                    it.copy(activity = "Waiting for Rivet to return to the screen to ask for capture permission.")
+                                }
+                            }
                         }
-                    },
-                    readProcessOutput = { id, identity, offset, tail, grep, maxLines ->
-                        identity?.let { runtime.outputFor(id, it) }
-                    },
-                    spawnProcess = if (coordinator) runtime::spawnProcess else null,
-                    worker = !coordinator,
-                    prepareTermuxCommand = if (coordinator) prepareTermux else null,
-                    preparePhoneShot = if (coordinator) prepareCapture else null,
-                    preparePhoneIntent = if (coordinator) phone?.let { it::prepare } else null,
-                    readProjectImage = if (coordinator) { path ->
-                        val support = visionSupport()
-                        projectImageRead(selectedWorkspace, getApplication<Application>().cacheDir,
-                            if (support == VisionSupport.Unknown && client is OpenAiCompatibleClient) {
-                                VisionSupport.Supported
-                            } else support, path)
-                    } else null,
-                    readProjectVideo = if (coordinator) { path ->
-                        val inputs = (client as? GeminiClient)?.resolvedInputs(snapshot.config.model)
-                            ?: InputCapability.resolve(snapshot.config)
-                        projectVideoRead(selectedWorkspace, File(getApplication<Application>().cacheDir, "video-input"),
-                            snapshot.config, path, inputs, images = visionSupport() == VisionSupport.Supported)
-                    } else null,
-                    rememberMemory = { fact -> saveRememberedFacts(selectedWorkspace, listOf(fact)) },
-                    memoryTargetIsCurrent = {
-                        owner.value.currentSessionWorkspaceId == projectId && owner.value.projectIdentity == workspaceId &&
-                            projectGrantIsCurrent(write = true)
-                    },
-                    externalDeletes = externalDeletes,
-                    currentSessionId = { sessionId },
-                    currentTurnId = externalTurnId,
+                    }
+                }
+                val projectFiles = workspace?.let(::SafAgentWorkspace)
+                val coordinatorFiles = RoutedAgentWorkspace(
+                    projectFiles,
+                    grant = { id, write -> SafAgentWorkspace(liveGrant(id, write)) },
+                    inbox = SharedFileCopy.sessionInbox(getApplication<Application>(), sessionId),
+                    grants = folderGrants,
                 )
-            }
-            val executor = turnSupport("project tools") {
-                val loaded = gesture?.skill?.name ?: if (retryingInterrupted)
-                    requestedSkill(acceptedScope?.text.orEmpty().trim()) else null
-                createExecutor(setOfNotNull(loaded), snapshot.config, coordinator = true)
-            }
-            activeSupervisor = null
-            var subagentTools: SubagentTools? = null
-            var supervisorScopeJob: Job? = null
-            var supervisorCollector: Job? = null
-            var completedCoordinator = false
-            if (workspaceId != null && workspace != null && browserTools != null && checkpoints != null) {
-                turnSupport("worker supervisor") {
-                    val scopeJob = SupervisorJob(viewModelScope.coroutineContext[Job])
-                    supervisorScopeJob = scopeJob
-                    val supervisorServices = ChatSupervisorServices.createServices(
-                        workspaceId = workspaceId, runId = currentSessionRun()?.id ?: UUID.randomUUID().toString(),
-                        parentSessionId = owner.value.currentSessionId, workerStore = workerStore,
-                        providerSource = providerSource, approvals = approvals,
-                        clientFactory = { route, key -> owner.trackedClient(route, key, sessionId, worker = true) },
-                        checkpointGate = checkpoints, coordinatorConfig = { snapshot.config },
-                        browserTools = requireNotNull(browserWithFiles(null)), browserLease = browserLease,
-                        createExecutor = { loaded, config -> createExecutor(loaded, config) },
-                        storeToolResult = { content ->
+                fun externalMutation(call: AgentToolCall) =
+                    phone != null && externalFileMutation(call, coordinatorFiles::grantAlias)
+                fun createExecutor(loadedSkills: Set<String>, route: ProviderConfig, coordinator: Boolean = false): AgentToolExecutor? {
+                    val selectedWorkspace = workspace
+                    val files = if (coordinator) coordinatorFiles else projectFiles ?: return null
+                    if (selectedWorkspace == null) return AgentToolExecutor(
+                        files, downloader = projectDownloader, preparePhoneIntent = phone?.let { it::prepare },
+                        prepareTermuxCommand = prepareTermux,
+                        preparePhoneShot = prepareCapture,
+                        loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }, route.skillBudgetBytes()),
+                        loadedSkills = loadedSkills,
+                        externalDeletes = externalDeletes,
+                        currentSessionId = { sessionId },
+                        currentTurnId = externalTurnId,
+                    )
+                    val boundWorkspaceId = workspaceId ?: selectedWorkspace.tree.toString()
+                    return AgentToolExecutor(
+                        files,
+                        runCommand = if (coordinator) { command, cwd, timeout ->
+                            runtime.runCheckpointedCommand(command, cwd, timeout, checkpoints?.commandCheckpointId())
+                        } else null,
+                        gitStatus = runtime::gitStatus,
+                        gitDiff = runtime::gitDiff,
+                        managedProcesses = managedProcesses,
+                        startPreview = { root, entry ->
+                            runtime.startPreview(selectedWorkspace, boundWorkspaceId,
+                                owner.value.projectName, root, entry)
+                        },
+                        downloader = projectDownloader,
+                        currentWorkspaceIdentity = { workspaceId },
+                        pluginRead = if (coordinator && pick?.tool == true && plugin != null) {
+                            { call -> PluginRegistry(packs, plugin).prepare(call, pick) }
+                        } else null,
+                        loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }, route.skillBudgetBytes()),
+                        loadedSkills = loadedSkills,
+                        readCommandOutput = { id, identity -> identity?.let { runtime.cachedCommandOutput(id, it) } },
+                        readToolOutput = { id ->
+                            withContext(Dispatchers.IO) {
+                                ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).read(id)
+                            }
+                        },
+                        readProcessOutput = { id, identity, offset, tail, grep, maxLines ->
+                            identity?.let { runtime.outputFor(id, it) }
+                        },
+                        spawnProcess = if (coordinator) runtime::spawnProcess else null,
+                        worker = !coordinator,
+                        prepareTermuxCommand = if (coordinator) prepareTermux else null,
+                        preparePhoneShot = if (coordinator) prepareCapture else null,
+                        preparePhoneIntent = if (coordinator) phone?.let { it::prepare } else null,
+                        readProjectImage = if (coordinator) { path ->
+                            val support = visionSupport()
+                            projectImageRead(selectedWorkspace, getApplication<Application>().cacheDir,
+                                if (support == VisionSupport.Unknown && client is OpenAiCompatibleClient) {
+                                    VisionSupport.Supported
+                                } else support, path)
+                        } else null,
+                        readProjectVideo = if (coordinator) { path ->
+                            val inputs = (client as? GeminiClient)?.resolvedInputs(snapshot.config.model)
+                                ?: InputCapability.resolve(snapshot.config)
+                            projectVideoRead(selectedWorkspace, File(getApplication<Application>().cacheDir, "video-input"),
+                                snapshot.config, path, inputs, images = visionSupport() == VisionSupport.Supported)
+                        } else null,
+                        rememberMemory = { fact -> saveRememberedFacts(selectedWorkspace, listOf(fact)) },
+                        memoryTargetIsCurrent = {
+                            owner.value.currentSessionWorkspaceId == projectId && owner.value.projectIdentity == workspaceId &&
+                                projectGrantIsCurrent(write = true)
+                        },
+                        externalDeletes = externalDeletes,
+                        currentSessionId = { sessionId },
+                        currentTurnId = externalTurnId,
+                    )
+                }
+                val executor = turnSupport("project tools") {
+                    val loaded = gesture?.skill?.name ?: if (retryingInterrupted)
+                        requestedSkill(acceptedScope?.text.orEmpty().trim()) else null
+                    createExecutor(setOfNotNull(loaded), snapshot.config, coordinator = true)
+                }
+                activeSupervisor = null
+                var subagentTools: SubagentTools? = null
+                var supervisorScopeJob: Job? = null
+                var supervisorCollector: Job? = null
+                var completedCoordinator = false
+                if (workspaceId != null && workspace != null && browserTools != null && checkpoints != null) {
+                    turnSupport("worker supervisor") {
+                        val scopeJob = SupervisorJob(viewModelScope.coroutineContext[Job])
+                        supervisorScopeJob = scopeJob
+                        val supervisorServices = ChatSupervisorServices.createServices(
+                            workspaceId = workspaceId, runId = currentSessionRun()?.id ?: UUID.randomUUID().toString(),
+                            parentSessionId = owner.value.currentSessionId, workerStore = workerStore,
+                            providerSource = providerSource, approvals = approvals,
+                            clientFactory = { route, key -> owner.trackedClient(route, key, sessionId, worker = true) },
+                            checkpointGate = checkpoints, coordinatorConfig = { snapshot.config },
+                            browserTools = requireNotNull(browserWithFiles(null)), browserLease = browserLease,
+                            createExecutor = { loaded, config -> createExecutor(loaded, config) },
+                            storeToolResult = { content ->
+                                withContext(Dispatchers.IO) {
+                                    ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).save(content)
+                                }
+                            },
+                            projectInstructions = project, namedSkill = { namedSkill(workspace, it) },
+                            retainSkill = resources::retain, workspace = workspace, runtime = runtime,
+                            managedProcesses = managedProcesses, browser = requireNotNull(runBrowser), workspaceSelection = workspaceSelection,
+                            secretValues = { secrets.sensitiveValues().toList() },
+                            turnSessionId = { sessionId }, sessions = { sessions },
+                            recordSpend = record,
+                            readAutonomyMode = ::turnApprovalMode,
+                            promptChoice = choice,
+                            customPromptRecipient = admittedProvider.takeIf { choice.mode == UserPromptMode.Custom }?.let {
+                                com.kaiser.rivet.subagent.CustomWorkerRecipient(snapshot.config,
+                                    it.transportFingerprint, providerSource)
+                            },
+                            activityFor = ::activityFor,
+                            poolState = { _subagentPool.value },
+                            parentAuthorityIsLive = ownsBinding,
+                            workspaceIsCurrent = ::dataScopeIsCurrent,
+                            workerJournal = { parentId, runId -> localActionJournal(parentId, runId) },
+                        )
+                        val (supervisor, tools, collectorJob) = ChatSupervisorServices.initSupervisor(
+                            services = supervisorServices,
+                            parentScope = CoroutineScope(coroutineContext + scopeJob),
+                            retryingInterrupted = retryingInterrupted,
+                            currentRunId = currentSessionRun()?.id,
+                            onStateUpdate = { workers ->
+                                if (workers.isNotEmpty()) {
+                                    val runId = workers.first().runId
+                                    owner.workers.value = owner.workers.value.filterNot { it.runId == runId } + workers
+                                }
+                            },
+                            sessionId = { owner.value.currentSessionId },
+                        )
+                        supervisorCollector = collectorJob
+                        activeSupervisor = supervisor
+                        subagentTools = tools
+                    }
+                    if (activeSupervisor == null) supervisorScopeJob?.cancel()
+                }
+                runBrowser?.previewStarter = { root, entry ->
+                    val selected = workspace
+                        ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("workspace_unavailable")
+                    val identity = workspaceId ?: selected.tree.toString()
+                    runtime.startPreview(selected, identity, owner.value.projectName, root, entry).url
+                }
+                val workspaceTools = if (executor == null) emptyList() else if (chatOnly) {
+                    // Only the attachment transport is eligible, not ambient workspace or grants.
+                    if (acceptedScope?.composerAttachmentPaths.isNullOrEmpty()) emptyList()
+                    else AgentToolExecutor.definitions.filter { it.name == "read_file" }
+                } else turnFileTools(workspace != null)
+                val tools = if (localToolBlock != null) emptyList() else
+                    (if (browserTools == null || chatOnly) emptyList() else BrowserTools.definitions) + workspaceTools +
+                    (if (phone == null) emptyList() else AgentToolExecutor.definitions.filter {
+                        it.name in AgentToolExecutor.phoneOnlyNames
+                    }) +
+                    (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
+                    (if (!restrictedHistory && sessions != null) listOf(ArchiveRecall.definition) else emptyList()) +
+                    (if (!restrictedHistory && sessionId != null) listOf(GoalTool.definition) else emptyList())
+                // Keep the admitted coordinator in a separate suspend frame: setup and streaming
+                // together exceed the JVM method limit, even before Android dexing.
+                val executeCoordinator: suspend () -> Unit = execute@{
+                    val selectedTools = if (pick?.tool == true && executor != null) tools + PluginRegistry.definition else tools
+                    val composed = PromptComposition.build(snapshot.config, workspaceId != null, selectedTools, choice)
+                    if (pick?.tool == true && composed.tools.none { it.name == PluginRegistry.TOOL }) {
+                        failBeforeStart("Plugin not supported by this model. Nothing was sent.", wasInterrupted)
+                        return@execute
+                    }
+                    fun isolatedMessages(messages: List<AgentMessage>): List<AgentMessage> {
+                        // Moved-project slices are prepared before budgeting, not just before transport.
+                        if (!restrictedHistory || movedHistory != null) return messages
+                        if (lostProject) {
+                            val currentUser = messages.indexOfLast { it.isHumanUserTurn }
+                            return if (currentUser >= 0) messages.drop(currentUser) else emptyList()
+                        }
+                        if (!chatOnly) {
+                            // A local model unable to use project tools has no compaction
+                            // store, but still must not see the preceding project.
+                            return projectId?.let { MovedProjectHistory(it).view(messages) }.orEmpty()
+                        }
+                        val lastProject = messages.indexOfLast {
+                            it.isHumanUserTurn && it.composerProjectScope != ComposerProjectScope.ChatOnly
+                        }
+                        val start = messages.indices.firstOrNull { index ->
+                            index > lastProject && messages[index].isHumanUserTurn &&
+                                messages[index].composerProjectScope == ComposerProjectScope.ChatOnly
+                        } ?: return emptyList()
+                        // Replies, images and tool pairs belonging to the preceding project turn
+                        // must also stay out of this model view. The transcript itself is untouched.
+                        return messages.drop(start)
+                    }
+                    suspend fun runtimeContext(messages: List<AgentMessage>): List<AgentMessage> =
+                        RuntimeSnapshot.updates(messages, workspaceId, RuntimeSnapshot.Facts(
+                            project = if (workspaceId == null) null else owner.value.projectName ?: "the bound project",
+                            grants = grantPaths,
+                            autonomy = turnAutonomy,
+                            subagents = subagentTools != null,
+                        ))
+                    suspend fun projectContext(messages: List<AgentMessage>): List<AgentMessage> = buildList {
+                        if (chatOnly) return@buildList
+                        addAll(runtimeContext(messages))
+                        if (workspaceId != null && workspace != null) {
+                            instructions?.let { addAll(ProjectContext.updates(messages, workspaceId, it)) }
+                            turnSupport("toolchain context") {
+                                addAll(ToolchainContext.updates(messages, workspaceId, runtime.toolchainAvailability()))
+                            }
+                            turnSupport("worker context") {
+                                addAll(SubagentContext.poolUpdates(messages, workspaceId, runPool,
+                                    providerSource.configs(), snapshot.config))
+                            }
+                            addAll(turnSupport("goal and memory context") {
+                                projectDeadline(5_000) { goalMemoryUpdates(messages, workspaceId, workspace) }
+                            }.orEmpty())
+                        } else {
+                            addAll(GoalMemoryContext.updates(messages, null,
+                                sessionGoal.ownedBy(sessionId), ""))
+                        }
+                    }
+                    suspend fun initialContext(messages: List<AgentMessage>): List<AgentMessage> = buildList {
+                        if (!restrictedHistory && activeSummary.isNotBlank() && messages.none { it.role == AgentRole.Context &&
+                                it.internalContext?.kind == "summary" }) add(InternalContext.summary(activeSummary, workspaceId))
+                        addAll(projectContext(messages))
+                        if (useManualCue && composed.tools.any { it.name == "skill" }) addAll(SkillContext.manualCue(messages, workspaceId))
+                        if (gesture != null) add(SkillContext.invocation(gesture.skill, workspaceId))
+                        if (!retryingInterrupted && packEvent != null) add(packEvent)
+                    }
+                    val turnId = UUID.randomUUID().toString()
+                    val titleEligible = !restrictedHistory && turnSupport("title claim") {
+                        sessionId != null &&
+                            (sessions?.claimAutoTitle(sessionId) == true || sessions?.hasPendingAutoTitle(sessionId) == true)
+                    } == true
+                    val archive = sessions?.takeIf { sessionId != null && !restrictedHistory }
+                    var pinnedArchive = turnSupport("archive pins") { archive?.archiveTail(requireNotNull(sessionId)) }.orEmpty()
+                    val recalling = !chatOnly && goalChain == null && !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
+                        turnSupport("archive history") {
+                            if (sessionId == null) false else archive?.hasArchiveHistory(sessionId, retryingInterrupted)
+                        } == true
+                    val recallQueries = if (recalling && archive != null && sessionId != null) {
+                        turnSupport("archive queries") {
+                            expandArchiveQueries(metered, snapshot.config, prompt, sessionId, turnId)
+                        }.orEmpty()
+                    } else emptyList()
+                    val recallWindows = if (recalling && archive != null && sessionId != null) {
+                        turnSupport("archive recall") {
+                            archive.searchArchive(sessionId, recallQueries, excludeLastUser = retryingInterrupted).also { hits ->
+                                archive.pinArchive(sessionId, hits)
+                                pinnedArchive = archive.archiveTail(sessionId)
+                            }
+                        }.orEmpty()
+                    } else emptyList()
+                    val recalledAnswer = ArchiveRecall.exactAnswer(prompt, recallWindows)
+                    val redactions = promptSecrets
+                    // A verified moved project can compact only the segment visible to the
+                    // coordinator. Chat-only and inaccessible projects still have no summary path.
+                    val context = ContextPreparation(sessions.takeUnless { restrictedHistory && movedHistory == null },
+                        sessionId, metered, snapshot.config, turnId,
+                        movedHistory?.summary(owner.activeMessages) ?: owner.activeSummary.takeUnless { restrictedHistory }.orEmpty(),
+                        workspaceId, currentRequest = acceptedUser?.text,
+                        savedGoal = { owner.value.goal.ownedBy(sessionId)?.takeIf {
+                            !restrictedHistory || movedHistory != null && it.workspaceId == workspaceId
+                        }?.text }, useRequestEstimate = true, redactions = redactions, movedHistory = movedHistory,
+                        onCompactionStarted = {
+                            if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = true) }
+                        }) { messages, _ ->
+                        coordinatorRequest(snapshot.config, workspaceId, isolatedMessages(messages), composed)
+                    }
+                    // A retry always re-runs the transcript that is already there. The failed
+                    // request left its user message in it, and a failure after partial output also
+                    // left the cut-off answer, so appending the prompt again sent it twice.
+                    val reuseExistingTail = retryingInterrupted ||
+                        (acceptedUser != null && activeMessages.lastOrNull() === acceptedUser)
+                    val pendingUser = if (reuseExistingTail || starterOpening) emptyList()
+                        else listOf(acceptedWithPin ?: AgentMessage.user(prompt))
+                    val tail = activeMessages.lastOrNull()
+                    val history = if (tail?.role == AgentRole.Assistant && tail.toolCalls.isNotEmpty()) {
+                        activeMessages.dropLast(1)
+                    } else activeMessages
+                    val setupEvents = turnSupport("initial context") {
+                        initialContext(history).filter { it.validatedContext() != null }
+                    }.orEmpty()
+                    if ((gesture != null || !retryingInterrupted && packEvent != null) &&
+                        setupEvents.none { it.internalContext?.kind == com.kaiser.rivet.agent.SKILL_INVOCATION_KIND }) {
+                        failBeforeStart("The selected skill couldn't be loaded. Nothing was sent.", wasInterrupted)
+                        return@execute
+                    }
+                    val admitted = history + setupEvents + pendingUser
+                    val observations = listOfNotNull(
+                        if (pendingUser.isEmpty()) null else TimeContext.event(workspaceId = workspaceId),
+                        if (chatOnly) null else ArchiveRecall.event(pinnedArchive, workspaceId)
+                    ).filter { event ->
+                        val currentFact = event.validatedContext()
+                        admitted.asReversed().firstNotNullOfOrNull { prior ->
+                            prior.validatedContext()?.takeIf { it.kind == currentFact?.kind && it.workspaceId == workspaceId }
+                        }?.digest != currentFact?.digest
+                    }
+                    val durable = (history + setupEvents + observations + pendingUser).toMutableList()
+                    suspend fun saveTranscript(messages: List<AgentMessage>, interrupted: Boolean): Boolean =
+                        turnSupport("transcript save") {
+                            persistTurn(messages, interrupted)
+                            true
+                        } == true
+                    var stoppedReplySaved = false
+                    var transcriptSaved = saveTranscript(durable, interrupted = true)
+                    acceptedPersisted = transcriptSaved
+                    if (!transcriptSaved && owner.inboxAccepted != null) {
+                        throw java.io.IOException("Could not persist queued prompt")
+                    }
+                    if (goalChain?.round != null) {
+                        if (!transcriptSaved) return@execute
+                        val committed = turnSupport("goal round count") {
+                            commitGoalRound(goalChain.round, workspaceId, workspace?.let(::ProjectStateFiles))
+                        } == true
+                        if (!committed) return@execute
+                    }
+                    val updatedHistory = if (transcriptSaved && pendingUser.isNotEmpty() &&
+                        owner.value.sessions.none { it.id == sessionId && it.hasMessages }) {
+                        turnSupport("conversation list") { sessions?.list() }
+                    } else null
+                    if (updatedHistory != null) publishHistory(updatedHistory)
+                    owner.update {
+                        it.copy(
+                            // send() already appended the accepted bubble; retries reuse the tail.
+                            messages = it.messages,
+                            sessions = updatedHistory ?: it.sessions,
+                            streaming = true,
+                            error = null, errorAction = null,
+                            notice = if (!effectsVerified) "Earlier actions couldn't be verified. This retry can look, not act."
+                                else checkpointNotice ?: projectNotice.takeIf { _ -> it.currentSessionWorkspaceId == projectId } ?:
+                                    gesture?.let { selected -> "Used /${selected.skill.name}" } ?: pick?.let { selected ->
+                                        "Selected ${selected.label} · ${selected.ref.version}"
+                                    } ?: notice,
+                            unsupportedReasoning = null,
+                            activity = "Working on it…",
+                            lastTurnFiles = emptyList(), lastTurnFileCount = 0, undoCheckpointId = null,
+                            externalUndo = null,
+                            acceptedMessageCount = it.acceptedMessageCount,
+                            interruptedTurn = false,
+                        )
+                    }
+                    activeMessages = durable.toList()
+                    var lastSystem = ""
+                    val streamPreview = StringBuilder()
+                    var streamId = streamingTextIds.incrementAndGet()
+                    val reasoningPreview = StringBuilder()
+                    var failedReasoning = ""
+                    var replayReasoning = snapshot.config.model !in snapshot.config.reasoningReplayBlocked
+                    val textWindow = PreviewWindow()
+
+                    suspend fun persistLearning(learning: com.kaiser.rivet.provider.ModelLimitLearning) {
+                        runCatching {
+                            providerSource.updateLimits(snapshot.config.id) { current ->
+                                current.withLimitLearning(snapshot.config.model, learning)
+                            }
+                        }
+                    }
+                    fun liveReasoning(): AgentReasoning? {
+                        val text = reasoningPreview.toString().ifBlank { failedReasoning }
+                        if (text.isBlank()) return null
+                        return AgentReasoning(reasoningProvider(snapshot.config.type, snapshot.config.model,
+                            snapshot.config.baseUrl), snapshot.config.model,
+                            listOf(AgentReasoningBlock(text)))
+                    }
+                    val presentationHistory = PresentationHistory { path ->
+                        sessionId?.let { turnSupport("presented file version") { sessions?.presentedHash(it, path) } }
+                    }
+                    val loop = AgentLoop(
+                        actionAuthority = actionAuthority,
+                        secretValues = redactions,
+                        advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
+                            PromptComposition.profile(snapshot.config) == PromptProfile.Guided,
+                        requestModel = request@{ messages, _, onText ->
+                            if (recalledAnswer != null) {
+                                val goal = owner.value.goal.ownedBy(sessionId)
+                                    ?.takeIf { ArchiveRecall.asksForGoal(prompt) }?.statusLine()
+                                return@request AgentResponse(text = listOfNotNull(recalledAnswer, goal).joinToString("\n\n"))
+                            }
+                            val built = context.requestFor(messages)
+                            val request = if (replayReasoning) built else built.copy(replayReasoning = false)
+                            lastSystem = request.system
+                            val runtimePhase = owner.runtimeContext
+                            val sawToken = AtomicBoolean()
+                            val reasoningWindow = PreviewWindow()
+                            var answerStarted = false
+                            fun firstToken(delta: String) {
+                                if (delta.isNotEmpty() && sawToken.compareAndSet(false, true)) {
+                                    runtimePhase?.log("model request first token")
+                                }
+                            }
+                            fun publishReasoning() {
+                                if (runRegistry.isActive(owner) && !userCancelled && reasoningPreview.isNotEmpty()) {
+                                    val preview = reasoningPreview.toString()
+                                    if (owner.value.streamingReasoning != preview) {
+                                        owner.update { it.copy(streamingReasoning = preview) }
+                                    }
+                                }
+                            }
+                            runtimePhase?.log("model request start")
+                            requestStarted = true
+                            suspend fun stream(active: AgentRequest) = metered.streamAgent(
+                                request = active,
+                                onReasoning = { delta ->
+                                    firstToken(delta)
+                                    if (delta.isNotEmpty()) {
+                                        reasoningPreview.append(delta)
+                                        if (reasoningWindow.shouldPublish(System.nanoTime())) publishReasoning()
+                                    }
+                                },
+                                onDelta = { delta ->
+                                    firstToken(delta)
+                                    if (delta.isNotEmpty() && !answerStarted) {
+                                        answerStarted = true
+                                        publishReasoning()
+                                    }
+                                    onText(delta)
+                                },
+                            )
+                            val response = try {
+                                try { stream(request) } catch (e: ProviderError) {
+                                    // Responses never put stored reasoning on the wire.
+                                    if (snapshot.config.type == ProviderType.ChatGptPlan || !request.replayReasoning ||
+                                        request.messages.none { it.reasoning != null || it.replayState() != null } ||
+                                        !e.mayBeReasoningReplay()) throw e
+                                    replayReasoning = false
+                                    runCatching {
+                                        providerSource.updateLimits(snapshot.config.id) { current ->
+                                            current.withReasoningReplayBlocked(snapshot.config.model)
+                                        }
+                                    }
+                                    reasoningPreview.setLength(0)
+                                    failedReasoning = ""
+                                    stream(request.copy(replayReasoning = false))
+                                }
+                            } finally { runtimePhase?.log("model request end") }
+                            publishReasoning()
+                            if (runRegistry.isActive(owner) && !userCancelled) {
+                                val text = streamPreview.toString()
+                                if (text.isNotEmpty() && owner.value.streamingText != text) {
+                                    owner.update { it.copy(streamingText = text, streamingTextId = streamId) }
+                                }
+                            }
+                            if (sessionId != null) {
+                                try { sessions?.recordUsage(sessionId, turnId, snapshot.config.id, snapshot.config.model,
+                                    response.usage, request.messages, request.system, request.tools,
+                                    snapshot.config.baseUrl, snapshot.config.type, request.reasoning) }
+                                catch (e: CancellationException) { throw e
+                                } catch (_: Exception) { /* A completed provider response remains usable if usage storage fails. */ }
+                            }
+                            if (runRegistry.isActive(owner)) {
+                                val meter = readContextMeter(snapshot.config, request)
+                                owner.update { it.copy(contextMeter = meter) }
+                            }
+                            response.usage?.inputTokens?.let { observed ->
+                                context.observeReportedUsage(ContextBudget.estimateRequestTokens(request), observed)
+                                ModelLimitLearningPolicy.observeUsage(
+                                    snapshot.config, snapshot.config.model, observed,
+                                )?.let { persistLearning(it) }
+                            }
+                            response
+                        },
+                        onRequestRetry = {
+                            streamPreview.setLength(0)
+                            streamId = streamingTextIds.incrementAndGet()
+                            if (reasoningPreview.isNotEmpty()) failedReasoning = reasoningPreview.toString()
+                            reasoningPreview.setLength(0)
+                            if (runRegistry.isActive(owner)) owner.update {
+                                it.copy(streamingText = "", streamingReasoning = "")
+                            }
+                        },
+                        prepareTool = { call ->
+                            val permitted = !chatOnly || call.name == "read_file" &&
+                                attachmentPathForChat(call, acceptedScope)
+                            val prepared = if (!permitted) PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
+                                AgentToolResult(call.id, call.name,
+                                    "Chat only cannot access project files. Select Use project on the next turn to use them.", error = true)
+                            } else if (call.name == GoalTool.NAME && !restrictedHistory && sessionId != null && localToolBlock == null) {
+                                GoalTool.prepare(call) { state, reason ->
+                                    updateGoalFromTool(sessionId, workspaceId, workspace?.let(::ProjectStateFiles),
+                                        revision, state, reason)
+                                }
+                            } else if (call.name == ArchiveRecall.TOOL && archive != null) {
+                                PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
+                                    val queries = runCatching { Json.parseToJsonElement(call.arguments).jsonObject["queries"]
+                                        ?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrDefault(emptyList())
+                                    val id = requireNotNull(sessionId)
+                                    val hits = archive.searchArchive(id, queries, excludeLastUser = true)
+                                    archive.pinArchive(id, hits)
+                                    pinnedArchive = archive.archiveTail(id)
+                                    AgentToolResult(call.id, call.name,
+                                        ArchiveRecall.format(hits).ifBlank { "No matching archive passages." },
+                                        summary = "Searched the conversation archive")
+                                }
+                            } else subagentTools?.prepare(call)
+                                ?: browserTools?.prepare(
+                                    call = call,
+                                    owner = RunCheckpointGate.COORDINATOR,
+                                    lease = browserLease,
+                                    visionSupport = ::visionSupport,
+                                )
+                                ?: executor?.prepare(call) ?: phone?.prepare(call) ?: PreparedAgentTool(
+                                call,
+                                null,
+                                blockedReason = "workspace_unavailable",
+                            ) {
+                                AgentToolResult(
+                                    call.id,
+                                    call.name,
+                                    "{\"error\":\"workspace_unavailable\"}",
+                                    error = true,
+                                    summary = "Failed  ${call.name}",
+                                )
+                            }
+                            if (call.name.presentsFiles()) {
+                                prepared.withExecute { presentationHistory.mark(prepared.execute()) }
+                            } else if (project == null) prepared else prepared.withExecute {
+                                prepared.execute().also { result ->
+                                    if (!result.error) {
+                                        val targets = project.targets(call).filterKeys {
+                                            phone == null || !GrantPath.isExternal(it.value)
+                                        }
+                                        omittedObservedPaths = ProjectInstructions.observe(observedPaths, targets) ||
+                                            omittedObservedPaths
+                                    }
+                                }
+                            }
+                        },
+                        requestApproval = { request ->
+                            val projectName = current.projectName?.takeIf { request.call.name == "remember" }
+                            val title = listOfNotNull(owner.sessionDisplayName, projectName).joinToString(" · ")
+                            approvals.await(request.copy(sessionId = sessionId, sessionTitle = title), owner)
+                        },
+                        resumeReceipts = if (usesProjectJournal) currentSessionRun()?.toolReceipts.orEmpty()
+                            else localReceipts?.attempts.orEmpty(),
+                        journalTool = { key, receipt ->
+                            if (usesProjectJournal) {
+                                checkNotNull(owner.currentSessionRun())
+                                owner.persistToolReceipt(key, receipt)
+                            } else checkNotNull(localReceipts).write(key, receipt)
+                        },
+                        writeMemoryBatch = workspace?.let { selected ->
+                            { call, facts -> writeMemoryProposals(selected, call, facts) }
+                        },
+                        describeDestructive = { request -> executor?.describeDestructive(request) ?: request },
+                        // The run holds its live SAF handle; changing the visible screen is not a stop.
+                        workspaceIsCurrent = actionAuthority::isLive,
+                        mutationBlocker = { call ->
+                            when (call.name) {
+                                "run_command" -> try { runtime.commandBlocker() }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (e: MirrorFailure) { e.code }
+                                "start_preview" -> if (managedProcesses.canStartPreview()) null else "process_limit"
+                                "spawn_process" -> try { runtime.backgroundBlocker() }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (e: MirrorFailure) { e.code }
+                                else -> null
+                            }
+                        },
+                        beforeMutation = { call ->
+                            if (externalMutation(call) || phone != null && call.name == "termux_command") null
+                            else checkpoints?.beforeMutation(RunCheckpointGate.COORDINATOR, call)
+                        },
+                        afterMutation = { call, result ->
+                            if (!externalMutation(call) && !(phone != null && call.name == "termux_command"))
+                                checkpoints?.afterMutation(RunCheckpointGate.COORDINATOR, call, result)
+                        },
+                        canUndoProjectDelete = { path -> checkpoints?.canUndoDelete(path) == true },
+                        onContextLimitObserved = { error, estimate ->
+                            ModelLimitLearningPolicy.observeContext(
+                                snapshot.config, snapshot.config.model, error,
+                                if (movedHistory == null) estimate else context.footprint(durable),
+                            )?.let { learned ->
+                                context.learnedPromptCap = learned.promptCap
+                                persistLearning(learned.learning)
+                            }
+                        },
+                        onOutputLimitObserved = { error ->
+                            ModelLimitLearningPolicy.observeOutput(
+                                snapshot.config, snapshot.config.model, error,
+                            )?.let { persistLearning(it.learning) }
+                        },
+                        applyOutputLimit = { cap -> context.outputLimitOverride = cap },
+                        storeToolResult = { _, content ->
                             withContext(Dispatchers.IO) {
                                 ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).save(content)
                             }
                         },
-                        projectInstructions = project, namedSkill = { namedSkill(workspace, it) },
-                        retainSkill = resources::retain, workspace = workspace, runtime = runtime,
-                        managedProcesses = managedProcesses, browser = requireNotNull(runBrowser), workspaceSelection = workspaceSelection,
-                        secretValues = { secrets.sensitiveValues().toList() },
-                        turnSessionId = { sessionId }, sessions = { sessions },
-                        recordSpend = record,
-                        readAutonomyMode = ::turnApprovalMode,
-                        promptChoice = choice,
-                        customPromptRecipient = admittedProvider.takeIf { choice.mode == UserPromptMode.Custom }?.let {
-                            com.kaiser.rivet.subagent.CustomWorkerRecipient(snapshot.config,
-                                it.transportFingerprint, providerSource)
-                        },
-                        activityFor = ::activityFor,
-                        poolState = { _subagentPool.value },
-                        parentAuthorityIsLive = ownsBinding,
-                        workspaceIsCurrent = ::dataScopeIsCurrent,
-                        workerJournal = { parentId, runId -> localActionJournal(parentId, runId) },
-                    )
-                    val (supervisor, tools, collectorJob) = ChatSupervisorServices.initSupervisor(
-                        services = supervisorServices,
-                        parentScope = CoroutineScope(coroutineContext + scopeJob),
-                        retryingInterrupted = retryingInterrupted,
-                        currentRunId = currentSessionRun()?.id,
-                        onStateUpdate = { workers ->
-                            if (workers.isNotEmpty()) {
-                                val runId = workers.first().runId
-                                owner.workers.value = owner.workers.value.filterNot { it.runId == runId } + workers
-                            }
-                        },
-                        sessionId = { owner.value.currentSessionId },
-                    )
-                    supervisorCollector = collectorJob
-                    activeSupervisor = supervisor
-                    subagentTools = tools
-                }
-                if (activeSupervisor == null) supervisorScopeJob?.cancel()
-            }
-            runBrowser?.previewStarter = { root, entry ->
-                val selected = workspace
-                    ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("workspace_unavailable")
-                val identity = workspaceId ?: selected.tree.toString()
-                runtime.startPreview(selected, identity, owner.value.projectName, root, entry).url
-            }
-            val workspaceTools = if (executor == null) emptyList() else if (chatOnly) {
-                // Only the attachment transport is eligible, not ambient workspace or grants.
-                if (acceptedScope?.composerAttachmentPaths.isNullOrEmpty()) emptyList()
-                else AgentToolExecutor.definitions.filter { it.name == "read_file" }
-            } else turnFileTools(workspace != null)
-            val tools = if (localToolBlock != null) emptyList() else
-                (if (browserTools == null || chatOnly) emptyList() else BrowserTools.definitions) + workspaceTools +
-                (if (phone == null) emptyList() else AgentToolExecutor.definitions.filter {
-                    it.name in AgentToolExecutor.phoneOnlyNames
-                }) +
-                (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
-                (if (!restrictedHistory && sessions != null) listOf(ArchiveRecall.definition) else emptyList()) +
-                (if (!restrictedHistory && sessionId != null) listOf(GoalTool.definition) else emptyList())
-            val selectedTools = if (pick?.tool == true && executor != null) tools + PluginRegistry.definition else tools
-            val composed = PromptComposition.build(snapshot.config, workspaceId != null, selectedTools, choice)
-            if (pick?.tool == true && composed.tools.none { it.name == PluginRegistry.TOOL }) {
-                failBeforeStart("Plugin not supported by this model. Nothing was sent.", wasInterrupted)
-                return@launchRun
-            }
-            fun isolatedMessages(messages: List<AgentMessage>): List<AgentMessage> {
-                // Moved-project slices are prepared before budgeting, not just before transport.
-                if (!restrictedHistory || movedHistory != null) return messages
-                if (lostProject) {
-                    val currentUser = messages.indexOfLast { it.isHumanUserTurn }
-                    return if (currentUser >= 0) messages.drop(currentUser) else emptyList()
-                }
-                if (!chatOnly) {
-                    // A local model unable to use project tools has no compaction
-                    // store, but still must not see the preceding project.
-                    return projectId?.let { MovedProjectHistory(it).view(messages) }.orEmpty()
-                }
-                val lastProject = messages.indexOfLast {
-                    it.isHumanUserTurn && it.composerProjectScope != ComposerProjectScope.ChatOnly
-                }
-                val start = messages.indices.firstOrNull { index ->
-                    index > lastProject && messages[index].isHumanUserTurn &&
-                        messages[index].composerProjectScope == ComposerProjectScope.ChatOnly
-                } ?: return emptyList()
-                // Replies, images and tool pairs belonging to the preceding project turn
-                // must also stay out of this model view. The transcript itself is untouched.
-                return messages.drop(start)
-            }
-            suspend fun runtimeContext(messages: List<AgentMessage>): List<AgentMessage> =
-                RuntimeSnapshot.updates(messages, workspaceId, RuntimeSnapshot.Facts(
-                    project = if (workspaceId == null) null else owner.value.projectName ?: "the bound project",
-                    grants = grantPaths,
-                    autonomy = turnAutonomy,
-                    subagents = subagentTools != null,
-                ))
-            suspend fun projectContext(messages: List<AgentMessage>): List<AgentMessage> = buildList {
-                if (chatOnly) return@buildList
-                addAll(runtimeContext(messages))
-                if (workspaceId != null && workspace != null) {
-                    instructions?.let { addAll(ProjectContext.updates(messages, workspaceId, it)) }
-                    turnSupport("toolchain context") {
-                        addAll(ToolchainContext.updates(messages, workspaceId, runtime.toolchainAvailability()))
-                    }
-                    turnSupport("worker context") {
-                        addAll(SubagentContext.poolUpdates(messages, workspaceId, runPool,
-                            providerSource.configs(), snapshot.config))
-                    }
-                    addAll(turnSupport("goal and memory context") {
-                        projectDeadline(5_000) { goalMemoryUpdates(messages, workspaceId, workspace) }
-                    }.orEmpty())
-                } else {
-                    addAll(GoalMemoryContext.updates(messages, null,
-                        sessionGoal.ownedBy(sessionId), ""))
-                }
-            }
-            suspend fun initialContext(messages: List<AgentMessage>): List<AgentMessage> = buildList {
-                if (!restrictedHistory && activeSummary.isNotBlank() && messages.none { it.role == AgentRole.Context &&
-                        it.internalContext?.kind == "summary" }) add(InternalContext.summary(activeSummary, workspaceId))
-                addAll(projectContext(messages))
-                if (useManualCue && composed.tools.any { it.name == "skill" }) addAll(SkillContext.manualCue(messages, workspaceId))
-                if (gesture != null) add(SkillContext.invocation(gesture.skill, workspaceId))
-                if (!retryingInterrupted && packEvent != null) add(packEvent)
-            }
-            val turnId = UUID.randomUUID().toString()
-            val titleEligible = !restrictedHistory && turnSupport("title claim") {
-                sessionId != null &&
-                    (sessions?.claimAutoTitle(sessionId) == true || sessions?.hasPendingAutoTitle(sessionId) == true)
-            } == true
-            val archive = sessions?.takeIf { sessionId != null && !restrictedHistory }
-            var pinnedArchive = turnSupport("archive pins") { archive?.archiveTail(requireNotNull(sessionId)) }.orEmpty()
-            val recalling = !chatOnly && goalChain == null && !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
-                turnSupport("archive history") {
-                    if (sessionId == null) false else archive?.hasArchiveHistory(sessionId, retryingInterrupted)
-                } == true
-            val recallQueries = if (recalling && archive != null && sessionId != null) {
-                turnSupport("archive queries") {
-                    expandArchiveQueries(metered, snapshot.config, prompt, sessionId, turnId)
-                }.orEmpty()
-            } else emptyList()
-            val recallWindows = if (recalling && archive != null && sessionId != null) {
-                turnSupport("archive recall") {
-                    archive.searchArchive(sessionId, recallQueries, excludeLastUser = retryingInterrupted).also { hits ->
-                        archive.pinArchive(sessionId, hits)
-                        pinnedArchive = archive.archiveTail(sessionId)
-                    }
-                }.orEmpty()
-            } else emptyList()
-            val recalledAnswer = ArchiveRecall.exactAnswer(prompt, recallWindows)
-            val redactions = promptSecrets
-            // A verified moved project can compact only the segment visible to the
-            // coordinator. Chat-only and inaccessible projects still have no summary path.
-            val context = ContextPreparation(sessions.takeUnless { restrictedHistory && movedHistory == null },
-                sessionId, metered, snapshot.config, turnId,
-                movedHistory?.summary(owner.activeMessages) ?: owner.activeSummary.takeUnless { restrictedHistory }.orEmpty(),
-                workspaceId, currentRequest = acceptedUser?.text,
-                savedGoal = { owner.value.goal.ownedBy(sessionId)?.takeIf {
-                    !restrictedHistory || movedHistory != null && it.workspaceId == workspaceId
-                }?.text }, useRequestEstimate = true, redactions = redactions, movedHistory = movedHistory,
-                onCompactionStarted = {
-                    if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = true) }
-                }) { messages, _ ->
-                coordinatorRequest(snapshot.config, workspaceId, isolatedMessages(messages), composed)
-            }
-            // A retry always re-runs the transcript that is already there. The failed
-            // request left its user message in it, and a failure after partial output also
-            // left the cut-off answer, so appending the prompt again sent it twice.
-            val reuseExistingTail = retryingInterrupted ||
-                (acceptedUser != null && activeMessages.lastOrNull() === acceptedUser)
-            val pendingUser = if (reuseExistingTail || starterOpening) emptyList()
-                else listOf(acceptedWithPin ?: AgentMessage.user(prompt))
-            val tail = activeMessages.lastOrNull()
-            val history = if (tail?.role == AgentRole.Assistant && tail.toolCalls.isNotEmpty()) {
-                activeMessages.dropLast(1)
-            } else activeMessages
-            val setupEvents = turnSupport("initial context") {
-                initialContext(history).filter { it.validatedContext() != null }
-            }.orEmpty()
-            if ((gesture != null || !retryingInterrupted && packEvent != null) &&
-                setupEvents.none { it.internalContext?.kind == com.kaiser.rivet.agent.SKILL_INVOCATION_KIND }) {
-                failBeforeStart("The selected skill couldn't be loaded. Nothing was sent.", wasInterrupted)
-                return@launchRun
-            }
-            val admitted = history + setupEvents + pendingUser
-            val observations = listOfNotNull(
-                if (pendingUser.isEmpty()) null else TimeContext.event(workspaceId = workspaceId),
-                if (chatOnly) null else ArchiveRecall.event(pinnedArchive, workspaceId)
-            ).filter { event ->
-                val currentFact = event.validatedContext()
-                admitted.asReversed().firstNotNullOfOrNull { prior ->
-                    prior.validatedContext()?.takeIf { it.kind == currentFact?.kind && it.workspaceId == workspaceId }
-                }?.digest != currentFact?.digest
-            }
-            val durable = (history + setupEvents + observations + pendingUser).toMutableList()
-            suspend fun saveTranscript(messages: List<AgentMessage>, interrupted: Boolean): Boolean =
-                turnSupport("transcript save") {
-                    persistTurn(messages, interrupted)
-                    true
-                } == true
-            var stoppedReplySaved = false
-            var transcriptSaved = saveTranscript(durable, interrupted = true)
-            acceptedPersisted = transcriptSaved
-            if (!transcriptSaved && owner.inboxAccepted != null) {
-                throw java.io.IOException("Could not persist queued prompt")
-            }
-            if (goalChain?.round != null) {
-                if (!transcriptSaved) return@launchRun
-                val committed = turnSupport("goal round count") {
-                    commitGoalRound(goalChain.round, workspaceId, workspace?.let(::ProjectStateFiles))
-                } == true
-                if (!committed) return@launchRun
-            }
-            val updatedHistory = if (transcriptSaved && pendingUser.isNotEmpty() &&
-                owner.value.sessions.none { it.id == sessionId && it.hasMessages }) {
-                turnSupport("conversation list") { sessions?.list() }
-            } else null
-            if (updatedHistory != null) publishHistory(updatedHistory)
-            owner.update {
-                it.copy(
-                    // send() already appended the accepted bubble; retries reuse the tail.
-                    messages = it.messages,
-                    sessions = updatedHistory ?: it.sessions,
-                    streaming = true,
-                    error = null, errorAction = null,
-                    notice = if (!effectsVerified) "Earlier actions couldn't be verified. This retry can look, not act."
-                        else checkpointNotice ?: projectNotice.takeIf { _ -> it.currentSessionWorkspaceId == projectId } ?:
-                            gesture?.let { selected -> "Used /${selected.skill.name}" } ?: pick?.let { selected ->
-                                "Selected ${selected.label} · ${selected.ref.version}"
-                            } ?: notice,
-                    unsupportedReasoning = null,
-                    activity = "Working on it…",
-                    lastTurnFiles = emptyList(), lastTurnFileCount = 0, undoCheckpointId = null,
-                    externalUndo = null,
-                    acceptedMessageCount = it.acceptedMessageCount,
-                    interruptedTurn = false,
-                )
-            }
-            activeMessages = durable.toList()
-            var lastSystem = ""
-            val streamPreview = StringBuilder()
-            var streamId = streamingTextIds.incrementAndGet()
-            val reasoningPreview = StringBuilder()
-            var failedReasoning = ""
-            var replayReasoning = snapshot.config.model !in snapshot.config.reasoningReplayBlocked
-            val textWindow = PreviewWindow()
-
-            suspend fun persistLearning(learning: com.kaiser.rivet.provider.ModelLimitLearning) {
-                runCatching {
-                    providerSource.updateLimits(snapshot.config.id) { current ->
-                        current.withLimitLearning(snapshot.config.model, learning)
-                    }
-                }
-            }
-            fun liveReasoning(): AgentReasoning? {
-                val text = reasoningPreview.toString().ifBlank { failedReasoning }
-                if (text.isBlank()) return null
-                return AgentReasoning(reasoningProvider(snapshot.config.type, snapshot.config.model,
-                    snapshot.config.baseUrl), snapshot.config.model,
-                    listOf(AgentReasoningBlock(text)))
-            }
-            val presentationHistory = PresentationHistory { path ->
-                sessionId?.let { turnSupport("presented file version") { sessions?.presentedHash(it, path) } }
-            }
-            val loop = AgentLoop(
-                actionAuthority = actionAuthority,
-                secretValues = redactions,
-                advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
-                    PromptComposition.profile(snapshot.config) == PromptProfile.Guided,
-                requestModel = request@{ messages, _, onText ->
-                    if (recalledAnswer != null) {
-                        val goal = owner.value.goal.ownedBy(sessionId)
-                            ?.takeIf { ArchiveRecall.asksForGoal(prompt) }?.statusLine()
-                        return@request AgentResponse(text = listOfNotNull(recalledAnswer, goal).joinToString("\n\n"))
-                    }
-                    val built = context.requestFor(messages)
-                    val request = if (replayReasoning) built else built.copy(replayReasoning = false)
-                    lastSystem = request.system
-                    val runtimePhase = owner.runtimeContext
-                    val sawToken = AtomicBoolean()
-                    val reasoningWindow = PreviewWindow()
-                    var answerStarted = false
-                    fun firstToken(delta: String) {
-                        if (delta.isNotEmpty() && sawToken.compareAndSet(false, true)) {
-                            runtimePhase?.log("model request first token")
-                        }
-                    }
-                    fun publishReasoning() {
-                        if (runRegistry.isActive(owner) && !userCancelled && reasoningPreview.isNotEmpty()) {
-                            val preview = reasoningPreview.toString()
-                            if (owner.value.streamingReasoning != preview) {
-                                owner.update { it.copy(streamingReasoning = preview) }
-                            }
-                        }
-                    }
-                    runtimePhase?.log("model request start")
-                    requestStarted = true
-                    suspend fun stream(active: AgentRequest) = metered.streamAgent(
-                        request = active,
-                        onReasoning = { delta ->
-                            firstToken(delta)
-                            if (delta.isNotEmpty()) {
-                                reasoningPreview.append(delta)
-                                if (reasoningWindow.shouldPublish(System.nanoTime())) publishReasoning()
-                            }
-                        },
-                        onDelta = { delta ->
-                            firstToken(delta)
-                            if (delta.isNotEmpty() && !answerStarted) {
-                                answerStarted = true
-                                publishReasoning()
-                            }
-                            onText(delta)
-                        },
-                    )
-                    val response = try {
-                        try { stream(request) } catch (e: ProviderError) {
-                            // Responses never put stored reasoning on the wire.
-                            if (snapshot.config.type == ProviderType.ChatGptPlan || !request.replayReasoning ||
-                                request.messages.none { it.reasoning != null || it.replayState() != null } ||
-                                !e.mayBeReasoningReplay()) throw e
-                            replayReasoning = false
-                            runCatching {
-                                providerSource.updateLimits(snapshot.config.id) { current ->
-                                    current.withReasoningReplayBlocked(snapshot.config.model)
-                                }
-                            }
-                            reasoningPreview.setLength(0)
-                            failedReasoning = ""
-                            stream(request.copy(replayReasoning = false))
-                        }
-                    } finally { runtimePhase?.log("model request end") }
-                    publishReasoning()
-                    if (runRegistry.isActive(owner) && !userCancelled) {
-                        val text = streamPreview.toString()
-                        if (text.isNotEmpty() && owner.value.streamingText != text) {
-                            owner.update { it.copy(streamingText = text, streamingTextId = streamId) }
-                        }
-                    }
-                    if (sessionId != null) {
-                        try { sessions?.recordUsage(sessionId, turnId, snapshot.config.id, snapshot.config.model,
-                            response.usage, request.messages, request.system, request.tools,
-                            snapshot.config.baseUrl, snapshot.config.type, request.reasoning) }
-                        catch (e: CancellationException) { throw e
-                        } catch (_: Exception) { /* A completed provider response remains usable if usage storage fails. */ }
-                    }
-                    if (runRegistry.isActive(owner)) {
-                        val meter = readContextMeter(snapshot.config, request)
-                        owner.update { it.copy(contextMeter = meter) }
-                    }
-                    response.usage?.inputTokens?.let { observed ->
-                        context.observeReportedUsage(ContextBudget.estimateRequestTokens(request), observed)
-                        ModelLimitLearningPolicy.observeUsage(
-                            snapshot.config, snapshot.config.model, observed,
-                        )?.let { persistLearning(it) }
-                    }
-                    response
-                },
-                onRequestRetry = {
-                    streamPreview.setLength(0)
-                    streamId = streamingTextIds.incrementAndGet()
-                    if (reasoningPreview.isNotEmpty()) failedReasoning = reasoningPreview.toString()
-                    reasoningPreview.setLength(0)
-                    if (runRegistry.isActive(owner)) owner.update {
-                        it.copy(streamingText = "", streamingReasoning = "")
-                    }
-                },
-                prepareTool = { call ->
-                    val permitted = !chatOnly || call.name == "read_file" &&
-                        attachmentPathForChat(call, acceptedScope)
-                    val prepared = if (!permitted) PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
-                        AgentToolResult(call.id, call.name,
-                            "Chat only cannot access project files. Select Use project on the next turn to use them.", error = true)
-                    } else if (call.name == GoalTool.NAME && !restrictedHistory && sessionId != null && localToolBlock == null) {
-                        GoalTool.prepare(call) { state, reason ->
-                            updateGoalFromTool(sessionId, workspaceId, workspace?.let(::ProjectStateFiles),
-                                revision, state, reason)
-                        }
-                    } else if (call.name == ArchiveRecall.TOOL && archive != null) {
-                        PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
-                            val queries = runCatching { Json.parseToJsonElement(call.arguments).jsonObject["queries"]
-                                ?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrDefault(emptyList())
-                            val id = requireNotNull(sessionId)
-                            val hits = archive.searchArchive(id, queries, excludeLastUser = true)
-                            archive.pinArchive(id, hits)
-                            pinnedArchive = archive.archiveTail(id)
-                            AgentToolResult(call.id, call.name,
-                                ArchiveRecall.format(hits).ifBlank { "No matching archive passages." },
-                                summary = "Searched the conversation archive")
-                        }
-                    } else subagentTools?.prepare(call)
-                        ?: browserTools?.prepare(
-                            call = call,
-                            owner = RunCheckpointGate.COORDINATOR,
-                            lease = browserLease,
-                            visionSupport = ::visionSupport,
-                        )
-                        ?: executor?.prepare(call) ?: phone?.prepare(call) ?: PreparedAgentTool(
-                        call,
-                        null,
-                        blockedReason = "workspace_unavailable",
-                    ) {
-                        AgentToolResult(
-                            call.id,
-                            call.name,
-                            "{\"error\":\"workspace_unavailable\"}",
-                            error = true,
-                            summary = "Failed  ${call.name}",
-                        )
-                    }
-                    if (call.name.presentsFiles()) {
-                        prepared.withExecute { presentationHistory.mark(prepared.execute()) }
-                    } else if (project == null) prepared else prepared.withExecute {
-                        prepared.execute().also { result ->
-                            if (!result.error) {
-                                val targets = project.targets(call).filterKeys {
-                                    phone == null || !GrantPath.isExternal(it.value)
-                                }
-                                omittedObservedPaths = ProjectInstructions.observe(observedPaths, targets) ||
-                                    omittedObservedPaths
-                            }
-                        }
-                    }
-                },
-                requestApproval = { request ->
-                    val projectName = current.projectName?.takeIf { request.call.name == "remember" }
-                    val title = listOfNotNull(owner.sessionDisplayName, projectName).joinToString(" · ")
-                    approvals.await(request.copy(sessionId = sessionId, sessionTitle = title), owner)
-                },
-                resumeReceipts = if (usesProjectJournal) currentSessionRun()?.toolReceipts.orEmpty()
-                    else localReceipts?.attempts.orEmpty(),
-                journalTool = { key, receipt ->
-                    if (usesProjectJournal) {
-                        checkNotNull(owner.currentSessionRun())
-                        owner.persistToolReceipt(key, receipt)
-                    } else checkNotNull(localReceipts).write(key, receipt)
-                },
-                writeMemoryBatch = workspace?.let { selected ->
-                    { call, facts -> writeMemoryProposals(selected, call, facts) }
-                },
-                describeDestructive = { request -> executor?.describeDestructive(request) ?: request },
-                // The run holds its live SAF handle; changing the visible screen is not a stop.
-                workspaceIsCurrent = actionAuthority::isLive,
-                mutationBlocker = { call ->
-                    when (call.name) {
-                        "run_command" -> try { runtime.commandBlocker() }
-                            catch (e: CancellationException) { throw e }
-                            catch (e: MirrorFailure) { e.code }
-                        "start_preview" -> if (managedProcesses.canStartPreview()) null else "process_limit"
-                        "spawn_process" -> try { runtime.backgroundBlocker() }
-                            catch (e: CancellationException) { throw e }
-                            catch (e: MirrorFailure) { e.code }
-                        else -> null
-                    }
-                },
-                beforeMutation = { call ->
-                    if (externalMutation(call) || phone != null && call.name == "termux_command") null
-                    else checkpoints?.beforeMutation(RunCheckpointGate.COORDINATOR, call)
-                },
-                afterMutation = { call, result ->
-                    if (!externalMutation(call) && !(phone != null && call.name == "termux_command"))
-                        checkpoints?.afterMutation(RunCheckpointGate.COORDINATOR, call, result)
-                },
-                canUndoProjectDelete = { path -> checkpoints?.canUndoDelete(path) == true },
-                onContextLimitObserved = { error, estimate ->
-                    ModelLimitLearningPolicy.observeContext(
-                        snapshot.config, snapshot.config.model, error,
-                        if (movedHistory == null) estimate else context.footprint(durable),
-                    )?.let { learned ->
-                        context.learnedPromptCap = learned.promptCap
-                        persistLearning(learned.learning)
-                    }
-                },
-                onOutputLimitObserved = { error ->
-                    ModelLimitLearningPolicy.observeOutput(
-                        snapshot.config, snapshot.config.model, error,
-                    )?.let { persistLearning(it.learning) }
-                },
-                applyOutputLimit = { cap -> context.outputLimitOverride = cap },
-                storeToolResult = { _, content ->
-                    withContext(Dispatchers.IO) {
-                        ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).save(content)
-                    }
-                },
-                compactContext = compact@{ candidate, force ->
-                    if (recalledAnswer != null && !force) return@compact candidate
-                    val compacted = try {
-                        if (!requestStarted && !force) {
-                            try {
-                                context.prepare(candidate, force)
-                            } catch (e: com.kaiser.rivet.provider.ProviderError.ContextUnfit) {
-                                throw e
-                            }
-                        } else context.prepare(candidate, force)
-                    } finally {
-                        if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = false) }
-                    }
-                    if (compacted != candidate) {
-                        durable.clear()
-                        durable.addAll(compacted)
-                        activeMessages = compacted
-                        activeSummary = context.summary
-                        val meter = readContextMeter(snapshot.config, context.requestFor(compacted))
-                        if (runRegistry.isActive(owner)) {
-                            turnSupport("compaction transcript") { owner.publishCompactionNotices() }
-                            owner.update { it.copy(contextMeter = meter) }
-                        }
-                    }
-                    compacted
-                },
-                contextFootprint = { candidate -> context.footprint(candidate) },
-                contextUpdates = { candidate ->
-                    if (project != null && workspaceId != null) {
-                        turnSupport("project instructions") { project.load(observedPaths, omittedObservedPaths) }
-                            ?.let { instructions = it }
-                    }
-                    (turnSupport("project context") { projectContext(candidate) }.orEmpty() +
-                        (if (workspaceId == null) emptyList() else turnSupport("worker results") {
-                            activeSupervisor?.drainUndeliveredResults(workspaceId)
-                        }.orEmpty())).filter { it.validatedContext() != null }
-                },
-            )
-            try {
-                turnSupport("browser run") { runBrowser?.beginAgentRun(sessionId, externalTurnId) }
-                val runLoop: suspend () -> AgentRunResult = {
-                    loop.run(
-                        initial = durable,
-                        tools = composed.tools,
-                        currentAutonomyMode = ::turnApprovalMode,
-                        onText = { delta ->
-                            streamPreview.append(delta)
-                            if (runRegistry.isActive(owner) && !userCancelled && delta.isNotEmpty() &&
-                                textWindow.shouldPublish(System.nanoTime())) {
-                                val preview = streamPreview.toString()
-                                owner.update { it.copy(streamingText = preview, streamingTextId = streamId) }
-                            }
-                        },
-                        reasoningNow = ::liveReasoning,
-                        onToolLifecycle = { event ->
-                            if (runRegistry.isActive(owner) && !userCancelled) owner.update { state ->
-                                val current = state.toolLifecycle.filterNot {
-                                    it.correlationKey == event.correlationKey
-                                }
-                                state.copy(toolLifecycle = (current + event).takeLast(MAX_LIVE_TOOL_EVENTS))
-                            }
-                        },
-                        onMessage = { message ->
-                            browserTools?.noteTurnResults(message.toolResults)
-                            if (message.toolResults.any {
-                                    it.name == "delete_path" && !it.error && it.content.contains("\"undo_available\":true")
-                                }) {
-                                rehydrateExternalUndo(owner, externalTurnId)
-                            }
-                            if (runRegistry.isActive(owner)) {
-                                val candidate = durable + message
-                                val startsToolCall = message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty()
-                                val stoppedReply = userCancelled && message.role == AgentRole.Assistant &&
-                                    message.interrupted && message.reasoning != null && message.toolCalls.isEmpty()
-                                if (startsToolCall || stoppedReply || (transcriptSaved && message.role != AgentRole.Context)) {
-                                    // The row is partial, but a user Stop must not arm conversation recovery.
+                        compactContext = compact@{ candidate, force ->
+                            if (recalledAnswer != null && !force) return@compact candidate
+                            val compacted = try {
+                                if (!requestStarted && !force) {
                                     try {
-                                        persistTurn(candidate, interrupted = !stoppedReply)
-                                    } catch (error: Exception) {
-                                        if (stoppedReply) throw StoppedReplySaveFailure(error)
-                                        throw error
+                                        context.prepare(candidate, force)
+                                    } catch (e: com.kaiser.rivet.provider.ProviderError.ContextUnfit) {
+                                        throw e
                                     }
-                                    stoppedReplySaved = stoppedReply
-                                    transcriptSaved = true
-                                    acceptedPersisted = true
-                                } else {
-                                    transcriptSaved = saveTranscript(candidate, interrupted = true)
-                                    acceptedPersisted = acceptedPersisted || transcriptSaved
-                                }
-                                durable += message
-                                activeMessages = durable.toList()
-                                streamPreview.setLength(0)
-                                streamId = streamingTextIds.incrementAndGet()
-                                val finishedReasoning = if (message.role == AgentRole.Assistant) {
-                                    val live = reasoningPreview.toString()
-                                    reasoningPreview.setLength(0)
-                                    failedReasoning = ""
-                                    message.reasoning?.text ?: live
-                                } else ""
-                                val completedToolKeys = message.toolResults.mapTo(mutableSetOf()) {
-                                    AgentToolLifecycle.keyFor(it.callId)
-                                }
-                                owner.update { state ->
-                                    val next = state.appendTranscript(message)
-                                    val nextReasoning = if (next !== state && message.role == AgentRole.Assistant &&
-                                        finishedReasoning.isNotBlank()) {
-                                        next.messageReasoning + (next.messages.lastIndex to finishedReasoning)
-                                    } else next.messageReasoning
-                                    next.copy(
-                                        streamingText = "",
-                                        streamingReasoning = if (message.role == AgentRole.Assistant) ""
-                                            else state.streamingReasoning,
-                                        messageReasoning = nextReasoning,
-                                        toolLifecycle = state.toolLifecycle.filterNot {
-                                            it.correlationKey in completedToolKeys
-                                        },
-                                        activity = message.toolCalls.firstOrNull()?.let { call -> activityFor(call.name) }
-                                            ?: if (message.role == AgentRole.Tool) "Working on it…" else state.activity,
-                                        // Calls are executed as one batch, so a tool result means
-                                        // that batch is done; a new batch may request another command.
-                                        commandRunning = if (message.toolResults.isNotEmpty()) false
-                                            else message.toolCalls.any { it.name == RUN_COMMAND_TOOL },
-                                    )
-                                }
-                                if (message.role == AgentRole.Tool &&
-                                    message.toolResults.any { !it.error }) {
-                                    val summary = message.toolResults.filterNot { it.error }
-                                        .joinToString("; ") {
-                                            "${it.name}: ${it.summary.ifBlank { "done" }}"
-                                        }
-                                    persistRunStep(summary)
+                                } else context.prepare(candidate, force)
+                            } finally {
+                                if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = false) }
+                            }
+                            if (compacted != candidate) {
+                                durable.clear()
+                                durable.addAll(compacted)
+                                activeMessages = compacted
+                                activeSummary = context.summary
+                                val meter = readContextMeter(snapshot.config, context.requestFor(compacted))
+                                if (runRegistry.isActive(owner)) {
+                                    turnSupport("compaction transcript") { owner.publishCompactionNotices() }
+                                    owner.update { it.copy(contextMeter = meter) }
                                 }
                             }
+                            compacted
+                        },
+                        contextFootprint = { candidate -> context.footprint(candidate) },
+                        contextUpdates = { candidate ->
+                            if (project != null && workspaceId != null) {
+                                turnSupport("project instructions") { project.load(observedPaths, omittedObservedPaths) }
+                                    ?.let { instructions = it }
+                            }
+                            (turnSupport("project context") { projectContext(candidate) }.orEmpty() +
+                                (if (workspaceId == null) emptyList() else turnSupport("worker results") {
+                                    activeSupervisor?.drainUndeliveredResults(workspaceId)
+                                }.orEmpty())).filter { it.validatedContext() != null }
                         },
                     )
-                }
-                val result = runLoop()
-                completedCoordinator = result.stopReason == AgentStopReason.Completed
-                if (runRegistry.isActive(owner)) {
-                    owner.runtimeContext?.finishStart()
-                    finish(result, durable, snapshot.config, revision)
-                    acceptedPersisted = true
-                    if (!userCancelled && !starterOpening && titleEligible && result.stopReason == AgentStopReason.Completed &&
-                        owner.value.error == null) {
-                        val firstUser = durable.firstOrNull {
-                            it.role == AgentRole.User && it.text.isNotBlank()
-                        }?.text?.trim()?.takeIf { it.isNotEmpty() } ?: trimmed
-                        val answer = ConversationTitle.completedAnswer(result.messages)
-                        if (answer != null && sessionId != null) {
-                            generateTitle(sessionId, turnId, firstUser, answer, snapshot) {
-                                ownsBinding() && dataScopeIsCurrent()
+                    try {
+                        turnSupport("browser run") { runBrowser?.beginAgentRun(sessionId, externalTurnId) }
+                        val runLoop: suspend () -> AgentRunResult = {
+                            loop.run(
+                                initial = durable,
+                                tools = composed.tools,
+                                currentAutonomyMode = ::turnApprovalMode,
+                                onText = { delta ->
+                                    streamPreview.append(delta)
+                                    if (runRegistry.isActive(owner) && !userCancelled && delta.isNotEmpty() &&
+                                        textWindow.shouldPublish(System.nanoTime())) {
+                                        val preview = streamPreview.toString()
+                                        owner.update { it.copy(streamingText = preview, streamingTextId = streamId) }
+                                    }
+                                },
+                                reasoningNow = ::liveReasoning,
+                                onToolLifecycle = { event ->
+                                    if (runRegistry.isActive(owner) && !userCancelled) owner.update { state ->
+                                        val current = state.toolLifecycle.filterNot {
+                                            it.correlationKey == event.correlationKey
+                                        }
+                                        state.copy(toolLifecycle = (current + event).takeLast(MAX_LIVE_TOOL_EVENTS))
+                                    }
+                                },
+                                onMessage = { message ->
+                                    browserTools?.noteTurnResults(message.toolResults)
+                                    if (message.toolResults.any {
+                                            it.name == "delete_path" && !it.error && it.content.contains("\"undo_available\":true")
+                                        }) {
+                                        rehydrateExternalUndo(owner, externalTurnId)
+                                    }
+                                    if (runRegistry.isActive(owner)) {
+                                        val candidate = durable + message
+                                        val startsToolCall = message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty()
+                                        val stoppedReply = userCancelled && message.role == AgentRole.Assistant &&
+                                            message.interrupted && message.reasoning != null && message.toolCalls.isEmpty()
+                                        if (startsToolCall || stoppedReply || (transcriptSaved && message.role != AgentRole.Context)) {
+                                            // The row is partial, but a user Stop must not arm conversation recovery.
+                                            try {
+                                                persistTurn(candidate, interrupted = !stoppedReply)
+                                            } catch (error: Exception) {
+                                                if (stoppedReply) throw StoppedReplySaveFailure(error)
+                                                throw error
+                                            }
+                                            stoppedReplySaved = stoppedReply
+                                            transcriptSaved = true
+                                            acceptedPersisted = true
+                                        } else {
+                                            transcriptSaved = saveTranscript(candidate, interrupted = true)
+                                            acceptedPersisted = acceptedPersisted || transcriptSaved
+                                        }
+                                        durable += message
+                                        activeMessages = durable.toList()
+                                        streamPreview.setLength(0)
+                                        streamId = streamingTextIds.incrementAndGet()
+                                        val finishedReasoning = if (message.role == AgentRole.Assistant) {
+                                            val live = reasoningPreview.toString()
+                                            reasoningPreview.setLength(0)
+                                            failedReasoning = ""
+                                            message.reasoning?.text ?: live
+                                        } else ""
+                                        val completedToolKeys = message.toolResults.mapTo(mutableSetOf()) {
+                                            AgentToolLifecycle.keyFor(it.callId)
+                                        }
+                                        owner.update { state ->
+                                            val next = state.appendTranscript(message)
+                                            val nextReasoning = if (next !== state && message.role == AgentRole.Assistant &&
+                                                finishedReasoning.isNotBlank()) {
+                                                next.messageReasoning + (next.messages.lastIndex to finishedReasoning)
+                                            } else next.messageReasoning
+                                            next.copy(
+                                                streamingText = "",
+                                                streamingReasoning = if (message.role == AgentRole.Assistant) ""
+                                                    else state.streamingReasoning,
+                                                messageReasoning = nextReasoning,
+                                                toolLifecycle = state.toolLifecycle.filterNot {
+                                                    it.correlationKey in completedToolKeys
+                                                },
+                                                activity = message.toolCalls.firstOrNull()?.let { call -> activityFor(call.name) }
+                                                    ?: if (message.role == AgentRole.Tool) "Working on it…" else state.activity,
+                                                // Calls are executed as one batch, so a tool result means
+                                                // that batch is done; a new batch may request another command.
+                                                commandRunning = if (message.toolResults.isNotEmpty()) false
+                                                    else message.toolCalls.any { it.name == RUN_COMMAND_TOOL },
+                                            )
+                                        }
+                                        if (message.role == AgentRole.Tool &&
+                                            message.toolResults.any { !it.error }) {
+                                            val summary = message.toolResults.filterNot { it.error }
+                                                .joinToString("; ") {
+                                                    "${it.name}: ${it.summary.ifBlank { "done" }}"
+                                                }
+                                            persistRunStep(summary)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        val result = runLoop()
+                        completedCoordinator = result.stopReason == AgentStopReason.Completed
+                        if (runRegistry.isActive(owner)) {
+                            owner.runtimeContext?.finishStart()
+                            finish(result, durable, snapshot.config, revision)
+                            acceptedPersisted = true
+                            if (!userCancelled && !starterOpening && titleEligible && result.stopReason == AgentStopReason.Completed &&
+                                owner.value.error == null) {
+                                val firstUser = durable.firstOrNull {
+                                    it.role == AgentRole.User && it.text.isNotBlank()
+                                }?.text?.trim()?.takeIf { it.isNotEmpty() } ?: trimmed
+                                val answer = ConversationTitle.completedAnswer(result.messages)
+                                if (answer != null && sessionId != null) {
+                                    generateTitle(sessionId, turnId, firstUser, answer, snapshot) {
+                                        ownsBinding() && dataScopeIsCurrent()
+                                    }
+                                }
+                            }
+                            if (sessionId != null && lastSystem.isNotEmpty()) {
+                                try {
+                                    val estimate = context.estimate(durable)
+                                    val meter = readContextMeter(snapshot.config, context.requestFor(durable))
+                                    owner.update { it.copy(contextEstimate = estimate, contextMeter = meter) }
+                                } catch (e: CancellationException) { throw e
+                                } catch (_: Exception) { /* Usage estimates never change the completed turn. */ }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        withContext(NonCancellable) {
+                            if (runRegistry.isActive(owner)) {
+                                if (!stoppedReplySaved) persistTurn(durable, interrupted = !userCancelled)
+                                val pendingProjectChanges = owner.runtimeContext?.commandChangesPending?.get() == true
+                                releaseTurn()
+                                owner.update { it.copy(streaming = false, streamingText = "", streamingReasoning = "",
+                                    pendingApproval = null, activity = null,
+                                    toolLifecycle = emptyList(), commandRunning = false,
+                                    interruptedTurn = !userCancelled && durable.isNotEmpty(),
+                                    notice = when {
+                                        pendingProjectChanges -> null
+                                        else -> "Stopped. Any saved project changes remain."
+                                    }) }
+                            }
+                        }
+                        throw e
+                    } catch (e: ProviderError) {
+                        Log.w("RivetChat", "agent request failed: " +
+                            if (e is ProviderError.Timeout) "Timeout(${e.stage})" else e.javaClass.simpleName)
+                        val requested = snapshot.config.reasoning
+                        val recommended = recommendedFallbackReasoning(requested)
+                        // Only an effort this provider actually sends can be refused by it.
+                        val effortSent = offeredReasoning(snapshot.config).contains(requested)
+                        if (recommended != null && isUnsupportedReasoningError(e, requested, effortSent)) {
+                            // The model refused this effort. Offer the way down instead of a
+                            // dead end, and keep the prompt so the user never retypes it.
+                            releaseTurn()
+                            stableFailure(durable, UNSUPPORTED_REASONING_ERROR, null,
+                                UnsupportedReasoningNotice(snapshot.config.id, requested, recommended,
+                                    ALL_REASONING_LEVELS.filter { it != requested && it != recommended }))
+                            return@execute
+                        }
+                        // A provider that explains itself gets to say so, in its own words.
+                        val detail = (e as? ProviderError.ProviderMessage)?.let { providerMessageText(it.text) }
+                        val message = detail ?: e.text()
+                        // A thermal/battery pause is temporary; opening settings does not resume it.
+                        val localPause = snapshot.config.type == ProviderType.Local &&
+                            message.contains("paused this local run", ignoreCase = true)
+                        val action = if (localPause) {
+                            ChatErrorAction.RetryTurn
+                        } else if (snapshot.config.type == ProviderType.Local ||
+                            e is ProviderError.Unauthorized || e is ProviderError.Forbidden ||
+                            e is ProviderError.ModelNotFound || e is ProviderError.ContextUnfit) {
+                            ChatErrorAction.OpenSettings
+                        } else ChatErrorAction.RetryTurn
+                        releaseTurn()
+                        stableFailure(durable, message, action)
+                    } catch (_: StoppedReplySaveFailure) {
+                        releaseTurn()
+                        withContext(NonCancellable) {
+                            stableFailure(durable, "Rivet couldn't save the interrupted reply. Check available storage.")
+                        }
+                    } catch (e: Exception) {
+                        Log.w("RivetChat", "agent turn failed: ${e.javaClass.simpleName}")
+                        releaseTurn()
+                        stableFailure(durable,
+                            "Rivet couldn't finish this request. Completed project changes remain safe.",
+                            ChatErrorAction.RetryTurn)
+                    } finally {
+                        val supervisor = activeSupervisor
+                        if (completedCoordinator && !userCancelled && !pauseRequested && supervisor != null) {
+                            finishWorkersInBackground(owner, supervisor, supervisorCollector, supervisorScopeJob)
+                        } else {
+                            approvals.cancelSession(sessionId)
+                            withContext(NonCancellable) {
+                                if (userCancelled || pauseRequested) supervisorScopeJob?.cancel()
+                                supervisor?.cancel()
+                                supervisor?.joinAll()
+                                supervisorCollector?.cancel()
+                                supervisorScopeJob?.cancel()
+                                kotlinx.coroutines.withTimeoutOrNull(3_000L) { supervisor?.joinAll() }
+                            }
+                        }
+                        activeSupervisor = null
+                        turnSupport("browser cleanup") { runBrowser?.endAgentRun(externalTurnId) }
+                        sealTurnUndo(owner, checkpoints, workspaceId)
+                        rehydrateExternalUndo(owner, externalTurnId)
+                    }
+                    if (!restrictedHistory && !starterOpening && completedCoordinator && value.error == null && sessionId != null &&
+                        value.goal?.state == GoalState.Active && currentCoroutineContext().isActive &&
+                        goalRoundAllowed(revision) && readAutonomyMode() == turnAutonomy) {
+                        val chain = GoalChain(snapshot, workspaceId, revision, turnAutonomy, admittedProvider)
+                        val next = turnSupport("goal round reservation") {
+                            reserveGoalRound(sessionId, workspaceId, workspace?.let(::ProjectStateFiles), revision)
+                        }
+                        if (next != null) nextRound = {
+                            if (goalRoundAllowed(revision) && value.currentSessionId == sessionId &&
+                                value.currentSessionWorkspaceId == projectId) {
+                                acceptComposerMessage(owner, next.message, acknowledge = false,
+                                    goalChain = chain.copy(round = next))
                             }
                         }
                     }
-                    if (sessionId != null && lastSystem.isNotEmpty()) {
-                        try {
-                            val estimate = context.estimate(durable)
-                            val meter = readContextMeter(snapshot.config, context.requestFor(durable))
-                            owner.update { it.copy(contextEstimate = estimate, contextMeter = meter) }
-                        } catch (e: CancellationException) { throw e
-                        } catch (_: Exception) { /* Usage estimates never change the completed turn. */ }
-                    }
                 }
-            } catch (e: CancellationException) {
-                withContext(NonCancellable) {
-                    if (runRegistry.isActive(owner)) {
-                        if (!stoppedReplySaved) persistTurn(durable, interrupted = !userCancelled)
-                        val pendingProjectChanges = owner.runtimeContext?.commandChangesPending?.get() == true
-                        releaseTurn()
-                        owner.update { it.copy(streaming = false, streamingText = "", streamingReasoning = "",
-                            pendingApproval = null, activity = null,
-                            toolLifecycle = emptyList(), commandRunning = false,
-                            interruptedTurn = !userCancelled && durable.isNotEmpty(),
-                            notice = when {
-                                pendingProjectChanges -> null
-                                else -> "Stopped. Any saved project changes remain."
-                            }) }
-                    }
-                }
-                throw e
-            } catch (e: ProviderError) {
-                Log.w("RivetChat", "agent request failed: " +
-                    if (e is ProviderError.Timeout) "Timeout(${e.stage})" else e.javaClass.simpleName)
-                val requested = snapshot.config.reasoning
-                val recommended = recommendedFallbackReasoning(requested)
-                // Only an effort this provider actually sends can be refused by it.
-                val effortSent = offeredReasoning(snapshot.config).contains(requested)
-                if (recommended != null && isUnsupportedReasoningError(e, requested, effortSent)) {
-                    // The model refused this effort. Offer the way down instead of a
-                    // dead end, and keep the prompt so the user never retypes it.
-                    releaseTurn()
-                    stableFailure(durable, UNSUPPORTED_REASONING_ERROR, null,
-                        UnsupportedReasoningNotice(snapshot.config.id, requested, recommended,
-                            ALL_REASONING_LEVELS.filter { it != requested && it != recommended }))
-                    return@launchRun
-                }
-                // A provider that explains itself gets to say so, in its own words.
-                val detail = (e as? ProviderError.ProviderMessage)?.let { providerMessageText(it.text) }
-                val message = detail ?: e.text()
-                // A thermal/battery pause is temporary; opening settings does not resume it.
-                val localPause = snapshot.config.type == ProviderType.Local &&
-                    message.contains("paused this local run", ignoreCase = true)
-                val action = if (localPause) {
-                    ChatErrorAction.RetryTurn
-                } else if (snapshot.config.type == ProviderType.Local ||
-                    e is ProviderError.Unauthorized || e is ProviderError.Forbidden ||
-                    e is ProviderError.ModelNotFound || e is ProviderError.ContextUnfit) {
-                    ChatErrorAction.OpenSettings
-                } else ChatErrorAction.RetryTurn
-                releaseTurn()
-                stableFailure(durable, message, action)
-            } catch (_: StoppedReplySaveFailure) {
-                releaseTurn()
-                withContext(NonCancellable) {
-                    stableFailure(durable, "Rivet couldn't save the interrupted reply. Check available storage.")
-                }
-            } catch (e: Exception) {
-                Log.w("RivetChat", "agent turn failed: ${e.javaClass.simpleName}")
-                releaseTurn()
-                stableFailure(durable,
-                    "Rivet couldn't finish this request. Completed project changes remain safe.",
-                    ChatErrorAction.RetryTurn)
-            } finally {
-                val supervisor = activeSupervisor
-                if (completedCoordinator && !userCancelled && !pauseRequested && supervisor != null) {
-                    finishWorkersInBackground(owner, supervisor, supervisorCollector, supervisorScopeJob)
-                } else {
-                    approvals.cancelSession(sessionId)
-                    withContext(NonCancellable) {
-                        if (userCancelled || pauseRequested) supervisorScopeJob?.cancel()
-                        supervisor?.cancel()
-                        supervisor?.joinAll()
-                        supervisorCollector?.cancel()
-                        supervisorScopeJob?.cancel()
-                        kotlinx.coroutines.withTimeoutOrNull(3_000L) { supervisor?.joinAll() }
-                    }
-                }
-                activeSupervisor = null
-                turnSupport("browser cleanup") { runBrowser?.endAgentRun(externalTurnId) }
-                sealTurnUndo(owner, checkpoints, workspaceId)
-                rehydrateExternalUndo(owner, externalTurnId)
+                executeCoordinator()
             }
-            if (!restrictedHistory && !starterOpening && completedCoordinator && value.error == null && sessionId != null &&
-                value.goal?.state == GoalState.Active && currentCoroutineContext().isActive &&
-                goalRoundAllowed(revision) && readAutonomyMode() == turnAutonomy) {
-                val chain = GoalChain(snapshot, workspaceId, revision, turnAutonomy, admittedProvider)
-                val next = turnSupport("goal round reservation") {
-                    reserveGoalRound(sessionId, workspaceId, workspace?.let(::ProjectStateFiles), revision)
-                }
-                if (next != null) nextRound = {
-                    if (goalRoundAllowed(revision) && value.currentSessionId == sessionId &&
-                        value.currentSessionWorkspaceId == projectId) {
-                        acceptComposerMessage(owner, next.message, acknowledge = false,
-                            goalChain = chain.copy(round = next))
-                    }
-                }
-            }
+            try {
+                runAdmitted()
             } catch (e: CancellationException) {
                 if (wasInterrupted && runRegistry.isActive(owner)) {
                     if (userCancelled) {
