@@ -1,6 +1,6 @@
 package com.kaiser.rivet.plugin
 
-// Example data only. No workspace handle or path crosses into this preview.
+// The preview and live registry share a fixed vocabulary. Neither receives arbitrary file contents.
 internal class ProjectOverview private constructor(
     val names: List<String>,
     val manifests: List<Projection>,

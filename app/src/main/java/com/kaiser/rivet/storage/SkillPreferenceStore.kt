@@ -21,8 +21,11 @@ internal class SkillPreferenceStore(context: Context) {
         return InternalContext.digest("$kind:${skill.name}:${project.orEmpty()}")
     }
 
-    fun mode(key: String): SkillUse {
-        val record = prefs.getString(key, null) ?: return SkillUse.Available
+    fun mode(key: String): SkillUse = decode(prefs.getString(key, null))
+
+    private fun decode(record: String?): SkillUse {
+        if (record == null) return SkillUse.Available
+        if (record.substringAfter(':', "").length != 36) return SkillUse.Disabled
         return SkillUse.entries.firstOrNull { it.name == record.substringBefore(':') } ?: SkillUse.Disabled
     }
 
@@ -33,7 +36,7 @@ internal class SkillPreferenceStore(context: Context) {
     fun apply(skill: Skill, workspaceId: String?): Skill? {
         val key = key(skill, workspaceId)
         val revision = prefs.getString(key, null)
-        val mode = mode(key)
+        val mode = decode(revision)
         if (mode == SkillUse.Disabled) return null
         return skill.copy(disableModelInvocation = skill.disableModelInvocation || mode == SkillUse.Manual,
             preferenceRevision = revision)

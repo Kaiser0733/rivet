@@ -79,15 +79,16 @@ internal fun skillPageSections(
     return if (catalog.errors.isEmpty()) groups else groups + SkillPageSection.Errors(catalog.errors)
 }
 
-private fun skillStatus(skill: Skill, catalog: SkillCatalog, builtIns: List<BuiltInSkillRef>): String {
+private fun skillStatus(skill: Skill, catalog: SkillCatalog, builtIns: List<BuiltInSkillRef>,
+                        mode: SkillUse): String {
     val ref = builtIns.firstOrNull { it.id == skill.name }
-    if (ref != null && skill.source?.kind == SkillRootKind.Bundled) return "v${ref.version} · Available"
+    if (ref != null && skill.source?.kind == SkillRootKind.Bundled) return "v${ref.version} · ${mode.label}"
     val shadowed = catalog.shadowedRoots[skill.name].orEmpty()
     val labels = SKILL_GROUP_LABELS.filter { (kind, _) ->
         kind in shadowed || (ref != null && kind == SkillRootKind.Bundled)
     }.map { it.second }
     return listOfNotNull(
-        manualOnlyLabel(skill),
+        if (mode == SkillUse.Available) manualOnlyLabel(skill) else mode.label,
         if (labels.isNotEmpty()) "Takes priority over ${labels.joinToString()}" else null,
     ).joinToString(" · ")
 }
@@ -121,13 +122,18 @@ internal fun SkillsSettings(
     val index by produceState<BuiltInSkillIndex?>(null) { value = BuiltInSkillIndex.load() }
     var preview by remember { mutableStateOf<BuiltInSkillRef?>(null) }
     val builtIns = index?.entries.orEmpty()
+    var revision by remember { mutableStateOf(0) }
+    val changed: suspend () -> Unit = {
+        revision++
+        onPreferenceChanged()
+    }
     preview?.let { ref ->
-        index?.let { SkillPreview(it, ref, onPreferenceChanged) { preview = null } }
+        index?.let { SkillPreview(it, ref, changed) { preview = null } }
     }
     val selected = catalog?.skills?.firstOrNull { it.name == selectedName }
     if (selected != null) {
         val bundled = builtIns.firstOrNull { selected.source?.kind == SkillRootKind.Bundled && it.id == selected.name }
-        SkillDetail(selected, onLoadFiles, bundled, workspaceId, onPreferenceChanged) { preview = it }
+        SkillDetail(selected, onLoadFiles, bundled, workspaceId, changed) { preview = it }
     } else {
         val listing: @Composable (Modifier) -> Unit = { modifier ->
             when {
@@ -139,7 +145,8 @@ internal fun SkillsSettings(
                     Text("Built-in previews unavailable.")
                     UtilityFold(R.drawable.ic_info, "How to add skills", "No skills installed") { EmptySkills() }
                 }
-                else -> SkillsList(catalog, builtIns, onSelect, { preview = it }, modifier)
+                else -> SkillsList(catalog, requireNotNull(index), workspaceId, revision,
+                    onSelect, { preview = it }, modifier)
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -169,11 +176,16 @@ private fun InstallRow(onInstall: () -> Unit) {
 @Composable
 private fun SkillsList(
     catalog: SkillCatalog,
-    builtIns: List<BuiltInSkillRef>,
+    index: BuiltInSkillIndex,
+    workspaceId: String?,
+    revision: Int,
     onSelect: (String) -> Unit,
     onPreview: (BuiltInSkillRef) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val builtIns = index.entries
+    val context = LocalContext.current.applicationContext
+    val prefs = remember(context) { SkillPreferenceStore(context) }
     val sections = remember(catalog, builtIns) { skillPageSections(catalog, builtIns) }
     LazyColumn(
         modifier.fillMaxSize(),
@@ -188,13 +200,19 @@ private fun SkillsList(
                             Modifier.padding(top = 16.dp, bottom = 4.dp))
                     }
                     items(section.skills, key = { "skill:${section.kind.name}:${it.name}" }) { skill ->
-                        UtilityRow(R.drawable.ic_skills, skill.name, skillStatus(skill, catalog, builtIns)) {
+                        val mode = remember(skill, workspaceId, revision) { prefs.mode(prefs.key(skill, workspaceId)) }
+                        UtilityRow(R.drawable.ic_skills, skill.name, skillStatus(skill, catalog, builtIns, mode)) {
                             onSelect(skill.name)
                         }
                     }
                     items(section.previews, key = { "preview:${it.id}" }) { ref ->
                         val hidden = catalog.skills.any { it.name == ref.id }
-                        val detail = if (hidden) "Preview only" else "/${ref.id}"
+                        val mode = remember(ref, revision) { prefs.mode(prefs.key(index.pickerEntry(ref), null)) }
+                        val detail = when {
+                            hidden -> "Preview only"
+                            mode == SkillUse.Disabled -> "Disabled"
+                            else -> "/${ref.id} · Manual only"
+                        }
                         UtilityRow(R.drawable.ic_skills, ref.title, "v${ref.version} · $detail") {
                             onPreview(ref)
                         }
