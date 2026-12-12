@@ -67,6 +67,7 @@ import com.kaiser.rivet.runtime.ToolchainAvailability
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -183,8 +184,17 @@ internal class WorkerRunner(
                 ScopedActionReceipts.open(journal, currentWorker.id, sessionId, resuming)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
+        // Stop is recorded before the supervisor can take the admission lock and cancel
+        // this coroutine. Remember a denial by that exact owner decision, not a later tap.
+        val deniedByStop = AtomicBoolean()
         val authority = ActionAuthority(
-            ownerIsLive = { parentAuthority?.invoke() != false && pauseSignal() == null && !stoppedByUser() },
+            ownerIsLive = {
+                when {
+                    parentAuthority?.invoke() == false || pauseSignal() != null -> false
+                    stoppedByUser() -> { deniedByStop.set(true); false }
+                    else -> true
+                }
+            },
             scopeIsLive = { services.workspaceIsCurrent() && services.routes.current(config, route) && sameSkill() },
             canDispatchEffects = !resuming || receiptLog?.ownsActionJournal == true,
             unavailableToolCode = { name ->
@@ -555,6 +565,15 @@ internal class WorkerRunner(
                 runResult.messages,
                 interrupted = runResult.stopReason != AgentStopReason.Completed,
             )
+            // The loop reports a closed fence as WorkspaceChanged. Only a Stop observed at
+            // this fence before any model response or tool call is an owner cancellation.
+            if (runResult.stopReason == AgentStopReason.WorkspaceChanged && deniedByStop.get() &&
+                runResult.modelIterations == 0 && runResult.toolCalls == 0) {
+                return withContext(NonCancellable) {
+                    finalizeCancelled(currentWorker, runResult.messages, pauseReason = null,
+                        stoppedByUser = true, onUpdate = onUpdate)
+                }
+            }
             return finalizeFromResult(currentWorker, runResult, onUpdate)
         } catch (e: CancellationException) {
             return withContext(NonCancellable) {
