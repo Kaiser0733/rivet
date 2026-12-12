@@ -1,0 +1,211 @@
+package com.kaiser.rivet.browser.companion
+
+import com.kaiser.rivet.browser.companion.control.BrowserControl
+import com.kaiser.rivet.browser.companion.control.BrowserControl.Owner
+import com.kaiser.rivet.browser.companion.control.BrowserLease
+import com.kaiser.rivet.browser.companion.control.BrowserPage
+import com.kaiser.rivet.browser.companion.control.PageClass
+import com.kaiser.rivet.browser.companion.control.Revocation
+import com.kaiser.rivet.browser.companion.engine.BrowserIdleController
+import com.kaiser.rivet.browser.companion.engine.BrowserProfileStore
+import com.kaiser.rivet.browser.companion.engine.BrowserTabs
+import com.kaiser.rivet.browser.companion.engine.Load
+import com.kaiser.rivet.browser.companion.engine.ManualBrowserPort
+import com.kaiser.rivet.browser.companion.engine.Navigation
+import com.kaiser.rivet.browser.companion.engine.Navigation.History
+import com.kaiser.rivet.browser.companion.engine.TabVisit
+
+internal class ManualBrowser(
+    private val control: BrowserControl,
+    private val port: ManualBrowserPort,
+    restored: BrowserProfileStore.Layout? = null,
+    private val idle: BrowserIdleController = BrowserIdleController()
+) {
+    enum class Notice {
+        READY, UNAVAILABLE, RESTORE, BUSY, FAILED, INVALID, FULL, STOPPED, PRIVATE, PRESSURE, HELD
+    }
+
+    private val tabs = BrowserTabs(port, restored)
+    private var current: Load? = null
+    private var history = emptySet<History>()
+    private var loading = false
+    private var foreground = true
+    private var media = false
+    private var downloading = false
+
+    var changed: () -> Unit = {}
+    var origin: String? = null
+        private set
+    var notice = when {
+        !port.available -> Notice.UNAVAILABLE
+        restored != null -> Notice.RESTORE
+        else -> Notice.READY
+    }
+        private set
+
+    val slot get() = tabs.current
+    val selected get() = tabs.selected
+    val count get() = tabs.count
+    val chrome get() = control.chrome(tabs.current)
+    val manual get() = port.available && control.humanInputAllowed()
+    val closing get() = chrome.owner == Owner.OFF && tabs.live != null
+
+    fun layout() = tabs.layout()
+    fun can(action: History) = manual && !loading && !chrome.checkResult && action in history
+
+    fun go(text: String) {
+        if (!manual || text.isBlank()) return
+        val target = BrowserAddressPolicy.commit(text) ?: return show(Notice.INVALID)
+        begin(Navigation.Go(target))
+    }
+
+    fun history(action: History): Boolean {
+        if (!can(action)) return false
+        begin(action)
+        return true
+    }
+
+    private fun begin(command: Navigation) {
+        control.manual {
+            if (command is History && !can(command)) return@manual
+            val visit = tabs.activate() ?: return@manual show(Notice.UNAVAILABLE)
+            forgetView()
+            val load = Load(visit)
+            current = load
+            loading = true
+            if (!tabs.begin(load, command)) {
+                current = null
+                loading = false
+                notice = Notice.FAILED
+            } else notice = Notice.BUSY
+        }
+        changed()
+    }
+
+    fun transition(visit: TabVisit): Load? {
+        if (visit !== tabs.live || chrome.owner == Owner.OFF) return null
+        forgetView()
+        val load = Load(visit)
+        current = load
+        loading = true
+        show(Notice.BUSY)
+        return load
+    }
+
+    // Only a settled, current public view can supply a local origin or history controls.
+    fun settled(load: Load, page: BrowserPage?, site: BrowserAddressPolicy.Target?, safe: Set<History>) {
+        if (load !== current || load.visit !== tabs.live) return
+        current = null
+        loading = false
+        val valid = page?.takeIf { it.tab == tabs.current }
+        val public = valid?.privacy == PageClass.PUBLIC && site != null
+        history = if (public) safe.toSet() else emptySet()
+        origin = if (public) site?.origin else null
+        notice = when {
+            valid == null -> Notice.FAILED
+            !public -> Notice.PRIVATE
+            else -> Notice.READY
+        }
+        val visible = if (public) valid else null
+        control.observe(visible)?.let(::drain)
+        changed()
+    }
+
+    fun add() = changeTab { tabs.add() }
+    fun close() = changeTab { tabs.close() }
+    fun select(index: Int) = changeTab { tabs.select(index) }
+
+    private fun changeTab(operation: () -> BrowserTabs.Result) {
+        if (!manual) return
+        control.manual {
+            when (operation()) {
+                BrowserTabs.Result.SAME -> return@manual
+                BrowserTabs.Result.FULL -> notice = Notice.FULL
+                BrowserTabs.Result.HELD -> notice = Notice.HELD
+                BrowserTabs.Result.CHANGED -> {
+                    forgetView()
+                    notice = if (tabs.unavailable) Notice.RESTORE else Notice.READY
+                }
+            }
+        }
+        changed()
+    }
+
+    private fun forgetView() {
+        current = null
+        origin = null
+        history = emptySet()
+        loading = false
+        media = false
+        control.observe(null)?.let(::drain)
+    }
+
+    fun take() {
+        if (chrome.owner == Owner.AGENT || chrome.owner == Owner.HAND_BACK) control.revoke()?.let(::drain)
+    }
+
+    fun stop() {
+        if (chrome.paused) control.revoke(stop = true)?.let {
+            notice = Notice.STOPPED
+            drain(it)
+        }
+    }
+
+    fun handBack() {
+        val live = tabs.live ?: return
+        val request = control.resume(live.tab) ?: return
+        changed()
+        port.freshPublicView(live) { observation ->
+            control.fullSnapshot(request, observation)
+            changed()
+        }
+    }
+
+    private fun drain(ticket: Revocation) {
+        changed()
+        port.drainInput {
+            if (!control.fenced(ticket)) return@drainInput
+            if (ticket.turnOff) {
+                forgetView()
+                if (!tabs.release()) notice = Notice.BUSY
+            }
+            changed()
+        }
+    }
+
+    fun off(pressure: Boolean = false) {
+        if (pressure) notice = Notice.PRESSURE
+        control.revoke(turnOff = true)?.let(::drain)
+    }
+
+    fun activity(visible: Boolean) {
+        foreground = visible
+        changed()
+    }
+
+    fun busy(playing: Boolean, activeDownload: Boolean) {
+        media = playing
+        downloading = activeDownload
+        changed()
+    }
+
+    fun requestIdle(lease: BrowserLease, minutes: Int): Boolean {
+        val request = lease.request
+        if (control.current(request.binding, request.task, lease.token, lease.row) !== lease) return false
+        return idle.requestNext(minutes)
+    }
+
+    fun remaining(): Long? {
+        if (tabs.live == null) return null
+        return idle.remaining(foreground, chrome.owner != Owner.USER, loading, media, downloading)
+    }
+
+    fun checkIdle() {
+        if (remaining() == 0L) off() else changed()
+    }
+
+    private fun show(reason: Notice) {
+        notice = reason
+        changed()
+    }
+}

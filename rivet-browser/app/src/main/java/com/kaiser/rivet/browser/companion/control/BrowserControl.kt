@@ -6,6 +6,11 @@ import java.util.UUID
 internal class BrowserControl {
     enum class Owner { OFF, USER, HAND_BACK, AGENT, REVOKING }
 
+    class Chrome(
+        val owner: Owner, val paused: Boolean, val canResume: Boolean, val checkResult: Boolean
+    )
+
+    private var lastGrant: HandBack? = null
     private var owner = Owner.USER
     private var binding: UUID? = null
     private var page: BrowserPage? = null
@@ -31,6 +36,28 @@ internal class BrowserControl {
     fun humanInputAllowed() = owner == Owner.USER
 
     @Synchronized
+    fun chrome(tab: UUID): Chrome {
+        val grant = lastGrant
+        val resume = owner == Owner.USER && !checkResult && grant != null &&
+            grant.binding == binding && grant.task == paused && grant.page.tab == tab &&
+            page?.tab == tab && page?.privacy == PageClass.PUBLIC && page?.scope == grant.page.scope
+        return Chrome(owner, paused != null, resume, binding != null && checkResult)
+    }
+
+    @Synchronized
+    fun resume(tab: UUID): HandBack? {
+        if (!chrome(tab).canResume) return null
+        return offer(binding ?: return null, paused ?: return null, page ?: return null)
+    }
+
+    @Synchronized
+    fun manual(send: () -> Unit): Boolean {
+        if (owner != Owner.USER) return false
+        send()
+        return true
+    }
+
+    @Synchronized
     fun attach(channel: UUID): Boolean {
         if (binding != null || owner != Owner.USER) return false
         binding = channel
@@ -54,7 +81,10 @@ internal class BrowserControl {
     @Synchronized
     fun revoke(stop: Boolean = false, turnOff: Boolean = false): Revocation? {
         if (owner == Owner.OFF) return null
-        if (stop || turnOff) paused = null
+        if (stop || turnOff) {
+            paused = null
+            lastGrant = null
+        }
         lease = null
         proposal = null
         approval = null
@@ -66,10 +96,11 @@ internal class BrowserControl {
 
     // Only the local input/renderer barrier can acknowledge this ticket, never the remote run.
     @Synchronized
-    fun fenced(ticket: Revocation) {
-        if (ticket !== revocation) return
+    fun fenced(ticket: Revocation): Boolean {
+        if (ticket !== revocation) return false
         revocation = null
         owner = if (ticket.turnOff) Owner.OFF else Owner.USER
+        return true
     }
 
     @Synchronized
@@ -77,19 +108,22 @@ internal class BrowserControl {
         if (binding != channel || owner != Owner.USER || checkResult) return null
         if (paused != null && paused != task) return null
         if (reviewed != page || reviewed.privacy != PageClass.PUBLIC) return null
+        val prior = lastGrant?.page
+        if (prior != null && (prior.tab != reviewed.tab || prior.scope != reviewed.scope)) return null
         owner = Owner.HAND_BACK
         paused = task
         return HandBack(channel, task, reviewed).also { proposal = it }
     }
 
     @Synchronized
-    fun fullSnapshot(ticket: HandBack, observed: BrowserPage): BrowserLease? {
+    fun fullSnapshot(ticket: HandBack, observed: BrowserPage?): BrowserLease? {
         if (proposal !== ticket || owner != Owner.HAND_BACK) return null
         proposal = null
         if (observed != page || observed != ticket.page || checkResult) {
             owner = Owner.USER
             return null
         }
+        lastGrant = ticket
         owner = Owner.AGENT
         return BrowserLease(ticket).also { lease = it }
     }
