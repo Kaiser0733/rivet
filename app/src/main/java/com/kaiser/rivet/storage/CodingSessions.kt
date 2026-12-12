@@ -18,6 +18,7 @@ import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.ProjectInstructionFile
+import com.kaiser.rivet.agent.MovedProjectHistory
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
@@ -186,9 +187,24 @@ internal class CodingSessions(
         save(messages, interrupted, expectedSessionId = null)
 
     suspend fun setWorkspace(id: String, workspaceId: String) = onDatabase { db ->
-        val values = ContentValues().apply { put("workspace_id", workspaceId) }
-        check(db.update("sessions", values, "id=?", arrayOf(id)) == 1) { "Unknown conversation" }
+        db.beginTransaction()
+        try {
+            val old = header(db, id).workspaceId
+            val values = ContentValues().apply { put("workspace_id", workspaceId) }
+            check(db.update("sessions", values, "id=?", arrayOf(id)) == 1) { "Unknown conversation" }
+            // A future checkpoint for the new folder cannot justify trimming the old folder.
+            if (!com.kaiser.rivet.workspace.sameWorkspaceTree(old, workspaceId)) {
+                // Pre-Batch-A user messages need not have a workspace tag. Persist
+                // the move itself, not a guess about the provenance of old rows.
+                db.execSQL("INSERT OR REPLACE INTO metadata(key,value) SELECT ?, '1' " +
+                    "WHERE EXISTS(SELECT 1 FROM events WHERE session_id=?)", arrayOf(movedKey(id), id))
+                db.execSQL("UPDATE events SET summary_covered=0 WHERE session_id=? AND summary_covered=1", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
+
+    suspend fun hasMovedHistory(id: String): Boolean = onDatabase { db -> meta(db, movedKey(id)) != null }
 
     suspend fun setModelSelection(id: String, selection: SessionModelSelection) = onDatabase { db ->
         val values = ContentValues().apply {
@@ -338,6 +354,7 @@ internal class CodingSessions(
             db.delete("usage", "session_id=?", arrayOf(id))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+            db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             db.execSQL("UPDATE sessions SET interrupted=0, summary='', active_generation=active_generation+1, updated_at=? WHERE id=?",
@@ -554,6 +571,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+            db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             val promptKey = "user-prompt-session/$id"
@@ -786,8 +804,16 @@ internal class CodingSessions(
         require(bytes <= MAX_SUMMARY_BYTES)
         val oldSummary = this.summary(db, id)
         require(retained != expected || summary != oldSummary)
-        require(validProjection(expected, retained))
-        val projected = ProjectContext.projection(expected, retained, summary, target.workspaceId)
+        // Validate and hash against the *whole* active generation, but never rebuild a
+        // scoped projection from the old project's snapshots or the chat-wide summary.
+        val moved = target.workspaceId?.takeIf {
+            MovedProjectHistory.boundary(expected, it) >= 0 || meta(db, movedKey(id)) != null
+        }?.let(::MovedProjectHistory)
+        val source = moved?.view(expected) ?: expected
+        if (moved != null) require(source.isNotEmpty())
+        require(validProjection(source, retained))
+        val next = ProjectContext.projection(source, retained, summary, target.workspaceId)
+        val projected = if (moved == null) next else listOf(moved.fence()) + next
         require(AgentContext.validGroups(projected))
         val activeHash = hashMessages(projected)
         val summaryHash = hash(summary)
@@ -797,7 +823,9 @@ internal class CodingSessions(
             val through = db.rawQuery("SELECT MAX(id) FROM events WHERE session_id=?", arrayOf(id)).use {
                 it.moveToFirst(); if (it.isNull(0)) 0L else it.getLong(0)
             }
-            if (summaryCoversRemoved && summary.isNotBlank() && summary != oldSummary) {
+            // The mixed archive is not available to the model. Keep its rows for
+            // the user; a summary of one segment is not a summary of a chat prefix.
+            if (moved == null && summaryCoversRemoved && summary.isNotBlank() && summary != oldSummary) {
                 markSummarizedPrefix(db, id, expected, retained)
             }
             val prefixHash = canonicalPrefixHash(db, id, through)
@@ -1392,6 +1420,7 @@ internal class CodingSessions(
 
     private fun turnMetricsKey(sessionId: String) = "turn-metrics-$sessionId"
     private fun trimmedPrefixKey(sessionId: String) = "trimmed-prefix-$sessionId"
+    private fun movedKey(sessionId: String) = "moved-history-$sessionId"
 
     private fun decodeTurnMetrics(raw: String?): Map<Int, StoredTurnMetric> = try {
         raw?.let { json.decodeFromString(TurnMetrics.serializer(), it).entries }

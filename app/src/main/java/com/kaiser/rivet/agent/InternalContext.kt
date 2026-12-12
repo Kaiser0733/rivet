@@ -36,7 +36,7 @@ data class InternalContext(
                 SubagentContext.POOL_KIND, SubagentContext.RESULT_KIND, CompactionNotice.KIND,
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
                 CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND, MemoryProposalDeclined.KIND,
-                StarterBrief.KIND, REPEAT_REMINDER_KIND, TimeContext.KIND, ArchiveRecall.KIND,
+                StarterBrief.KIND, REPEAT_REMINDER_KIND, TimeContext.KIND, ArchiveRecall.KIND, MovedProjectHistory.FENCE,
                 TurnContext.ENVIRONMENT_KIND, TurnContext.DELEGATED_KIND) ||
             content.toByteArray(Charsets.UTF_8).size > MAX_CONTENT_BYTES ||
             digest != (if (kind == "project_snapshot") digest(encodeFiles(projectFiles)) else digest(content)) || order !in 0..255 ||
@@ -241,7 +241,7 @@ private fun InternalContext.toNativeMessage(): AgentMessage {
 }
 
 private fun InternalContext.isDisplayOnly() =
-    CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND
+    CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND || kind == MovedProjectHistory.FENCE
 
 /** Adapters see only native messages. Persistent metadata is never sent as wire fields. */
 fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,

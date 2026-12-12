@@ -46,6 +46,7 @@ import com.kaiser.rivet.agent.AgentRunControl
 import com.kaiser.rivet.agent.AgentReasoning
 import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.CompactionNotice
+import com.kaiser.rivet.agent.MovedProjectHistory
 import com.kaiser.rivet.agent.GoalCommand
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalMemoryContext
@@ -783,9 +784,13 @@ class ChatViewModel internal constructor(
 
     private fun dataEpochs(sessionId: String) = ActionDataEpochStore(dataEpochDirectory(sessionId))
 
-    private fun List<AgentMessage>.lastOtherProject(workspaceId: String?): Int = indexOfLast {
-        it.isHumanUserTurn && it.composerProjectScope == ComposerProjectScope.BoundProject &&
-            it.composerWorkspaceId != workspaceId && !sameWorkspaceTree(it.composerWorkspaceId, workspaceId)
+    private fun List<AgentMessage>.lastOtherProject(workspaceId: String?): Int =
+        MovedProjectHistory.boundary(this, workspaceId)
+
+    private suspend fun SessionRun.hasMovedHistory(workspaceId: String?): Boolean {
+        if (activeMessages.lastOtherProject(workspaceId) >= 0) return true
+        val id = value.currentSessionId ?: return false
+        return workspaceId != null && activeMessages.isNotEmpty() && sessions?.hasMovedHistory(id) == true
     }
 
     private fun scopeKey(workspace: SafWorkspace?): String = workspace?.tree?.toString() ?: "unbound"
@@ -1809,10 +1814,10 @@ class ChatViewModel internal constructor(
         }
 
     private fun SessionRun.idleContextRequest(config: ProviderConfig, workspaceId: String?, messages: List<AgentMessage>,
-                                   pinnedArchive: String, choice: UserPromptChoice): AgentRequest {
+                                   pinnedArchive: String, choice: UserPromptChoice, moved: Boolean): AgentRequest {
         val hasWorkspace = workspaceId != null
         val phoneAccess = config.type != ProviderType.Local
-        val archiveAvailable = sessions != null
+        val archiveAvailable = !moved && sessions != null
         val tools = BrowserTools.definitions +
             turnFileTools(hasWorkspace, _skillCatalog.value) +
             (if (phoneAccess) AgentToolExecutor.definitions.filter {
@@ -1820,9 +1825,9 @@ class ChatViewModel internal constructor(
             } else emptyList()) +
             (if (hasWorkspace) SubagentTools.definitions else emptyList()) +
             (if (archiveAvailable) listOf(ArchiveRecall.definition) else emptyList()) +
-            (if (value.currentSessionId != null) listOf(GoalTool.definition) else emptyList())
+            (if (!moved && value.currentSessionId != null) listOf(GoalTool.definition) else emptyList())
         val state = value
-        val refreshed = messages + GoalMemoryContext.updates(messages, workspaceId,
+        val refreshed = if (moved) messages else messages + GoalMemoryContext.updates(messages, workspaceId,
             state.goal.ownedBy(state.currentSessionId), state.memoryMarkdown)
         val current = refreshed + listOfNotNull(ArchiveRecall.event(pinnedArchive, workspaceId))
         return coordinatorRequest(config, workspaceId, current, PromptComposition.build(config, hasWorkspace, tools, choice))
@@ -1836,11 +1841,13 @@ class ChatViewModel internal constructor(
         if (!state.ready || state.projectLoading || state.streaming) return
         val ticket = generation
         val owner = selectedState
-        val pinned = state.currentSessionId?.let { sessions?.archiveTail(it) }.orEmpty()
+        val moved = state.currentSessionWorkspaceId?.takeIf { owner.hasMovedHistory(it) }?.let(::MovedProjectHistory)
+        val pinned = state.currentSessionId?.takeIf { moved == null }?.let { sessions?.archiveTail(it) }.orEmpty()
         val choice = try { owner.promptChoice() } catch (e: CancellationException) { throw e }
             catch (_: Exception) { return }
         val meter = readContextMeter(config,
-            owner.idleContextRequest(config, state.currentSessionWorkspaceId, activeMessages, pinned, choice))
+            owner.idleContextRequest(config, state.currentSessionWorkspaceId,
+                moved?.view(owner.activeMessages) ?: owner.activeMessages, pinned, choice, moved != null))
         if (ticket == generation && !selectedState.value.streaming) selectedState.update { it.copy(contextMeter = meter) }
     }
 
@@ -1887,10 +1894,12 @@ class ChatViewModel internal constructor(
                 val folderBindings = grantedFolders.snapshotForRun().filter { it.grant.read }
                 val priorPrompt = owner.activeMessages.lastOrNull { it.isHumanUserTurn }
                 val route = providerSource.composerRoutePin(snapshot.config)
+                val moved = workspaceId?.takeIf { owner.hasMovedHistory(it) }?.let(::MovedProjectHistory)
                 if ((workspaceId != null && (workspace == null || admittedProject == null)) ||
                     (workspaceId != null && priorPrompt?.composerProjectScope == ComposerProjectScope.ChatOnly) ||
                     route == null || priorPrompt?.composerRoute?.let { it != route } == true ||
-                    owner.activeMessages.lastOtherProject(workspaceId) >= 0 ||
+                    (moved != null && (priorPrompt?.composerRoute == null || moved.view(owner.activeMessages).isEmpty())) ||
+                    (workspaceId == null && owner.activeMessages.lastOtherProject(null) >= 0) ||
                     dataEpochs(sessionId).admit(scopeKey(workspace), dataScope(admittedProject, folderBindings),
                         safeToPin = owner.canAdoptLegacyDataScope(folderBindings)) != ActionDataEpochAdmission.Live) {
                     owner.failBeforeStart("Rivet couldn't verify this chat's saved scope for compaction. Nothing was sent.")
@@ -1903,7 +1912,7 @@ class ChatViewModel internal constructor(
                     scopeIsLive = { projectGrantMatches(admittedProject, workspace) &&
                         grantedFolders.isCurrent(folderBindings) && providerSource.routeIsCurrent(route) },
                 )
-                val pinnedArchive = sql.archiveTail(sessionId)
+                val pinnedArchive = if (moved == null) sql.archiveTail(sessionId) else ""
                 val choice = owner.promptChoice()
                 if (choice.mode == UserPromptMode.Custom &&
                     SecretRedactor.redact(choice.text, secrets.sensitiveValues()) != choice.text) {
@@ -1917,10 +1926,12 @@ class ChatViewModel internal constructor(
                 }.inActionScope(authority)
                 val context = ContextPreparation(sql, sessionId,
                     client, snapshot.config,
-                    UUID.randomUUID().toString(), owner.activeSummary, workspaceId,
-                    savedGoal = { owner.value.goal.ownedBy(sessionId)?.text },
-                    useRequestEstimate = true, redactions = secrets.sensitiveValues().toList()) { messages, _ ->
-                    owner.idleContextRequest(snapshot.config, workspaceId, messages, pinnedArchive, choice)
+                    UUID.randomUUID().toString(), moved?.summary(owner.activeMessages) ?: owner.activeSummary, workspaceId,
+                    savedGoal = { owner.value.goal.ownedBy(sessionId)?.takeIf {
+                        moved == null || it.workspaceId == workspaceId
+                    }?.text },
+                    useRequestEstimate = true, redactions = secrets.sensitiveValues().toList(), movedHistory = moved) { messages, _ ->
+                    owner.idleContextRequest(snapshot.config, workspaceId, messages, pinnedArchive, choice, moved != null)
                 }
                 val compacted = context.prepare(owner.activeMessages, force = true, reason = "manual")
                 if (!runRegistry.isActive(owner)) return@launchRun
@@ -2954,7 +2965,7 @@ class ChatViewModel internal constructor(
                     interruptedTurn = true)
                 return@launchRun
             }
-            val workspaceChangedForHistory = activeMessages.lastOtherProject(projectId) >= 0
+            val workspaceChangedForHistory = owner.hasMovedHistory(projectId)
             val restrictedHistory = chatOnly || lostProject || workspaceChangedForHistory
             val localToolBlock = if (selectedWorkspace != null && snapshot.config.type == ProviderType.Local &&
                 !starterOpening) {
@@ -2965,6 +2976,7 @@ class ChatViewModel internal constructor(
             } else null
             val workspace = selectedWorkspace.takeIf { localToolBlock == null }
             val workspaceId = workspace?.tree?.toString()
+            val movedHistory = workspaceId?.takeIf { workspaceChangedForHistory }?.let(::MovedProjectHistory)
             if (goalChain != null && (goalChain.workspaceId != workspaceId || !goalRoundAllowed(revision))) {
                 return@launchRun
             }
@@ -3072,7 +3084,9 @@ class ChatViewModel internal constructor(
             if (!chatOnly && !lostProject && sessionId != null) {
                 val scope = dataScope(admittedProject, liveFolderBindings)
                 val other = activeMessages.lastOtherProject(projectId)
-                val hasCurrentTail = activeMessages.drop(other + 1).any { it.isHumanUserTurn &&
+                val hasCurrentTail = activeMessages.getOrNull(other)?.validatedContext()?.let {
+                    it.kind == MovedProjectHistory.FENCE && it.workspaceId == projectId
+                } == true || activeMessages.drop(other + 1).any { it.isHumanUserTurn &&
                     it.composerProjectScope == ComposerProjectScope.BoundProject &&
                     (it.composerWorkspaceId == projectId || sameWorkspaceTree(it.composerWorkspaceId, projectId))
                 }
@@ -3308,24 +3322,16 @@ class ChatViewModel internal constructor(
                 (if (!restrictedHistory && sessionId != null) listOf(GoalTool.definition) else emptyList())
             val composed = PromptComposition.build(snapshot.config, workspaceId != null, tools, choice)
             fun isolatedMessages(messages: List<AgentMessage>): List<AgentMessage> {
-                if (!restrictedHistory) return messages
+                // Moved-project slices are prepared before budgeting, not just before transport.
+                if (!restrictedHistory || movedHistory != null) return messages
                 if (lostProject) {
                     val currentUser = messages.indexOfLast { it.isHumanUserTurn }
                     return if (currentUser >= 0) messages.drop(currentUser) else emptyList()
                 }
                 if (!chatOnly) {
-                    val lastOther = messages.lastOtherProject(projectId)
-                    val start = messages.indices.firstOrNull { i ->
-                        i > lastOther && messages[i].isHumanUserTurn &&
-                            messages[i].composerProjectScope == ComposerProjectScope.BoundProject &&
-                            (messages[i].composerWorkspaceId == projectId ||
-                                sameWorkspaceTree(messages[i].composerWorkspaceId, projectId))
-                    } ?: return emptyList()
-                    val admittedContext = messages.subList(lastOther + 1, start).filter {
-                        val observation = it.validatedContext()
-                        observation != null && observation.workspaceId == workspaceId
-                    }
-                    return admittedContext + messages.drop(start)
+                    // A local model unable to use project tools has no compaction
+                    // store, but still must not see the preceding project.
+                    return projectId?.let { MovedProjectHistory(it).view(messages) }.orEmpty()
                 }
                 val lastProject = messages.indexOfLast {
                     it.isHumanUserTurn && it.composerProjectScope != ComposerProjectScope.ChatOnly
@@ -3401,12 +3407,15 @@ class ChatViewModel internal constructor(
             } else emptyList()
             val recalledAnswer = ArchiveRecall.exactAnswer(prompt, recallWindows)
             val redactions = promptSecrets
-            // A separate summarizer must not receive a broader projection than the main
-            // request. A long Chat only turn can stop visibly rather than crossing scope.
-            val context = ContextPreparation(sessions.takeUnless { restrictedHistory }, sessionId, metered, snapshot.config,
-                turnId, owner.activeSummary.takeUnless { restrictedHistory }.orEmpty(), workspaceId, currentRequest = acceptedUser?.text,
-                savedGoal = { owner.value.goal.ownedBy(sessionId)?.text.takeUnless { restrictedHistory } }, useRequestEstimate = true,
-                redactions = redactions,
+            // A verified moved project can compact only the segment visible to the
+            // coordinator. Chat-only and inaccessible projects still have no summary path.
+            val context = ContextPreparation(sessions.takeUnless { restrictedHistory && movedHistory == null },
+                sessionId, metered, snapshot.config, turnId,
+                movedHistory?.summary(owner.activeMessages) ?: owner.activeSummary.takeUnless { restrictedHistory }.orEmpty(),
+                workspaceId, currentRequest = acceptedUser?.text,
+                savedGoal = { owner.value.goal.ownedBy(sessionId)?.takeIf {
+                    !restrictedHistory || movedHistory != null && it.workspaceId == workspaceId
+                }?.text }, useRequestEstimate = true, redactions = redactions, movedHistory = movedHistory,
                 onCompactionStarted = {
                     if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = true) }
                 }) { messages, _ ->
@@ -3703,7 +3712,8 @@ class ChatViewModel internal constructor(
                 canUndoProjectDelete = { path -> checkpoints?.canUndoDelete(path) == true },
                 onContextLimitObserved = { error, estimate ->
                     ModelLimitLearningPolicy.observeContext(
-                        snapshot.config, snapshot.config.model, error, estimate,
+                        snapshot.config, snapshot.config.model, error,
+                        if (movedHistory == null) estimate else context.footprint(durable),
                     )?.let { learned ->
                         context.learnedPromptCap = learned.promptCap
                         persistLearning(learned.learning)
