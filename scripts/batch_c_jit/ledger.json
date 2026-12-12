@@ -1,0 +1,283 @@
+{
+  "base": "c66255af8d1910612abe9c17fa8e88eac443d86e",
+  "baseTree": "23aa3dcb388b2f45ca694f58746d74334cb8f038",
+  "candidateTrees": {
+    "app/src/main": "8e128b3f113cd2cbff058f0e6c5dba2e0a18b39d",
+    "app/src/test": "41ceb1d810f2452d33de79b213f402e381253e3a",
+    "terminal-emulator/src/main": "ba4815d944a73a46d6c3a55a50d0656e133a2a2e",
+    "toolchain": "93d1ee55fccc69ff8acaadb688ab006f09ae2db2"
+  },
+  "probes": {
+    "app/src/test/java/com/kaiser/rivet/agent/BuiltinDeadlineJiTTest.kt": "0ad48962fd84edd2e93bdf1bf724532a9c3a6f5489e3b710ecba77be3ee78b65",
+    "app/src/test/java/com/kaiser/rivet/chat/ShellUserFlowJiTTest.kt": "62072feda97d28b0dcfed07cbc25120ba4def994ee4f6b0fd64346d33be5ad20",
+    "app/src/test/java/com/kaiser/rivet/chat/TerminalTurnJiTTest.kt": "a51e92fb763fdb39517d4f445fa3f0ed5f4df9398507ea7f43d9235c9b9c1ba0",
+    "app/src/test/java/com/kaiser/rivet/runtime/BuiltinAddressSpaceJiTTest.kt": "cfaf89092e6e4c7796a706bde9dbf3cd73f88c701975032005ee7c3ce4ea2390",
+    "app/src/test/java/com/kaiser/rivet/runtime/BuiltinFetchJiTTest.kt": "b85d86c5ff26f67b2fe0986ac3f8a88a18c949fd4e69dc7ed6f86d80de363e88",
+    "app/src/test/java/com/kaiser/rivet/runtime/BuiltinOutputJiTTest.kt": "db3d86d6860f702933f17d339538ce5b75242d650c83c0c27eed6f1a2428caa5",
+    "app/src/test/java/com/kaiser/rivet/runtime/BuiltinPipJiTTest.kt": "dd63df57235c28c6211f3b48918ea5c354c0ecf802cbe06bf391b1a48c7b36af",
+    "app/src/test/java/com/kaiser/rivet/runtime/BuiltinShellJiTTest.kt": "67ab1ce477ddcf32c4eee02b369216b73c0a9fb5ead4a90ada317b0afe1c3c6d",
+    "app/src/test/java/com/kaiser/rivet/runtime/BuiltinTerminalJiTTest.kt": "c0f7e1f82ef6633e7bd10b514cc3a7d338ab8d0771eec89eea67599a529289a6",
+    "app/src/test/java/com/kaiser/rivet/runtime/TermuxSharedProjectTest.kt": "0009ee0a926e512b2a959e9b659da03d5663eba560557425947d55b336a52761"
+  },
+  "parentAssertions": {
+    "agent.BuiltinDeadlineJiTTest#executorPassesOneBudgetToTheExistingSinkAndStillRequiresApproval": "BuiltinDeadlineJiTTest.kt:34",
+    "agent.BuiltinDeadlineJiTTest#explicitLongForegroundBudgetIsDiscoverableNotAnUnboundedDefault": "BuiltinDeadlineJiTTest.kt:17",
+    "chat.ShellUserFlowJiTTest#ownerSwitchAndRouteChange": "ShellUserFlowJiTTest.kt:115",
+    "chat.TerminalTurnJiTTest#chatStopEndsOnlyTheSelectedTurnAndMarksTheCommandStopped": "TerminalTurnJiTTest.kt:127",
+    "chat.TerminalTurnJiTTest#processesStopEndsTheApprovedLongCommandWithoutReplay": "TerminalTurnJiTTest.kt:128",
+    "runtime.BuiltinAddressSpaceJiTTest#freshInterpreterCanMapTlsUnderVirtualPressureWithoutMoreResidentMemory": "BuiltinAddressSpaceJiTTest.kt:35",
+    "runtime.BuiltinAddressSpaceJiTTest#virtualBackstopRemainsFiniteWhilePssAndDisabledGatesStayUnchanged": "BuiltinAddressSpaceJiTTest.kt:47",
+    "runtime.BuiltinFetchJiTTest#cleanAndUpgradeFarmsExposeNativeDownloadersNeverBusyboxWget": "BuiltinFetchJiTTest.kt:51",
+    "runtime.BuiltinOutputJiTTest#aNoisyLongRunCannotKeepGrowingItsSpillOrOfferAnIncompleteHandle": "BuiltinOutputJiTTest.kt:19",
+    "runtime.BuiltinPipJiTTest#missingBundleDoesNotPassADirectoryAsACertificateFile": "BuiltinPipJiTTest.kt:24",
+    "runtime.BuiltinPipJiTTest#pipAndCurlGetTheSameRealBundleWithoutInheritingTrustExceptions": "BuiltinPipJiTTest.kt:15",
+    "runtime.BuiltinShellJiTTest#aDifferentExportBeforeTheLeaseInvalidatesTheEarlierApproval": "BuiltinShellJiTTest.kt:138",
+    "runtime.BuiltinShellJiTTest#historyIsPrivateRedactedAndResettable": "BuiltinShellJiTTest.kt:116",
+    "runtime.BuiltinShellJiTTest#omittedFolderAndExportsSurviveButApprovalPinsTheExactTarget": "BuiltinShellJiTTest.kt:123",
+    "runtime.BuiltinShellJiTTest#overlappingOwnerCannotRaceAndStopDoesNotPublishPartialState": "BuiltinShellJiTTest.kt:183",
+    "runtime.BuiltinShellJiTTest#unsuccessfulOrEscapedCommandsCannotReplaceGoodState": "BuiltinShellJiTTest.kt:166",
+    "runtime.BuiltinTerminalJiTTest#longBudgetReachesTheForegroundSinkOnce": "BuiltinTerminalJiTTest.kt:89",
+    "runtime.BuiltinTerminalJiTTest#pipDistinguishesBadTagsFromIndexOrCertificateFailuresWithoutRetry": "BuiltinTerminalJiTTest.kt:76",
+    "runtime.BuiltinTerminalJiTTest#stopIsOwnedByItsTurnAndDoesNotReplayOrPoisonTheNextTurn": "BuiltinTerminalJiTTest.kt:100",
+    "runtime.BuiltinTerminalJiTTest#stoppedAndRevokedTurnsAreRefusedBeforeLaunch": "BuiltinTerminalJiTTest.kt:118",
+    "runtime.TermuxSharedProjectTest#batchCBuildAndModelTreeRoundTripsAtTheByteLimit": "TermuxSharedProjectTest.kt:916",
+    "runtime.TermuxSharedProjectTest#batchCBusyCheckoutIsNotDeletedUntilTheOwningProcessExits": "TermuxSharedProjectTest.kt:1001",
+    "runtime.TermuxSharedProjectTest#batchCIncompressibleInputAndNewOutputCrossSeveralCallbacksOnce": "TermuxSharedProjectTest.kt:930",
+    "runtime.TermuxSharedProjectTest#batchCLegacyAndUnrelatedFoldersDoNotDisablePrivateCommands": "TermuxSharedProjectTest.kt:949",
+    "runtime.TermuxSharedProjectTest#batchCOverCapExplainsHowToKeepTheLargeTreeAndUseItsSourceFolder": "TermuxSharedProjectTest.kt:1084",
+    "runtime.TermuxSharedProjectTest#batchCProviderGrantRemapAfterCallbackCannotPublishToEitherTree": "TermuxSharedProjectTest.kt:1122",
+    "runtime.TermuxSharedProjectTest#batchCRecoveryReachedThroughAHomeAliasSurvivesUnrelatedCleanup": "TermuxSharedProjectTest.kt:1181",
+    "runtime.TermuxSharedProjectTest#batchCReopenedChatReapsItsVerifiedAbandonedCheckoutOnly": "TermuxSharedProjectTest.kt:980",
+    "runtime.TermuxSharedProjectTest#batchCReplacingAFileWithEqualBytesDoesNotAuthorizeDeletingItsNewInode": "TermuxSharedProjectTest.kt:1140",
+    "runtime.TermuxSharedProjectTest#batchCStoppedActionCannotPublishAnAlreadyReturnedCheckout": "TermuxSharedProjectTest.kt:1040",
+    "runtime.TermuxSharedProjectTest#batchCStoppedUploadDoesNotRunAndItsVerifiedSeedCanBeReaped": "TermuxSharedProjectTest.kt:1103",
+    "runtime.TermuxSharedProjectTest#batchCTruncatedPageAfterCommandNeverPublishesOrReplays": "TermuxSharedProjectTest.kt:1057"
+  },
+  "controls": [
+    "chat.TerminalTurnJiTTest#stoppingAnApprovalInvalidatesItsLateAnswer",
+    "runtime.TermuxSharedProjectTest#batchCLargeGeneratedOutputStaysInRecoveryAndDoesNotBlockLaterCommands",
+    "runtime.TermuxSharedProjectTest#batchCOneOverTheEntryLimitNeverRunsOnAnIncompleteTree",
+    "runtime.TermuxSharedProjectTest#batchCRecoverySelectedAsAProjectCannotBeReaped",
+    "runtime.TermuxSharedProjectTest#batchCReplacedEditedOrRedirectedCheckoutsRemainUntouched",
+    "runtime.TermuxSharedProjectTest#pairedProjectCommandsUseTheChosenFolderAndRespectDenial",
+    "runtime.TermuxSharedProjectTest#pairedPythonPreflightReadsLocalDataAndSavesTheSameResult"
+  ],
+  "jni": {
+    "sha256": "dff16dc6a9c3ee0644ef7409a283fd47fe6e3c12c49e1b13653f26f1dfff4cc3",
+    "parentAssertions": {
+      "runtime.LongForeground#aThreeSecondMarginPastTheOldCap": "LongForeground.kt:96"
+    }
+  },
+  "host": {
+    "matchedMethods": 39,
+    "parentRed": 32,
+    "candidateGreen": 39,
+    "notes": "Optional JNI wall-clock probe is separate. Default paths use offline API 28 fixtures, mocks and host shells, not live providers or a phone.",
+    "parentAppRuntimeSHA256": "2f542d4dbfa08469f6afd1d0b217de5eaf14c585654d476bba72e46ed360bf27",
+    "candidateAppRuntimeSHA256": "b69a7f4a40f40abc7adc1d89c1837a5c56a1a38a249f0c625c423aeb4ca1bcf6",
+    "commonProbeJarSHA256": "e4a164335218050fddaaa6bb7bb94362a31c8552908effb2b6d6e10324dd55bc"
+  },
+  "observations": {
+    "app": {
+      "methods": 2674,
+      "files": 448,
+      "totals": {
+        "pass": 2674
+      },
+      "issues": {}
+    },
+    "terminal-emulator": {
+      "methods": 2,
+      "files": 1,
+      "totals": {
+        "pass": 2
+      },
+      "issues": {},
+      "task": "executed"
+    },
+    "elapsedSeconds": 385,
+    "wallMs": {
+      "parent": 120283,
+      "candidate": 123214
+    },
+    "sourceTree": "a3c9929dbdcffe10055567b60a4066280353c9e9",
+    "firstFull": {
+      "sourceTree": "f49a71e91dc4c3b789c94ef8a87c27e806898346",
+      "app": {
+        "methods": 2674,
+        "pass": 2671,
+        "assertionFailures": [
+          "chat.CoordinatorBudgetTest#emptyCloudProjectPinsTheSyntheticBaseline",
+          "chat.CoordinatorBudgetTest#emptyCloudProjectPinsTheDeepSeekIdFixture",
+          "chat.CoordinatorBudgetTest#loopbackChatBodiesPreserveEarlierBytesWhenTwoMessagesAreAppended"
+        ]
+      },
+      "terminal-emulator": {
+        "methods": 2,
+        "pass": 2,
+        "task": "executed"
+      }
+    },
+    "secondFull": {
+      "sourceTree": "a3c9929dbdcffe10055567b60a4066280353c9e9",
+      "app": {
+        "methods": 2674,
+        "pass": 2672,
+        "assertionFailures": [
+          "chat.ChatViewModelTest#turnRunsUnderForegroundServiceWithOngoingNotificationAndStopsOnEnd",
+          "chat.NativeGrantEgressJiTTest#retainedSecondaryFolderCanCompleteTheSameTitleHttpSend"
+        ]
+      },
+      "terminal-emulator": {
+        "task": "up-to-date"
+      }
+    },
+    "isolated": {
+      "parent": {
+        "foregroundService": {
+          "fg-24": {
+            "run": 24,
+            "failed": 0
+          },
+          "fg-60": {
+            "run": 60,
+            "failed": 0
+          },
+          "fg-one-60": {
+            "run": 60,
+            "failed": 0
+          }
+        },
+        "title": {
+          "run": 12,
+          "failed": 0
+        },
+        "controlledServiceObserver": "work=false active=0 held=1 stoppedBefore=false stoppedAfter=true",
+        "separateServiceObservers": {
+          "groups": [
+            60,
+            120,
+            12,
+            12,
+            12,
+            12,
+            12,
+            12
+          ],
+          "firstReadMisses": 0,
+          "limit": "No missed first reading in these instrumented variants; service state after original test teardown unknown."
+        }
+      },
+      "candidate": {
+        "foregroundService": {
+          "fg-24": {
+            "run": 24,
+            "failed": 1
+          },
+          "fg-60": {
+            "run": 60,
+            "failed": 1
+          },
+          "fg-one-60": {
+            "run": 60,
+            "failed": 0
+          }
+        },
+        "title": {
+          "run": 12,
+          "failed": 0
+        },
+        "controlledServiceObserver": "work=false active=0 held=1 stoppedBefore=false stoppedAfter=true",
+        "separateServiceObservers": {
+          "groups": [
+            60,
+            120,
+            12,
+            12,
+            12,
+            12,
+            12,
+            12
+          ],
+          "firstReadMisses": 0,
+          "limit": "No missed first reading in these instrumented variants; service state after original test teardown unknown."
+        }
+      }
+    },
+    "ordinaryWire": {
+      "parent": [
+        {
+          "clockNormalizedBytes": 21803,
+          "tools": 54,
+          "clockNormalizedSHA256": "077ccc558d7af8d08a4d6ef13530d79456c785cee8fdc6ce1d267447d2dc19a3"
+        },
+        {
+          "clockNormalizedBytes": 22184,
+          "tools": 54,
+          "clockNormalizedSHA256": "b9ca44bc2d8b26c81e4796b3f699eb752775112aa430aeb5ad0b35d3fabe263a"
+        },
+        {
+          "clockNormalizedBytes": 1183,
+          "tools": 1,
+          "clockNormalizedSHA256": "54cc5cde9afd7688c90b1f59845c1e184dca71ba49e7287f657191ab3606b511"
+        }
+      ],
+      "candidate": [
+        {
+          "clockNormalizedBytes": 21787,
+          "tools": 54,
+          "clockNormalizedSHA256": "3812fb0bc2f92f6e2197366ee27de1d6f3a31af85f91945b32666b57ed47c581"
+        },
+        {
+          "clockNormalizedBytes": 22168,
+          "tools": 54,
+          "clockNormalizedSHA256": "913078816bb975326f898495eea1fa5bb843c7882a0186075214efe11b32adae"
+        },
+        {
+          "clockNormalizedBytes": 1183,
+          "tools": 1,
+          "clockNormalizedSHA256": "54cc5cde9afd7688c90b1f59845c1e184dca71ba49e7287f657191ab3606b511"
+        }
+      ]
+    },
+    "coordinator": {
+      "systemBytes": 660,
+      "toolBytes": [
+        15840,
+        15824
+      ],
+      "localTokenEstimates": {
+        "testLabel": [
+          7243,
+          7238
+        ],
+        "deepSeekLabel": [
+          7250,
+          7245
+        ]
+      },
+      "appendByte": 780,
+      "priorBodySHA256": [
+        "860e65277a329c43afca00e27e00402b808ab50f0cd53f7aaf78adecb820af54",
+        "828b0db3f1132790ecf06c90062314d7a85aa6cfa6627a67f6fcbc1245a622b6"
+      ]
+    },
+    "python": {
+      "version": "3.12.16",
+      "default": {
+        "pass": 129,
+        "skipped": 3
+      },
+      "sharedSSLAndUnicode": {
+        "pass": 132,
+        "skipped": 0
+      }
+    },
+    "wallProbe": {
+      "requestMs": 600000,
+      "classJarSHA256": "6ab0c95701f87d165e44406ea1ca19f46c5a6c0b36feb6af6acced9e98b41d71",
+      "parent": "elapsed=120283 cap=120000 timeout=true exit=-9 out=8216 err=8216 cached=true",
+      "candidate": "elapsed=123214 cap=600000 timeout=false exit=0 out=8216 err=8216 cached=true"
+    }
+  }
+}

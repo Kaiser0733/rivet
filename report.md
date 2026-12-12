@@ -1,3 +1,99 @@
+# Batch C | Built-in terminal and Termux · 12 December 2026
+
+**The focused terminal checks passed. The full rerun passed, but two observations remain intermittent.** The host checks below do not establish a handset parity percentage. The 80–90% target is about useful tasks, not the fraction of green tests.
+
+Branch `fix/rivet-3-batch-c` from [c66255af](https://github.com/Kaiser0733/rivet/commit/c66255af8d1910612abe9c17fa8e88eac443d86e) (tree `23aa3dcb388b2f45ca694f58746d74334cb8f038`). The tested code/test snapshot before this report and replay files has tree `a3c9929dbdcffe10055567b60a4066280353c9e9`. Runtime and test source pins are in [the ledger](scripts/batch_c_jit/ledger.json). GPT-6.3 Astra Max subagents implemented, tested and integrated C. Maki coordinated. No APK, version change, live model run, PR, merge or release here.
+
+## What changes for a project
+
+1. **Python TLS.** A library can fail to map even when resident memory is available. `CommandProcess.kt` adds 128 MiB of virtual mapping room to the existing 3× backstop (896–2,432 MiB when enabled). The 256–768 MiB resident tree budget, child limit and disabled setting stay intact. A host interpreter with 767 MiB of virtual space occupied failed to map libssl on the parent. The candidate imported it with certificate and hostname checks enabled and live RSS below 256 MiB. This proves the mechanism, not a cure for every Android loader failure. No automatic retry.
+2. **Time and Stop.** Built-in `run_command` defaults to 120,000 ms. Request `timeout_ms: 600000` for ten minutes or up to `1800000` for thirty. The budget reaches the command, not just the schema. The owning turn registers Stop before the foreground child launches. Chat Stop and Processes Stop cancel without replay. A stop is not rollback: edits already made may still sync during cleanup. Output keeps a 4 KiB head and tail per stream. Above 16 MiB of combined command spill, the incomplete file is discarded with a warning, not a misleading full-output handle. This is not an Android foreground service. Termux still waits at most 120 seconds for the command and cannot guarantee remote children died after timeout or Stop.
+3. **pip.** Point pip 24's requests at the shipped CA file alongside curl and Python. Clear ambient pip overrides, disable config and version checks, use a 30-second request timeout. Without a bundle, give OpenSSL a directory rather than a false CA filename. Direct install errors distinguish index/certificate evidence from incompatible wheel tags. “No matching distribution” alone does not prove why installation failed. No Android wheel supply or mobile-network reliability guarantee.
+4. **Working state.** A successful coordinator foreground command can change project-relative directory and keep simple exported variables across calls. For example: `cd src && export COLOR=blue`, then run `pwd` with no cwd. Use explicit `.` for root, `unset COLOR` to remove a value, `history` for up to 24 summaries without argument replay, `history -c` to clear them, and `rivet-reset` to recover even if the last folder disappeared. Failed or stopped commands do not publish new state. Review shows the inherited folder and variable names. The reviewed state is checked again under the command lock. A stale folder refuses instead of silently redirecting.
+5. **Downloads.** `wget [-q] [-O FILE|-] URL` and fallback `curl [-fsSL] [-o FILE|- | -O] URL` cover single-URL HTTP(S) GETs with prepared arm64 Python. An executable system curl takes precedence. The fallback rejects insecure flags, credentials in URLs and HTTPS downgrades, ignores proxy settings, and reports HTTP errors even with quiet flags. It replaces explicit output only on success and refuses remote-name clobbering. It is not a full GNU wget or curl implementation.
+
+`ProjectShell.kt`, `ChatViewModel.kt`, `AgentToolExecutor.kt` and the native command runner carry state without keeping a live shell or a project state file. A separate FD 9 is reserved on recognized mutations. The frame is bounded to 16 KiB and up to 24 names with 256-character values. Reserved and credential-like names, known prompt secrets and common secret patterns are filtered. This is **not** a secret store. Arbitrary variable contents cannot be assumed private. Only the same session, project, grant/data scope, route and autonomy mode can reuse a slot. Workers do not borrow it. Another chat does not inherit it. Scope changes on binding, project moves, session deletion, eviction (16 slots) or a fresh VM/process start clean. No persistent PTY, functions, full shell syntax or background lifetime is implied.
+
+## Termux bridge
+
+- A provider-only checkout used to have to fit in one argument and reply: 128 entries, 32 KiB of files and 8 KiB of names. Three stale or unrelated HOME copies could disable every new checkout. `TermuxFolderCopy.kt`, `TermuxCheckout.kt` and `termux_checkout.py` now admit **4,096 entries, 8 MiB of files and 256 KiB of names**. Compressed 40 KiB pages fit the 96 KiB transport guards. Only the last upload carries the command. Unchanged files need no second full transfer. No automatic command replay, ignored project files or new AI call.
+- Direct shared projects still use the existing identity, grant and lock checks. A too-large private tree never runs as a partial copy. A sparse 500 MiB model blocked a full private checkout, not its separate source subfolder or directly picked originals. Use a narrower `cwd` or select the directly shared subfolder via Projects → Move this chat. The user needs a separately installed, authorized Termux and Python 3 there for private copies.
+- No stale-count gate or checkout deletion by name. Cleanup considers at most eight saved receipts from up to 32 per scope. It checks for changes, busy copies, identity replacement and projects adopted directly or through HOME aliases. Unknown, unverified or edited recovery folders may remain. The bridge rechecks Stop and provider grants before dispatch and copy-back. A late failure can still leave **partial provider changes**. A recovery path is not a whole-tree rollback. Locks cannot control arbitrary outside writers or already-dispatched Termux children.
+- A helper-only stress run hit 4,096 entries and the name limit together. An 8 MiB incompressible in-place rewrite took **410** helper calls (204 uploads, one command, 204 downloads, one cleanup). Use direct sharing for large binaries. Host timing is not Android Binder latency.
+
+## Proof, including the parent failures
+
+**Unfiltered one-worker Gradle:** 2,674/2,674 app and 2/2 terminal, final invocation 6m25s. No errors, duplicate methods, skips or failures. An earlier 163/164 smoke run exposed a stale wget symlink in an upgrade fixture. The candidate now reads and repairs explicit link targets; that check passed on the final snapshot. The smoke run is not part of the totals.
+
+| Unfiltered invocation | App | Terminal |
+|---|---:|---:|
+| Before the coordinator test-only update, tree `f49a71e91dc4c3b789c94ef8a87c27e806898346` | 2,671/2,674 | 2/2 executed |
+| Final code/test tree, first pass | 2,672/2,674 | Up-to-date, same inputs |
+| Same tree, both tasks forced again | 2,674/2,674 | 2/2 |
+
+The first three failures were old exact-size checks in `CoordinatorBudgetTest.kt`. Only that file changed between passes one and two. It now pins the smaller observed values and checks both entire parent request digests after restoring only the approved schema fields. No production code changed between the three passes. Counts are not additive.
+
+**Two intermittent checks remain open.** Both passed in the first and third runs but failed in the second. Neither test was changed.
+
+- `NativeGrantEgressJiTTest.retainedSecondaryFolderCanCompleteTheSameTitleHttpSend`, line 164: after the allowed title HTTP request count was verified, the previously captured UI state lacked the expected answer. The same fixture passed 12/12 isolated repetitions on each side. This observation also appears in the inherited record. No claim that the timing issue is fixed.
+- `ChatViewModelTest.turnRunsUnderForegroundServiceWithOngoingNotificationAndStopsOnEnd`, line 3049: the notification started, work was already inactive and turn count zero, but the service shadow did not yet show itself stopped after a main-looper drain. Isolated, unchanged runs were 144/144 on the parent and 142/144 here (24 + 60 with three visible processors, 60 with one). Both candidate misses were at that same assertion. `ManagedProcesses` and `PersistentProcessService` are byte-identical source across these trees. The completed chat UI, removal of the turn and delivery of the service’s idle-state notification are separate observations: the happy path can publish `streaming=false` during `finish` before `releaseTurn` in the cleanup block.
+- In a **separate** test-only fixture, holding just the service observer’s dispatch gave zero turns and `stopped=false` after the looper drain on **both** trees. Releasing its one pending callback changed both to `stopped=true`. Two further diagnostic variants retained the first-read assertion and would check again only on a miss. Both sides saw no first-read misses in these variants (60 + 120 + six fresh groups of 12 per side). The additional logging could change timing, so there is no natural late-stop measurement. This shows a possible ordering, not proof of what happened after the two original failures were torn down. Verify actual notification removal on the handset.
+
+- **Matched replay:** 39 methods from ten source files compiled once against the exact Gradle-built parent, then the same test jar run against both app runtimes. Parent **7 passed, 32 expected assertion failures** (17 built-in, 3 chat, 12 bridge). Candidate **39 passed, no skips or errors**. The seven controls include late approval after Stop, four Termux bounds/recovery checks and the two paired routes below. Each expected parent failure is pinned by method and assertion site, not a setup exception, skipped test or compilation error. The replay overlaps the suite; do not add the counts. Robolectric also printed SQLite CloseGuard warnings. These runs do not certify resource cleanup.
+- **Entry points:** a five-turn `ChatViewModel.send` fixture uses Ask and approval, a nested folder, a second chat, return to the owner and a model switch. The parent loses the folder at turn two. Independent cases stop an approved command from chat or the process list, check Stop in another chat, and reject a late approval. The five-turn test uses a fake provider, host shell and process adapter. The Stop tests control the process boundary. None is a phone UI or touch test.
+- **Separate wall-clock run:** A 123-second ANSI/noisy command requested 600,000 ms. Parent applied 120,000 ms, timed out at 120,283 ms and exited −9. Candidate finished in 123,214 ms with exit 0, the expected tail and bounded stdout/stderr (8,216/8,216 characters), plus a cache handle. This used the production runtime budget, bounded capture, JNI start/wait/stop and timeout helper. Linux `/bin/sh` and a `/proc/self/fd` stream adapter replace Android shell and descriptor plumbing. Not a continuous 30-minute soak.
+- **Python 3.12.16:** 132 discovered, 129 passed and 3 skipped on the default interpreter. Rebuilt shared `_ssl` and `unicodedata` from matching [CPython](https://github.com/python/cpython/tree/2c2462afc5d978d31f3d073001fc202d269917ff) against host headers/OpenSSL; **132/132** with that extension directory on `PYTHONPATH`. Includes the shipped pip 24 wheel installing a benign pure wheel from loopback HTTPS, wrong CA rejection, verified downloader redirects, downgrade refusal and short/failed output preservation. No public package index or native Android wheel tested.
+- **Native:** Linux owner-death check passed for shell and detached descendant. 12 legacy and 12 state-channel calls preserved separate streams, NULs and exit status without descriptor growth. NDK r27c API 26 command source compiled with warnings as errors for arm64, arm32, x86 and x86_64. Compilation is not Android execution.
+- **Ordinary requests:** `BatchBWireControlTest` exercises a project read, follow-up and chat-only attachment. Clock-normalized UTF-8 bytes (parent → candidate): **21,803 → 21,787; 22,184 → 22,168; 1,183 → 1,183**, with 54/54/1 tools. The deliberate wire change is the built-in `run_command` timeout description and maximum. Reversing only those restores the parent’s complete request hashes. The two project requests keep identical tool lists within the run and append history. The separate empty 53-tool coordinator fixture kept its 660-byte system text. Tool bytes fell from 15,840 to 15,824. Estimated inputs went from 7,243 to 7,238 for the test label and 7,250 to 7,245 for the DeepSeek label. Two loopback bodies were 20,538 and 20,618 bytes (each −16), with the append still at byte 780. This schema update can invalidate an old warm prefix. Byte counts are **not** provider tokenization, cache hits, billing or task-quality measurements.
+
+## Workload scorecard
+
+Twelve workload families were selected before scoring. The first two ran on both routes through the tool loop, permissions and a test documents provider. Termux service dispatch and callbacks used a host fixture, not the Termux UID. No family has a matched phone verdict. Do not weight these rows as equal shares of real usage.
+
+| Task family | Built-in host evidence | Termux evidence / remaining gap |
+|---|---|---|
+| 1. Nested edits | Denial caused no write; Unicode file round-trip in a folder with a space | Same controls passed |
+| 2. Python data check | Read CSV, wrote and read back sum 11 | Same result |
+| 3. TLS under virtual load | Pressure fixture with real host SSL | Device mapping not compared |
+| 4. Package install | Trusted local index worked; wrong CA rejected | Real index and Termux not compared |
+| 5. Verified transfers | Both fallback names tested with local TLS | System curl and Termux device behavior open |
+| 6. Explicit long foreground | Budget and wall-clock fixture | Separate 120 s command wait remains |
+| 7. Cross-call working state | Owner-only cwd, filtered exports, history, reset | No persistent Termux-shell parity claim |
+| 8. Noise, Stop and fresh run | ANSI, bounded spill, routing and fresh run fixtures | No proof external child stopped |
+| 9. Large workspace | No matched large built-in benchmark | 512 entries / 8 MiB fixture; oversized checkout fallback |
+| 10. Native package such as onnxruntime | Error handling only; no usable wheel demonstrated | Also untested |
+| 11. Real HOME and package ecosystem | Not equivalent to Termux | Existing external route; actual device untested |
+| 12. Work outliving a turn | No new background lifetime | External lifetime and later effects unverified |
+
+**One combined A–D handset check, not another C-only build:** on an existing small project, exercise verified Python networking and a compatible package; change directory and export a benign value across calls; switch owner, switch model and reset; cross the old two-minute boundary and Stop a noisy command from both surfaces; verify a fresh session and no late writes. Check direct and provider-only subfolders with real Termux, aliases, grant revocation, dirty recovery and a large project. Check screen-off, thermal and low-memory behavior before claiming reliable long commands. Do not delete recovery folders for the test.
+
+## Reproduction
+
+Use Linux with `JAVA_HOME` set to JDK 21, Android SDK 35, Gradle 8.13, cached dependencies and Robolectric API 28 artifacts, a host shell, C compiler, OpenSSL and Python. `RIVET_INIT_SCRIPT` may point to an absolute Gradle init file configuring offline Robolectric dependencies. Optional `RIVET_GRADLE` can select an installed Gradle executable. Both commit objects must be available. The recorded tests used one Gradle worker, a 480 MiB test heap, in-process Kotlin and an offline Robolectric dependency directory. The replay helper archives clean trees, overlays only the pinned probes and checks the exact assertion ledger. Its normal Gradle path recompiles each side. The recorded 39-method check used one common Kotlin 2.1.10 probe jar and JUnit 4.13.2. An initial custom launcher recorded the completed tests but waited on Robolectric’s non-daemon SDK thread. The recorded replay used the same probe jar and an explicit JUnit exit after all results. The portable helper’s staging and host JNI build were checked with `--inputs-only --jni`; the default two-Gradle invocation was not separately run end to end.
+
+```sh
+./gradlew --offline --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process \
+  '-Dorg.gradle.jvmargs=-Xmx1360m -Dfile.encoding=UTF-8 -XX:ActiveProcessorCount=4' \
+  :app:testDebugUnitTest --rerun :terminal-emulator:testDebugUnitTest --rerun --continue
+python3 scripts/batch_c_jit/replay.py --inputs-only --jni
+python3 scripts/batch_c_jit/replay.py       # add --jni for one real wait per side
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
+python3 terminal-emulator/src/test/native/command-owner-death.py
+python3 terminal-emulator/src/test/native/command-shell-state.py
+OUT="$(mktemp)" bash toolchain/fetch/build.sh   # ANDROID_NDK_HOME=r27c
+```
+
+### C: component and licensing check
+
+No new third-party tool or package selected. Rivet’s original Apache-2.0 launcher and Python helper implement a **single-URL subset**, not GNU Wget or libcurl. The system `/system/bin/curl` wins if executable. The fallback uses existing CPython 3.12.3, OpenSSL 3.3.2 and verified TLS. The [sampled AOSP Toybox build](https://android.googlesource.com/platform/external/toybox/+/refs/heads/main/config-device) disables wget. Rivet already ships [GPLv2 BusyBox](https://www.busybox.net/license.html) 1.36.1: `toolchain/busybox.config:987–994` enables wget but disables its OpenSSL backend. Its [internal TLS](https://github.com/mirror/busybox/blob/1_36_1/networking/wget.c) does not authenticate server certificates. The new command does not route to that applet. Explicit `busybox wget` remains unchanged.
+
+The [Termux bridge](https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent) uses a separate user-installed app and normal command/result IPC, not new copied [GPLv3-only Termux app code](https://github.com/termux/termux-app/blob/084d709fbf23ea83b5cb85fd3d795c775be06676/LICENSE.md). The emulator’s `command.c` is Rivet-original; imported emulator files were not changed. All 73 pre-existing arm64 files and eight tracked PEM/ZIP/JARs matched the parent. The only new binary, `librivetfetch.so`, was rebuilt byte-identically with NDK r27c: 5,504 bytes, SHA-256 `e940dcec9b29cdd9ebb33b1eef89e077d74e91926453f209aaf4a3062f027a01`. Link map: launcher and standard [Android startup code](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/arch-common/bionic/crtbegin.c); only libc/libdl dynamically. Its BSD notice was added and checked. A host-compiled launcher invoked both shell symlinks with the shipped stdlib and an adjacent host SSL extension; trusted redirects worked, untrusted certificates, HTTPS downgrades and missing SSL failed closed. Not Android/phone execution or a public network run.
+
+**Inherited distribution review, not C clearance:** keep full matching [GPLv2 source and notices](https://github.com/git/git/blob/v2.56.0/COPYING), including patches, configuration and build/install scripts, available alongside every distribution. Tagged-release automation alone does not cover every route. Resolve the existing static Git GPLv2-only + [OpenSSL Apache-2.0](https://github.com/openssl/openssl/blob/openssl-3.3.2/LICENSE.txt) [compatibility question](https://www.apache.org/licenses/GPL-compatibility) before redistribution. Audit [pip 24.0](https://github.com/pypa/pip/blob/24.0/LICENSE.txt) vendor terms (including [LGPL chardet](https://github.com/pypa/pip/blob/24.0/src/pip/_vendor/chardet/__init__.py)), both [MPL certificate sets](https://curl.se/docs/caextract.html), native notices and older emulator change labels. No legal sign-off is claimed.
+
+<details>
+<summary>Earlier reports, unchanged from the parent</summary>
+
 # Stop during reasoning · December 12, 2026
 
 **The host reproduced an early “Stopped” notice. The app now waits for the saved reply before showing it.** This fixes the ordering gap, not every process-death case. Phone and live Plan checks remain open. The earlier cache report below retains the original failures and quota caveats.
@@ -426,6 +522,8 @@ The project read, its tool follow-up and the next Chat only attachment together 
 In the separate empty 53-tool coordinator fixture, both sides measured 660 system bytes, 15,840 tool bytes and estimated inputs of 7,243 or 7,250 tokens depending on the model label. Its two loopback JSON bodies were 20,554 and 20,634 bytes on both sides, with the first differing byte at offset 780. The no-rise result applies only to the measured ordinary fixtures. Robolectric also printed SQLite CloseGuard warnings in both JUnit runs; passing request checks do not establish resource cleanup.
 
 These are local checks, **not** provider tokenization, cache-hit or billed-cost measurements. No paid or live model comparisons, actual local inference, handset, install-over, real account or WebView trial, low-RAM/device QA, hosted CI result or release verdict is claimed. A green local run cannot establish those or prove the earlier CI timing issue never recurs. Batch B runtime, credential isolation, pack revision and result-publication checks remain separate gates.
+
+</details>
 
 </details>
 
