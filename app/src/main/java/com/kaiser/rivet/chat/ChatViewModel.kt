@@ -787,6 +787,7 @@ class ChatViewModel internal constructor(
     @Volatile private var pauseReason: RunPauseReason = RunPauseReason.User
     private var sessionLoadJob: Job? = null
     private var historyPageJob: Job? = null
+    private val commandShells = com.kaiser.rivet.runtime.ShellSessions()
     private val runtimeController = RuntimeController(app, workspaceSelection, managedProcesses) {
         (activeRun ?: selectedState).value.projectName
     }
@@ -1360,6 +1361,7 @@ class ChatViewModel internal constructor(
                     return@launch
                 }
                 val changed = !sameWorkspaceTree(target.value.currentSessionWorkspaceId, identity)
+                if (id != null && changed) commandShells.forget(id)
                 target.update {
                     val updated = it.copy(currentSessionWorkspaceId = identity, projectName = name,
                         projectIdentity = identity, projectLoading = false, projectError = null,
@@ -3270,6 +3272,13 @@ class ChatViewModel internal constructor(
                     return@launchRun
                 }
             }
+            actionContext?.let { turn ->
+                turn.shell = if (!chatOnly && !lostProject && sessionId != null && workspaceId != null) {
+                    commandShells.bind(sessionId, workspaceId, dataScope(admittedProject, liveFolderBindings).stamp,
+                        admittedProvider, turnAutonomy)
+                } else null
+                turn.sensitive = { SecretRedactor.redact(it, promptSecrets) != it }
+            }
             val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
                 admittedProvider, plugin, snapshot.config)
             if (!resources.restore()) {
@@ -4912,6 +4921,7 @@ class ChatViewModel internal constructor(
     }
 
     internal fun setSessionModel(id: String?, selection: SessionModelSelection) {
+        if (id != null && selectedState.value.modelSelection != selection) commandShells.forget(id)
         if (selectedState.value.currentSessionId == id) {
             selectedState.update { it.copy(modelSelection = selection, attachmentRefusal = null) }
         }
@@ -4950,6 +4960,7 @@ class ChatViewModel internal constructor(
     fun deleteSession(id: String) {
         if (runRegistry.activeRuns.value.containsKey(id) || runRegistry.isQueued(id) ||
             backgroundWorkers.value.values.any { it.value.currentSessionId == id }) return
+        commandShells.forget(id)
         runRegistry.forget(id)
         val journal = selectedState.takeIf { it.value.currentSessionId == id }?.runJournal
         changeSession { store ->

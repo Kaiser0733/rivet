@@ -79,6 +79,8 @@ internal object CommandNative {
     init { System.loadLibrary("termux") }
     external fun start(command: String, cwd: String, environment: Array<String>,
                        addressSpaceLimitBytes: Long): IntArray
+    external fun startWithState(command: String, cwd: String, environment: Array<String>,
+                                addressSpaceLimitBytes: Long): IntArray
     external fun waitFor(pid: Int): Int
     external fun stop(pid: Int, signal: Int)
     external fun reapStaleMonitors()
@@ -122,29 +124,33 @@ internal open class CommandProcess {
                     onStarted: () -> Unit = {}): CommandOutput =
         coroutineScope {
             val addressSpaceLimit = addressSpaceLimitBytes(memoryCapBytes)
-            val started = CommandNative.start(command, cwd, environment, addressSpaceLimit)
-            check(started.size == 3 && started[0] > 0)
+            val frame = coroutineContext[ShellFrame]
+            val started = if (frame == null) CommandNative.start(command, cwd, environment, addressSpaceLimit)
+                else CommandNative.startWithState(command, cwd, environment, addressSpaceLimit)
             val pid = started[0]
-            val stdoutFd = try { ParcelFileDescriptor.adoptFd(started[1]) }
-                catch (e: Exception) {
-                    CommandNative.stop(pid, OsConstants.SIGKILL)
-                    try { CommandNative.waitFor(pid) } catch (_: Exception) { }
-                    CommandNative.closeFd(started[1])
-                    CommandNative.closeFd(started[2])
-                    throw e
+            val streams = ArrayList<ParcelFileDescriptor>(started.size - 1)
+            try {
+                for (i in 1 until started.size) streams += ParcelFileDescriptor.adoptFd(started[i])
+            } catch (e: Exception) {
+                CommandNative.stop(pid, OsConstants.SIGKILL)
+                try { CommandNative.waitFor(pid) } catch (_: Exception) { }
+                for (i in streams.size + 1 until started.size) CommandNative.closeFd(started[i])
+                streams.forEach { it.close() }
+                throw e
+            }
+            val stdoutFd = streams[0]
+            val stderrFd = streams[1]
+            val stateReader = frame?.let {
+                async(Dispatchers.IO) {
+                    try { ParcelFileDescriptor.AutoCloseInputStream(streams[2]).use { input -> input.copyTo(it) } }
+                    catch (_: IOException) { /* Incomplete state is never applied. */ }
                 }
-            val stderrFd = try { ParcelFileDescriptor.adoptFd(started[2]) }
-                catch (e: Exception) {
-                    CommandNative.stop(pid, OsConstants.SIGKILL)
-                    try { CommandNative.waitFor(pid) } catch (_: Exception) { }
-                    stdoutFd.close()
-                    CommandNative.closeFd(started[2])
-                    throw e
-                }
+            }
             val stdout = BoundedCapture()
             val stderr = BoundedCapture()
             val stdoutReader = async(Dispatchers.IO) { collect(stdoutFd, stdout) { bytes, count -> onChunk?.invoke(false, bytes, count) } }
             val stderrReader = async(Dispatchers.IO) { collect(stderrFd, stderr) { bytes, count -> onChunk?.invoke(true, bytes, count) } }
+            val readers = listOfNotNull(stdoutReader, stderrReader, stateReader)
             val exited = CompletableDeferred<Int>()
             Thread({
                 try { exited.complete(CommandNative.waitFor(pid)) }
@@ -178,31 +184,23 @@ internal open class CommandProcess {
                 val exitCode = outcome.exitCode
                 val timedOut = outcome.timedOut
                 treeWatch.cancel()
-                if (withTimeoutOrNull(3000) { joinAll(stdoutReader, stderrReader) } == null) {
-                    stdoutFd.close()
-                    stderrFd.close()
-                    stdoutReader.cancel()
-                    stderrReader.cancel()
-                }
+                withTimeoutOrNull(3000) { readers.joinAll() }
                 CommandOutput(exitCode, stdout.text(), stderr.text(), stdout.truncated,
                     stderr.truncated, timedOut, tooManyChildren.get(),
                     memoryLimit.get() || (exitCode != 0 && reportsMemoryFailure(stderr.text())))
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
                     terminate(pid, exited)
-                    stdoutFd.close()
-                    stderrFd.close()
-                    withTimeoutOrNull(3000) { joinAll(stdoutReader, stderrReader) }
+                    streams.forEach { it.close() }
+                    withTimeoutOrNull(3000) { readers.joinAll() }
                 }
                 throw e
             } finally {
                 treeWatch.cancel()
                 outputPublisher?.cancel()
                 if (!exited.isCompleted) CommandNative.stop(pid, OsConstants.SIGKILL)
-                stdoutFd.close()
-                stderrFd.close()
-                stdoutReader.cancel()
-                stderrReader.cancel()
+                streams.forEach { it.close() }
+                readers.forEach { it.cancel() }
             }
         }
 

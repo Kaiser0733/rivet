@@ -1,0 +1,173 @@
+package com.kaiser.rivet.runtime
+
+import android.content.Intent
+import android.content.pm.ProviderInfo
+import android.provider.DocumentsContract
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolExecutor
+import com.kaiser.rivet.agent.SafAgentWorkspace
+import com.kaiser.rivet.workspace.SafWorkspace
+import com.kaiser.rivet.workspace.TestDocumentsProvider
+import com.kaiser.rivet.workspace.WorkspaceSelection
+import java.io.File
+import java.io.OutputStream
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [28])
+class BuiltinShellJiTTest {
+    private val tree = DocumentsContract.buildTreeDocumentUri("com.kaiser.rivet.shelltest", "root")
+    private val turn = TurnRunContext("owner", tree.toString())
+    private val waiting = CompletableDeferred<Unit>()
+    private lateinit var executor: AgentToolExecutor
+    private var starts = 0
+
+    @Before fun setup() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(ProviderInfo().apply {
+            authority = tree.authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = readPermission
+        })
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        app.contentResolver.takePersistableUriPermission(tree, flags)
+        val selection = WorkspaceSelection(app)
+        selection.select(tree, flags or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val runtime = RuntimeController(app, selection, ManagedProcesses())
+        runtime.commandProcess = object : CommandProcess() {
+            override suspend fun run(
+                command: String, cwd: String, environment: Array<String>, timeoutMs: Long?,
+                onOutput: ((String, String) -> Unit)?, memoryCapBytes: Long?,
+                onChunk: ((Boolean, ByteArray, Int) -> Unit)?, onStarted: () -> Unit,
+            ): CommandOutput {
+                starts++
+                onStarted()
+                if (command == "hold") {
+                    waiting.complete(Unit)
+                    awaitCancellation()
+                }
+                // A real host shell, with an out-of-band stream in place of the Android FD.
+                val channel = currentCoroutineContext().fold(null as OutputStream?) { old, element ->
+                    element as? OutputStream ?: old
+                }
+                val side = File.createTempFile("host-state", ".pipe")
+                try {
+                    val builder = ProcessBuilder("/bin/sh", "-c", "exec 9>'${side.path}'\n$command")
+                        .directory(File(cwd))
+                    builder.environment().apply {
+                        clear()
+                        environment.forEach { put(it.substringBefore('='), it.substringAfter('=')) }
+                        put("PATH", "/usr/bin:/bin")
+                    }
+                    val child = builder.start()
+                    try {
+                        assertTrue(child.waitFor(5, TimeUnit.SECONDS))
+                        channel?.write(side.readBytes())
+                        return CommandOutput(child.exitValue(), child.inputStream.bufferedReader().readText(),
+                            child.errorStream.bufferedReader().readText(), false, false, false)
+                    } finally {
+                        child.destroyForcibly()
+                    }
+                } finally {
+                    side.delete()
+                }
+            }
+        }
+        executor = AgentToolExecutor(SafAgentWorkspace(SafWorkspace(app.contentResolver, tree)),
+            runCommand = runtime::runCommand)
+    }
+
+    private suspend fun prepare(command: String, cwd: String? = null) =
+        executor.prepare(AgentToolCall("shell-$starts", "run_command", buildJsonObject {
+            put("command", command)
+            if (cwd != null) put("cwd", cwd)
+        }.toString()))
+
+    private suspend fun run(command: String, cwd: String? = null): String {
+        val result = prepare(command, cwd).execute()
+        assertFalse(result.content, result.error)
+        return Json.parseToJsonElement(result.content).jsonObject.getValue("stdout").jsonPrimitive.content
+    }
+
+    @Test fun omittedFolderAndExportsSurviveButApprovalPinsTheExactTarget() = runBlocking(turn) {
+        run("mkdir sample && cd sample && export COLOR='dark green'")
+        val reviewed = prepare("pwd")
+        assertTrue(reviewed.approval?.detail.orEmpty().contains("In folder: sample"))
+        assertTrue(reviewed.validateTarget())
+        assertEquals("dark green", run("printf %s \"\$COLOR\""))
+        assertTrue(run("pwd").trim().endsWith("/sample"))
+        assertFalse(run("pwd", ".").trim().endsWith("/sample"))
+        assertFalse(reviewed.validateTarget())
+        run("unset COLOR")
+        assertEquals("unset", run("printf %s \"\${COLOR-unset}\""))
+    }
+
+    @Test fun historyIsPrivateRedactedAndResettable() = runBlocking(turn) {
+        run("pwd")
+        run("export TRAIN=demo; export API_TOKEN=do-not-clone; export GIT_CONFIG_COUNT=99")
+        val history = run("history")
+        assertTrue(history, "pwd" in history && "export" in history)
+        assertFalse("do-not-clone" in history || "demo" in history)
+        assertEquals("demo::", run("printf '%s:%s:%s' \"\$TRAIN\" \"\$API_TOKEN\" \"\$GIT_CONFIG_COUNT\""))
+        withContext(TurnRunContext("other", tree.toString())) {
+            assertEquals("", run("history"))
+            assertEquals("", run("printf %s \"\$TRAIN\""))
+        }
+        assertEquals("demo", run("printf %s \"\$TRAIN\""))
+        run("rivet-reset")
+        assertEquals("", run("history"))
+        assertEquals("", run("printf %s \"\$TRAIN\""))
+    }
+
+    @Test fun unsuccessfulOrEscapedCommandsCannotReplaceGoodState() = runBlocking(turn) {
+        run("export COLOR=blue")
+        assertTrue(prepare("export COLOR=red; false").execute().error)
+        run("cd /; export COLOR=outside")
+        assertEquals("blue", run("printf %s \"\$COLOR\""))
+        run("mkdir stale; cd stale")
+        run("rmdir stale", "")
+        val count = starts
+        val refusal = prepare("pwd").execute()
+        assertTrue(refusal.content, refusal.error)
+        assertEquals(count, starts)
+        run("rivet-reset")
+        assertTrue(run("pwd").isNotBlank())
+    }
+
+    @Test fun overlappingOwnerCannotRaceAndStopDoesNotPublishPartialState() = runBlocking(turn) {
+        run("export COLOR=blue")
+        val active = async { run("hold") }
+        try {
+            withTimeout(5000) { waiting.await() }
+            val other = prepare("export COLOR=red").execute()
+            assertTrue(other.content, other.error && "shell_busy" in other.content)
+            assertEquals(2, starts)
+        } finally {
+            active.cancelAndJoin()
+        }
+        assertEquals("blue", run("printf %s \"\$COLOR\""))
+    }
+}

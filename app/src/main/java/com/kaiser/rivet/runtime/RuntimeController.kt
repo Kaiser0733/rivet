@@ -14,6 +14,7 @@ import com.kaiser.rivet.agent.builtinCommandTimeout
 import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.markActionDispatched
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.job
@@ -171,6 +172,21 @@ class RuntimeController(
     internal suspend fun runCheckpointedCommand(command: String, cwd: String, timeoutMs: Long,
                                                 checkpointId: String?, onOutput: ((String, String) -> Unit)? = null): RuntimeCommandResult {
         val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "workspace_unavailable")
+        val shell = currentShell()
+        if (shell != null && !shell.lease.tryLock()) {
+            return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "shell_busy")
+        }
+        try {
+            return runLeasedCommand(active, command, cwd, timeoutMs, checkpointId, onOutput)
+        } finally {
+            shell?.lease?.unlock()
+        }
+    }
+
+    private suspend fun runLeasedCommand(
+        active: WorkspaceMirror, command: String, cwd: String, timeoutMs: Long,
+        checkpointId: String?, onOutput: ((String, String) -> Unit)?,
+    ): RuntimeCommandResult {
         val commandTimeout = builtinCommandTimeout(timeoutMs)
         val readings = governor.readings()
         managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
@@ -231,6 +247,9 @@ class RuntimeController(
         val registry = managedProcesses
         var processId: String? = null
         var refusal = "workspace_unavailable"
+        val turn = currentCoroutineContext()[TurnRunContext]
+        val shell = currentShell()?.takeIf { it.workspace == active.workspaceIdentity }
+        val state = shell?.state
         val plan = projectLock(active.workspaceIdentity).withLock {
             val identity = active.workspaceIdentity
             if (currentCoroutineContext()[TurnRunContext] == null && selection.currentIdentity() != identity) {
@@ -248,7 +267,12 @@ class RuntimeController(
             // A queued Termux writer can slip between preparation and this command's lease.
             val current = if (externalRevisions[identity] == externalRevision) ready else shellWorktree(active, identity)
             val directory = runtimeDirectory(current.worktree, cwd)
-            val environment = environment(active, directory)
+            if (state?.directoryKey != null && state.cwd == cwd && command.trim() != "rivet-reset" &&
+                worktreeCwdKey(directory.path) != state.directoryKey) {
+                refusal = "invalid_cwd"
+                return@withLock null
+            }
+            val environment = environment(active, directory) + state?.exports.orEmpty().map { (k, v) -> "$k=$v" }
             ForegroundPlan(active, identity, directory, environment, governor.memoryCapBytes(),
                 warning, CompletableDeferred(), checkpointId).also {
                 worktreeCommands.getOrPut(identity) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(it.lease)
@@ -258,9 +282,11 @@ class RuntimeController(
         val spool = outputCache.begin(plan.identity)
         val launchSignal = CompletableDeferred<Unit>()
         val dispatched = AtomicBoolean()
-        val running = backgroundScope.async(actionDispatchContext()) {
+        val frame = state?.let { ShellFrame.forCommand(command, it) }
+        val requested = if (shell != null && command.trim() in setOf("history", "history -c", "rivet-reset")) ":" else command
+        val running = backgroundScope.async(actionDispatchContext() + (frame ?: EmptyCoroutineContext)) {
             launchSignal.await()
-            runShell(command, plan.directory.absolutePath, plan.environment,
+            runShell(requested, plan.directory.absolutePath, plan.environment,
                 timeoutMs = commandTimeout,
                 memoryCap = plan.memoryCap,
                 onOutput = { stdout, stderr ->
@@ -305,7 +331,10 @@ class RuntimeController(
                 result = finishForeground(plan, id, cwd, outcome, spool, dispatched.get())
             }
         }
-        val receipt = checkNotNull(result)
+        var receipt = checkNotNull(result)
+        if (shell != null && turn != null && com.kaiser.rivet.agent.actionIsCurrent()) {
+            receipt = shell.complete(command, active.worktree, frame, receipt, turn.sensitive)
+        }
         val pip = pipFailureHint(command, receipt) ?: return receipt
         return receipt.copy(toolchainWarning = pip)
     }
@@ -399,7 +428,8 @@ class RuntimeController(
             requireCurrentAction()
             markActionDispatched()
             onDispatch()
-            commandProcess.run(effective, directory, env.toTypedArray(), timeoutMs, onOutput, memoryCap, onChunk, onStarted)
+            val script = coroutineContext[ShellFrame]?.wrap(effective) ?: effective
+            commandProcess.run(script, directory, env.toTypedArray(), timeoutMs, onOutput, memoryCap, onChunk, onStarted)
         }
         if (!toolchain.gitReady || !GitCommandAuth.needsAuth(command)) return execute(command)
         return gitCommands.withLock {

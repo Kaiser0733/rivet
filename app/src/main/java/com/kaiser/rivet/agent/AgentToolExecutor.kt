@@ -494,15 +494,28 @@ class AgentToolExecutor(
                         }
                     }
                     require(args.byteOffset == null && args.outputStream == null)
-                    val cwd = path(args.cwd, root = true)
+                    val shell = com.kaiser.rivet.runtime.currentShell()
+                    val reviewed = shell?.state
+                    val folder = when (args.cwd) {
+                        null -> if (args.command.trim() == "rivet-reset") "" else reviewed?.cwd.orEmpty()
+                        "." -> ""
+                        else -> args.cwd
+                    }
+                    val cwd = path(folder, root = true)
+                    val variables = reviewed?.exports?.keys.orEmpty()
+                    val detail = buildString {
+                        append(args.command)
+                        if (cwd.isNotEmpty()) append("\nIn folder: $cwd")
+                        if (variables.isNotEmpty()) append("\nSaved variables: " + variables.joinToString())
+                    }
                     require(args.timeoutMs >= 1000)
                     PreparedAgentTool(
                         call,
-                        AgentApprovalRequest(call, "Run command",
-                            "${args.command}${if (cwd.isEmpty()) "" else "\nIn folder: $cwd"}",
-                            dangerous = true),
+                        AgentApprovalRequest(call, "Run command", detail, dangerous = true),
                         effect = AgentToolEffect.ForegroundCommand,
-                        basicAutonomyRisk = ApprovalPolicy.basicCommandRisk(args.command),
+                        validateTarget = { shell?.state === reviewed },
+                        basicAutonomyRisk = if (variables.isEmpty()) ApprovalPolicy.basicCommandRisk(args.command)
+                            else BasicAutonomyRisk.Elevated,
                         modelRequestsApproval = args.askUser,
                         blockedReason = ApprovalPolicy.blockedCommandReason(args.command),
                     ) {
@@ -1196,7 +1209,7 @@ class AgentToolExecutor(
     @Serializable private data class GitDiffArgs(val path: String = "")
     @Serializable private data class CommandArgs(
         val command: String = "",
-        val cwd: String = "",
+        val cwd: String? = null,
         @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = FOREGROUND_COMMAND_TIMEOUT_MS,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
         @kotlinx.serialization.SerialName("output_id") val outputId: String? = null,
