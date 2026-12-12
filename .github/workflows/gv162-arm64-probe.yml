@@ -13,7 +13,7 @@ jobs:
     if: >-
       github.repository == 'Kaiser0733/rivet' &&
       github.event.repository.private == false &&
-      github.event.before == 'f33690189d7c19269a84de97689f42f70e6f8ec0' &&
+      github.event.before == '9a30855912d9bfda8072913178e6561c2979432d' &&
       github.event.created == false && github.event.forced == false &&
       github.event.deleted == false && github.run_attempt == '1'
     runs-on: ubuntu-24.04
@@ -54,6 +54,7 @@ jobs:
           MIB = 1024 * 1024
           start = time.monotonic()
           stage = "setup"
+          layer = "preflight"
 
 
           class Hold(Exception):
@@ -74,7 +75,7 @@ jobs:
           def begin(name, minimum=1536):
               global stage
               stage = name
-              print(f"stage={stage} seconds={int(time.monotonic()-start)} free_MiB={space(0)}")
+              print(f"stage={stage} layer={layer} seconds={int(time.monotonic()-start)} free_MiB={space(0)}")
               space(minimum)
 
 
@@ -103,6 +104,17 @@ jobs:
               if p.returncode:
                   hints = {
                       b"apk_task_denied": "forbidden_task",
+                      b"cannot find embedded-uniffi-bindgen": "missing_bindgen",
+                      b"cannot find nimbus-fml": "missing_nimbus",
+                      b"terser is required": "missing_terser",
+                      b"terser minification failed": "terser_failed",
+                      b"could not find node": "node",
+                      b"error while loading shared libraries": "host_linker",
+                      b"permission denied": "not_executable",
+                      b"no rule to make target": "generator_target",
+                      b"no matching variant": "gradle_variant",
+                      b"unresolved reference": "kotlin_symbol",
+                      b"offline mode": "offline_dependency",
                       b"androidmanifest_overlay": "generated_manifest",
                       b"geckochildprocessservices": "generated_process_services",
                       b"xpcomerror": "generated_xpcom",
@@ -113,7 +125,6 @@ jobs:
                       b"outofmemory": "memory",
                       b"could not resolve": "resolution",
                       b"could not find": "dependency",
-                      b"offline mode": "offline_dependency",
                       b"command line tools": "sdk_cli",
                       b"cmdline-tools": "sdk_cli",
                       b"unrecognized option": "configuration",
@@ -211,25 +222,61 @@ jobs:
               return src
 
 
+          def host_inputs(src):
+              begin("host_tools", 2200)
+              tools = (
+                  ("embedded-uniffi-bindgen", "Gtg9kAzFRsi7VeJ0t7MUJw", 2029906,
+                   "341016c62a8e411bd3b6bbeca0073a1910f891b0bf206c130cbe936fd9ebcdcc"),
+                  ("nimbus-fml", "L2-mBdGwTJGXgOgZwkS7QQ", 1581620,
+                   "23be9ff1d7bbf2f551087461a2ac382589593d17aaed9335cc85a6e3d50e9e49"),
+                  ("terser", "clIQ8FojQ_isCrDNVLkUzA", 635316,
+                   "42065c1cd328d4c9b966ddfb6aeb04fd6ec1ecd39c78a95dbe82adb96d1ece6a"))
+              for tool, task, size, digest in tools:
+                  name = tool + ".tar.zst"
+                  package = fetch(name, TASKS + task + "/artifacts/public/build/" + name, digest, size)
+                  begin("unpack_" + tool)
+                  run(["tar", "--zstd", "--no-same-owner", "-xf", package])
+                  package.unlink()
+                  if tool != "terser":
+                      exe = root / tool / tool
+                      require(exe.is_file() and os.access(exe, os.X_OK), "host_executable")
+                      env[tool.replace("-", "_").upper()] = str(exe)
+              begin("terser_inputs")
+              local = src / "tools/terser"
+              for name in ("package.json", "package-lock.json"):
+                  require(sha(local / name) == sha(root / "terser" / name), "terser_lock")
+              require(not (local / "node_modules").exists(), "terser_destination")
+              (root / "terser/node_modules").rename(local / "node_modules")
+              require((local / "node_modules/terser/bin/terser").is_file(), "terser_layout")
+              env.update(npm_config_offline="true", npm_config_ignore_scripts="true",
+                         npm_config_audit="false", npm_config_fund="false")
+
+
           def sdk_tools():
               begin("sdk", 6000)
               sdk = root / "sdk"
               (sdk / "cmdline-tools").mkdir(parents=True)
-              for name in ("platforms", "build-tools", "platform-tools", "emulator", "licenses"):
+              for name in ("platforms", "build-tools", "platform-tools", "licenses"):
                   if (system_sdk / name).is_dir():
                       (sdk / name).symlink_to(system_sdk / name, target_is_directory=True)
-              for tool in ("build-tools/37.0.0/zipalign", "platform-tools/adb", "emulator/emulator"):
-                  require((sdk / tool).is_file(), "sdk_component_" + tool)
+              for tool in ("build-tools/37.0.0/zipalign", "platform-tools/adb"):
+                  require((sdk / tool).is_file() and os.access(sdk / tool, os.X_OK), "sdk_component_" + tool)
+              package = fetch("emulator.zip",
+                              "https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip",
+                              "a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26", 350068887)
+              begin("emulator_unpack", 2500)
+              run(["unzip", "-q", package, "-d", sdk])
+              package.unlink()
+              exe = sdk / "emulator/emulator"
+              require(exe.is_file() and os.access(exe, os.X_OK), "emulator_layout")
               cli = sdk / "cmdline-tools/23.0"
-              if (system_sdk / "cmdline-tools/23.0/bin/android").is_file():
-                  cli.symlink_to(system_sdk / "cmdline-tools/23.0", target_is_directory=True)
-              else:
-                  archive = fetch("cli.zip", "https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip",
-                                  "0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8", 181052239)
-                  run(["unzip", "-q", archive, "-d", "tooling"])
-                  (root / "tooling/cmdline-tools").rename(cli)
-                  archive.unlink()
-              require((cli / "bin/android").is_file(), "cli_layout")
+              archive = fetch("cli.zip", "https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip",
+                              "0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8", 181052239)
+              begin("cli_unpack", 1800)
+              run(["unzip", "-q", archive, "-d", "tooling"])
+              (root / "tooling/cmdline-tools").rename(cli)
+              archive.unlink()
+              require((cli / "bin/android").is_file() and os.access(cli / "bin/android", os.X_OK), "cli_layout")
               bundletool = fetch("bundletool.jar",
                                  "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar",
                                  "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29", 32520401)
@@ -247,8 +294,10 @@ jobs:
               pack.unlink()
               deps = root / "android-gradle-dependencies"
               gradle = deps / "gradle-dist/bin/gradle"
-              require(gradle.is_file(), "gradle_layout")
-              for name in ("mozilla", "google", "central"):
+              require(gradle.is_file() and os.access(gradle, os.X_OK), "gradle_layout")
+              require((deps / "gradle-dist/lib/gradle-launcher-9.9.1.jar").is_file(), "gradle_release")
+              require((deps / "nimbus-fml/162.0/nimbus-fml.zip").is_file(), "nimbus_layout")
+              for name in ("mozilla", "google", "central", "gradle-plugins"):
                   require((deps / name).is_dir(), "repo_layout_" + name)
               gh = root / "gradle-home"
               gh.mkdir()
@@ -289,6 +338,8 @@ jobs:
 
 
           def build(src, sdk, gradle, archives):
+              global layer
+              layer = "mozbuild"
               begin("configure", 3200)
               obj = root / "obj"
               (src / "mozconfig").write_text(
@@ -307,6 +358,7 @@ jobs:
                          MOZBUILD_STATE_PATH=str(root / "mozbuild"),
                          MOZCONFIG=str(src / "mozconfig"), MACH_TELEMETRY_DISABLE="1")
               run(["./mach", "configure"], src, 600)
+              require((obj / "config.status").is_file(), "missing_config_status")
               begin("artifact_install")
               run(["./mach", "artifact", "install", "--no-tests", "--job", "android-aarch64-opt"], src, 360)
               require(sha(obj / "dist/bin/libxul.so") ==
@@ -320,9 +372,11 @@ jobs:
               for name in ("AndroidManifest_overlay.xml", "java/org/mozilla/gecko/process/GeckoChildProcessServices.java",
                            "java/org/mozilla/gecko/util/XPCOMError.java", "java/org/mozilla/geckoview/CrashReport.java"):
                   require((inputs / name).is_file(), "missing_generated_" + Path(name).name)
+              layer = "library_graph"
               begin("library_only")
               run(["./mach", "gradle", ":geckoview:assembleDebug"], src, 1350)
               require((root / "gradle-home/library-graph.checked").is_file(), "guard_not_observed")
+              layer = "library_validation"
               begin("verify_library")
               outputs = list((obj / "gradle/build/mobile/android/geckoview/outputs/aar").glob("*.aar"))
               require(len(outputs) == 1, "aar_count")
@@ -337,11 +391,17 @@ jobs:
 
 
           def probe():
+              global layer
               begin("preflight", 2048)
-              require((jdk / "bin/javac").exists(), "jdk_missing")
+              for name in ("java", "javac", "javap", "jar"):
+                  binary = jdk / "bin" / name
+                  require(binary.is_file() and os.access(binary, os.X_OK), "jdk_" + name)
+              for name in ("curl", "git", "make", "tar", "zstd", "unzip", "node"):
+                  require(shutil.which(name, path=env["PATH"]), "missing_" + name)
               require(platform.exists() and sha(platform) ==
                       "2507cf762abe2171a8cb3c289837fc71f2e66e598f396f1cc10bb7dc10020329",
                       "sdk_37_2_rev2_mismatch")
+              layer = "java_control"
               source = fetch("GeckoSession.java",
                              f"https://raw.githubusercontent.com/mozilla-firefox/firefox/{REV}/{SOURCE}",
                              ORIGINAL, 400000)
@@ -361,11 +421,19 @@ jobs:
                   stock.write_bytes(z.read("classes.jar"))
               witness(stock, True)
               java_control(source, stock)
+              layer = "source"
               src = checkout(source)
+              layer = "sdk"
               sdk = sdk_tools()
+              layer = "host_tools"
+              host_inputs(src)
+              layer = "artifact_inputs"
               xpt = fetch("target.xpt_artifacts.zip", BUILD + "target.xpt_artifacts.zip",
                           "a77d433c4d8aa7c0be48af01b6f69c0dfb076342afc3955d024423190b7a2031", 256121)
-              build(src, sdk, offline_gradle(), [package, xpt])
+              layer = "gradle_inputs"
+              gradle = offline_gradle()
+              print("CHECKSUMMED_ARCHIVES=verified rebuilt_aar=no privacy_pass=no")
+              build(src, sdk, gradle, [package, xpt])
 
 
           tmp, system_sdk, jdk = map(Path, sys.argv[1:])
@@ -380,6 +448,6 @@ jobs:
                   probe()
               except Exception as error:
                   reason = str(error) if isinstance(error, Hold) else type(error).__name__
-                  print(f"HOLD stage={stage} reason={reason} free_MiB={space(0)} privacy_pass=no")
+                  print(f"HOLD stage={stage} reason={reason} layer={layer} free_MiB={space(0)} privacy_pass=no")
                   sys.exit(1)
           PY
