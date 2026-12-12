@@ -4,150 +4,197 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag for the draft release (e.g. v0.11.0); empty builds the APK artifact only'
+        description: 'Leave empty. Encrypted owner test only.'
         required: false
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  owner-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RECIPIENT_PEM_SHA256: a6156291202d671cb9c21becf9cbcf5ae315cf0f460a94aaedc68a5942eeaa69
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - name: Only Kaiser may dispatch this branch with no tag
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = Kaiser0733/rivet
+          test "$GITHUB_REPOSITORY_ID" = 1363811041
+          test "$GITHUB_ACTOR_ID" = 245542040
+          test "$GITHUB_ACTOR" = Kaiser0733
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REF" = refs/heads/phone-test/a-d-code45
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          jq -e '.inputs == null or .inputs == {} or .inputs == {"release_tag":""}' "$GITHUB_EVENT_PATH" >/dev/null
+
+      - name: Checkout the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
 
-      - name: Refuse to run without release signing secrets
+      - name: Require D plus only the reviewed owner build changes
         env:
-          KS: ${{ secrets.RIVET_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.RIVET_KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.RIVET_KEY_ALIAS }}
-          KS_KEY_PASS: ${{ secrets.RIVET_KEY_PASSWORD }}
+          BASE: b2cbc493a524745f865a617b823f1134281d4ed6
         run: |
-          missing=0
-          [ -n "$KS" ] || { echo "::error::Secret RIVET_KEYSTORE_BASE64 is not configured"; missing=1; }
-          [ -n "$KS_PASS" ] || { echo "::error::Secret RIVET_KEYSTORE_PASSWORD is not configured"; missing=1; }
-          [ -n "$KS_ALIAS" ] || { echo "::error::Secret RIVET_KEY_ALIAS is not configured"; missing=1; }
-          [ -n "$KS_KEY_PASS" ] || { echo "::error::Secret RIVET_KEY_PASSWORD is not configured"; missing=1; }
-          [ "$missing" -eq 0 ] || exit 1
-
-      - name: Require independently pinned production signer
-        run: |
-          if [ ! -f release/production-signer.sha256 ]; then
-            echo "::error::Production signer is not pinned in release/production-signer.sha256"
-            exit 1
-          fi
+          set -euo pipefail
+          test "$(git rev-list --parents -1 HEAD)" = "$GITHUB_SHA $BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 4d99a0117ca2ddbddaf46f34c799ed9b1220a5b9
+          git diff --exit-code --quiet "$BASE" HEAD -- . ':(exclude).github/workflows/release.yml' \
+            ':(exclude)app/build.gradle.kts' ':(exclude)release/phone-test-envelope.pem'
+          test "$(git rev-parse HEAD:app/build.gradle.kts)" = 751d794693d13efc526013a6c5674a28bc7bb104
+          test "$(cat release/production-signer.sha256)" = 5a945192c086e9412e36d3af3f5c270198d581982b0a7b6e9b67cff3bc7fa80b
+          [[ "$RECIPIENT_PEM_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          for path in app/build.gradle.kts .github/workflows/release.yml release/phone-test-envelope.pem; do
+            test "$(git ls-tree HEAD "$path" | cut -d' ' -f1)" = 100644
+          done
+          echo "$RECIPIENT_PEM_SHA256  release/phone-test-envelope.pem" | sha256sum --check -
+          openssl x509 -in release/phone-test-envelope.pem -noout -checkend 7200
+          echo '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check -
+          echo 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' >> gradle/wrapper/gradle-wrapper.properties
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-
-      - name: Build pinned llama.cpp JNI library (arm64-v8a, CPU)
-        # llama.cpp is pinned in app/src/main/cpp/CMakeLists.txt. The tag and
-        # checkout are also echoed in the release notes so a source archive can
-        # reproduce this exact engine.
-        env:
-          LLAMA_CPP_TAG: v0.9.0
-          LLAMA_CPP_COMMIT: cd959bae99ff4bed22bef2604f45241c09bbb8c8
-          NDK_VERSION: 27.2.12479018
+      - name: Build the pinned arm64 CPU engine
         run: |
           set -euo pipefail
-          NDK="${ANDROID_NDK_HOME:-${ANDROID_HOME}/ndk/${NDK_VERSION}}"
+          NDK="$ANDROID_HOME/ndk/27.2.12479018"
           if [ ! -d "$NDK" ]; then
-            SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-            yes | "$SDKMANAGER" --licenses >/dev/null || true
-            "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.2.12479018'
           fi
-          rm -rf .native/llama.cpp build/llama-android
-          mkdir -p .native
-          git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/llama.cpp.git .native/llama.cpp
-          test "$(git -C .native/llama.cpp rev-parse HEAD)" = "${LLAMA_CPP_COMMIT}"
+          grep -Eq '^Pkg.Revision *= *27\.2\.12479018$' "$NDK/source.properties"
+          mkdir -p .native app/src/main/jniLibs/arm64-v8a
+          git clone --depth 1 --branch v0.9.0 https://github.com/ggml-org/llama.cpp.git .native/llama.cpp
+          test "$(git -C .native/llama.cpp rev-parse HEAD)" = cd959bae99ff4bed22bef2604f45241c09bbb8c8
           cmake -S app/src/main/cpp -B build/llama-android \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-26 \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
             -DLLAMA_CPP_DIR="$PWD/.native/llama.cpp"
           cmake --build build/llama-android --target rivet_llama -j2
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-          find build/llama-android -name librivet_llama.so -exec cp {} app/src/main/jniLibs/arm64-v8a/ \;
           SO=app/src/main/jniLibs/arm64-v8a/librivet_llama.so
-          STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-          test -x "$STRIP"
-          before=$(stat -c%s "$SO")
-          echo "librivet_llama.so before strip: ${before} bytes"
-          "$STRIP" --strip-unneeded "$SO"
-          after=$(stat -c%s "$SO")
-          echo "librivet_llama.so after strip: ${after} bytes (saved $((before - after)) bytes)"
-          file "$SO"
+          mapfile -t engines < <(find build/llama-android -type f -name librivet_llama.so)
+          test "${#engines[@]}" = 1
+          cp "${engines[0]}" "$SO"
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$SO"
+          sha256sum "$SO"
 
-      - name: Decode release keystore
-        env:
-          RIVET_KEYSTORE_BASE64: ${{ secrets.RIVET_KEYSTORE_BASE64 }}
+      - name: Assemble the single unsigned trial without signing credentials
         run: |
-          printf '%s' "$RIVET_KEYSTORE_BASE64" | base64 -d > release.keystore
-          echo "RIVET_KEYSTORE_FILE=release.keystore" >> "$GITHUB_ENV"
+          set -euo pipefail
+          ./gradlew --no-daemon --no-build-cache :app:assembleRelease -PrivetAlarmTrial=true
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -f "$apk"
+          test ! -L "$apk"
+          git show HEAD:gradle/wrapper/gradle-wrapper.properties > gradle/wrapper/gradle-wrapper.properties
+          git diff --quiet HEAD --
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c 4 "$apk"
 
-      - name: Build signed release APK
+      - name: Sign inside the hosted runner
         env:
-          RIVET_KEYSTORE_PASSWORD: ${{ secrets.RIVET_KEYSTORE_PASSWORD }}
-          RIVET_KEY_ALIAS: ${{ secrets.RIVET_KEY_ALIAS }}
-          RIVET_KEY_PASSWORD: ${{ secrets.RIVET_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --stacktrace
+          KS: ${{ secrets.RIVET_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.RIVET_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.RIVET_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RIVET_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          test -n "$KS" && test -n "$KS_PASS" && test -n "$KS_ALIAS" && test -n "$KEY_PASS" || exit 1
+          key=$(mktemp "$RUNNER_TEMP/owner.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$KS" | base64 -d > "$key"
+          unset KS
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$key" \
+            --ks-pass env:KS_PASS --ks-key-alias "$KS_ALIAS" --key-pass env:KEY_PASS \
+            --v4-signing-enabled false --out "$RUNNER_TEMP/owner.apk" \
+            app/build/outputs/apk/release/app-release-unsigned.apk >/dev/null 2>&1
 
-      - name: Verify APK identity and release signature
-        env:
-          RIVET_KEYSTORE_PASSWORD: ${{ secrets.RIVET_KEYSTORE_PASSWORD }}
-          RIVET_KEY_ALIAS: ${{ secrets.RIVET_KEY_ALIAS }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: >
-          python3 scripts/verify_apk.py
-          app/build/outputs/apk/release/app-release.apk
-          release.keystore "$RIVET_KEYSTORE_PASSWORD" "$RIVET_KEY_ALIAS"
-          release/production-signer.sha256 "$RELEASE_TAG"
+      - name: Verify the signed APK and its compiled trial flag
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/owner.apk"
+          python3 -EB scripts/verify_network_security_artifact.py "$apk"
+          python3 -EB - "$apk" <<'PY'
+          import hashlib, os, re, subprocess, sys, zipfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from runtime_manifest import _elements, _own_attribute, verify_apk_runtime_manifest
+          from release_identity import verify_release_identity
 
-      - name: Verify packaged loopback network config
-        run: >
-          python3 scripts/verify_network_security_artifact.py
-          app/build/outputs/apk/release/app-release.apk
+          apk = Path(sys.argv[1])
+          tools = Path(os.environ["ANDROID_HOME"], "build-tools", "35.0.0")
+          def run(tool, *args):
+              return subprocess.check_output([tools / tool, *args], text=True)
 
-      - name: Remove decoded keystore
+          certs = run("apksigner", "verify", "--print-certs", apk)
+          digests = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$", certs, re.M)
+          assert len(digests) == 1
+          verify_release_identity("2.2.0", digests[0], Path("release/production-signer.sha256"), "")
+          assert digests[0].lower() == "5a945192c086e9412e36d3af3f5c270198d581982b0a7b6e9b67cff3bc7fa80b"
+          badging = run("aapt", "dump", "badging", apk)
+          for field in ("name='com.kaiser.rivet'", "versionCode='45'", "versionName='2.2.0'", "compileSdkVersion='35'"):
+              assert field in badging.splitlines()[0], field
+          assert "sdkVersion:'26'" in badging and "targetSdkVersion:'35'" in badging
+          assert "application-debuggable" not in badging and "application-testOnly" not in badging
+          permissions = set(re.findall(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", badging))
+          xml = run("aapt", "dump", "xmltree", apk, "AndroidManifest.xml")
+          verify_apk_runtime_manifest(xml, permissions)
+          for forbidden in ("BIND_ACCESSIBILITY_SERVICE", "BIND_NOTIFICATION_LISTENER_SERVICE", "BIND_VPN_SERVICE", "PACKAGE_USAGE_STATS"):
+              assert "android.permission." + forbidden not in xml
+          app, = _elements(xml, "application")
+          flag, = [m for m in _elements(app, "meta-data") if _own_attribute(m, "android:name") == "com.kaiser.rivet.ALARM_TRIAL"]
+          assert flag.index("E:") == app.index("E:") + 2 and _own_attribute(flag, "android:resource") is None
+          assert re.fullmatch(r"\(type 0x12\)0x(?:0*1|[fF]{8})", _own_attribute(flag, "android:value") or "")
+          with zipfile.ZipFile(apk) as package:
+              assert len(package.namelist()) == len(set(package.namelist()))
+              for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+                  assert package.read("assets/" + name) == Path(name).read_bytes()
+              natives = list(Path("toolchain/src/main/jniLibs/arm64-v8a").glob("*.so"))
+              assert len(natives) == 74
+              for so in natives:
+                  assert "lib/arm64-v8a/" + so.name in package.namelist()
+              assert "lib/arm64-v8a/librivet_llama.so" in package.namelist()
+              for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
+                  assert f"lib/{abi}/libtermux.so" in package.namelist()
+          print("Rivet 2.2.0 (45), trial enabled; signer:", digests[0])
+          print("APK bytes:", apk.stat().st_size, "SHA-256:", hashlib.sha256(apk.read_bytes()).hexdigest())
+          PY
+
+      - name: Encrypt for the single approved recipient
+        run: |
+          set -euo pipefail
+          umask 077
+          echo "$RECIPIENT_PEM_SHA256  release/phone-test-envelope.pem" | sha256sum --check -
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in "$RUNNER_TEMP/owner.apk" -out "$RUNNER_TEMP/Rivet-A-D-code45.apk.cms" \
+            -recip release/phone-test-envelope.pem -keyopt rsa_padding_mode:oaep \
+            -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256
+          sha256sum "$RUNNER_TEMP/Rivet-A-D-code45.apk.cms"
+
+      - name: Remove unencrypted files
         if: always()
-        run: rm -f release.keystore
+        run: rm -f -- "$RUNNER_TEMP/owner.apk" app/build/outputs/apk/release/app-release-unsigned.apk
 
-      - name: Stage verified release APK
-        id: stage
-        run: python3 scripts/stage_apk.py release
-
-      - name: Upload signed release APK
-        uses: actions/upload-artifact@v7
+      - name: Upload ciphertext only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rivet-release-apk
-          path: ${{ steps.stage.outputs.apk_path }}
-
-      - name: Bundle the corresponding toolchain source
-        if: inputs.release_tag != ''
-        run: bash scripts/bundle_toolchain_sources.sh release-artifacts/Rivet-toolchain-source.tar.gz
-
-      - name: Create draft GitHub Release
-        if: inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          STAGED_APK: ${{ steps.stage.outputs.apk_path }}
-          SOURCE_BUNDLE: release-artifacts/Rivet-toolchain-source.tar.gz
-        run: |
-          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Release tag must use vMAJOR.MINOR.PATCH"
-            exit 1
-          fi
-          gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" \
-            --title "Rivet $RELEASE_TAG" "$STAGED_APK" "$SOURCE_BUNDLE"
+          name: rivet-a-d-code45-owner-encrypted
+          path: ${{ runner.temp }}/Rivet-A-D-code45.apk.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

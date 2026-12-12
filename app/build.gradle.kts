@@ -30,7 +30,7 @@ android {
         manifestPlaceholders["rivetAlarmTrial"] = providers.gradleProperty("rivetAlarmTrial").orNull == "true"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
+        versionCode = 45
         versionName = "2.2.0"
     }
 
