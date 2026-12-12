@@ -1,0 +1,201 @@
+package com.kaiser.rivet.ui.chess
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.chess.ApiOpponent
+import com.kaiser.rivet.chess.ChessAccount
+import com.kaiser.rivet.chess.ChessGame
+import com.kaiser.rivet.chess.MAX_API_MOVES
+import com.kaiser.rivet.chess.Move
+import com.kaiser.rivet.chess.MoveReply
+import com.kaiser.rivet.chess.Opponent
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal data class Board(
+    val game: ChessGame = ChessGame(),
+    val requests: Int = 0,
+    val attempts: Int = 0,
+) {
+    val end = game.result ?: when {
+        requests >= MAX_API_MOVES -> "Game request limit reached"
+        attempts >= 2 -> "No retries left for this move"
+        else -> null
+    }
+
+    fun encode() = "$requests:$attempts:" + game.moves.joinToString(" ") { it.uci }
+
+    companion object {
+        fun restore(saved: String): Board? = runCatching {
+            require(saved.length <= 1300)
+            val (count, tries, moves) = saved.split(':', limit = 3)
+            val requests = count.toInt()
+            val attempts = tries.toInt()
+            val line = if (moves.isEmpty()) emptyList() else moves.split(' ')
+            require(line.size <= 2 * MAX_API_MOVES && requests in 0..MAX_API_MOVES)
+            require(attempts in 0..2 && (line.size % 2 == 1 || attempts == 0))
+            val completed = line.size / 2
+            require(requests in completed + attempts..2 * completed + attempts)
+            val game = line.fold(ChessGame()) { game, move ->
+                game.play(game.position.legal.single { it.uci == move })
+            }
+            Board(game, requests, attempts)
+        }.getOrNull()
+    }
+}
+
+internal data class ChessState(
+    val board: Board = Board(),
+    val accounts: List<ChessAccount> = emptyList(),
+    val opponent: Opponent? = null,
+    val selected: Int? = null,
+    val promotion: List<Move> = emptyList(),
+    val busy: Boolean = false,
+    val notice: String? = null,
+) {
+    val playing get() = opponent != null && board.end == null
+    val asking get() = busy && opponent != null && !board.game.position.white
+    val canAsk get() = !busy && playing && !board.game.position.white
+}
+
+internal class ChessViewModel internal constructor(
+    private val saved: SavedStateHandle,
+    private val api: ApiOpponent,
+    private val timeout: Long = 20_000,
+) : ViewModel() {
+    private val current = MutableStateFlow(ChessState())
+    val state = current.asStateFlow()
+    private var loaded = false
+    private val revision = AtomicLong()
+    private var operation: Job? = null
+
+    fun open() {
+        val old = current.value
+        if (old.busy || old.opponent != null) return
+        val pending = if (loaded) null else saved.get<String>("board")
+        work(old) {
+            val restored = pending?.let(Board::restore)
+            val accounts = try {
+                api.accounts()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            old.copy(board = restored ?: old.board, accounts = accounts.orEmpty(), notice = when {
+                accounts == null -> "Couldn't load the saved APIs."
+                pending == null -> old.notice
+                restored == null -> "The saved game was invalid. Starting fresh."
+                restored.requests > 0 -> "Restored. Past requests may have been billed."
+                else -> null
+            })
+        }
+    }
+
+    fun choose(account: ChessAccount, model: String) {
+        val old = current.value
+        if (old.busy || account !in old.accounts || old.opponent != null) return
+        work(old) {
+            val selected = api.choose(account, model)
+            if (selected == null) old.copy(accounts = api.accounts(), notice = "That model isn't available. Pick again.")
+            else old.copy(opponent = selected, notice = null)
+        }
+    }
+
+    fun changeOpponent() {
+        if (current.value.busy) return
+        current.value = current.value.copy(opponent = null, selected = null, promotion = emptyList(), notice = null)
+        open()
+    }
+
+    fun newGame() {
+        stop()
+        val next = ChessState(opponent = current.value.opponent, accounts = current.value.accounts)
+        save(next)
+    }
+
+    fun tap(square: Int) {
+        val old = current.value
+        val position = old.board.game.position
+        if (old.busy || !old.playing || !position.white || old.promotion.isNotEmpty()) return
+        val moves = position.legal.filter { it.from == old.selected && it.to == square }
+        when {
+            moves.size > 1 -> current.value = old.copy(promotion = moves)
+            moves.size == 1 -> play(old, moves.single())
+            else -> current.value = old.copy(selected = square.takeIf { square != old.selected &&
+                position.legal.any { it.from == square } })
+        }
+    }
+
+    fun promote(move: Move?) {
+        val old = current.value
+        if (move == null) current.value = old.copy(promotion = emptyList())
+        else if (!old.busy && move in old.promotion) play(old, move)
+    }
+
+    private fun play(old: ChessState, move: Move) {
+        val start = old.copy(selected = null, promotion = emptyList(), notice = null)
+        work(start) {
+            start.copy(board = start.board.copy(game = start.board.game.play(move)))
+        }
+    }
+
+    fun ask(confirmed: ChessState, allowed: () -> Boolean) {
+        val opponent = confirmed.opponent ?: return
+        if (current.value !== confirmed || !confirmed.canAsk || !allowed()) return
+        val board = confirmed.board
+        val reserved = confirmed.copy(board = board.copy(requests = board.requests + 1, attempts = board.attempts + 1),
+            notice = null)
+        work(reserved, sending = true) { live ->
+            val reply = withTimeoutOrNull(timeout) {
+                api.ask(opponent, board.game) { live() && allowed() }
+            } ?: MoveReply(null, "The request timed out.")
+            when {
+                !allowed() -> reserved.copy(notice = "Move stopped.")
+                reply.move == null -> reserved.copy(notice = reply.notice)
+                else -> reserved.copy(board = reserved.board.copy(game = board.game.play(reply.move), attempts = 0),
+                    notice = reply.notice)
+            }
+        }
+    }
+
+    private fun work(start: ChessState, sending: Boolean = false,
+                     task: suspend (() -> Boolean) -> ChessState) {
+        val id = revision.incrementAndGet()
+        current.value = start.copy(busy = true)
+        if (sending) saved["board"] = start.board.encode()
+        operation = viewModelScope.launch {
+            val next = try {
+                withContext(Dispatchers.IO) { task { revision.get() == id } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                start.copy(notice = if (sending) "No move received." else "Couldn't load the game.")
+            }
+            if (revision.get() == id) save(next)
+        }
+    }
+
+    private fun save(next: ChessState) {
+        loaded = true
+        saved["board"] = next.board.encode()
+        current.value = next
+    }
+
+    fun stop() {
+        val old = current.value
+        revision.incrementAndGet()
+        operation?.cancel()
+        operation = null
+        current.value = old.copy(busy = false, selected = null, promotion = emptyList(),
+            notice = if (old.asking) "Request stopped." else old.notice)
+    }
+}

@@ -87,6 +87,7 @@ internal fun ToolsScreen(
     terminal: InteractiveTerminalSession,
     onBack: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenChess: () -> Unit,
     onOpenWorkers: (() -> Unit)?,
     checkpoints: List<RunCheckpointInfo>,
     onRestoreCheckpoint: (String, Boolean) -> Unit,
@@ -114,6 +115,9 @@ internal fun ToolsScreen(
                             Text(if (terminalState.running) "Open terminal" else "New terminal")
                         }
                     }
+                }
+                item {
+                    UtilityRow(R.drawable.ic_models, "Chess", "Play against a saved API", onClick = onOpenChess)
                 }
                 if (onOpenWorkers != null) item {
                     UtilityRow(R.drawable.ic_subagents, "Subagents", onClick = onOpenWorkers)

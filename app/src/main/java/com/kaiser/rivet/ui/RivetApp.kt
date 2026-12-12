@@ -54,6 +54,7 @@ import com.kaiser.rivet.ui.browser.BrowserScreen
 import com.kaiser.rivet.ui.browser.findActivity
 import com.kaiser.rivet.ui.terminal.TerminalPane
 import com.kaiser.rivet.ui.chat.ChatScreen
+import com.kaiser.rivet.ui.chess.ChessRoute
 import com.kaiser.rivet.ui.history.RivetSidebar
 import com.kaiser.rivet.provider.ProviderType
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +72,8 @@ import com.kaiser.rivet.ui.provider.SettingsScreen
 import com.kaiser.rivet.ui.provider.SkillInstallScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -268,7 +271,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                     installZip = null
                     destination = destination.backDestination(installReturn)
                 }
-                destination == RivetDestination.Terminal -> destination = destination.backDestination()
+                destination == RivetDestination.Terminal || destination == RivetDestination.Chess ->
+                    destination = destination.backDestination()
                 destination == RivetDestination.Workers -> {
                     chatViewModel.closeWorker()
                     destination = workerBackDestination
@@ -359,6 +363,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     terminal = chatViewModel.terminalSession,
                                     onBack = { destination = RivetDestination.Chat },
                                     onOpenTerminal = { destination = RivetDestination.Terminal },
+                                    onOpenChess = { destination = RivetDestination.Chess },
                                     onOpenWorkers = selected?.let { worker ->
                                         {
                                             workerBackDestination = RivetDestination.Tools
@@ -370,6 +375,21 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     onRestoreCheckpoint = chatViewModel::restoreRunCheckpoint,
                                     checkpointNotice = conversation.runCheckpointNotice,
                                 )
+                            }
+                            RivetDestination.Chess -> ProtectedControls {
+                                val gate = chatViewModel.runRegistry.approvals.pending
+                                val approval by gate.collectAsState()
+                                val running by remember(chatViewModel) {
+                                    chatViewModel.uiState.map { it.streaming }.distinctUntilChanged()
+                                }.collectAsState(false)
+                                ChessRoute(running, approval != null, canSend = { gate.value == null },
+                                    onChat = {
+                                        val target = approval?.sessionId
+                                        if (target != null && target != chatViewModel.uiState.value.currentSessionId &&
+                                            gate.value?.sessionId == target) chatViewModel.resumeSession(target)
+                                        destination = RivetDestination.Chat
+                                    },
+                                    onBack = { destination = RivetDestination.Tools })
                             }
                             RivetDestination.Terminal -> ProtectedControls {
                                 TerminalPane(chatViewModel.terminalSession, terminalStateLine,
