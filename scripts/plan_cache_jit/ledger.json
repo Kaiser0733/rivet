@@ -1,0 +1,322 @@
+{
+  "purpose": "Offline JVM/Robolectric fixtures. No account, model stream, billing or quota measurements.",
+  "parent": {
+    "sha": "5f42341cc59b08c83f7bde0392228410ae2d40ea",
+    "tree": "6f4fd65c07fb182995212d5fe9031eabcce18550",
+    "mainTree": "6efa052a573d5f571f556d1df0e922a9d255e9d8",
+    "testTree": "7dc84e268eddf1dd54e832444353415015f2de25"
+  },
+  "testedSource": {
+    "tree": "357cef069f1b389a58cab09d3e73455689e0bc58",
+    "mainTree": "2b4ffc15496aba3c57fdd2db94720a3f84b56811",
+    "testTree": "45c0dfb918e599ba99a4f4e4646d8f4d0723d47f"
+  },
+  "overlaySha256": {
+    "app/src/test/java/com/kaiser/rivet/chat/PlanCacheJiTTest.kt": "d7f8cf270135280f1d414c4f7bc906380470530028deceaae120f42d53438538",
+    "app/src/test/java/com/kaiser/rivet/provider/PlanReceiptJiTTest.kt": "4cb3bce8ebef7a0435efc863daa93e093d675ada853086a5fc35c40e057517ca"
+  },
+  "hashFormat": "SHA-256 of UTF-8 sorted lines Class#method + LF, or Class#method + tab + outcome + LF for outcomeListSha256; empty XML containers are not tests.",
+  "paired": {
+    "parentGradleExit": 1,
+    "parentAssertionFailures": 21,
+    "parentControls": 3,
+    "candidatePassed": 24,
+    "sameSourceMethods": {
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#aBrokenConnectionAfterAnAnswerStartsIsNotAFreeRetry": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#emptyGuidanceOldSlugsLookalikesAndProxiesKeepTheirContract": {
+        "parent": "pass",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#explicitStopKeepsThePostAndReportsNoTerminalReceipt": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#failedReceiptReachesSettingsWithoutAReopen": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#fullPriorInputSurvivesReopenAndManualTitleWins": {
+        "parent": "pass",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#incompleteToolReceiptIsNotExecutedOrAutomaticallyResent": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#itemDoneEofReportsAnUnknownRatherThanZero": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#manualRetryReusesOneUserTailAndNoOldTitle": {
+        "parent": "pass",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#missingTerminalNeverDispatchesAToolOrSpendsASecondCall": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#nestedObjectOrderDoesNotChangePlanSchemas": {
+        "parent": "failure:org.junit.ComparisonFailure",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#noIdenticalOutputRetryOnANumberedRejection": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#noIdenticalReasoningRetryOnAnUnrelatedRejection": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#noPaidTitleOrTitleRetryOnAnOrdinaryPlanChat": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#onlyCountsSurviveARejectedAttemptTransientRetryAndReopen": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#onlyKnownNativeSlugsMoveTheExactInstructionOnce": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#paidEmptyCompletionDoesNotTriggerAnAutomaticResend": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#planHasNoUnsupportedOutputCapEvenWithManualAndRetryOverrides": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#toolOrderIsStableButArgumentsResultsAndSchemaArraysAreOpaque": {
+        "parent": "failure:org.junit.ComparisonFailure",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.chat.PlanCacheJiTTest#transportFollowUpInOneHttpCallCountsBothPhysicalExchanges": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.provider.PlanReceiptJiTTest#contradictionsAndMalformedCountsAreUnknown": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.provider.PlanReceiptJiTTest#doneAliasIsNotACompletedPlanResponse": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.provider.PlanReceiptJiTTest#failedUsageIsRetainedWithoutConvertingFailureToSuccess": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.provider.PlanReceiptJiTTest#incompleteUsageIsRetainedWithoutConvertingFailureToSuccess": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      },
+      "com.kaiser.rivet.provider.PlanReceiptJiTTest#writesAreNotASecondInputAndReasoningIsNotASecondOutput": {
+        "parent": "failure:java.lang.AssertionError",
+        "candidate": "pass"
+      }
+    },
+    "alsoPassInIntegratedRun": true,
+    "alsoPassInIntegratedReplay": true
+  },
+  "focused": {
+    "gradleExit": 0,
+    "total": 212,
+    "passed": 212,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "methodListSha256": "877a66d94556f9c4929644d5c5ad9c6c9fb50254bf7648397ccfa2749d38df27",
+    "outcomeListSha256": "205247a6eaca065cfb150b482a33684b738afb447d6c2af9682b22a0103b3050",
+    "exceptions": {},
+    "includesPairedMethods": true,
+    "classes": {
+      "com.kaiser.rivet.agent.AgentLoopTest": 76,
+      "com.kaiser.rivet.chat.BatchBDisabledPackWireTest": 2,
+      "com.kaiser.rivet.chat.BatchBWireControlTest": 1,
+      "com.kaiser.rivet.chat.ChatViewModelTest": 1,
+      "com.kaiser.rivet.chat.ConversationTitleLifecycleTest": 13,
+      "com.kaiser.rivet.chat.PlanCacheJiTTest": 19,
+      "com.kaiser.rivet.chat.RetryScopeJiTTest": 4,
+      "com.kaiser.rivet.chat.UserPromptWireJiTTest": 2,
+      "com.kaiser.rivet.provider.ChatGptPlanClientTest": 20,
+      "com.kaiser.rivet.provider.PlanReceiptJiTTest": 5,
+      "com.kaiser.rivet.provider.ReasoningReplayTest": 9,
+      "com.kaiser.rivet.storage.CodingSessionsTest": 60
+    }
+  },
+  "python": {
+    "runtime": "Python 3.12.16",
+    "exit": 0,
+    "total": 129,
+    "passed": 126,
+    "failed": 0,
+    "skipped": 3,
+    "skippedCases": [
+      "test_idna_matches_the_shipped_codec_for_unicode_ace_and_invalid_names",
+      "test_native_objects_work_without_the_data_zone_symlinks",
+      "test_successful_children_share_the_permit_and_a_busy_wait_does_not_latch"
+    ]
+  },
+  "independent": {
+    "scope": "Separate K2 / JUnit 4 / Robolectric verification. Not part of the Gradle probe count. Sources retained separately by reviewer.",
+    "checksPassed": 161,
+    "supplementaryEvidenceSha256": {
+      "comparison.json": "ee12351b6aab98c75b47439bb50d5d7a6a84d9c6006fcb81a5886fc5a3978361",
+      "independent-paired.md": "a4c47fd6ba474418e06b1c3edc1e23630944dbacc86e1508ce372f6017188195"
+    },
+    "suites": {
+      "PairWire": {
+        "total": 14,
+        "parentPassed": 6,
+        "candidatePassed": 14,
+        "parentAssertionFailures": [
+          "newPlanSessionDoesNotBuyATitle",
+          "outputLimitErrorDoesNotRetryIdenticalRequest",
+          "failedAndIncompleteRetainOnlyProvidedCounts",
+          "native62SolDeveloperAndSchema",
+          "native63DeveloperAndSchema",
+          "native62DeveloperAndSchema",
+          "eofAfterItemDoneCannotCompleteOrDispatch",
+          "unrelatedErrorDoesNotRetryUnsentReasoning"
+        ],
+        "probeSourceSha256": "74372cba99763f1edc022858def9042e725eaf45fb3f53ca942397838cd149ed"
+      },
+      "CountWire": {
+        "total": 9,
+        "parentPassed": 1,
+        "candidatePassed": 9,
+        "parentAssertionFailures": [
+          "disconnectAfterPartialOutputIsNotReposted",
+          "stopAfterPostLeavesAnUnknownAttemptInSettings",
+          "realToolRequiresCompletedEvent",
+          "missingCacheFieldAndNoUsageDoNotBecomeZero",
+          "terminalWithoutUsageOrContentIsNotReposted",
+          "terminalWithUsageAndNoContentIsNotReposted",
+          "rejectedAttemptWithoutAnyUsageStillLeavesATrace",
+          "actualTransportRetryIsNotASecondUserTurn"
+        ],
+        "probeSourceSha256": "8efa388c555cba3f410d16b91361b74ed6c5dc559755cf79751bed4cb0396b18"
+      },
+      "DeliveryWire": {
+        "total": 1,
+        "parentPassed": 0,
+        "candidatePassed": 1,
+        "parentAssertionFailures": [
+          "sentPostDroppedBeforeStatusCannotReplayItself"
+        ],
+        "probeSourceSha256": "d46d414e3fad8532a4844d8d5bf37c5b497b47da1fea6548cc4bd0f988b15e2b"
+      }
+    }
+  },
+  "unchangedGrantCheck": {
+    "method": "com.kaiser.rivet.chat.NativeGrantEgressJiTTest#retainedSecondaryFolderCanCompleteTheSameTitleHttpSend",
+    "fixtureSha256": {
+      "app/src/test/java/com/kaiser/rivet/chat/NativeGrantEgressJiTTest.kt": "1e813c60c9138aee43ecdaeaa999aca8b8a1f24cba904f6bb23f96f1e53a5fc5",
+      "app/src/test/java/com/kaiser/rivet/workspace/TestDocumentsProvider.kt": "09aa8ed6571b9d3bdd2266a83cf0e1336528784f16c4fc35038834bdcdbdbe01"
+    },
+    "inputsManifestSha256": "e151ec72601d97cdfe116645d4fa95bf10390b4b9e96f553eab9fa5dcbdd02a3",
+    "scope": "Separate, repeated JUnit/Robolectric method on unchanged test and helper, outside Gradle run totals.",
+    "parent": {
+      "repetitions": 30,
+      "passed": 29,
+      "assertionFailureAtIteration": 18,
+      "line": 164,
+      "receiptSha256": "5ddbb308073c751e90117bc90a2aa5684bb7d96985405a6ef918f815ac7e15ef"
+    },
+    "candidate": {
+      "repetitions": 30,
+      "passed": 29,
+      "assertionFailureAtIteration": 7,
+      "line": 164,
+      "receiptSha256": "69342460f3f285f0cf7c0a2d6f61b3052386ff6dd628611926e6a31b2bf809cf"
+    }
+  },
+  "integrated": {
+    "gradleExit": 1,
+    "app": {
+      "total": 2628,
+      "passed": 2627,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0,
+      "methodListSha256": "8e1a71ebbdfde2d31b126234476d3382c342e8bf28cd63ac956f8a6992a52be2",
+      "outcomeListSha256": "6b8245d0fbc47353199e7f4e9ccf3be587b0fa95ff983e7fe466e63ac0404687",
+      "exceptions": {
+        "com.kaiser.rivet.chat.NativeGrantEgressJiTTest#retainedSecondaryFolderCanCompleteTheSameTitleHttpSend": "failure:java.lang.AssertionError"
+      }
+    },
+    "terminal": {
+      "total": 2,
+      "passed": 2,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "methodListSha256": "0960ffec6b291ec296c27a52c149412e210fee0072af3fdc7c0b2a437bbbcb81",
+      "outcomeListSha256": "530f3e8b666634c4fac2bf83e47a426326eb3f0edd55c60dbe3d2bc54d13b133",
+      "exceptions": {}
+    },
+    "duration": "5m 26s",
+    "xmlFiles": 437
+  },
+  "integratedReplay": {
+    "gradleExit": 1,
+    "app": {
+      "total": 2628,
+      "passed": 2626,
+      "failed": 2,
+      "errors": 0,
+      "skipped": 0,
+      "methodListSha256": "8e1a71ebbdfde2d31b126234476d3382c342e8bf28cd63ac956f8a6992a52be2",
+      "outcomeListSha256": "654364fcbb85558aa2d67d83b9826ac8206c6c9842c62b1d569c72f69cef49a0",
+      "exceptions": {
+        "com.kaiser.rivet.chat.ChatViewModelTest#stopDuringReasoningPersistsAnInterruptedAssistantWithThePlan": "failure:java.lang.AssertionError",
+        "com.kaiser.rivet.ui.starter.HomeStarterBindingTest#aStarterCardInAnEmptyBoundFolderStartsWithoutOpeningThePicker": "failure:android.view.ViewRootImpl$CalledFromWrongThreadException"
+      }
+    },
+    "sameAppSelection": true,
+    "sameHomeStarterCaseExceptions": [
+      "android.view.ViewRootImpl$CalledFromWrongThreadException",
+      "java.lang.ArrayIndexOutOfBoundsException"
+    ],
+    "duration": "5m 30s",
+    "xmlFiles": 437
+  },
+  "stopReasoningCheck": {
+    "method": "com.kaiser.rivet.chat.ChatViewModelTest#stopDuringReasoningPersistsAnInterruptedAssistantWithThePlan",
+    "provider": "Synthetic Anthropic",
+    "line": 3288,
+    "expected": "Assistant",
+    "observed": "User",
+    "parent": {
+      "repetitions": 30,
+      "passed": 30,
+      "receiptSha256": "dc7a80242175c8685d50d2fba8cc41b3726310667a326421bd99fc95d3588aca"
+    },
+    "candidate": {
+      "repetitions": 30,
+      "passed": 29,
+      "assertionFailureAtIteration": 3,
+      "receiptSha256": "0f896845e4705079a876edbdc2a3837e1fd35f6d60515f95fa705462be9e1b5a"
+    },
+    "fixtureSha256": "caabb0e4fc5b1eeae5963288288d9d32c16cc44587ecd52e47cecc1dcff6962d"
+  },
+  "isolatedHomeStarter": {
+    "parent": {
+      "total": 2,
+      "passed": 2,
+      "skipped": 0,
+      "failed": 0
+    },
+    "candidate": {
+      "total": 2,
+      "passed": 2,
+      "skipped": 0,
+      "failed": 0
+    },
+    "fixtureSha256": "aebab4536a6bc3ab864e61d672936761667870073f894190d31636bd62a904e8"
+  }
+}

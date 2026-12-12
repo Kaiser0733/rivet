@@ -1,3 +1,80 @@
+# ChatGPT Plan hotfix · Cacheable guidance and redundant requests
+
+**Review only. The full runs had different failures. The Stop issue below blocks release. No live cache, quality or quota result.** The reported heavy five-hour-window use covered several minutes, not necessarily one turn. These checks reproduce specific unnecessary requests. They cannot establish what happened on that account or what fraction of a plan they consumed.
+
+Branch `fix/rivet-plan-cache`, exact parent [Batch B 5f42341cc59b08c83f7bde0392228410ae2d40ea](https://github.com/Kaiser0733/rivet/commit/5f42341cc59b08c83f7bde0392228410ae2d40ea) (tree `6f4fd65c07fb182995212d5fe9031eabcce18550`). Tested pre-report tree `357cef069f1b389a58cab09d3e73455689e0bc58`: app/src/main `2b4ffc15496aba3c57fdd2db94720a3f84b56811`, app/src/test `45c0dfb918e599ba99a4f4e4646d8f4d0723d47f`. The evidence commit adds only this report and the [method ledger](scripts/plan_cache_jit/ledger.json). GPT-6.3 Astra Max subagents implemented and separately verified the change, coordinated by Maki. No APK, release, merge, version bump, updater or schema change, or new credential flow.
+
+## What changed
+
+- **Input.** In [ChatGptPlanClient](app/src/main/java/com/kaiser/rivet/provider/ChatGptPlanClient.kt), only native `ChatGptPlan` at `https://api.openai.com/v1/responses` with exact public model IDs [gpt-6.3-astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra), [gpt-6.2-astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) or [gpt-6.2-sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) gets non-empty, unchanged app guidance once as the leading developer input instead of top-level instructions. Those models put top-level instructions after the cacheable prefix; see [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching). This makes stable text eligible, not a guaranteed hit. No guessed aliases, model switch, effort/profile change, cache key, retention override or extra warmup. Unknown IDs and Plan proxies keep prior instruction placement and schema order. Account availability still comes from its own model list.
+- **Ordering and authority.** On those same pins, order tool definitions by name and schema object keys recursively. Preserve arrays, schema meaning, tool-call arguments, call IDs, receipts and historical order. The coordinator and workers already freeze the projected prefix. Clock, project and other changing observations remain later input, never promoted into developer text. No history migration or new capability. A model, tool selection, permission, attachment, prompt or compaction change can still change the prefix. An upgrade can cause a cold request.
+- **Eliminate extra Plan sends.** [ChatViewModel](app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt) resolves an eligible Plan title locally as “ChatGPT session” with the existing pending-title and atomic rename guards. No second authorization lookup or default-effort title inference. Manually named chats stay named. The Plan adapter never sends stored reasoning, so do not resend the same payload with a different local replay flag. [AgentLoop](app/src/main/java/com/kaiser/rivet/agent/AgentLoop.kt) skips output-limit learning and retry when that adapter cannot adjust the wire. All native Plan slugs omit unsupported output caps, even with manual settings; [ProviderEditor](app/src/main/java/com/kaiser/rivet/ui/provider/ProviderEditor.kt) labels the local reserve. Custom Plan proxies retain prior cap serialization. See [SIWC limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
+- **Terminal events and retry.** The Plan stream requires `response.completed` before success or tool dispatch. Per-item done, EOF or `response.done` cannot authorize a tool. Native Plan does not silently replay a completed empty reply, truncated tool, terminal capacity error or uncertain disconnect after request headers start. It can still retry a confirmed transient rejection or pre-send transport failure within prior bounds. Explicit manual Retry is a new user decision. Non-Plan title generation, replay fallback, cap adjustment and serializers are not replaced. See [SIWC inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+- **Counts, not a bill.** Settings → About → Conversation usage. [PlanRequests](app/src/main/java/com/kaiser/rivet/provider/PlanRequests.kt) counts physical OkHttp header starts, including internal follow-ups, not calls to a wrapper or DNS attempts. [PlanUsage](app/src/main/java/com/kaiser/rivet/storage/PlanUsage.kt) reports HTTP 2xx / rejected / no status, automatic retries, terminal outcomes, missing terminals, worker, archive and compaction subsets, and sums with coverage per field. Reported zero differs from missing/invalid. Cache reads and writes are input components; reasoning is part of output. Failed/incomplete events can retain supplied usage without becoming a successful answer. [CodingSessions](app/src/main/java/com/kaiser/rivet/storage/CodingSessions.kt) keeps a fixed set of per-chat counters in existing metadata, cleared on chat clear/delete. No new storage of prompts, outputs, account details, authorization, response IDs or raw errors. The transport panel overlaps saved responses and purpose counts; **do not add them**. Native client calls covered through the tracked chat and worker factories only, not account-wide activity or a per-model split. A killed process or failed local write can lose an in-flight update.
+
+## Evidence · December 12, 2026
+
+| Test | Actual result |
+| --- | --- |
+| Matched overlay, exact B and candidate | **21 assertion failures (19 AssertionError, 2 ComparisonFailure) + 3 controls → 24/24 passed**. No compilation failures, errors or skips. |
+| Candidate focused Gradle | **212/212**, including those 24, existing title, replay, retry, storage, agent-loop, prompt, Batch B and active-chat switching checks. |
+| Independent K2 / JUnit / Robolectric | **7/24 → 24/24**. PairWire 6/14 → 14/14, CountWire 1/9 → 9/9, DeliveryWire 0/1 → 1/1. 161 separate checks passed, not extra test methods. Separate reviewer sources, not part of Gradle. |
+| Integrated app JVM, Robolectric, Compose | **2,627/2,628** first run (5m26s); **2,626/2,628** unchanged replay (5m30s). Same 437 application XML files, no skips or errors. Each passed all 24 matched Plan methods. |
+| Terminal JVM | **2/2** on the first run. Replay reused the up-to-date terminal result. |
+| Python 3.12.16 | **126 passed, 3 skipped of 129**. Shared Unicode and TLS extension fixtures unavailable. No failures. |
+
+**First integrated failure.** `NativeGrantEgressJiTTest.retainedSecondaryFolderCanCompleteTheSameTitleHttpSend` on the non-Plan OpenAi fixture failed at line 164. The two in-turn model calls and expected single authorized title GET were observed. The previously captured chat state lacked the expected answer. The same unchanged target failed at the same line on exact B (iteration 18 of 30) and on this candidate (iteration 7 of 30), 29/30 passes on each. Source, timeouts, authority and assertions are unchanged. The test can capture an idle projection before waiting for the title callback: its title branch checks `!streaming` without requiring an accepted message. A separate observer copy (not included in the paired methods) passed 12/12 per side initially. In a further 80 runs per side it caught two instances on B and one on the candidate, each with the same chat going from zero accepted messages and zero rows to one accepted message and four rows, answer present, after the title callback. It passed in the second integrated run. No claim that every possible UI timing issue is ruled out.
+
+**Unchanged integrated replay.** `ChatViewModelTest.stopDuringReasoningPersistsAnInterruptedAssistantWithThePlan` failed after passing in the first run. Despite the name this uses an Anthropic stub, not ChatGPT Plan. At line 3288 the last saved row immediately after Stop was User instead of Assistant. An unchanged 30-run check on each side passed **30/30 on B, 29/30 on the candidate**. Candidate iteration 3 reproduced exactly the same assertion. Treat this as an unresolved candidate-only observation and a release blocker, not a known baseline failure. In both revisions, Stop publishes a non-streaming state before cancellation completes, while the test reads SQLite after observing that state. A race with the final save is plausible, not established by the assertion alone. Neither a new regression nor a harmless fixture failure is assumed.
+
+The second run also failed `HomeStarterBindingTest.aStarterCardInAnEmptyBoundFolderStartsWithoutOpeningThePicker` (OpenAi stub), which passed first. Robolectric reported `CalledFromWrongThreadException` and Compose `SlotTable` raised `ArrayIndexOutOfBoundsException` in the **same** test. The unchanged two-test class passed 2/2 in isolation on B and 2/2 on the candidate. The integrated failure remains unexplained. No third integrated run or changes to source, waits or assertions.
+
+The [ledger](scripts/plan_cache_jit/ledger.json) includes fixture SHA-256s, exact paired method outcomes and sorted-name digests. These groups overlap: do not sum them or equate a red test with a distinct production defect. Only the two new files overlay B. An older Plan regression test was separately strengthened to reject item-only success, not counted as a paired red.
+
+### What Send actually did on the host
+
+The fixtures use real request serialization, a fake account token and a test-only interceptor redirecting to 127.0.0.1 after serialization. It strips authorization. No production test endpoint, external inference or real account session. The independent verifier reconstructed the tested trees from public B plus the patch.
+
+| Replayed scenario | B → candidate |
+| --- | --- |
+| Send a first greeting in a title-eligible chat | **2 → 1 POST**. The removed POST was its title, not its answer. |
+| Manually titled, two ordinary messages on GPT-6.3 Astra Low | **2 → 2 POSTs**. First request **15,269 → 15,285 bytes**, same 681 bytes of guidance and same 14,029 bytes of tools (41 built-ins). This is not request compression. |
+| Read a project fixture and follow up | One complete call/output pair. Successive input item counts **5/7/9 → 6/8/10**, the extra item being the relocated guidance. Same 54 built-ins, including pre-existing worker tools with no worker model selected; no worker was run. |
+| Unrelated rejection after reasoning plus numbered cap rejection | Three human turns across two fixtures, **5 → 3 POSTs**. Both removed retries had identical bodies to the just-rejected send. |
+| Server received body then disconnected before status; or disconnect mid-answer | **2 → 1** in each. HTTP 503 followed by success still used two physical attempts, one automatic retry. |
+| Empty completed response, with or without usage | **2 → 1** in each. Visible failure, no automatic second send. |
+| Inert file-read item done, no completed response | B ran the fixture read and sent a follow-up. Candidate stopped before running it. |
+
+Stop after an observed POST retained an unknown terminal, and first rejection appeared in the same view-model state used by Settings. Three mixed responses (field missing, no usage, explicit zero) gave cache-read coverage **1/3**, not a 33% hit rate. Manual Retry reused one human tail. Reopening a custom-prompt chat after a time-zone change retained the old observation and appended the new one. Ordinary and project fixtures kept old input and tool JSON on unchanged paths. The non-Plan API-key and compatible wire controls, blank input, proxy/lookalike routing and 4K local composition were unchanged in the independent fixtures. Local JNI was not run. The first integrated host run passed all 151 ChatViewModel tests, including switching chats during a live turn, selecting a smaller model, returning to a saved model and reopening after Undo. These are host scenarios, not physical taps.
+
+### Replay and open gates
+
+JDK 21, Gradle 8.13, Android SDK 35, offline cached dependencies and Robolectric artifacts. The host used one worker and one test JVM (480 MiB heap), `robolectric.offline=true`, `robolectric.dependency.dir` pointing at cached artifacts, and IPv4 loopback. With matching settings in an absolute `RIVET_INIT_SCRIPT`, use a clean checkout of this branch. The following prepares a separate B checkout with only the two new test files. B **must exit 1 with exactly the ledger assertions**, not a build failure. Run commands individually.
+
+```bash
+base=5f42341cc59b08c83f7bde0392228410ae2d40ea
+tmp=$(mktemp -d)
+git worktree add --detach "$tmp/parent" "$base"
+tests=app/src/test/java/com/kaiser/rivet
+for name in chat/PlanCacheJiTTest.kt provider/PlanReceiptJiTTest.kt; do
+  cp "$tests/$name" "$tmp/parent/$tests/$name"
+done
+git -C "$tmp/parent" diff --exit-code "$base" -- app/src/main
+args=(--offline --no-daemon --max-workers 1 -I "$RIVET_INIT_SCRIPT"
+      '-Dorg.gradle.jvmargs=-Xmx1360m -Dfile.encoding=UTF-8 -XX:ActiveProcessorCount=4'
+      -Pkotlin.compiler.execution.strategy=in-process)
+pair=(:app:testDebugUnitTest --tests '*.PlanCacheJiTTest' --tests '*.PlanReceiptJiTTest')
+(cd "$tmp/parent" && gradle "${args[@]}" "${pair[@]}")
+gradle "${args[@]}" "${pair[@]}"
+gradle "${args[@]}" :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest --continue
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+**Still pending:** actual handset Stop, switch chat, switch model, Retry and reopen; real signed-in model slug; cold/warm provider counts and user-visible output parity under the same route, model, effort and task. A supported sign-in and an approved later test window are needed. The current window was not used. If provider fields are absent, keep the result unknown. No account charge, savings, percentage of plan, cache-hit rate or incident cause is inferred from bytes or simulated usage.
+
+<details>
+<summary>Historical Batch B report at 5f42341c, including its earlier Batch A history</summary>
+
 # Rivet 3.0 Batch B · Local packs and on-demand skills
 
 **For hb review, not release. One unresolved full-run timeout. Live credentials are OFF.** Settings has a clearly marked offline demo. It never accepts a key, reads an existing credential or makes a credential request. No APK, version change, merge or release.
@@ -295,5 +372,7 @@ The project read, its tool follow-up and the next Chat only attachment together 
 In the separate empty 53-tool coordinator fixture, both sides measured 660 system bytes, 15,840 tool bytes and estimated inputs of 7,243 or 7,250 tokens depending on the model label. Its two loopback JSON bodies were 20,554 and 20,634 bytes on both sides, with the first differing byte at offset 780. The no-rise result applies only to the measured ordinary fixtures. Robolectric also printed SQLite CloseGuard warnings in both JUnit runs; passing request checks do not establish resource cleanup.
 
 These are local checks, **not** provider tokenization, cache-hit or billed-cost measurements. No paid or live model comparisons, actual local inference, handset, install-over, real account or WebView trial, low-RAM/device QA, hosted CI result or release verdict is claimed. A green local run cannot establish those or prove the earlier CI timing issue never recurs. Batch B runtime, credential isolation, pack revision and result-publication checks remain separate gates.
+
+</details>
 
 </details>
