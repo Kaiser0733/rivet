@@ -1941,6 +1941,10 @@ class ChatViewModel internal constructor(
                         if (expected != null && (selectedState !== owner ||
                                 owner.value.currentSessionWorkspaceId != projectId ||
                                 stored.current?.editKey() != expected)) return@launch
+                        if (command is GoalCommand.Set && stored.current == null) {
+                            // An earlier non-goal wake must neither inherit a new goal nor suppress its ignition.
+                            modelAlarms?.let { alarms -> alarms.read(sessionId)?.pending?.let { alarms.cancel(it) } }
+                        }
                         val reply = owner.applyGoalCommand(command, sessionId, stored, edit = expected != null)
                         val created = if (command is GoalCommand.Set && expected == null) {
                             owner.value.goal?.let { GoalCreated(it.text.take(1024), it.maxRounds) }
@@ -3755,15 +3759,20 @@ class ChatViewModel internal constructor(
                     val alarmTool = if (alarm == null && alarmStore != null && sessionId != null && !restrictedHistory &&
                         !retryingInterrupted && !starterOpening && liveScope != null && currentCloud && snapshot.config.type != ProviderType.Local) {
                         val permit = turnSupport("alarm settings") { alarmStore.read(sessionId)?.permit }
-                        val goal = owner.value.goal.ownedBy(sessionId)
+                        // The tool menu precedes commitGoalRound. Count this reserved round now,
+                        // then require that exact count again before approving or dispatching a wake.
+                        val goal = owner.value.goal.ownedBy(sessionId)?.let { saved ->
+                            goalChain?.round?.let { saved.copy(roundsStarted = it.number) } ?: saved
+                        }
                         if (permit == null || permit.route != admittedProvider || permit.workspace != workspaceId ||
                             permit.prompt != choice.revision() || permit.mode != turnAutonomy || goal != null &&
                             (goal.id == null || goal.state != GoalState.Active || goal.roundsStarted >= goal.maxRounds)) null
                         else AlarmTool(permit, liveScope.stamp, goal?.alarmStamp(), goal?.roundsStarted?.plus(1),
                             alarmStore, promptSecrets) {
+                            val live = owner.value.goal.ownedBy(sessionId)
                             ownsLiveRun() && owner.value.currentSessionWorkspaceId == workspaceId &&
                                 owner.goalCommandRevision == revision && owner.pendingGoalChanges == 0 &&
-                                owner.value.goal.ownedBy(sessionId)?.alarmStamp() == goal?.alarmStamp() &&
+                                live?.alarmStamp() == goal?.alarmStamp() && live?.roundsStarted == goal?.roundsStarted &&
                                 readAutonomyMode() == permit.mode && alarmStore.read(sessionId)?.permit == permit
                         }
                     } else null

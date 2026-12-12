@@ -79,7 +79,7 @@ class AlarmDeliveryTest {
             }
         }
 
-        suspend fun arm(withGoal: Boolean) {
+        suspend fun arm(withGoal: Boolean, newGoalRounds: Int?) {
             val id = checkNotNull(db.create(null).id)
             db.rename(id, "Training")
             db.setModelSelection(id, SessionModelSelection(config.id, config.model))
@@ -90,8 +90,18 @@ class AlarmDeliveryTest {
             vm = ChatViewModel(app, db, source, { _, _ -> this }, runRegistry = registry)
             vm.uiState.first { it.ready && it.currentSessionId == id && !it.projectLoading }
             check(vm.enableModelAlarm(id))
-            check(vm.send("Check the notebook in ten hours."))
-            val review = vm.uiState.first { it.pendingApproval != null || it.error != null }
+            val task = "Check the notebook in ten hours."
+            check(vm.send(if (newGoalRounds == null) task else "/goal --rounds $newGoalRounds $task"))
+            val review = vm.uiState.first {
+                it.pendingApproval != null || it.error != null ||
+                    !it.streaming && it.messages.any { row -> row.text == "Waiting for my alarm." }
+            }
+            if (newGoalRounds == 1) {
+                assertNull(review.pendingApproval)
+                assertNull(review.error)
+                registry.activeRuns.first { it.isEmpty() }
+                return
+            }
             vm.approve(checkNotNull(review.pendingApproval) { review.error.orEmpty() }.approvalToken)
             vm.uiState.first { !it.streaming && it.messages.any { row -> row.text == "Waiting for my alarm." } }
             registry.activeRuns.first { it.isEmpty() }
@@ -111,11 +121,12 @@ class AlarmDeliveryTest {
         }
     }
 
-    private fun fixture(withGoal: Boolean = false, block: suspend Fixture.() -> Unit) = runBlocking<Unit> {
+    private fun fixture(withGoal: Boolean = false, newGoalRounds: Int? = null,
+                        block: suspend Fixture.() -> Unit) = runBlocking<Unit> {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val holder = Fixture(RuntimeEnvironment.getApplication())
         try {
-            withTimeout(30_000) { holder.arm(withGoal); holder.block() }
+            withTimeout(30_000) { holder.arm(withGoal, newGoalRounds); holder.block() }
         } finally {
             holder.dispose()
             Dispatchers.resetMain()
@@ -281,6 +292,29 @@ class AlarmDeliveryTest {
         assertFalse(run())
         assertFalse(vm.retryInterruptedTurn())
         assertEquals(3, calls.size)
+    }
+
+    @Test fun firstAutomaticGoalRoundMayReserveOnlyTheFollowingRound() = fixture(newGoalRounds = 2) {
+        val active = checkNotNull(vm.uiState.value.goal)
+        assertNotNull(active.id)
+        assertEquals(1, active.roundsStarted)
+        assertEquals(active.alarmStamp(), ticket.goal)
+        assertEquals(2, ticket.round)
+        ticket = ticket.makeDue(db)
+        assertFalse(run())
+        assertFalse(run())
+        assertEquals(3, calls.size)
+        assertEquals(2, SessionGoalStore(app).load(ticket.session)?.roundsStarted)
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+    }
+
+    @Test fun lastAutomaticGoalRoundCannotPromiseAnotherWake() = fixture(newGoalRounds = 1) {
+        assertEquals(1, vm.uiState.value.goal?.roundsStarted)
+        assertEquals(2, calls.size)
+        assertTrue(calls.all { call -> call.tools.none { it.name == AlarmTool.NAME } })
+        val result = calls.last().messages.flatMap { it.toolResults }.single { it.callId == "wake" }
+        assertTrue(result.error)
+        assertTrue(alarms.pending().isEmpty())
     }
 
     @Test fun pendingGoalWaitsThenConsumesItsLastRoundOnlyOnce() = fixture(withGoal = true) {
