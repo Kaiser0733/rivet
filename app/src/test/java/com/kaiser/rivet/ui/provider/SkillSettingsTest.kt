@@ -1,13 +1,28 @@
 package com.kaiser.rivet.ui.provider
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
+import com.kaiser.rivet.agent.SkillDiscovery
 import com.kaiser.rivet.agent.SkillError
 import com.kaiser.rivet.agent.SkillRootKind
 import com.kaiser.rivet.agent.SkillSource
 import com.kaiser.rivet.agent.skillCatalogDigest
+import com.kaiser.rivet.ui.RivetTheme
+import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 class SkillSettingsTest {
     private fun baseDir(kind: SkillRootKind, name: String): String = when (kind) {
@@ -78,5 +93,66 @@ class SkillSettingsTest {
             skillCountSummary(catalog(listOf(skill("a", SkillRootKind.Global)), listOf(error()))))
         assertEquals("1 need attention",
             skillCountSummary(catalog(emptyList(), listOf(error()))))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], qualifiers = "w420dp-h820dp")
+class SkillSettingsJiTTest {
+    @get:Rule val compose = createComposeRule()
+    @get:Rule val temp = TemporaryFolder()
+
+    private val selected = mutableStateOf<String?>(null)
+    private var fileReads = 0
+
+    private fun awaitText(text: String) {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun openSkills(root: File) {
+        val catalog = runBlocking { SkillDiscovery(root).catalog(null, "") }
+        compose.setContent {
+            RivetTheme {
+                SkillsSettings(catalog, selected.value, { selected.value = it },
+                    onLoadFiles = { fileReads++; emptyList() },
+                    onInstall = { error("A local preview must not start the installer") })
+            }
+        }
+        awaitText("rivet-manual")
+        compose.onNodeWithText("rivet-manual").assertIsDisplayed()
+    }
+
+    @Test fun bothOfflineGuidesOpenOneAtATimeWithoutSelectingAChatSkill() {
+        openSkills(temp.newFolder("skills"))
+        compose.onNodeWithText("Review a diff").assertIsDisplayed().performClick()
+        awaitText("A useful finding")
+        compose.onNodeWithText("A failed test is a clue", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("Diagnose a failed test").assertIsDisplayed().performClick()
+        awaitText("A failed test is a clue")
+        compose.onNodeWithText("A useful finding", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Close").performClick()
+        assertNull(selected.value)
+        assertEquals(0, fileReads)
+    }
+
+    @Test fun aStandaloneManualKeepsPriorityAndTheBuiltInCopyCanStillBeRead() {
+        val root = temp.newFolder("skills")
+        File(root, "rivet-manual.md").writeText(
+            "---\nname: rivet-manual\ndescription: My own reference.\n---\nMy own manual.")
+        openSkills(root)
+        compose.onNodeWithText("All projects").assertIsDisplayed()
+        compose.onNodeWithText("Takes priority over Built in").assertIsDisplayed()
+        compose.onNodeWithText("Rivet manual").performClick()
+        awaitText("Settings → Autonomy")
+        compose.onNodeWithText("My own manual.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Close").performClick()
+        assertNull(selected.value)
+        assertEquals(0, fileReads)
+        compose.onNodeWithText("rivet-manual").performClick()
+        compose.onNodeWithText("Description").performClick()
+        compose.onNodeWithText("My own reference.").assertIsDisplayed()
     }
 }

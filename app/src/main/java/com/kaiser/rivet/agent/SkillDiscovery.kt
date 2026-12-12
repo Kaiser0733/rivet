@@ -194,15 +194,11 @@ private fun acceptSkill(
     }
 }
 
-/**
- * Resolve conflicts and freeze the catalog. Entries are taken lowest rank first, in the
- * scan's name order, so the winner never depends on map iteration. Cross-root shadowing is the intended
- * behaviour and stays silent; two skills with one name in the *same* root are ambiguous
- * and the loser becomes an error entry.
- */
+// Cross-root shadowing is expected. Keep only the losing source labels for Settings.
 internal fun catalogOf(located: List<LocatedSkill>, errors: List<SkillError>): SkillCatalog {
     val winners = LinkedHashMap<String, LocatedSkill>()
     val conflicts = mutableListOf<SkillError>()
+    val shadowed = mutableMapOf<String, MutableSet<SkillRootKind>>()
     // Stable sort by rank only: within one root the scan already visited entries in
     // name order, so the winner never depends on map/scan iteration order.
     for (entry in located.sortedBy { it.rank }) {
@@ -214,9 +210,12 @@ internal fun catalogOf(located: List<LocatedSkill>, errors: List<SkillError>): S
                 path = entry.path,
                 reason = "duplicate name; using ${current.path}",
             )
+            else -> entry.skill.source?.let { source ->
+                shadowed.getOrPut(entry.skill.name) { mutableSetOf() }.add(source.kind)
+            }
         }
     }
     val skills = winners.values.map { it.skill }.sortedBy { it.name }
     val allErrors = (errors + conflicts).sortedWith(compareBy({ it.path }, { it.displayName }))
-    return SkillCatalog(skills, allErrors, skillCatalogDigest(skills))
+    return SkillCatalog(skills, allErrors, skillCatalogDigest(skills), shadowed)
 }

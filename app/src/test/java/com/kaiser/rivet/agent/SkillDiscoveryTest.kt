@@ -188,6 +188,22 @@ class SkillDiscoveryTest {
         assertTrue(result.content.contains("Memory & compaction"))
     }
 
+    @Test fun offlinePreviewsDoNotChangeTheBatchASkillListingOrManualBytes() = runBlocking {
+        val catalog = SkillDiscovery(temp.newFolder("skills")).catalog(null, "")
+        assertEquals(listOf("rivet-manual"), catalog.skills.map { it.name })
+        assertEquals("bcdeb9e9382e53df8caaa23b887432625b52b9a82d15360c87fee48cc17ce775", catalog.digest)
+        assertEquals("71027b1de7b5128f9cfe175ff7d0a053eff9d2699592dddebc85f44b81071a6c",
+            InternalContext.digest(SkillContext.listing(catalog)))
+        val call = AgentToolCall("manual", "skill", """{"name":"rivet-manual"}""")
+        val block = skillToolResult(call, catalog, "rivet-manual").content
+        assertEquals("9fcde60a7300b674b8f7e94063beacd5e01cb1207034a36d6ab447145c4ef9bf",
+            InternalContext.digest(block))
+        for (name in listOf("review-diff", "diagnose-test-failure")) {
+            assertNull(skillGesture("/$name a task", catalog))
+            assertTrue(skillToolResult(call, catalog, name).error)
+        }
+    }
+
     @Test fun digestIsStableAndTracksDescriptions() {
         val one = located("demo", "First description.", SkillRootKind.ProjectRivet, ".rivet/skills/demo")
         val two = located("other", "Other description.", SkillRootKind.ProjectAgents, ".agents/skills/other")
