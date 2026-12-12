@@ -76,6 +76,7 @@ class AgentLoop(
     private val canUndoProjectDelete: (String) -> Boolean = { false },
     private val actionAuthority: ActionAuthority? = null,
     private val advisoryRepeatReminders: Boolean = true,
+    private val allowRequestRetry: Boolean = true,
 ) {
     private data class MemoryProposal(
         val tool: PreparedAgentTool,
@@ -163,6 +164,7 @@ class AgentLoop(
             val response = try {
                 try { requestWithRetry(streamed) }
                 catch (overflow: ProviderError.ContextOverflow) {
+                    if (!allowRequestRetry) throw overflow
                     try {
                         onContextLimitObserved(overflow, ContextBudget.estimateHistoryTokens(messages.toList()))
                     } catch (e: CancellationException) {
@@ -190,7 +192,7 @@ class AgentLoop(
             } catch (_: ProviderError.EmptyResponse) {
                 return result(AgentStopReason.EmptyResponse)
             } catch (limit: ProviderError.OutputLimitExceeded) {
-                if (!limit.canClamp) throw limit
+                if (!allowRequestRetry || !limit.canClamp) throw limit
                 try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
                 val cap = limit.reportedLimitTokens?.takeIf { it > 0 }
@@ -226,7 +228,7 @@ class AgentLoop(
             incomplete: ProviderError.IncompleteGeneration,
             streamed: StringBuffer,
         ): AgentRunResult? {
-            if (!incomplete.isLengthCut || incomplete.truncatedToolCalls.isEmpty()) {
+            if (!allowRequestRetry || !incomplete.isLengthCut || incomplete.truncatedToolCalls.isEmpty()) {
                 val partial = streamed.toString().ifEmpty { DsmlToolCalls.hideIncomplete(incomplete.partialText) }
                 val reasoning = reasoningNow()
                 if (partial.isNotBlank() || reasoning != null) {
@@ -309,6 +311,7 @@ class AgentLoop(
                         if (it.toolCalls.isEmpty() && it.text.isBlank()) throw ProviderError.EmptyResponse
                     }
                 } catch (error: ProviderError) {
+                    if (!allowRequestRetry) throw error
                     val backoff = error.requestRetryDelay(retries++) ?: throw error
                     streamed.setLength(0)
                     onRequestRetry()

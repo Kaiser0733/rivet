@@ -34,7 +34,7 @@ internal class SessionRunRegistry(app: Application) {
     val history = MutableStateFlow<List<CodingSessionHeader>?>(null)
     var lastRun: SessionRun? = null
         private set
-    private data class ViewedChat(val sessionId: String?, val project: String?)
+    private data class ViewedChat(val sessionId: String?, val project: String?, val run: SessionRun?)
 
     private val visible = mutableMapOf<Any, ViewedChat>()
     val approvals = AgentApprovalGate(elapsedNanos = SystemClock::elapsedRealtimeNanos)
@@ -101,8 +101,10 @@ internal class SessionRunRegistry(app: Application) {
         return true
     }
 
-    fun show(view: Any, sessionId: String?, project: String? = null) {
-        visible[view] = ViewedChat(sessionId, project)
+    fun viewedOwner(id: String): SessionRun? = visible.values.firstOrNull { it.sessionId == id }?.run
+
+    fun show(view: Any, sessionId: String?, project: String? = null, owner: SessionRun? = null) {
+        visible[view] = ViewedChat(sessionId, project, owner)
         if (sessionId != null) unseen.value -= sessionId
         evictClosedBrowsers()
     }

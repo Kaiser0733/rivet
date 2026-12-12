@@ -27,6 +27,7 @@ android {
 
     defaultConfig {
         applicationId = "com.kaiser.rivet"
+        manifestPlaceholders["rivetAlarmTrial"] = providers.gradleProperty("rivetAlarmTrial").orNull == "true"
         minSdk = 26
         targetSdk = 35
         versionCode = 43

@@ -1,5 +1,7 @@
 package com.kaiser.rivet.storage
 
+import com.kaiser.rivet.alarm.AlarmStore
+import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.recordedPresentationsAt
 import com.kaiser.rivet.agent.isHumanUserTurn
@@ -121,6 +123,48 @@ internal class CodingSessions(
         load(db, id, recover = id != liveSessionId)
     }
 
+    internal suspend fun <T> withAlarmDatabase(block: (SQLiteDatabase) -> T): T = onDatabase { db ->
+        db.beginTransaction()
+        try {
+            block(db).also { db.setTransactionSuccessful() }
+        } finally { db.endTransaction() }
+    }
+
+    internal fun revokeAlarmNow(id: String): AlarmTicket? {
+        val db = database.writableDatabase
+        db.beginTransaction()
+        try {
+            return AlarmStore.revoke(db, id).also { db.setTransactionSuccessful() }
+        } finally { db.endTransaction() }
+    }
+
+    private fun discardAlarmTrial(db: SQLiteDatabase) {
+        val id = meta(db, AlarmStore.TRIAL) ?: return
+        // The fixture has no real provider and cannot be selected as the active chat.
+        check(id != activeId(db))
+        AlarmStore.revoke(db, id)
+        db.delete("metadata", "key=?", arrayOf(AlarmStore.TRIAL))
+        db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
+        db.delete("sessions", "id=? AND provider_id='rivet-alarm-check'", arrayOf(id))
+    }
+
+    internal suspend fun discardAlarmTrial(id: String) = withAlarmDatabase { db ->
+        if (meta(db, AlarmStore.TRIAL) == id) discardAlarmTrial(db)
+    }
+
+    internal suspend fun createAlarmTrial(config: com.kaiser.rivet.provider.ProviderConfig) =
+        withAlarmDatabase { db ->
+            discardAlarmTrial(db)
+            val id = UUID.randomUUID().toString()
+            insertSession(db, id, "AI alarm · local test", null, false)
+            db.execSQL("UPDATE sessions SET provider_id=?, model_id=? WHERE id=?",
+                arrayOf(config.id, config.model, id))
+            putMeta(db, AlarmStore.TRIAL, id)
+            id
+        }
+
+    internal suspend fun loadForAlarm(id: String) = onDatabase { db -> load(db, id, recover = false) }
+
     suspend fun load(sessionId: String): AgentSession = onDatabase { db -> load(db, sessionId) }
 
     private fun load(db: SQLiteDatabase, id: String, recover: Boolean = true): AgentSession {
@@ -174,6 +218,7 @@ internal class CodingSessions(
         if (old == revision && meta(db, "user-prompt-revision/$revision") == choice.encoded()) return
         // A given text is held once even when many conversations use it. Live and paused
         // runs keep their session ref; Apply is barred until that work is finished/stopped.
+        if (old != null) AlarmStore.revoke(db, id)
         putMeta(db, "user-prompt-revision/$revision", choice.encoded())
         putMeta(db, key, revision)
         discardUnusedUserPrompt(db, old)
@@ -192,6 +237,7 @@ internal class CodingSessions(
         db.beginTransaction()
         try {
             val old = header(db, id).workspaceId
+            if (old != workspaceId) AlarmStore.revoke(db, id)
             val values = ContentValues().apply { put("workspace_id", workspaceId) }
             check(db.update("sessions", values, "id=?", arrayOf(id)) == 1) { "Unknown conversation" }
             // A future checkpoint for the new folder cannot justify trimming the old folder.
@@ -208,7 +254,8 @@ internal class CodingSessions(
 
     suspend fun hasMovedHistory(id: String): Boolean = onDatabase { db -> meta(db, movedKey(id)) != null }
 
-    suspend fun setModelSelection(id: String, selection: SessionModelSelection) = onDatabase { db ->
+    suspend fun setModelSelection(id: String, selection: SessionModelSelection) = withAlarmDatabase { db ->
+        if (modelSelection(db, id) != selection) AlarmStore.revoke(db, id)
         val values = ContentValues().apply {
             put("provider_id", selection.providerId)
             put("model_id", selection.modelId)
@@ -218,12 +265,17 @@ internal class CodingSessions(
 
     suspend fun save(
         messages: List<AgentMessage>, interrupted: Boolean, expectedSessionId: String?,
-        inboxItemId: Long? = null,
+        inboxItemId: Long? = null, alarm: AlarmTicket? = null,
     ) =
         onDatabase { db ->
         val id = expectedSessionId ?: activeId(db)
         db.beginTransaction()
         try {
+            if (alarm != null) {
+                check(id == alarm.session && userPrompt(db, id).revision() == alarm.permit.prompt)
+                check(messages.lastOrNull()?.validatedContext()?.kind == com.kaiser.rivet.alarm.ALARM_CONTEXT)
+                AlarmStore.claim(db, alarm, System.currentTimeMillis())
+            }
             val count = db.rawQuery("SELECT COUNT(*) FROM active_events WHERE session_id=?", arrayOf(id)).use {
                 it.moveToFirst(); it.getInt(0)
             }
@@ -348,6 +400,7 @@ internal class CodingSessions(
         header(db, id)
         db.beginTransaction()
         try {
+            AlarmStore.revoke(db, id)
             db.delete("events", "session_id=?", arrayOf(id))
             db.delete("active_events", "session_id=?", arrayOf(id))
             db.delete("compactions", "session_id=?", arrayOf(id))
@@ -401,7 +454,9 @@ internal class CodingSessions(
             SELECT id,title,workspace_id,created_at,updated_at,interrupted,pinned,
                 EXISTS(SELECT 1 FROM events WHERE session_id=sessions.id
                     AND payload NOT GLOB '{"role":"context"*')
-            FROM sessions ORDER BY pinned DESC, updated_at DESC
+            FROM sessions WHERE NOT EXISTS (
+                SELECT 1 FROM metadata WHERE key='model-alarm-trial' AND value=sessions.id
+            ) ORDER BY pinned DESC, updated_at DESC
             """.trimIndent(),
             null,
         ).use { cursor ->
@@ -432,6 +487,7 @@ internal class CodingSessions(
                 workspaceId?.let { arrayOf(it) },
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
             if (empty != null && runCatching { userPrompt(db, empty) }.getOrNull() == defaultPrompt) {
+                AlarmStore.revoke(db, empty)
                 setActive(db, empty)
                 return@onDatabase AgentSession(emptyList(), id = empty, title = title, workspaceId = workspaceId)
             }
@@ -501,6 +557,7 @@ internal class CodingSessions(
     suspend fun select(id: String): AgentSession = select(id, recover = true)
 
     suspend fun select(id: String, recover: Boolean): AgentSession = onDatabase { db ->
+        require(id != meta(db, AlarmStore.TRIAL))
         val selected = load(db, id, recover)
         setActive(db, id)
         selected
@@ -571,6 +628,7 @@ internal class CodingSessions(
         catch (_: Exception) { null }
         db.beginTransaction()
         try {
+            AlarmStore.revoke(db, id)
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
@@ -583,7 +641,9 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf(promptKey))
             discardUnusedUserPrompt(db, oldPrompt)
             if (db.delete("sessions", "id=?", arrayOf(id)) != 1) throw IllegalArgumentException("Unknown session")
-            val next = db.rawQuery("SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 1", null).use {
+            val next = db.rawQuery("SELECT id FROM sessions WHERE NOT EXISTS " +
+                "(SELECT 1 FROM metadata WHERE key=? AND value=sessions.id) ORDER BY updated_at DESC LIMIT 1",
+                arrayOf(AlarmStore.TRIAL)).use {
                 if (it.moveToFirst()) it.getString(0) else null
             } ?: UUID.randomUUID().toString().also {
                 insertSession(db, it, "New session", null, false)

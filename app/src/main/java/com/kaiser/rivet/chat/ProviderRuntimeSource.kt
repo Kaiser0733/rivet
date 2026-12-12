@@ -3,6 +3,8 @@ package com.kaiser.rivet.chat
 import android.app.Application
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.provider.ChatGptTokenResult
+import com.kaiser.rivet.provider.hasPlanScope
+import com.kaiser.rivet.provider.nativePlan
 import com.kaiser.rivet.provider.decodeChatGptBundleRecord
 import java.security.MessageDigest
 import com.kaiser.rivet.provider.OpenAiCompatibleClient
@@ -64,6 +66,10 @@ internal fun interface ProviderRuntimeSource {
     suspend fun updateLimits(providerId: String, transform: (ProviderConfig) -> ProviderConfig) {}
     suspend fun restoreModel(selection: SessionModelSelection?): SessionModelSelection? = selection
     suspend fun load(selection: SessionModelSelection?): ProviderRuntimeResult = load()
+    suspend fun loadForAlarm(selection: SessionModelSelection): ProviderRuntimeResult = load(selection)
+    fun alarmAuthorizationCurrent(config: ProviderConfig, key: String): Boolean =
+        config.type != ProviderType.ChatGptPlan
+
     suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =
         (load(selection) as? ProviderRuntimeResult.Ready)?.config
     fun composerRoutePin(config: ProviderConfig): ComposerRoutePin? = pin(config, "injected route")
@@ -176,6 +182,25 @@ internal class StoredProviderRuntimeSource(
         val config = selectedConfig(selection)
             ?: return ProviderRuntimeResult.Failure("This chat's saved model isn't available. Choose a model to continue.")
         return resolveConfig(config)
+    }
+
+    // A wake cannot silently refresh a subscription, change account or prompt for sign-in.
+    private fun alarmToken(config: ProviderConfig): String? {
+        if (!config.nativePlan) return null
+        val bundle = decodeChatGptBundleRecord(secrets.oauthBundle(config.id)) ?: return null
+        return bundle.accessToken.takeIf {
+            it.isNotBlank() && !bundle.accessTokenExpired() && hasPlanScope(bundle.scopes.joinToString(" "))
+        }
+    }
+
+    override fun alarmAuthorizationCurrent(config: ProviderConfig, key: String): Boolean =
+        config.type != ProviderType.ChatGptPlan || key == alarmToken(config)
+
+    override suspend fun loadForAlarm(selection: SessionModelSelection): ProviderRuntimeResult {
+        val config = selectedConfig(selection) ?: return ProviderRuntimeResult.Failure("Alarm model unavailable.")
+        if (config.type != ProviderType.ChatGptPlan) return resolveConfig(config)
+        val key = alarmToken(config) ?: return ProviderRuntimeResult.Failure("Check your plan sign-in before continuing.")
+        return ProviderRuntimeResult.Ready(config, key)
     }
 
     override suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =

@@ -111,6 +111,7 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     var goalCommandRevision = 0L
     var pendingGoalChanges = 0
     var inGoalRound = false
+    var alarmId: String? = null
     var goalIgnitionPending = false
     var goalIgnitionStopGeneration = 0L
     @Volatile var stopGeneration = 0L

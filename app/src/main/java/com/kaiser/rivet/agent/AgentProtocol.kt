@@ -224,6 +224,7 @@ enum class AgentToolEffect(
     Preview(false, false, true),
     BrowserAction,
     GoalStateChange,
+    AlarmChange,
     Delegation,
 }
 

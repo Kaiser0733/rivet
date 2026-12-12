@@ -1,5 +1,17 @@
 package com.kaiser.rivet.chat
 
+import com.kaiser.rivet.alarm.ALARM_CONTEXT
+import com.kaiser.rivet.alarm.AlarmBudget
+import com.kaiser.rivet.alarm.AlarmPermit
+import com.kaiser.rivet.alarm.AlarmPhase
+import com.kaiser.rivet.alarm.AlarmStore
+import com.kaiser.rivet.alarm.AlarmTicket
+import com.kaiser.rivet.alarm.AlarmTool
+import com.kaiser.rivet.alarm.AlarmTrial
+import com.kaiser.rivet.alarm.AndroidAlarmScheduler
+import com.kaiser.rivet.alarm.alarmStamp
+import kotlinx.coroutines.cancel
+
 import android.util.Size
 import android.app.Application
 import android.net.Uri
@@ -155,6 +167,7 @@ import com.kaiser.rivet.provider.GeminiClient
 import com.kaiser.rivet.provider.InputCapability
 import com.kaiser.rivet.provider.isUnsupportedReasoningError
 import com.kaiser.rivet.provider.offeredReasoning
+import com.kaiser.rivet.provider.nativePlan
 import com.kaiser.rivet.provider.providerClient
 import com.kaiser.rivet.provider.recommendedFallbackReasoning
 import com.kaiser.rivet.provider.withLimitLearning
@@ -360,6 +373,7 @@ class ChatViewModel internal constructor(
     private val clientFactory: (ProviderConfig, String) -> com.kaiser.rivet.provider.ProviderClient,
     private val workerStore: WorkerSessionStore = WorkerSessionStore(app),
     internal val runRegistry: SessionRunRegistry = SessionRunRegistry(app),
+    private val alarmRunner: Boolean = false,
 ) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, SessionRunRegistry.forApplication(app))
 
@@ -962,6 +976,13 @@ class ChatViewModel internal constructor(
         get() = selectedState.pendingRollback
         set(value) { selectedState.pendingRollback = value }
     init {
+        if (!alarmRunner) initializeChat()
+    }
+
+    private fun initializeChat() {
+        viewModelScope.launch {
+            turnSupport("alarm recovery") { modelAlarms?.reconcile() }
+        }
         viewModelScope.launch {
             selectedRun.collectLatest { run ->
                 coroutineScope {
@@ -1013,10 +1034,10 @@ class ChatViewModel internal constructor(
                 try {
                     val usage = restored.id?.let { sessions?.usage(it) }
                     val restoredDurations = restored.id?.let { sessions?.turnDurations(it) }.orEmpty()
-                    val cached = restored.id?.let { id ->
+                    var cached = restored.id?.let { id ->
                         runRegistry.liveOwner(id) ?: runRegistry.lastRun?.takeIf { it.value.currentSessionId == id }
                     }
-                    val owner = cached ?: selectedState
+                    var owner = cached ?: selectedState
                     val workspace = if (cached == null) accessibleProject(restored.workspaceId) else null
                     val name = projectName(workspace)
                     val workers = if (cached == null) storedWorkers(restored.id) else emptyList()
@@ -1032,6 +1053,13 @@ class ChatViewModel internal constructor(
                     val queued = restored.id?.let { id ->
                         turnSupport("queued messages") { sessions?.composerInboxCount(id) }
                     } ?: 0
+                    if (cached == null) {
+                        val newlyActive = restored.id?.let { runRegistry.liveOwner(it) }
+                        if (newlyActive != null) {
+                            owner = newlyActive
+                            cached = newlyActive
+                        }
+                    }
                     val interruptedTurn = restored.interrupted &&
                         (visible.isNotEmpty() || restored.messages.isNotEmpty())
                     owner.update { state ->
@@ -1072,6 +1100,159 @@ class ChatViewModel internal constructor(
                 }
             }
         }
+    }
+
+    internal val modelAlarms by lazy { sessions?.let { AlarmStore(getApplication(), it) } }
+
+    internal suspend fun enableModelAlarm(id: String): Boolean {
+        val store = sessions ?: return false
+        val owner = selectedState
+        val state = owner.value
+        if (state.currentSessionId != id || !state.ready || state.streaming || state.projectLoading ||
+            state.interruptedTurn || state.undoing || state.recoveringProjectChanges) return false
+        val route = providerSource.captureComposerRoute(state.modelSelection) ?: return false
+        val model = providerSource.attachmentConfig(state.modelSelection) ?: return false
+        if (model.type == ProviderType.Local || SpendStore.isLocal(model.baseUrl) ||
+            model.type == ProviderType.ChatGptPlan && !model.nativePlan ||
+            route != providerSource.composerRoutePin(model)) return false
+        val permit = AlarmPermit(id, route, state.currentSessionWorkspaceId, store.userPrompt(id).revision(),
+            readAutonomyMode())
+        if (owner !== selectedState || owner.value.modelSelection != state.modelSelection ||
+            owner.value.currentSessionWorkspaceId != permit.workspace || owner.value.streaming) return false
+        if (state.modelSelection == null) {
+            val selection = SessionModelSelection(route.providerId, route.modelId)
+            store.setModelSelection(id, selection)
+            if (owner.value.modelSelection != null) return false
+            owner.update { it.copy(modelSelection = selection) }
+        }
+        return modelAlarms?.enable(permit) == true
+    }
+
+    internal fun disableModelAlarm(id: String) {
+        val active = runRegistry.liveOwner(id)
+        if (active?.alarmId != null) stopRun(active)
+        else revokeAlarm(id)
+    }
+
+    private fun revokeAlarm(id: String?) {
+        if (id == null) return
+        val prior = runCatching { sessions?.revokeAlarmNow(id) }.getOrNull() ?: return
+        runRegistry.scope.launch(Dispatchers.IO) { AndroidAlarmScheduler(getApplication()).cancel(prior) }
+    }
+
+    internal suspend fun runAlarmTrial(): String? {
+        return AlarmTrial.start(getApplication(), checkNotNull(sessions), checkNotNull(modelAlarms))
+    }
+
+    internal fun closeAlarmRunner() {
+        if (alarmRunner) viewModelScope.cancel()
+    }
+
+    // Return true only while the OS may safely retry before the durable claim.
+    internal suspend fun resumeAlarm(ticket: AlarmTicket, network: () -> Boolean): Boolean {
+        check(alarmRunner)
+        val db = checkNotNull(sessions)
+        val alarms = checkNotNull(modelAlarms)
+        val id = ticket.session
+        fun busy(): Boolean = runRegistry.liveOwner(id) != null ||
+            runRegistry.activeRuns.value.values.any {
+                ticket.permit.workspace != null && it.value.currentSessionWorkspaceId == ticket.permit.workspace
+            } || runRegistry.viewedOwner(id)?.let { viewed ->
+                val state = viewed.value
+                state.streaming || state.compacting || state.recoveringProjectChanges || state.undoing ||
+                    viewed.pendingGoalChanges > 0 || state.queuedMessageCount > 0 || viewed.activeSupervisor != null
+            } == true
+        suspend fun block(reason: String): Boolean {
+            alarms.finish(ticket, AlarmPhase.Blocked, reason, pendingOnly = true)
+            return false
+        }
+        if (busy()) return true
+        if (alarms.read(id)?.pending != ticket) return false
+        val loaded = db.loadForAlarm(id)
+        val permit = ticket.permit
+        if (loaded.interrupted || db.composerInboxCount(id) != 0 || db.hasMovedHistory(id)) {
+            return if (busy()) true else block("Chat interrupted or changed. Review it before continuing.")
+        }
+        if (loaded.workspaceId != permit.workspace ||
+            loaded.modelSelection != SessionModelSelection(permit.route.providerId, permit.route.modelId) ||
+            db.userPrompt(id).revision() != permit.prompt ||
+            providerSource.captureComposerRoute(loaded.modelSelection) != permit.route ||
+            !ticket.probe && readAutonomyMode() != permit.mode) {
+            return block("Model, connection or permissions changed. No request sent.")
+        }
+        val workspace = accessibleProject(permit.workspace)
+        if (permit.workspace != null && workspace == null) return block("Project unavailable. No request sent.")
+        val files = workspace?.let(::ProjectStateFiles)
+        val goals = loadGoals(id, permit.workspace, files)
+        val goal = goals.current
+        if (goal?.alarmStamp() != ticket.goal || goal != null &&
+            (goal.state != GoalState.Active || ticket.round != goal.roundsStarted + 1 ||
+                goal.roundsStarted >= goal.maxRounds)) return block("Goal changed or at its limit. No request sent.")
+        val memory = files?.loadMemory().orEmpty()
+        val page = db.transcriptBefore(id)
+        val history = db.list()
+        val name = projectName(workspace)
+        val usage = db.usage(id)
+        val workers = storedWorkers(id)
+        if (!ticket.probe && !network()) return true
+        if (alarms.read(id)?.pending != ticket) return false
+        if (busy()) return true
+        val viewed = runRegistry.viewedOwner(id)
+        if (viewed != null && (viewed.activeMessages != loaded.messages ||
+                viewed.value.modelSelection != loaded.modelSelection || viewed.value.interruptedTurn)) {
+            return block("Chat changed while waiting. No request sent.")
+        }
+        val owner = viewed ?: SessionRun().also {
+            it.activeMessages = loaded.messages
+            it.activeSummary = loaded.summary
+            it.workers.value = workers
+            it.value = ChatUiState(
+                currentSessionId = id, currentSessionTitle = loaded.title, modelSelection = loaded.modelSelection,
+                ready = true, sessions = history, projectLoading = false, projectName = name,
+                currentSessionWorkspaceId = permit.workspace, projectIdentity = permit.workspace,
+                messages = page.messages, hasOlderMessages = page.olderCursor != null,
+                transcriptCursor = page.olderCursor, transcriptPriorTurns = page.turnsBeforeOpen,
+                transcriptNoticeId = page.latestId, usage = usage, goal = goal,
+                goalLine = goal.lineForSession(id), memoryMarkdown = memory, memoryLines = MemoryFormat.facts(memory),
+            )
+            it.sessionGoal = goals.session
+            it.projectGoal = goals.project
+            it.projectState = files
+            it.memoryMarkdown = memory
+        }
+        selectedRun.value = owner
+        val event = ticket.event(System.currentTimeMillis())
+        owner.alarmId = ticket.id
+        owner.startTurnNow("AI alarm", retryingInterrupted = false, acceptedUser = event, alarm = ticket)
+        val task = owner.job
+        try {
+            task?.join()
+        } finally {
+            withContext(NonCancellable) {
+                if (task?.isActive == true && owner.job === task) {
+                    stopRun(owner)
+                    task.join()
+                }
+                if (owner.alarmId == ticket.id) owner.alarmId = null
+                val phase = alarms.read(id)?.takeIf { it.ticket == ticket }?.phase
+                if (phase == AlarmPhase.Claimed) {
+                    val done = owner.value.error == null && !owner.userCancelled && !owner.pauseRequested &&
+                        owner.activeMessages.lastOrNull()?.let {
+                            it.role == AgentRole.Assistant && !it.interrupted && it.toolCalls.isEmpty() &&
+                                it.text.isNotBlank()
+                        } == true
+                    val outcome = when {
+                        !done -> "Interrupted. A request may have been billed. No automatic retry."
+                        ticket.probe -> AlarmTrial.result(getApplication(), ticket)
+                        else -> "Resumed and saved the reply."
+                    }
+                    alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome)
+                } else if (phase == AlarmPhase.Pending) {
+                    block("Could not confirm access or save the wake. No request sent.")
+                }
+            }
+        }
+        return false
     }
 
     internal fun loadOlderMessages() {
@@ -1127,7 +1308,7 @@ class ChatViewModel internal constructor(
         }
         viewedTree.value = state.projectIdentity
         val browserProject = state.projectIdentity ?: state.currentSessionWorkspaceId
-        runRegistry.show(visibility, state.currentSessionId, browserProject)
+        runRegistry.show(visibility, state.currentSessionId, browserProject, owner)
         turnSupport("conversation browser") { showBrowser(browserProject) }
     }
 
@@ -1730,6 +1911,7 @@ class ChatViewModel internal constructor(
         val changesGoal = command != GoalCommand.Status && command != GoalCommand.InvalidRoundLimit
         val replacingGoalRound = owner.inGoalRound
         if (changesGoal) {
+            if (owner.alarmId != null) stopRun(owner) else revokeAlarm(sessionId)
             if (command !is GoalCommand.SetRoundLimit) owner.goalCommandRevision++
             if (command in setOf(GoalCommand.Pause, GoalCommand.Done, GoalCommand.Clear)) {
                 owner.goalIgnitionPending = false
@@ -2673,7 +2855,8 @@ class ChatViewModel internal constructor(
     private suspend fun SessionRun.reserveGoalRound(
         sessionId: String, workspaceId: String?, files: ProjectStateFiles?, revision: Long,
     ): GoalRoundReservation? = goalChanges.withLock {
-        if (!goalRoundAllowed(revision) || value.currentSessionId != sessionId) return@withLock null
+        if (!goalRoundAllowed(revision) || value.currentSessionId != sessionId ||
+            modelAlarms?.read(sessionId)?.live == true) return@withLock null
         val stored = loadGoals(sessionId, workspaceId, files)
         val goal = stored.current ?: return@withLock null
         if (!goalRoundAllowed(revision) ||
@@ -2687,12 +2870,14 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun SessionRun.commitGoalRound(
-        round: GoalRoundReservation, workspaceId: String?, files: ProjectStateFiles?,
+        round: GoalRoundReservation, workspaceId: String?, files: ProjectStateFiles?, alarm: AlarmTicket? = null,
     ): Boolean = goalChanges.withLock {
         if (!goalRoundAllowed(round.revision) || value.currentSessionId != round.sessionId) return@withLock false
         val stored = loadGoals(round.sessionId, workspaceId, files)
         val goal = stored.current?.takeIf { it.state == GoalState.Active } ?: return@withLock false
         if (goal.roundsStarted != round.number - 1) return@withLock false
+        if (alarm != null && (goal.alarmStamp() != alarm.goal || goal.roundsStarted >= goal.maxRounds ||
+                modelAlarms?.running(alarm) != true)) return@withLock false
         saveGoal(stored, round.sessionId, goal.copy(roundsStarted = round.number))
         true
     }
@@ -2705,6 +2890,7 @@ class ChatViewModel internal constructor(
         val goal = stored.current?.takeIf { it.state == GoalState.Active } ?: return@withLock false
         if (userCancelled || pauseRequested || pendingGoalChanges > 0 || goalCommandRevision != revision ||
             value.currentSessionId != sessionId) return@withLock false
+        if (alarmId == null) revokeAlarm(sessionId)
         saveGoal(stored, sessionId, goal.withModelUpdate(state, reason, sessionId))
         appendGoalNotice(sessionId, state, reason, workspaceId)
         true
@@ -2713,8 +2899,9 @@ class ChatViewModel internal constructor(
     // Native goal rounds own a route too. A transport observation with user
     // role is not the interrupted request and cannot supply or displace its pin.
     private fun List<AgentMessage>.retryPrompt(): AgentMessage? = lastOrNull {
-        it.role == AgentRole.User && it.provenance == null && it.internalContext == null
-    }
+        it.internalContext?.kind == ALARM_CONTEXT ||
+            it.role == AgentRole.User && it.provenance == null && it.internalContext == null
+    }?.takeUnless { it.internalContext?.kind == ALARM_CONTEXT }
 
     // The model refused an effort. Saving the chosen level and running the same prompt
     // again is the whole recovery: the user never retypes the message.
@@ -2972,7 +3159,7 @@ class ChatViewModel internal constructor(
 
     private fun SessionRun.startTurnNow(trimmed: String, retryingInterrupted: Boolean,
                          acceptedUser: AgentMessage? = null, starterOpening: Boolean = false,
-                         notice: String? = null, goalChain: GoalChain? = null) {
+                         notice: String? = null, goalChain: GoalChain? = null, alarm: AlarmTicket? = null) {
         val owner = this
         val current = value
         val sessionId = current.currentSessionId
@@ -3013,7 +3200,7 @@ class ChatViewModel internal constructor(
             val runAdmitted: suspend () -> Unit = admit@{
                 val acceptedScope = acceptedUser ?: if (retryingInterrupted)
                     activeMessages.retryPrompt() else null
-                val existingPin = acceptedScope?.composerRoute ?: goalChain?.route
+                val existingPin = alarm?.permit?.route ?: acceptedScope?.composerRoute ?: goalChain?.route
                 val selectedAtStart = current.modelSelection
                 val locked = if (existingPin != null || acceptedScope?.composerProjectScope == null) existingPin else
                     if (retryingInterrupted) null else providerSource.captureComposerRoute(selectedAtStart)
@@ -3021,7 +3208,7 @@ class ChatViewModel internal constructor(
                     failBeforeStart("Rivet couldn't confirm this message's model. Pick a model and send it again.", wasInterrupted)
                     return@admit
                 }
-                if (locked != null && acceptedUser != null && acceptedUser.composerRoute != locked) {
+                if (alarm == null && locked != null && acceptedUser != null && acceptedUser.composerRoute != locked) {
                     val pinned = acceptedUser.copy(composerRoute = locked)
                     acceptedWithPin = pinned
                     owner.update { state ->
@@ -3037,7 +3224,15 @@ class ChatViewModel internal constructor(
                     }
                 }
                 val routeSelection = locked?.let { SessionModelSelection(it.providerId, it.modelId) } ?: selectedAtStart
-                val snapshot = goalChain?.provider ?: providerSnapshot(wasInterrupted, routeSelection) ?: return@admit
+                val snapshot = if (alarm == null) {
+                    goalChain?.provider ?: providerSnapshot(wasInterrupted, routeSelection) ?: return@admit
+                } else when (val available = providerSource.loadForAlarm(checkNotNull(routeSelection))) {
+                    is ProviderRuntimeResult.Ready -> available
+                    is ProviderRuntimeResult.Failure -> {
+                        modelAlarms?.finish(alarm, AlarmPhase.Blocked, "Model or sign-in unavailable. No request sent.")
+                        return@admit
+                    }
+                }
                 val admittedProvider = providerSource.composerRoutePin(snapshot.config)
                 if (admittedProvider == null || (locked != null && admittedProvider != locked)) {
                     failBeforeStart("This message's model or connection changed. Nothing was sent. Review it before sending again.",
@@ -3049,15 +3244,17 @@ class ChatViewModel internal constructor(
                         failBeforeStart("This chat's prompt couldn't be loaded. Repair it in Settings.", wasInterrupted)
                         return@admit
                     }
-                val promptSecrets = secrets.sensitiveValues().toList()
+                val promptSecrets = if (alarm?.probe == true) emptyList() else secrets.sensitiveValues().toList()
                 if (choice.mode == UserPromptMode.Custom && SecretRedactor.redact(choice.text, promptSecrets) != choice.text) {
                     failBeforeStart("Remove keys or other credentials from this chat's system prompt.", wasInterrupted)
                     return@admit
                 }
-                val turnAutonomy = goalChain?.autonomy ?: readAutonomyMode()
+                val turnAutonomy = alarm?.permit?.mode ?: goalChain?.autonomy ?: readAutonomyMode()
+                if (alarm != null && (choice.revision() != alarm.permit.prompt || current.currentSessionWorkspaceId !=
+                        alarm.permit.workspace || modelAlarms?.read(alarm.session)?.pending != alarm)) return@admit
                 suspend fun turnApprovalMode(): AutonomyMode {
                     val live = readAutonomyMode()
-                    return if (goalChain != null && live != turnAutonomy) AutonomyMode.Ask else live
+                    return if ((alarm != null || goalChain != null) && live != turnAutonomy) AutonomyMode.Ask else live
                 }
                 currentCloud = !SpendStore.isLocal(snapshot.config.baseUrl)
                 providerKnown = true
@@ -3066,9 +3263,12 @@ class ChatViewModel internal constructor(
                 providerSource.observeVision(client, snapshot.config)
                 fun visionSupport() = (client as? OpenAiCompatibleClient)?.visionSupport(snapshot.config.model)
                     ?: VisionCapability.assess(snapshot.config)
-                val runPool = turnSupport("worker settings") { subagentPoolStore.state.first() } ?: SubagentPoolState()
+                val runPool = if (alarm != null) SubagentPoolState() else
+                    turnSupport("worker settings") { subagentPoolStore.state.first() } ?: SubagentPoolState()
                 _subagentPool.value = runPool
-                turnToken = turnSupport("notification startup") {
+                turnToken = if (alarm != null) managedProcesses.startTurn(null, owner.sessionDisplayName,
+                    stop = { stopRun(owner) }, pause = { pauseRun(owner, it) })
+                else turnSupport("notification startup") {
                     runtimeController.startTurn(owner.sessionDisplayName,
                         onStop = { stopRun(owner) }, onPause = { pauseRun(owner, it) })
                 }
@@ -3125,6 +3325,7 @@ class ChatViewModel internal constructor(
                 }
                 val workspaceChangedForHistory = owner.hasMovedHistory(projectId)
                 val restrictedHistory = chatOnly || lostProject || workspaceChangedForHistory
+                if (alarm != null && restrictedHistory) return@admit
                 val localToolBlock = if (selectedWorkspace != null && snapshot.config.type == ProviderType.Local &&
                     !starterOpening) {
                     turnSupport("local tool support") {
@@ -3155,7 +3356,7 @@ class ChatViewModel internal constructor(
                     PROJECT_ACCESS_LOST_MESSAGE
                 } else null
                 val externalTurnId = UUID.randomUUID().toString()
-                val runBrowser = if (chatOnly) null else turnSupport("browser setup") {
+                val runBrowser = if (chatOnly || alarm != null) null else turnSupport("browser setup") {
                     val browserProject = workspaceId ?: projectId.takeUnless { lostProject }
                     browserFor(browserProject).also { it.bindProject(browserProject ?: "unbound") }
                 }
@@ -3234,14 +3435,14 @@ class ChatViewModel internal constructor(
                         it.beginTurn(workspaceId, currentSessionRun()?.takeIf { run -> run.workspaceId == workspaceId }?.id, sessionId)
                     }
                 }
-                val phone = if (chatOnly || snapshot.config.type == ProviderType.Local) null else turnSupport("phone tools") {
+                val phone = if (chatOnly || alarm != null || snapshot.config.type == ProviderType.Local) null else turnSupport("phone tools") {
                     PhoneIntents(
                         app = getApplication<Application>(),
                         resolveFile = { rawPath -> resolvePhoneFile(rawPath, workspace) },
                         customTabOpener = { url -> runBrowser?.customTabOpener?.invoke(url) == true },
                     )
                 }
-                val grantBindings = if (chatOnly) emptyList() else {
+                val grantBindings = if (chatOnly || alarm?.probe == true) emptyList() else {
                     turnSupport("folder grants") { grantedFolders.snapshotForRun() }
                         ?: run {
                             failBeforeStart("Rivet couldn't check the saved folder access. Nothing was sent.", wasInterrupted)
@@ -3278,6 +3479,7 @@ class ChatViewModel internal constructor(
                     sessionId?.let(commandShells::forget)
                     null
                 }
+                if (alarm != null && !alarm.probe && liveScope?.stamp != alarm.access) return@admit
                 actionContext?.let { turn ->
                     turn.shell = if (liveScope != null && sessionId != null && workspaceId != null) {
                         commandShells.bind(sessionId, workspaceId, liveScope.stamp, admittedProvider, turnAutonomy)
@@ -3307,15 +3509,21 @@ class ChatViewModel internal constructor(
                 val useManualCue = !chatOnly && gesture == null && pick == null && !retryingInterrupted &&
                     "rivet" in trimmed.lowercase() && (trimmed.contains("settings", true) || trimmed.contains("manual", true)) &&
                     turnSupport("manual availability") { namedSkill(workspace, "rivet-manual")?.modelInvocable } == true
-                suspend fun dataScopeIsCurrent() = projectGrantIsCurrent() && grantedFolders.isCurrent(liveFolderBindings) &&
-                    providerSource.routeIsCurrent(admittedProvider) && resources.current()
+                suspend fun dataScopeIsCurrent() = projectGrantIsCurrent() &&
+                    (alarm?.probe == true || grantedFolders.isCurrent(liveFolderBindings)) &&
+                    providerSource.routeIsCurrent(admittedProvider) && resources.current() &&
+                    (alarm == null || owner.alarmId == alarm.id && owner.value.currentSessionWorkspaceId == workspaceId &&
+                        owner.value.modelSelection == selectedAtStart && modelAlarms?.running(alarm) == true &&
+                        providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey) &&
+                        (alarm.probe || readAutonomyMode() == alarm.permit.mode))
                 val effectsVerified = !retryingInterrupted || if (usesProjectJournal) {
                     currentSessionRun()?.ownsActionJournal == true
                 } else localReceipts?.ownsActionJournal == true
                 val actionAuthority = ActionAuthority(ownsLiveRun, ::dataScopeIsCurrent,
                     canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true)
-                val metered = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
+                val scoped = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
                     .inActionScope(actionAuthority)
+                val metered = if (alarm == null) scoped else AlarmBudget(scoped)
                 val grantPaths = folderGrants.filter { it.read }.map { it.toolPath }.sorted()
                 suspend fun liveGrant(id: String, write: Boolean = false): SafWorkspace {
                     val expected = capturedGrants[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
@@ -3534,7 +3742,30 @@ class ChatViewModel internal constructor(
                 // Keep the admitted coordinator in a separate suspend frame: setup and streaming
                 // together exceed the JVM method limit, even before Android dexing.
                 val executeCoordinator: suspend () -> Unit = execute@{
-                    val selectedTools = if (pick?.tool == true && executor != null) tools + PluginRegistry.definition else tools
+                    val alarmStore = modelAlarms
+                    val alarmTool = if (alarm == null && alarmStore != null && sessionId != null && !restrictedHistory &&
+                        !retryingInterrupted && !starterOpening && liveScope != null && currentCloud && snapshot.config.type != ProviderType.Local) {
+                        val permit = turnSupport("alarm settings") { alarmStore.read(sessionId)?.permit }
+                        val goal = owner.value.goal.ownedBy(sessionId)
+                        if (permit == null || permit.route != admittedProvider || permit.workspace != workspaceId ||
+                            permit.prompt != choice.revision() || permit.mode != turnAutonomy || goal != null &&
+                            (goal.id == null || goal.state != GoalState.Active || goal.roundsStarted >= goal.maxRounds)) null
+                        else AlarmTool(permit, liveScope.stamp, goal?.alarmStamp(), goal?.roundsStarted?.plus(1),
+                            alarmStore, promptSecrets) {
+                            ownsLiveRun() && owner.value.currentSessionWorkspaceId == workspaceId &&
+                                owner.goalCommandRevision == revision && owner.pendingGoalChanges == 0 &&
+                                owner.value.goal.ownedBy(sessionId)?.alarmStamp() == goal?.alarmStamp() &&
+                                readAutonomyMode() == permit.mode && alarmStore.read(sessionId)?.permit == permit
+                        }
+                    } else null
+                    val selectedTools = when {
+                        alarm?.probe == true -> emptyList()
+                        alarm != null -> tools.filter { it.name in unattendedTools }
+                        else -> tools + listOfNotNull(
+                            PluginRegistry.definition.takeIf { pick?.tool == true && executor != null },
+                            AlarmTool.definition.takeIf { alarmTool != null },
+                        )
+                    }
                     val composed = PromptComposition.build(snapshot.config, workspaceId != null, selectedTools, choice)
                     if (pick?.tool == true && composed.tools.none { it.name == PluginRegistry.TOOL }) {
                         failBeforeStart("Plugin not supported by this model. Nothing was sent.", wasInterrupted)
@@ -3599,13 +3830,13 @@ class ChatViewModel internal constructor(
                         if (!retryingInterrupted && packEvent != null) add(packEvent)
                     }
                     val turnId = UUID.randomUUID().toString()
-                    val titleEligible = !restrictedHistory && turnSupport("title claim") {
+                    val titleEligible = alarm == null && !restrictedHistory && turnSupport("title claim") {
                         sessionId != null &&
                             (sessions?.claimAutoTitle(sessionId) == true || sessions?.hasPendingAutoTitle(sessionId) == true)
                     } == true
-                    val archive = sessions?.takeIf { sessionId != null && !restrictedHistory }
+                    val archive = sessions?.takeIf { alarm == null && sessionId != null && !restrictedHistory }
                     var pinnedArchive = turnSupport("archive pins") { archive?.archiveTail(requireNotNull(sessionId)) }.orEmpty()
-                    val recalling = !chatOnly && goalChain == null && !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
+                    val recalling = alarm == null && !chatOnly && goalChain == null && !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
                         turnSupport("archive history") {
                             if (sessionId == null) false else archive?.hasArchiveHistory(sessionId, retryingInterrupted)
                         } == true
@@ -3629,7 +3860,7 @@ class ChatViewModel internal constructor(
                     val context = ContextPreparation(sessions.takeUnless { restrictedHistory && movedHistory == null },
                         sessionId, metered, snapshot.config, turnId,
                         movedHistory?.summary(owner.activeMessages) ?: owner.activeSummary.takeUnless { restrictedHistory }.orEmpty(),
-                        workspaceId, currentRequest = acceptedUser?.text,
+                        workspaceId, currentRequest = acceptedUser?.takeIf { alarm == null }?.text,
                         savedGoal = { owner.value.goal.ownedBy(sessionId)?.takeIf {
                             !restrictedHistory || movedHistory != null && it.workspaceId == workspaceId
                         }?.text }, useRequestEstimate = true, redactions = redactions, movedHistory = movedHistory,
@@ -3674,7 +3905,18 @@ class ChatViewModel internal constructor(
                             true
                         } == true
                     var stoppedReplySaved = false
-                    var transcriptSaved = saveTranscript(durable, interrupted = true)
+                    var transcriptSaved = if (alarm == null) saveTranscript(durable, interrupted = true) else {
+                        val store = checkNotNull(sessions)
+                        if (!alarm.probe && readAutonomyMode() != alarm.permit.mode) return@execute
+                        store.save(durable, interrupted = true, alarm.session, alarm = alarm)
+                        activeMessages = durable.toList()
+                        owner.update { it.appendTranscript(checkNotNull(acceptedUser)) }
+                        if (alarm.round != null) {
+                            val reserved = GoalRoundReservation(checkNotNull(acceptedUser), alarm.session, alarm.round, revision)
+                            if (!commitGoalRound(reserved, workspaceId, workspace?.let(::ProjectStateFiles), alarm)) return@execute
+                        }
+                        true
+                    }
                     acceptedPersisted = transcriptSaved
                     if (!transcriptSaved && owner.inboxAccepted != null) {
                         throw java.io.IOException("Could not persist queued prompt")
@@ -3739,6 +3981,7 @@ class ChatViewModel internal constructor(
                     }
                     val loop = AgentLoop(
                         actionAuthority = actionAuthority,
+                        allowRequestRetry = alarm == null,
                         secretValues = redactions,
                         advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
                             PromptComposition.profile(snapshot.config) == PromptProfile.Guided,
@@ -3791,7 +4034,7 @@ class ChatViewModel internal constructor(
                             val response = try {
                                 try { stream(request) } catch (e: ProviderError) {
                                     // Responses never put stored reasoning on the wire.
-                                    if (snapshot.config.type == ProviderType.ChatGptPlan || !request.replayReasoning ||
+                                    if (alarm != null || snapshot.config.type == ProviderType.ChatGptPlan || !request.replayReasoning ||
                                         request.messages.none { it.reasoning != null || it.replayState() != null } ||
                                         !e.mayBeReasoningReplay()) throw e
                                     replayReasoning = false
@@ -3846,6 +4089,8 @@ class ChatViewModel internal constructor(
                             val prepared = if (!permitted) PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
                                 AgentToolResult(call.id, call.name,
                                     "Chat only cannot access project files. Select Use project on the next turn to use them.", error = true)
+                            } else if (call.name == AlarmTool.NAME && alarmTool != null) {
+                                alarmTool.prepare(call)
                             } else if (call.name == GoalTool.NAME && !restrictedHistory && sessionId != null && localToolBlock == null) {
                                 GoalTool.prepare(call) { state, reason ->
                                     updateGoalFromTool(sessionId, workspaceId, workspace?.let(::ProjectStateFiles),
@@ -3958,7 +4203,7 @@ class ChatViewModel internal constructor(
                             }
                         },
                         compactContext = compact@{ candidate, force ->
-                            if (recalledAnswer != null && !force) return@compact candidate
+                            if (alarm != null || recalledAnswer != null && !force) return@compact candidate
                             val compacted = try {
                                 if (!requestStarted && !force) {
                                     try {
@@ -4199,7 +4444,7 @@ class ChatViewModel internal constructor(
                         sealTurnUndo(owner, checkpoints, workspaceId)
                         rehydrateExternalUndo(owner, externalTurnId)
                     }
-                    if (!restrictedHistory && !starterOpening && completedCoordinator && value.error == null && sessionId != null &&
+                    if (alarm == null && !restrictedHistory && !starterOpening && completedCoordinator && value.error == null && sessionId != null &&
                         value.goal?.state == GoalState.Active && currentCoroutineContext().isActive &&
                         goalRoundAllowed(revision) && readAutonomyMode() == turnAutonomy) {
                         val chain = GoalChain(snapshot, workspaceId, revision, turnAutonomy, admittedProvider)
@@ -4248,7 +4493,7 @@ class ChatViewModel internal constructor(
                     turnSupport("title eligibility") { sessions?.rearmAutoTitleAfterStop(sessionId) }
                 }
                 val accepted = acceptedWithPin
-                if (accepted != null && !acceptedPersisted) {
+                if (alarm == null && accepted != null && !acceptedPersisted) {
                     withContext(NonCancellable) { persistAcceptedTail(accepted) }
                 }
                 withContext(NonCancellable) {
@@ -4416,7 +4661,7 @@ class ChatViewModel internal constructor(
             val elapsed = state.turnStartedAt?.let { start ->
                 (SystemClock.elapsedRealtime() - start).coerceAtLeast(0)
             }
-            val nextDurations = if (turnIndex >= 0 && elapsed != null && result.stopReason == AgentStopReason.Completed) {
+            val nextDurations = if (alarmId == null && turnIndex >= 0 && elapsed != null && result.stopReason == AgentStopReason.Completed) {
                 completedDuration = elapsed
                 completedTurnIndex = state.transcriptPriorTurns + turnIndex
                 state.turnDurationsMs + (turnIndex to elapsed)
@@ -4631,6 +4876,7 @@ class ChatViewModel internal constructor(
 
     private fun stopRun(owner: SessionRun) {
         owner.stopGeneration++
+        revokeAlarm(owner.value.currentSessionId)
         if (stopQueuedTurn(owner)) return
         if (!runRegistry.isActive(owner)) {
             if (owner.value.streaming) {
@@ -4662,6 +4908,7 @@ class ChatViewModel internal constructor(
     private fun pauseRun(owner: SessionRun, reason: RunPauseReason) {
         if (!runRegistry.isActive(owner) || !owner.value.streaming) return
         owner.stopGeneration++
+        revokeAlarm(owner.value.currentSessionId)
         browserFor(owner.value.currentSessionWorkspaceId).dismissChatPreview()
         owner.pauseRequested = true
         owner.pauseReason = reason
@@ -4935,7 +5182,10 @@ class ChatViewModel internal constructor(
     }
 
     internal fun setSessionModel(id: String?, selection: SessionModelSelection) {
-        if (id != null && selectedState.value.modelSelection != selection) commandShells.forget(id)
+        if (id != null && selectedState.value.modelSelection != selection) {
+            commandShells.forget(id)
+            disableModelAlarm(id)
+        }
         if (selectedState.value.currentSessionId == id) {
             selectedState.update { it.copy(modelSelection = selection, attachmentRefusal = null) }
         }
@@ -4974,6 +5224,7 @@ class ChatViewModel internal constructor(
     fun deleteSession(id: String) {
         if (runRegistry.activeRuns.value.containsKey(id) || runRegistry.isQueued(id) ||
             backgroundWorkers.value.values.any { it.value.currentSessionId == id }) return
+        revokeAlarm(id)
         commandShells.forget(id)
         runRegistry.forget(id)
         val journal = selectedState.takeIf { it.value.currentSessionId == id }?.runJournal
@@ -5123,6 +5374,21 @@ class ChatViewModel internal constructor(
 
     companion object {
         private val goalChanges = Mutex()
+        private val unattendedTools = setOf(
+            "git_status", "git_diff", "list_directory", "read_file", "search_files", "read_tool_output",
+            "write_file", "apply_patch", "create_file", "create_directory", "run_command", "present",
+            "download_file", GoalTool.NAME,
+        )
+
+        internal fun forAlarm(app: Application, registry: SessionRunRegistry, ticket: AlarmTicket): ChatViewModel {
+            if (ticket.probe) {
+                check(AlarmTrial.available(app) && ticket.permit.route == AlarmTrial.source.composerRoutePin(AlarmTrial.config))
+                return ChatViewModel(app, registry.sessions, AlarmTrial.source, { _, _ -> AlarmTrial.Client() },
+                    runRegistry = registry, alarmRunner = true)
+            }
+            return ChatViewModel(app, registry.sessions, StoredProviderRuntimeSource(app), ::providerClient,
+                runRegistry = registry, alarmRunner = true)
+        }
         internal const val UNSUPPORTED_REASONING_ERROR =
             "This model does not support that reasoning effort. Choose another level to send the same message again."
 
