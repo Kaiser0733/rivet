@@ -1,0 +1,138 @@
+package com.kaiser.rivet.chat
+
+import android.content.Intent
+import android.content.pm.ProviderInfo
+import android.provider.DocumentsContract
+import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.provider.OpenAiCompatibleClient
+import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.ProviderType
+import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.workspace.TestDocumentsProvider
+import com.kaiser.rivet.workspace.WorkspaceSelection
+import com.kaiser.rivet.workspace.WorkspaceText
+import java.io.File
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/** Matched control: exercise the coordinator and the actual HTTP adapter, including ambient context. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class BatchBWireControlTest {
+    @Test fun projectReadThenChatOnlyAttachmentUsesOnlyTheExistingWire() = checkOrdinaryRequests()
+}
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+internal fun checkOrdinaryRequests() = runBlocking {
+    val app = RuntimeEnvironment.getApplication()
+    val providerId = "com.kaiser.rivet.batch-b-wire"
+    val tree = DocumentsContract.buildTreeDocumentUri(providerId, "root")
+    val docs = Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(
+        ProviderInfo().apply {
+            authority = providerId
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = readPermission
+        },
+    ).get()
+    val sessions = CodingSessions(app)
+    val id = requireNotNull(sessions.create(tree.toString()).id)
+    sessions.clearAutoTitle(id)
+    WorkspaceSelection(app).select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or
+        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+    for ((key, content) in mapOf("note" to "Pear tree", "list" to "Two apples")) {
+        docs.nodes[key] = TestDocumentsProvider.Node("$key.txt", "root", false,
+            File.createTempFile("wire", ".txt", app.cacheDir).apply { writeText(content) })
+    }
+
+    MockWebServer().use { server ->
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Fixture",
+            server.url("/v1").toString(), "test-model", manualContextWindowTokens = 64_000)
+        fun reply(json: String) {
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("data: $json\n\ndata: [DONE]\n\n"))
+        }
+        reply("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}""")
+        reply("""{"choices":[{"delta":{"content":"First done."},"finish_reason":"stop"}]}""")
+        reply("""{"choices":[{"delta":{"content":"Second done."},"finish_reason":"stop"}]}""")
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val vm = ChatViewModel(app, sessions,
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "fixture-only") },
+            { route, key -> OpenAiCompatibleClient(route, key) })
+        try {
+            suspend fun send(prompt: String, answer: String) {
+                assertTrue(vm.send(prompt))
+                val state = withTimeout(15_000) {
+                    vm.uiState.first { !it.streaming && (it.error != null || it.messages.any { m -> m.text == answer }) }
+                }
+                assertEquals(null, state.error)
+            }
+            withTimeout(10_000) { vm.uiState.first { it.ready && !it.projectLoading && it.projectIdentity == tree.toString() } }
+            send("Read note.txt.", "First done.")
+            vm.stageComposerAttachments(id, listOf(DocumentsContract.buildDocumentUri(providerId, "list")), false, null)
+            val picked = withTimeout(8_000) {
+                vm.composerAttachments.first { it[id]?.singleOrNull()?.preparing == false }
+            }.getValue(id).single()
+            send("Look only at my attachment.", "Second done.")
+
+            checkCapturedRequests(server, picked.name)
+        } finally {
+            vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            vm.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
+            Dispatchers.resetMain()
+        }
+    }
+}
+
+private fun checkCapturedRequests(server: MockWebServer, attachment: String) {
+    assertEquals(3, server.requestCount)
+    val bodies = List(3) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8() }
+    assertTrue("The tool result must reach the second request", "Pear tree" in bodies[1])
+    assertFalse("Chat only must not repeat project data", "Pear tree" in bodies[2])
+    assertTrue("Chat only must see the staged file", "inbox/$attachment" in bodies[2])
+    val requests = bodies.map { Json.parseToJsonElement(it).jsonObject }
+    val first = requests[0].getValue("messages").jsonArray
+    assertEquals(first.toList(), requests[1].getValue("messages").jsonArray.take(first.size))
+    assertEquals(requests[0]["tools"], requests[1]["tools"])
+    // Parent d4509a6: request bytes after replacing the clock observation only.
+    val baseline = listOf(
+        "b6b05f123e15c7912da7b15298631391f9d24433f9bc9e0d12de52bf402d5f59",
+        "0f0546b93622bb53a5ad23460e9d47ebfee24c182ea621e5aecc8a3551bbbb9b",
+        "54cc5cde9afd7688c90b1f59845c1e184dca71ba49e7287f657191ab3606b511",
+    )
+    val clock = Regex("""Current time: \d{4}-\d\d-\d\d \d\d:\d\d [^"]+? \([^)"]+\)\.""")
+    for ((i, body) in bodies.withIndex()) {
+        for (marker in listOf("review-diff", "diagnose-test-failure", "project-overview", "rivetpack")) {
+            assertFalse("Unused $marker appeared on request $i", body.contains(marker))
+        }
+        val fixed = body.replace(clock, "Current time: fixture.")
+        val tools = requests[i].getValue("tools").jsonArray.size
+        val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
+        println("Wire $i: bytes=${body.encodeToByteArray().size} tools=$tools fixed=$digest")
+        assertEquals("Changed ordinary request $i", baseline[i], digest)
+    }
+}
