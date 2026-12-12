@@ -274,23 +274,7 @@ class BrowserTools private constructor(
         if (selector == null && text == null) {
             throw BrowserFailure("invalid_arguments", "browser_click needs a selector or visible text.")
         }
-        val target = session.classifyClick(selector, text)
-        if (!target.found) return readOnly(call) { targetFailure(call, "Rivet couldn't find that control.") }
-        val risky = target.risky
-        if (!risky) return readOnly(call, ActionReplay.SingleAttempt) { click(call, selector, text) }
-        return PreparedAgentTool(
-            call,
-            AgentApprovalRequest(call, "Approve page action",
-                "Click \"${target.description.take(120)}\" on this page. It looks like a submit, send, publish, or pay control."),
-            effect = AgentToolEffect.BrowserAction,
-            basicAutonomyRisk = BasicAutonomyRisk.Elevated,
-        ) {
-            try { click(call, selector, text) }
-            catch (e: BrowserFailure) {
-                if (e.code == "browser_user_driving") userDriving(call, e.message)
-                else failure(call, e.code, e.message)
-            }
-        }
+        return prepareControl(call, BrowserControlQuery(selector, text))
     }
 
     private suspend fun prepareTap(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
@@ -299,30 +283,33 @@ class BrowserTools private constructor(
         if (x !in 0..1000 || y !in 0..1000) {
             throw BrowserFailure("invalid_arguments", "browser_tap coordinates are 0..1000.")
         }
-        val target = session.classifyTap(x, y)
-        if (!target.found) return readOnly(call) { targetFailure(call, "Nothing is at those coordinates.") }
-        if (!target.risky) return readOnly(call, ActionReplay.SingleAttempt) { tap(call, x, y) }
-        return PreparedAgentTool(
-            call,
-            AgentApprovalRequest(call, "Approve page action",
-                "Tap \"${target.description.take(120)}\". It looks like a submit, send, publish, pay, or delete control."),
-            effect = AgentToolEffect.BrowserAction,
-            basicAutonomyRisk = BasicAutonomyRisk.Elevated,
-        ) {
-            try { tap(call, x, y) }
-            catch (e: BrowserFailure) {
-                if (e.code == "browser_user_driving") userDriving(call, e.message)
-                else failure(call, e.code, e.message)
-            }
-        }
+        return prepareControl(call, BrowserControlQuery(x = x, y = y))
     }
 
-    private suspend fun tap(call: AgentToolCall, x: Int, y: Int): AgentToolResult {
-        val before = session.currentUrl() to session.state.value.title
-        try {
-            val result = session.tap(x, y)
-            return visualValue(call, before, result, "Tapped page")
-        } finally { session.afterInteraction() }
+    private suspend fun prepareControl(call: AgentToolCall, query: BrowserControlQuery): PreparedAgentTool {
+        val control = session.inspectControl(query, runId)
+            ?: return failed(call, "browser_target",
+                "Rivet couldn't verify that control. Read the page again or take over to use it.")
+        val verb = if (query.tap) "Tap" else "Click"
+        val approval = if (control.target.risky) AgentApprovalRequest(
+            call, "Approve page action",
+            "$verb ${JsonPrimitive(control.target.description.take(120))} on ${control.page.origin}. " +
+                "It looks like a submit, send, publish, pay, or delete control.",
+            reviewAtGrant = { session.matchesControl(control) },
+        ) else null
+        return PreparedAgentTool(
+            call, approval,
+            effect = if (approval == null) AgentToolEffect.ReadOnly else AgentToolEffect.BrowserAction,
+            basicAutonomyRisk = BasicAutonomyRisk.Elevated,
+            replay = ActionReplay.SingleAttempt,
+            validateTarget = { session.controlStillSelected(control) },
+        ) {
+            val before = session.currentUrl() to session.state.value.title
+            try {
+                val result = session.activateControl(control)
+                visualValue(call, before, result, if (query.tap) "Tapped page" else "Clicked page control")
+            } finally { session.afterInteraction() }
+        }
     }
 
     private suspend fun swipe(call: AgentToolCall, args: JsonObject): AgentToolResult {
@@ -338,19 +325,6 @@ class BrowserTools private constructor(
             val result = session.swipe(x1, y1, x2, y2)
             return visualValue(call, before, result, "Swiped page")
         } finally { session.afterInteraction() }
-    }
-
-    private suspend fun targetFailure(call: AgentToolCall, message: String): AgentToolResult {
-        val shot = try { session.screenshot() }
-        catch (e: ActionNoLongerAuthorized) { throw e }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
-        return failure(call, "browser_target", message, requiredAction = null) {
-            if (shot != null) {
-                put("screenshot", shot.path)
-                put("markdown", "![browser](${shot.path})")
-            }
-        }
     }
 
     private fun visualValue(call: AgentToolCall, before: Pair<String, String>,
@@ -557,14 +531,6 @@ class BrowserTools private constructor(
                 put("snippet", hit.snippet); put("offset", hit.offset)
             } }))
         }, "Found ${hits.size}  in page")
-    }
-
-    private suspend fun click(call: AgentToolCall, selector: String?, text: String?): AgentToolResult {
-        val before = session.currentUrl() to session.state.value.title
-        try {
-            val result = session.click(selector, text)
-            return visualValue(call, before, result, "Clicked page control")
-        } finally { session.afterInteraction() }
     }
 
     private suspend fun type(call: AgentToolCall, args: JsonObject): AgentToolResult {

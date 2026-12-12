@@ -1354,7 +1354,7 @@ class BrowserSession(
         }
         var dispatched = "synthetic"
         if (native) {
-            evaluate(view, keyCounterScript())
+            evaluate(view, keyCounterScript(), dispatch = false)
             withContext(Dispatchers.Main) {
                 requireCurrentAction()
                 requireRenderer(view)
@@ -1380,12 +1380,11 @@ class BrowserSession(
                 }
             }
             if (action != BrowserKeyAction.Up) delay(16L)
-            // The native event counter is read through the same bridge in a second call;
-            // a missed read is treated as synthetic rather than double-fired.
-            val counter = runCatching { evaluate(view, "window.__rivetKeyCount||0") }
-                .getOrDefault("0").trim().toIntOrNull() ?: 0
-            if (counter > 0) dispatched = "native"
-            else syntheticKey(view, spec, action, target, url)
+            // A missing counter does not prove the native event was dropped.
+            val counter = evaluate(view, "window.__rivetKeyCount||0", dispatch = false).trim().toIntOrNull()
+            if (counter == null || counter < 1) throw BrowserFailure("outcome_unknown",
+                "The page didn't confirm the key press. Check the page before trying again.")
+            dispatched = "native"
         } else {
             syntheticKey(view, spec, action, target, url)
         }
@@ -1397,7 +1396,7 @@ class BrowserSession(
     }
 
     private suspend fun keyTarget(view: WebView, spec: BrowserKeySpec, selector: String?): BrowserKeyTarget {
-        val raw = evaluate(view, keyTargetScript(selector, spec.key))
+        val raw = evaluate(view, keyTargetScript(selector, spec.key), dispatch = false)
         val clean = BrowserElementRefs.unwrapJsResult(raw)
         val obj = runCatching { org.json.JSONObject(clean) }.getOrNull()
             ?: return BrowserKeyTarget(false, false, false, "")
@@ -1899,27 +1898,75 @@ class BrowserSession(
         return listOf(url, title).filter { it.isNotBlank() }.joinToString(" · ")
     }
 
-    suspend fun classifyTap(x: Int, y: Int): BrowserClickTarget = actionLock.withLock {
-        requireNoPageModal()
-        val view = ensureRenderer()
-        loadForInteraction(view, activeUrl)
-        val px = BrowserCoordinates.pixel(x, view.width)
-        val py = BrowserCoordinates.pixel(y, view.height)
-        parseClickTarget(evaluate(view, tapTargetScript(px, py)))
+    private fun controlPage(view: WebView): BrowserUploadTarget? {
+        val state = _state.value
+        if (view !== renderer || rendererFailure != null || state.teardownRequested || state.readerMode ||
+            textPage != null || !state.pageReady || pageLoading || !state.allowJs || state.modal != null ||
+            state.driving == BrowserDriving.User || view.url != activeUrl || view.url != state.url ||
+            !BrowserGovernor.canOpenRenderer(budget.tier, interaction = true)) return null
+        return try { uploads.target(activeUrl) } catch (_: BrowserFailure) { null }
     }
 
-    suspend fun tap(x: Int, y: Int): String = actionLock.withLock {
-        readerDirty = true
-        requireNoPageModal()
-        val view = ensureRenderer()
-        loadForInteraction(view, activeUrl)
-        val px = BrowserCoordinates.pixel(x, view.width)
-        val py = BrowserCoordinates.pixel(y, view.height)
-        dispatchTouch(view, px, py)
-        recordVisit(view.url ?: activeUrl)
-        _state.update { it.copy(title = view.title.orEmpty(), url = view.url ?: activeUrl,
-            mode = BrowserMode.Renderer, rendererVisible = true) }
-        evaluate(view, "JSON.stringify({url:location.href,title:document.title})")
+    private fun selectedRenderer(control: BrowserControl): WebView? =
+        control.renderer.get()?.takeIf {
+            !control.consumed && activeWindowId == control.windowId && controlPage(it) == control.page
+        }
+
+    internal suspend fun inspectControl(query: BrowserControlQuery, runId: String?): BrowserControl? =
+        actionLock.withLock {
+            requireNoPageModal()
+            val view = ensureRenderer()
+            loadForInteraction(view, activeUrl, waitForExistingLoad = true)
+            withContext(Dispatchers.Main.immediate) {
+                val page = controlPage(view) ?: return@withContext null
+                if (runId != null && (runId != page.runId || !_state.value.agentRunActive)) return@withContext null
+                val window = activeWindowId ?: return@withContext null
+                val raw = evaluate(view, query.inspect(), dispatch = false)
+                val target = BrowserJsParsers.parseClickTarget(raw)
+                if (!target.found || controlPage(view) != page || activeWindowId != window) return@withContext null
+                BrowserControl(view, page, window, query, target)
+            }
+        }
+
+    internal suspend fun controlStillSelected(control: BrowserControl): Boolean =
+        withContext(Dispatchers.Main.immediate) { selectedRenderer(control) != null }
+
+    internal suspend fun matchesControl(control: BrowserControl): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            val view = selectedRenderer(control) ?: return@withContext false
+            val raw = evaluate(view, control.query.check(), dispatch = false)
+            selectedRenderer(control) === view && BrowserJsParsers.parseClickTarget(raw) == control.target
+        }
+
+    internal suspend fun activateControl(control: BrowserControl): String = actionLock.withLock {
+        withContext(Dispatchers.Main.immediate) {
+            fun changed(): Nothing = throw BrowserFailure("approval_changed",
+                "The page or control changed. Nothing was sent. Check the page again.")
+            if (!matchesControl(control)) changed()
+            val script = control.query.activate()
+            requireCurrentAction()
+            val view = selectedRenderer(control) ?: changed()
+            control.consumed = true
+            val reply = CompletableDeferred<String>()
+            var refused = false
+            try {
+                view.evaluateJavascript(script) { reply.complete(it.orEmpty()) }
+                when (awaitScript(view, reply)) {
+                    "true" -> Unit
+                    "false" -> { refused = true; changed() }
+                    else -> throw BrowserFailure("outcome_unknown",
+                        "The browser didn't confirm the action. Check the page before trying again.")
+                }
+            } finally {
+                // Only an explicit negative from the atomic check proves the click was skipped.
+                if (!refused) markActionDispatched()
+            }
+            readerDirty = true
+            recordVisit(view.url ?: activeUrl)
+            _state.update { it.copy(title = view.title.orEmpty(), url = view.url ?: activeUrl,
+                mode = BrowserMode.Renderer, rendererVisible = true) }
+            """{"clicked":true}"""
+        }
     }
 
     suspend fun swipe(fromX: Int, fromY: Int, toX: Int, toY: Int): String = actionLock.withLock {
@@ -1934,19 +1981,6 @@ class BrowserSession(
         dispatchSwipe(view, x1, y1, x2, y2)
         recordVisit(view.url ?: activeUrl)
         evaluate(view, "JSON.stringify({url:location.href,title:document.title,y:scrollY})")
-    }
-
-    private suspend fun dispatchTouch(view: WebView, x: Float, y: Float) {
-        withContext(Dispatchers.Main) {
-            requireCurrentAction()
-            requireRenderer(view)
-            markActionDispatched()
-            val t = android.os.SystemClock.uptimeMillis()
-            android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
-                .also { view.dispatchTouchEvent(it); it.recycle() }
-            android.view.MotionEvent.obtain(t, t + 40, android.view.MotionEvent.ACTION_UP, x, y, 0)
-                .also { view.dispatchTouchEvent(it); it.recycle() }
-        }
     }
 
     private suspend fun dispatchSwipe(view: WebView, x1: Float, y1: Float, x2: Float, y2: Float) {
@@ -1967,30 +2001,6 @@ class BrowserSession(
             android.view.MotionEvent.obtain(down, down + 120L, android.view.MotionEvent.ACTION_UP,
                 x2, y2, 0).also { view.dispatchTouchEvent(it); it.recycle() }
         }
-    }
-
-    suspend fun classifyClick(selector: String?, text: String?): BrowserClickTarget =
-        actionLock.withLock {
-            requireNoPageModal()
-            val view = ensureRenderer()
-            loadForInteraction(view, activeUrl)
-            val script = clickTargetScript(selector, text)
-            val raw = evaluate(view, script)
-            parseClickTarget(raw)
-        }
-
-    suspend fun click(selector: String?, text: String?): String = actionLock.withLock {
-        readerDirty = true
-        requireNoPageModal()
-        val view = ensureRenderer()
-        loadForInteraction(view, activeUrl)
-        val target = parseClickTarget(evaluate(view, clickTargetScript(selector, text)))
-        if (!target.found) throw BrowserFailure("browser_target", "Rivet couldn't find that control.")
-        val result = evaluate(view, clickScript(selector, text))
-        recordVisit(view.url ?: activeUrl)
-        _state.update { it.copy(title = view.title.orEmpty(), url = view.url ?: activeUrl,
-            mode = BrowserMode.Renderer, rendererVisible = true) }
-        result
     }
 
     suspend fun type(field: String, text: String): String = actionLock.withLock {
@@ -3145,52 +3155,19 @@ class BrowserSession(
         }
     }
 
-    private suspend fun evaluate(view: WebView, script: String): String = withContext(Dispatchers.Main.immediate) {
-        requireCurrentAction()
-        requireRenderer(view)
-        val reply = CompletableDeferred<String>()
-        // The engine may have applied this script before its callback or a subsequent read.
-        markActionDispatched()
-        view.evaluateJavascript(script) { reply.complete(it.orEmpty()) }
+    private suspend fun evaluate(view: WebView, script: String, dispatch: Boolean = true): String =
+        withContext(Dispatchers.Main.immediate) {
+            requireCurrentAction()
+            requireRenderer(view)
+            val reply = CompletableDeferred<String>()
+            if (dispatch) markActionDispatched()
+            view.evaluateJavascript(script) { reply.complete(it.orEmpty()) }
+            awaitScript(view, reply)
+        }
+
+    private suspend fun awaitScript(view: WebView, reply: CompletableDeferred<String>): String =
         withTimeoutOrNull(5_000) { awaitReply(view, reply) } ?: throw BrowserFailure("browser_eval_timeout",
             "The page did not answer in 5s. Check browser_status before retrying.")
-    }
-
-    private fun parseClickTarget(raw: String): BrowserClickTarget =
-        BrowserJsParsers.parseClickTarget(raw)
-
-    private fun tapTargetScript(x: Float, y: Float): String = """
-        (function(){
-          var el=document.elementFromPoint($x,$y);
-          if(!el) return JSON.stringify({found:false,risky:false,description:''});
-          var form=el.closest('form'); var tag=(el.tagName||'').toLowerCase();
-          var type=(el.getAttribute('type')||'').toLowerCase();
-          var label=(el.innerText||el.value||el.getAttribute('aria-label')||'').trim();
-          var risky=type==='submit'||(form&&(el.type==='submit'||/submit|send|publish|pay|buy|post|delete|confirm/i.test(label)));
-          return JSON.stringify({found:true,risky:!!risky,inForm:!!form,tag:tag,description:label||tag});
-        })()
-    """.trimIndent()
-
-    private fun clickTargetScript(selector: String?, text: String?): String = """
-        (function(){
-          var sel=${jsonString(selector)};
-          var txt=${jsonString(text)};
-          var ref=sel?/^#(\d+)$/.exec(sel):null;
-          var el=ref?[].slice.call(document.querySelectorAll('a,button,input,[role=button]'))[parseInt(ref[1],10)-1]||null:(sel?document.querySelector(sel):null);
-          if(!el && txt){var all=[].slice.call(document.querySelectorAll('a,button,input,[role=button]'));
-            el=all.filter(function(e){return (e.innerText||e.value||'').toLowerCase().indexOf(txt.toLowerCase())>=0})[0]||null;}
-          if(!el) return JSON.stringify({found:false,risky:false,description:''});
-          var form=el.closest('form'); var tag=(el.tagName||'').toLowerCase();
-          var type=(el.getAttribute('type')||'').toLowerCase();
-          var label=(el.innerText||el.value||el.getAttribute('aria-label')||'').trim();
-          var risky=type==='submit'||(form&&(el.type==='submit'||/submit|send|publish|pay|buy|post|delete|confirm/i.test(label)));
-          return JSON.stringify({found:true,risky:!!risky,inForm:!!form,tag:tag,description:label||tag});
-        })()
-    """.trimIndent()
-
-    private fun clickScript(selector: String?, text: String?): String = clickTargetScript(selector, text)
-        .replace("return JSON.stringify({found:true,risky:!!risky,inForm:!!form,tag:tag,description:label||tag});",
-            "el.click(); return JSON.stringify({clicked:true,description:label||tag});")
 
     private fun jsonString(value: String?): String =
         if (value == null) "null" else org.json.JSONObject.quote(value)

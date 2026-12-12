@@ -575,6 +575,12 @@ class AgentLoop(
                     results += resumedResult(call, receipt)
                     return null
                 }
+                // A selector, coordinates and a key can all activate the same control.
+                if (call.name in PAGE_ACTIONS && hasUnansweredControl()) {
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    results += stopped(call, "outcome_unknown")
+                    return null
+                }
                 val prepared = try {
                     call.withProjectDeadline { prepareTool(call) }
                 } catch (e: BrowserToolDeadline) {
@@ -667,6 +673,11 @@ class AgentLoop(
                 return executePrepared(call, prepared, replayKey, dispatch(listOf(prepared), review, asking))
             }
 
+            private fun hasUnansweredControl(): Boolean =
+                sequenceOf(unresolvedAttempts, priorAttempts, transcriptReceipts).any { journal ->
+                    journal.values.any { it.tool in PAGE_CONTROLS && !it.notDispatched && it.failed == null }
+                }
+
             private suspend fun approvalFor(call: AgentToolCall, prepared: PreparedAgentTool): AgentApprovalRequest? =
                 prepared.approval?.let { request ->
                     val target = request.destructivePath
@@ -713,6 +724,10 @@ class AgentLoop(
                     stopped(call, mutationBlocker)
                 } else {
                     val hasEffect = prepared.replay == ActionReplay.SingleAttempt
+                    val pageControl = hasEffect && call.name in PAGE_CONTROLS
+                    fun classify(result: AgentToolResult): AgentToolResult =
+                        if (pageControl && boundary.mayHaveActed && result.error) stopped(call, "outcome_unknown")
+                        else result
                     var startSaved = false
                     var started = false
                     try {
@@ -733,7 +748,7 @@ class AgentLoop(
                                 if (prepared.effect.changesWorkspace) mutationsAttempted++
                                 started = true
                                 lifecycle(call, AgentToolLifecycleStage.Started)
-                                prepared.execute().also(executedResult::set)
+                                classify(prepared.execute()).also(executedResult::set)
                             }
                         }
                     } catch (e: ActionNoLongerAuthorized) {
@@ -748,7 +763,7 @@ class AgentLoop(
                             return null
                         }
                         lifecycle(call, AgentToolLifecycleStage.Blocked)
-                        if (startSaved) withContext(NonCancellable) {
+                        if (startSaved && !pageControl) withContext(NonCancellable) {
                             try { saveResult(replayKey, RunToolReceipt(call.name, notDispatched = true)) }
                             catch (_: Exception) { /* Leave the start marker for recovery. */ }
                         }
@@ -759,7 +774,7 @@ class AgentLoop(
                         results += stopped(call, e.code)
                         return null
                     } catch (e: BrowserToolDeadline) {
-                        e.result
+                        if (pageControl) executedResult.get() ?: classify(e.result) else e.result
                     } catch (_: ProjectDeadlineExceeded) {
                         val code = when {
                             prepared.effect != AgentToolEffect.ForegroundCommand -> "project_timeout"
@@ -776,20 +791,34 @@ class AgentLoop(
                                 prepared.resultContentLimitBytes)
                         } else {
                             lifecycle(call, AgentToolLifecycleStage.Cancelled)
-                            if (hasEffect && started) results += stopped(call, "interrupted")
+                            if (hasEffect && started) {
+                                val code = when {
+                                    !pageControl -> "interrupted"
+                                    boundary.mayHaveActed -> "outcome_unknown"
+                                    else -> "action_revoked"
+                                }
+                                results += stopped(call, code)
+                            }
                         }
                         throw e
                     } catch (_: Exception) {
-                        failed(call)
+                        classify(failed(call))
                     } finally {
                         boundary.close()
                         if (hasEffect || acquiredMutation) {
                             withContext(NonCancellable) {
                                 try {
                                     val recorded = executedResult.get()
-                                    if (hasEffect && recorded != null && !uncertainToolResult(recorded)) {
+                                    val receipt = when {
+                                        pageControl && startSaved && !boundary.mayHaveActed ->
+                                            RunToolReceipt(call.name, notDispatched = true)
+                                        hasEffect && recorded != null && !uncertainToolResult(recorded) ->
+                                            RunToolReceipt(call.name, recorded.error)
+                                        else -> null
+                                    }
+                                    if (receipt != null) {
                                         try {
-                                            saveResult(replayKey, RunToolReceipt(call.name, recorded.error))
+                                            saveResult(replayKey, receipt)
                                         } catch (e: CancellationException) { throw e }
                                         catch (_: Exception) {
                                             // The durable start marker still prevents replay.
@@ -849,6 +878,10 @@ class AgentLoop(
     private class WorkspaceChangedDuringRetry : Exception()
 
     companion object {
+        private val PAGE_CONTROLS = setOf("browser_click", "browser_tap", "browser_key")
+        private val PAGE_ACTIONS = PAGE_CONTROLS + setOf(
+            "browser_eval", "browser_type", "browser_upload", "browser_swipe", "browser_wait_for",
+        )
         private val TERMUX_RUN_FAILURES = setOf(
             "termux_nonzero_exit", "termux_command_failed", "termux_timeout", "termux_no_result",
             "termux_output_missing", "termux_missing", "termux_unavailable", "termux_permission_required",
@@ -958,6 +991,7 @@ class AgentLoop(
         summary = when (code) {
             "denied" -> "Denied  ${call.name}"
             "approval_changed" -> "Approval changed · ${call.name}"
+            "outcome_unknown" -> "Outcome unknown · ${call.name}"
             "tool_failed" -> "Failed  ${call.name}"
             else -> "Stopped  ${call.name}"
         }.take(256).dropLastWhile { it.isHighSurrogate() },
