@@ -37,7 +37,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** Matched control: exercise the coordinator and the actual HTTP adapter, including ambient context. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class BatchBWireControlTest {
@@ -45,7 +44,7 @@ class BatchBWireControlTest {
 }
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-internal fun checkOrdinaryRequests() = runBlocking {
+internal fun checkOrdinaryRequests(prepare: suspend (ChatViewModel) -> Unit = {}) = runBlocking {
     val app = RuntimeEnvironment.getApplication()
     val providerId = "com.kaiser.rivet.batch-b-wire"
     val tree = DocumentsContract.buildTreeDocumentUri(providerId, "root")
@@ -92,6 +91,7 @@ internal fun checkOrdinaryRequests() = runBlocking {
                 assertEquals(null, state.error)
             }
             withTimeout(10_000) { vm.uiState.first { it.ready && !it.projectLoading && it.projectIdentity == tree.toString() } }
+            prepare(vm)
             send("Read note.txt.", "First done.")
             vm.stageComposerAttachments(id, listOf(DocumentsContract.buildDocumentUri(providerId, "list")), false, null)
             val picked = withTimeout(8_000) {
@@ -118,21 +118,27 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String) {
     val first = requests[0].getValue("messages").jsonArray
     assertEquals(first.toList(), requests[1].getValue("messages").jsonArray.take(first.size))
     assertEquals(requests[0]["tools"], requests[1]["tools"])
-    // Parent d4509a6: request bytes after replacing the clock observation only.
+    // 3312bd51 after deleting only the one catalogue message and its trailing comma.
+    // Chat-only had no catalogue. The clock is the sole dynamic value normalized.
     val baseline = listOf(
-        "b6b05f123e15c7912da7b15298631391f9d24433f9bc9e0d12de52bf402d5f59",
-        "0f0546b93622bb53a5ad23460e9d47ebfee24c182ea621e5aecc8a3551bbbb9b",
+        "077ccc558d7af8d08a4d6ef13530d79456c785cee8fdc6ce1d267447d2dc19a3",
+        "b9ca44bc2d8b26c81e4796b3f699eb752775112aa430aeb5ad0b35d3fabe263a",
         "54cc5cde9afd7688c90b1f59845c1e184dca71ba49e7287f657191ab3606b511",
     )
     val clock = Regex("""Current time: \d{4}-\d\d-\d\d \d\d:\d\d [^"]+? \([^)"]+\)\.""")
     for ((i, body) in bodies.withIndex()) {
+        assertFalse("An ordinary request does not select a plugin", "plugin_read" in body)
+        assertFalse("Do not send the whole skill catalogue", "<available_skills>" in body)
         for (marker in listOf("review-diff", "diagnose-test-failure", "project-overview", "rivetpack")) {
             assertFalse("Unused $marker appeared on request $i", body.contains(marker))
         }
         val fixed = body.replace(clock, "Current time: fixture.")
         val tools = requests[i].getValue("tools").jsonArray.size
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
-        println("Wire $i: bytes=${body.encodeToByteArray().size} tools=$tools fixed=$digest")
+        val bytes = fixed.encodeToByteArray().size
+        println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
+        assertEquals(listOf(54, 54, 1)[i], tools)
+        assertEquals(listOf(21803, 22184, 1183)[i], bytes)
         assertEquals("Changed ordinary request $i", baseline[i], digest)
     }
 }

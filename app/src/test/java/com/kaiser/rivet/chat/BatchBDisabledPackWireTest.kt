@@ -9,7 +9,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** Candidate-only: repeat the parent wire fixture with the bundled sample installed and disabled. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class BatchBDisabledPackWireTest {
@@ -20,5 +19,17 @@ class BatchBDisabledPackWireTest {
         store.install(review)
         assertEquals(review.candidate.index, PluginPackStore(root).installed().single())
         checkOrdinaryRequests()
+    }
+
+    @Test fun enabledButUnusedPackAddsNothingToOrdinaryRequests() = checkOrdinaryRequests { chat ->
+        val root = File(RuntimeEnvironment.getApplication().noBackupFilesDir, "plugin-packs-v1")
+        val store = PluginPackStore(root)
+        val review = store.reviewSample()
+        store.install(review)
+        val scope = requireNotNull(chat.pluginProject()).stamp
+        store.enable(review.candidate.index, scope)
+        chat.refreshSkillCatalog()
+        assertEquals("example.project-overview / overview", chat.packChoices.value.single().label)
+        assertEquals(null, chat.armedPack.value)
     }
 }
