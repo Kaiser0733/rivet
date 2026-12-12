@@ -43,11 +43,11 @@ class CoordinatorBudgetTest {
     }
 
     @Test fun emptyCloudProjectPinsTheDeepSeekIdFixture() {
-        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_250)
+        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_245)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_243)
+        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_238)
     }
 
     private fun assertEmptyCloudProject(model: String, expectedModelBytes: Int, expectedEstimate: Long) {
@@ -62,7 +62,7 @@ class CoordinatorBudgetTest {
 
         assertEquals(53, assembled.tools.size)
         assertEquals(660, systemBytes)
-        assertEquals(15_840, toolBytes)
+        assertEquals(15_824, toolBytes)
         assertEquals(expectedModelBytes, model.encodeToByteArray().size)
         assertEquals(0, ContextBudget.attachedImageCount(assembled.messages))
         assertEquals(expectedEstimate, ContextBudget.estimateRequestTokens(assembled))
@@ -99,9 +99,17 @@ class CoordinatorBudgetTest {
                 .write(first.substring(end)).readByteString()
             assertEquals(expected, second)
             println("Loopback chat JSON bodies: ${first.size}, ${second.size} UTF-8 B; first differing byte $end")
-            assertEquals("first body bytes", 20_554, first.size)
-            assertEquals("second body bytes", 20_634, second.size)
+            assertEquals("first body bytes", 20_538, first.size)
+            assertEquals("second body bytes", 20_618, second.size)
             assertEquals("raw bytes before the append", 780, end)
+            // Reverse only the approved built-in command delta: both entire bodies must match c66255af.
+            fun parentDigest(request: ByteString) = request.utf8()
+                .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",
+                    "Run one foreground command (up to two minutes) or page cached output with output_id.")
+                .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")
+                .encodeUtf8().sha256().hex()
+            assertEquals("860e65277a329c43afca00e27e00402b808ab50f0cd53f7aaf78adecb820af54", parentDigest(first))
+            assertEquals("828b0db3f1132790ecf06c90062314d7a85aa6cfa6627a67f6fcbc1245a622b6", parentDigest(second))
         }
     }
 }
