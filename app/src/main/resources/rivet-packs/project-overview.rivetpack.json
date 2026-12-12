@@ -1,0 +1,27 @@
+{
+  "formatVersion": 1,
+  "packId": "example.project-overview",
+  "version": "1.0.0",
+  "hostProtocol": { "min": 1, "max": 1 },
+  "label": "Project overview",
+  "publisher": "Rivet examples",
+  "description": "See the shape of a project without opening its source files.",
+  "tools": [
+    {
+      "id": "overview",
+      "description": "List up to 16 top-level names and check for an Android build.",
+      "steps": [
+        {
+          "operation": "project.listTopLevel",
+          "version": 1,
+          "input": { "limit": 16 }
+        },
+        {
+          "operation": "project.manifestSummary",
+          "version": 1,
+          "input": { "projection": "android" }
+        }
+      ]
+    }
+  ]
+}
