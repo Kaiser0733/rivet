@@ -308,7 +308,10 @@ fun SettingsScreen(
                         onConnect = viewModel::connectGitHub,
                         onConnected = { section = SettingsSection.GitHub },
                     )
-                    SettingsSection.Plugins -> PluginSettings { userPromptChat?.pluginProject() }
+                    SettingsSection.Plugins -> PluginSettings(
+                        projectForChat = { userPromptChat?.pluginProject() },
+                        onRevoked = { id, scope -> userPromptChat?.onPackRevoked(id, scope) },
+                    )
                     SettingsSection.Skills -> SkillsSettings(
                         catalog = skillCatalog,
                         selectedName = selectedSkill,

@@ -1,7 +1,7 @@
 package com.kaiser.rivet.agent
 
 internal enum class BuiltInSlash(val token: String) {
-    Goal("goal"), Feedback("feedback"), Compact("compact"), Yolo("yolo"), BasicYolo("basic-yolo"),
+    Goal("goal"), Feedback("feedback"), Compact("compact"), Yolo("yolo"), BasicYolo("basic-yolo"), Chess("chess"),
 }
 
 /**

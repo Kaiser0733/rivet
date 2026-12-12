@@ -13,6 +13,7 @@ import java.time.ZoneId
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -27,18 +28,24 @@ internal class AlarmTool(
 ) {
     companion object {
         const val NAME = "set_alarm"
-        val definition = AgentToolDefinition(
-            NAME, "Wake this chat once to resume work. Set time (10hr, 6:22pm local or ISO offset; 1 min–30 days) " +
-                "and your own message (≤512 bytes). Android may run an hour or more late. Or action=list/cancel (cancel needs id).",
-            buildJsonObject {
+        private const val LIST = "list_alarms"
+        private const val CANCEL = "cancel_alarm"
+
+        private fun definition(name: String, text: String, vararg fields: String) =
+            AgentToolDefinition(name, text, buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {
-                    for (key in listOf("time", "message", "action", "id")) {
-                        put(key, buildJsonObject { put("type", "string") })
-                    }
+                    for (key in fields) put(key, buildJsonObject { put("type", "string") })
                 })
+                put("required", buildJsonArray { fields.forEach { add(JsonPrimitive(it)) } })
                 put("additionalProperties", false)
-            },
+            })
+
+        val definitions = listOf(
+            definition(NAME, "Resume this chat once. Time: 10hr, 6:22pm local or ISO offset, 1 min–30 days. " +
+                "Own note ≤512 bytes. Android may run an hour or more late.", "time", "message"),
+            definition(LIST, "Show this chat's pending alarm."),
+            definition(CANCEL, "Cancel this chat's pending alarm by id.", "id"),
         )
     }
 
@@ -51,16 +58,26 @@ internal class AlarmTool(
         val args = runCatching { Json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull()
             ?: return immediate("Invalid alarm arguments.")
         fun arg(key: String) = (args[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        val action = if ("action" in args) arg("action") else "set"
+        val action = when (call.name) {
+            LIST -> "list"
+            CANCEL -> "cancel"
+            NAME -> if ("action" in args) arg("action") else "set"
+            else -> return immediate("Unknown alarm tool.")
+        }
+        val fields = if (call.name == NAME) args.keys - "action" else args.keys
         val saved = alarms.read(permit.session)?.takeIf { it.permit == permit }
             ?: return immediate("AI alarms are off for this chat or connection.")
-        if (action == "list" && args.keys == setOf("action")) {
-            return immediate(saved.pending?.let {
-                "Pending: ${it.id} · ${it.timeLabel} · ${JsonPrimitive(it.message)}"
-            } ?: "No pending alarm.", false)
+        if (action == "list" && fields.isEmpty()) {
+            return PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly, validateTarget = current) {
+                val row = alarms.read(permit.session)?.takeIf { it.permit == permit }
+                if (row == null) reply("AI alarms are off for this chat or connection.")
+                else reply(row.pending?.let {
+                    "Pending: ${it.id} · ${it.timeLabel} · ${JsonPrimitive(it.message)}"
+                } ?: "No pending alarm.", false)
+            }
         }
         val cancel = action == "cancel"
-        val ticket = if (cancel && args.keys == setOf("action", "id")) {
+        val ticket = if (cancel && fields == setOf("id")) {
             saved.pending?.takeIf { arg("id") == it.id } ?: return immediate("No matching pending alarm.")
         } else {
             val time = arg("time")

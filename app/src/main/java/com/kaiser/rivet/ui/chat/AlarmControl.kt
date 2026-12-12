@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
+import com.kaiser.rivet.alarm.AlarmCheckNotification
 import com.kaiser.rivet.alarm.AlarmPhase
 import com.kaiser.rivet.alarm.AlarmSlot
 import com.kaiser.rivet.alarm.AlarmStore
@@ -43,15 +44,17 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
     val hasTrial = remember(context) { AlarmTrial.available(context) }
     val revision by AlarmStore.revision.collectAsState()
     var slot by remember(id) { mutableStateOf<AlarmSlot?>(null) }
+    var access by remember(id) { mutableStateOf<Boolean?>(null) }
     var trial by remember { mutableStateOf<AlarmSlot?>(null) }
     var open by remember(id) { mutableStateOf(false) }
     var message by remember(id) { mutableStateOf<String?>(null) }
     var busy by remember(id) { mutableStateOf(false) }
     var loaded by remember(id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(id, revision, open) {
+    LaunchedEffect(id, revision, open, state.modelSelection, state.currentSessionWorkspaceId) {
         try {
             slot = store.read(id)
+            access = if (open) slot?.let { vm.alarmAccessCurrent(it.permit) } else null
             if (hasTrial) trial = store.trial()
             loaded = true
         } catch (e: CancellationException) { throw e }
@@ -84,10 +87,16 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (hasTrial) {
                         Text("Local check · no API or model download", style = MaterialTheme.typography.titleSmall)
+                        Text("Press Home or swipe away in Recents before the target. This checks an offscreen " +
+                            "reply, not whether Android killed the app. Force stop blocks jobs until you reopen.")
+                        Text(AlarmCheckNotification.status(context))
                         if (trialRow?.ticket != null) {
-                            Text(if (trialRow.phase == AlarmPhase.Pending)
-                                "Target ${trialRow.ticket.timeLabel}. Swipe Rivet away now. Android may delay it. Check here later."
-                            else trialRow.result)
+                            Text("Target ${trialRow.ticket.timeLabel}")
+                            Text(when (trialRow.phase) {
+                                AlarmPhase.Pending -> "Waiting for Android. Delivery may be late."
+                                AlarmPhase.Claimed -> "Running the local check."
+                                else -> trialRow.result
+                            })
                         }
                         if (trialRow?.pending != null) {
                             TextButton(onClick = { act {
@@ -101,7 +110,12 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
                     }
                     message?.let { Text(it) }
                     val model = saved?.permit?.route?.modelId ?: state.modelSelection?.modelId
-                    val label = if (saved == null) "Off for this chat" else "On for this chat"
+                    val label = when {
+                        saved == null -> "Off for this chat"
+                        access == false -> "Paused · check model and access, then allow again"
+                        access == true -> "On for this chat"
+                        else -> "Checking access"
+                    }
                     Text(model?.let { "$label · ${displaySafeText(it)}" } ?: label,
                         style = MaterialTheme.typography.titleSmall)
                     saved?.ticket?.let { ticket ->
@@ -128,7 +142,7 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
                         Text("Stop and turn off")
                     }
                 } else TextButton(onClick = { act {
-                    if (vm.enableModelAlarm(id)) "AI alarms enabled." else "Choose a saved cloud model in an idle chat."
+                    if (vm.enableModelAlarm(id)) "AI alarms enabled." else "Check the cloud model, sign-in and project access in an idle chat."
                 } }, enabled = loaded && !busy && !state.streaming) { Text("Allow in this chat") }
             },
             dismissButton = { TextButton(onClick = { open = false }) { Text("Close") } },

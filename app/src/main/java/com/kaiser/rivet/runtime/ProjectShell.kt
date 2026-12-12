@@ -50,6 +50,7 @@ internal class ProjectShell(val workspace: String) {
         val directoryKey: String? = null,
         val exports: Map<String, String> = emptyMap(),
         val history: List<String> = emptyList(),
+        val persistent: Boolean = false,
     )
     val lease = Mutex()
     @Volatile var state = State()
@@ -62,22 +63,16 @@ internal class ProjectShell(val workspace: String) {
         if (receipt.timedOut || receipt.error != null || receipt.memoryLimit || receipt.tooManyChildren ||
             receipt.exitCode != 0) return receipt
         val previous = state
-        when (command.trim()) {
-            "rivet-reset" -> {
-                state = State()
-                return receipt.copy(stdout = "Shell reset.\n")
-            }
-            "history" -> return receipt.copy(stdout = previous.history.joinToString("\n"))
-            "history -c" -> {
-                state = State(previous.cwd, previous.directoryKey, previous.exports)
-                return receipt
-            }
+        if (command.trim() == "rivet-session") {
+            state = State(previous.cwd, previous.directoryKey, previous.exports, previous.history, persistent = true)
+            return receipt
         }
-        val history = (previous.history + summary(command)).takeLast(24)
+        val history = if (command.trim() == "history") previous.history
+            else (previous.history + summary(command)).takeLast(24)
         val next = frame?.read(root, history, sensitive)
         if (frame != null && next == null) return receipt.copy(
             toolchainWarning = receipt.toolchainWarning ?: "Shell state not saved. The command was not repeated.")
-        state = next ?: State(previous.cwd, previous.directoryKey, previous.exports, history)
+        state = next ?: State(previous.cwd, previous.directoryKey, previous.exports, history, previous.persistent)
         return receipt.copy(cwd = next?.cwd ?: receipt.cwd)
     }
 
@@ -92,7 +87,11 @@ internal class ProjectShell(val workspace: String) {
 }
 
 // FD 9 is never included in stdout, stderr, the command spool or the project.
-internal class ShellFrame private constructor(private val names: List<String>) : OutputStream(), CoroutineContext.Element {
+internal class ShellFrame private constructor(
+    private val names: List<String>,
+    private val persistent: Boolean,
+    private val controls: String,
+) : OutputStream(), CoroutineContext.Element {
     companion object Key : CoroutineContext.Key<ShellFrame> {
         private val mutation = Regex("""(?:^|[;\s|&])(?:cd|export|unset)(?:\s|$)""")
         private val exported = Regex("""(?:^|[;\s|&])export[ \t]+([^;\r\n|&]+)""")
@@ -101,11 +100,15 @@ internal class ShellFrame private constructor(private val names: List<String>) :
         private val reserved = Regex(
             """^(?:RIVET|HOME|PATH|PWD|OLDPWD|CDPATH|SHELL|ENV|BASH|KSH|SHLVL|TERM|TMP|TEMP|LANG|LC_|IFS|LD_|DYLD_|GIT|SSH|SSL|CURL|REQUESTS|PIP|PYTHON|ANDROID|JAVA|NODE|HTTP|HTTPS|NO_PROXY|ALL_PROXY|XDG|BUNDLE|RUBY|PERL|MAKE|EDITOR|PAGER|PS[0-9])|KEY|AUTH|CRED|COOKIE|PASS|TOKEN|SECRET|SESSION|PROXY|CERT|PRIVATE|BEARER|SIGNATURE""",
             RegexOption.IGNORE_CASE)
-        fun forCommand(command: String, state: ProjectShell.State): ShellFrame? {
-            if (!mutation.containsMatchIn(command)) return null
+        fun forCommand(command: String, state: ProjectShell.State?): ShellFrame? {
+            val persistent = state?.persistent == true
+            val controls = "history" in command || "rivet-reset" in command || "rivet-session" in command
+            if (!controls && !(persistent && mutation.containsMatchIn(command))) return null
             val keys = exported.findAll(command).flatMap { assignment.findAll(it.groupValues[1].trim()) }
                 .map { it.groupValues[1] }.filterNot(reserved::containsMatchIn)
-            return ShellFrame((state.exports.keys.asSequence() + keys).distinct().take(24).toList())
+            val names = (state?.exports.orEmpty().keys.asSequence() + keys).distinct().take(24).toList()
+            return ShellFrame(if (persistent) names else emptyList(), persistent,
+                if (controls) shellControls(state, names) else "")
         }
     }
 
@@ -120,26 +123,29 @@ internal class ShellFrame private constructor(private val names: List<String>) :
     fun wrap(command: String): String {
         // Only identifier names enter this script. Values cross exec as data, never shell text.
         val fields = names.joinToString(" ") { "\"\${$it+x}\" \"\${$it-}\"" }
-        val save = """{ set +x; command -p printf '%s\0' "$(command -p pwd -P)" $fields done; } >&9 2>/dev/null"""
-        return "trap " + "'" + save.replace("'", "'\\''") + "' EXIT\n" + command
+        val save = """{ set +x; command -p printf '%s\0' "${'$'}{_rivet_change-}" "$(command -p pwd -P)" $fields done; } >&9 2>/dev/null"""
+        return "trap " + "'" + save.replace("'", "'\\''") + "' EXIT\n" + controls + command
     }
 
     fun read(root: File, history: List<String>, sensitive: (String) -> Boolean): ProjectShell.State? {
         if (overflow) return null
         val fields = bytes.toString("UTF-8").split('\u0000')
-        if (fields.size != 3 + 2 * names.size || fields.last() != "" || fields[fields.lastIndex - 1] != "done") return null
-        val directory = File(fields.first())
+        if (fields.size != 4 + 2 * names.size || fields.last() != "" || fields[fields.lastIndex - 1] != "done") return null
+        if (fields.first() == "reset") return ProjectShell.State()
+        val records = if (fields.first() == "clear") emptyList() else history
+        if (!persistent) return ProjectShell.State(history = records)
+        val directory = File(fields[1])
         val relative = runCatching {
             if (!directory.isAbsolute || !directory.isDirectory || directory.canonicalFile != directory) return null
             WorkspacePath.parse(directory.relativeTo(root.canonicalFile).path).value
         }.getOrNull() ?: return null
         val exports = mutableMapOf<String, String>()
         for ((index, name) in names.withIndex()) {
-            val value = fields[2 + index * 2]
-            if (fields[1 + index * 2] == "x" && value.length <= 256 &&
+            val value = fields[3 + index * 2]
+            if (fields[2 + index * 2] == "x" && value.length <= 256 &&
                 value.none(Char::isISOControl) && !sensitive(value) && !permitId.containsMatchIn(value) &&
                 "/.python-runs/" !in value && CommandRedactor.redact(value) == value) exports[name] = value
         }
-        return ProjectShell.State(relative, worktreeCwdKey(directory.path), exports, history)
+        return ProjectShell.State(relative, worktreeCwdKey(directory.path), exports, records, persistent = true)
     }
 }

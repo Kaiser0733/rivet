@@ -50,7 +50,7 @@ class PostToolCompletionTest {
                 times += testScheduler.currentTime - start
                 when (attempts++) {
                     0 -> throw ProviderError.RateLimited(retryAfterMs = 2_000)
-                    1 -> throw ProviderError.Timeout("progress")
+                    1 -> throw ProviderError.Network("dns")
                     2 -> throw ProviderError.Network("connect")
                     3 -> throw ProviderError.Server(503)
                     else -> AgentResponse(text = "Recovered")

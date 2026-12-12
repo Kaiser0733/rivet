@@ -50,8 +50,8 @@ class SkillCommandSheetTest {
     }
     @Test fun builtInsKeepTheirOrderAndFilterByToken() {
         val actions = slashRows(emptyList(), "")
-        assertEquals(listOf(null, null, "Commands", "Commands", "Commands"), actions.map { it.group })
-        assertEquals(listOf("Goal", "Feedback", "Compact", "YOLO", "Basic YOLO"), actions.map { it.name })
+        assertEquals(listOf(null, null, "Commands", "Commands", "Commands", "Commands"), actions.map { it.group })
+        assertEquals(listOf("Goal", "Feedback", "Compact", "YOLO", "Basic YOLO", "Chess"), actions.map { it.name })
         assertEquals(listOf(SlashAction.BasicYolo), slashRows(emptyList(), "basic-y").map { it.action })
         val compact = actions.single { it.action == SlashAction.Compact }
         assertTrue(compact.enabled)

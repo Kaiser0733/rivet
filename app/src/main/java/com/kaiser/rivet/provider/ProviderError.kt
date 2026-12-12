@@ -33,9 +33,7 @@ sealed class ProviderError(message: String) : Exception(message) {
     class UnsupportedConfiguration : ProviderError("unsupported generation configuration")
     class MalformedUrl(val url: String) : ProviderError("malformed url")
     class Network(val reason: String) : ProviderError("network: $reason")
-    // "socket" = nothing arrived at all (transport idle timeout); "progress" = lines
-    // arrived but no data payload for the progress budget. They read the same to the
-    // user, so the difference has to be recorded here to be diagnosable at all.
+    // Socket inactivity and absence of stream progress are diagnosed separately.
     class Timeout(val stage: String = "idle") : ProviderError("timeout")
     class InvalidResponse(val detail: String, val userText: String? = null) : ProviderError("invalid response: $detail")
     class IncompleteGeneration(
@@ -74,9 +72,9 @@ sealed class ProviderError(message: String) : Exception(message) {
             "connect" -> "Could not connect to the provider."
             "tls" -> "The TLS connection to the provider failed."
             "permission" -> "Android blocked network access for Rivet."
-            else -> "The network request failed."
+            else -> "Connection lost. The provider may have received the request. Rivet didn't send it again."
         }
-        is Timeout -> "The provider took too long to respond."
+        is Timeout -> "The provider didn't respond in time. Rivet stopped waiting and didn't send the request again."
         is InvalidResponse -> userText ?: "The provider returned a response Rivet could not parse."
         is IncompleteGeneration -> "The model stopped before finishing its response. Try again or choose another model."
         is ResponseTooLarge -> "This reply hit Rivet's 16 MB response limit. Ask the model to write or edit the file in smaller parts."
@@ -98,11 +96,10 @@ internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
         is ProviderError.RateLimited -> retryAfterMs
         is ProviderError.ResourceExhausted -> retryAfterMs
         is ProviderError.Server -> retryAfterMs
-        is ProviderError.Timeout, ProviderError.EmptyResponse -> null
-        is ProviderError.Network -> {
-            if (reason == "permission" || reason == "tls") return null
-            null
-        }
+        ProviderError.EmptyResponse -> null
+        // A reset or timeout can hide an accepted, billable POST. Retry only
+        // connection failures that happened before dispatch.
+        is ProviderError.Network -> if (reason == "connect" || reason == "dns") null else return null
         else -> return null
     }
     if (retryAfter != null && retryAfter > 0) return retryAfter.takeIf { it <= 10_000 }

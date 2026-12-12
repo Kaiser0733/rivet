@@ -47,7 +47,9 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
                     .setPersisted(true)
                     .setMinimumLatency(delay)
                     .setExtras(PersistableBundle().apply { putString(ID, ticket.id) })
-                if (!ticket.probe) job.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                // A deadline may relax constraints. Only the offline check can use one.
+                if (ticket.probe) job.setOverrideDeadline(delay + 15_000L)
+                else job.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 if (jobs.schedule(job.build()) != JobScheduler.RESULT_SUCCESS) return false
             }
             true

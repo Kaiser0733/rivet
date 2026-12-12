@@ -5,36 +5,39 @@ import android.content.pm.ProviderInfo
 import android.provider.DocumentsContract
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.local.ModelsViewModel
-import com.kaiser.rivet.storage.CodingSessions
-import com.kaiser.rivet.ui.RivetApp
-import com.kaiser.rivet.workspace.TestDocumentsProvider
-import com.kaiser.rivet.workspace.WorkspaceSelection
-import java.io.File
-import java.util.concurrent.CopyOnWriteArrayList
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.performTextInput
 import com.kaiser.rivet.plugin.PluginPackStore
-import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
-import kotlinx.coroutines.awaitCancellation
+import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.ui.RivetApp
+import com.kaiser.rivet.workspace.TestDocumentsProvider
+import com.kaiser.rivet.workspace.WorkspaceSelection
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -43,6 +46,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -61,7 +65,23 @@ class ChatPackPickerTest {
     @Before fun setup() = Dispatchers.setMain(Dispatchers.Unconfined)
     @After fun reset() = Dispatchers.resetMain()
 
-    @Test fun selectStopAndThenSendAnotherTaskThroughTheComposer() {
+    private val item = "example.project-overview / overview"
+    private val armed = "Next task: $item · Remove"
+
+    private fun await(label: String) {
+        compose.waitUntil(10_000) {
+            runCatching { compose.onNodeWithText(label).assertIsDisplayed() }.isSuccess
+        }
+    }
+
+    private fun select() {
+        compose.onNode(hasSetTextAction()).performTextInput("/ove")
+        await(item)
+        compose.onNodeWithText(item).performClick()
+        await(armed)
+    }
+
+    private fun withEnabledPack(test: (ChatViewModel, List<AgentRequest>) -> Unit) {
         val app = RuntimeEnvironment.getApplication()
         val id = "com.kaiser.rivet.settings-pack"
         val uri = DocumentsContract.buildTreeDocumentUri(id, "root")
@@ -104,11 +124,6 @@ class ChatPackPickerTest {
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         val models = ModelsViewModel(app)
         val show = mutableStateOf(true)
-        fun await(label: String) {
-            compose.waitUntil(10_000) {
-                runCatching { compose.onNodeWithText(label).assertIsDisplayed() }.isSuccess
-            }
-        }
         try {
             runBlocking {
                 withTimeout(10_000) {
@@ -120,12 +135,24 @@ class ChatPackPickerTest {
                 store.enable(review.candidate.index, requireNotNull(chat.pluginProject()).stamp)
             }
             compose.setContent { if (show.value) RivetApp("test", chat, providers, models) }
-            val item = "example.project-overview / overview"
-            val armed = "Next task: $item · Remove"
-            compose.onNode(hasSetTextAction()).performTextInput("/ove")
-            await(item)
-            compose.onNodeWithText(item).performClick()
-            await(armed)
+            test(chat, requests)
+        } finally {
+            compose.runOnIdle { show.value = false }
+            compose.waitForIdle()
+            runBlocking {
+                listOf(chat.viewModelScope, chat.runRegistry.scope, providers.viewModelScope, models.viewModelScope)
+                    .forEach { it.coroutineContext[Job]?.cancelAndJoin() }
+            }
+        }
+    }
+
+    @Test fun selectStopAndThenSendAnotherTaskThroughTheComposer() =
+        withEnabledPack { chat, requests ->
+            select()
+            compose.onNodeWithText(armed).performClick()
+            assertNull(chat.armedPack.value)
+            assertTrue(requests.isEmpty())
+            select()
             assertTrue(requests.isEmpty())
             compose.onNode(hasSetTextAction()).performTextInput("Summarize.")
             compose.onNodeWithContentDescription("Send").performClick()
@@ -143,13 +170,70 @@ class ChatPackPickerTest {
             assertEquals(2, requests.size)
             assertEquals(0, requests.last().tools.count { it.name == "plugin_read" })
             assertEquals(1, requests.last().messages.count { "A useful finding" in it.text })
-        } finally {
-            compose.runOnIdle { show.value = false }
-            compose.waitForIdle()
-            runBlocking {
-                listOf(chat.viewModelScope, chat.runRegistry.scope, providers.viewModelScope, models.viewModelScope)
-                    .forEach { it.coroutineContext[Job]?.cancelAndJoin() }
-            }
         }
+
+    private fun tap(label: String) {
+        compose.waitUntil(10_000) {
+            runCatching { compose.onNodeWithText(label).performScrollTo().assertIsDisplayed() }.isSuccess
+        }
+        compose.onNodeWithText(label).performClick()
     }
+
+    private fun selectAndOpenPlugins() {
+        select()
+        compose.onNodeWithContentDescription("Open sidebar").performClick()
+        compose.onNodeWithText("Settings").performClick()
+        tap("Plugins")
+    }
+
+    @Test fun cancellingKeepsTheSelectionButReplacingIdenticalBytesRevokesIt() =
+        withEnabledPack { chat, requests ->
+            selectAndOpenPlugins()
+            val original = requireNotNull(chat.armedPack.value)
+            tap("Review sample")
+            tap("Cancel")
+            await("Project overview")
+            assertEquals(original, chat.armedPack.value)
+            tap("Review sample")
+            await("Review replacement")
+            compose.onNode(hasText("Replace", substring = true) and hasClickAction()).performScrollTo().performClick()
+            compose.waitUntil(10_000) {
+                runCatching {
+                    compose.onNodeWithText("Review replacement").assertDoesNotExist()
+                    compose.onNodeWithText("example.project-overview · 1.0.0", substring = true).assertExists()
+                }.isSuccess
+            }
+            assertNull(chat.armedPack.value)
+            assertTrue(chat.packChoices.value.isEmpty())
+            assertTrue(requests.isEmpty())
+        }
+
+    @Test fun removingAnEnabledPackDropsItsPendingSelection() =
+        withEnabledPack { chat, requests ->
+            selectAndOpenPlugins()
+            tap("Project overview")
+            tap("Remove")
+            tap("Remove pack")
+            await("No packs installed")
+            assertNull(chat.armedPack.value)
+            assertTrue(chat.packChoices.value.isEmpty())
+            assertTrue(requests.isEmpty())
+        }
+
+    @Test fun disablingThePackDropsItsPendingSelectionBeforeReturningToTheComposer() =
+        withEnabledPack { chat, requests ->
+            selectAndOpenPlugins()
+            tap("Project overview")
+            tap("Disable for this project")
+            tap("Enable for this project")
+            compose.waitUntil(10_000) {
+                runCatching { compose.onNodeWithText("Disable for this project").assertExists() }.isSuccess
+            }
+            assertNull("Re-enabling must not bring the pending selection back", chat.armedPack.value)
+            assertTrue(chat.packChoices.value.isEmpty())
+            repeat(2) { compose.onNodeWithContentDescription("Back").performClick() }
+            compose.onNodeWithContentDescription("Open sidebar").assertExists()
+            compose.onNodeWithText(armed).assertDoesNotExist()
+            assertTrue(requests.isEmpty())
+        }
 }

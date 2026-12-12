@@ -21,8 +21,12 @@ internal class RoutedAgentWorkspace(
     private val grant: suspend (id: String, write: Boolean) -> AgentWorkspace,
     private val inbox: File?,
     private val grants: List<FolderGrant> = emptyList(),
+    allowGrantAliases: Boolean = true,
 ) : AgentWorkspace {
-    private val aliases = grants.groupBy { grantDisplayPath(it.treeUri, it.label) }
+    // Relative paths in a moved chat belong to its new project. The global
+    // grants directory still works, with the same live permission checks.
+    private val aliases = if (allowGrantAliases) grants.groupBy { grantDisplayPath(it.treeUri, it.label) }
+        else emptyMap()
 
     fun grantAlias(raw: String): String {
         if (GrantPath.isExternal(raw) || raw.isEmpty()) return raw

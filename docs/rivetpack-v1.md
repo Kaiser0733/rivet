@@ -2,15 +2,19 @@
 
 Open **Settings → Plugins → Review sample** for the [Project overview example](../app/src/main/resources/rivet-packs/project-overview.rivetpack.json).
 Review shows a fictional Android project. It does not read your files.
-The separate **Try on this project** button reads a real project after you enable the pack.
+**Cancel** keeps the current list unchanged. To try the sample, tap **Review
+sample** again and scroll to **Install pack**. The **Installed** screen shows
+the pack switched off. Check the project name, then tap **Enable for this
+project**. Only **Try on this project** runs the local check here.
 
 **Import local file** opens Android's document picker in local-only mode. Pick a
 `*.rivetpack.json` file from device storage or Downloads. Rivet accepts the
 platform storage, downloads and media document authorities, not links, ZIPs
 or arbitrary document providers. Review the source, claimed publisher,
 version, SHA-256 and requested reads. Cancel to keep the old copy. Choose
-**Install disabled** or **Replace disabled** to store this exact copy. Open an
-installed entry to review it again or remove it.
+**Install pack** or **Replace pack** to store this exact copy without enabling
+it. Replacing a pack turns it off in every project, even for identical bytes.
+Open an installed entry to review it again or remove it.
 
 ## Use in a project
 
@@ -21,7 +25,8 @@ installed entry to review it again or remove it.
    64 project activations. A replacement always starts disabled.
 2. **Try on this project** returns a copyable, local JSON summary without
    contacting a model. You can try again after changing the project. A
-   result is a snapshot, not an ongoing watch.
+   result is a snapshot, not an ongoing watch. You can still tap **Disable
+   for this project** while the read is waiting. A late result will not appear.
 3. To use a pack in the chat, type `/` and pick one qualified
    `pack-id / item-id` under Plugins. For a project read the selected tool
    is available to the coordinator only for this task. A model can choose

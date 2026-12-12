@@ -9,9 +9,13 @@ class RedesignNavigationTest(unittest.TestCase):
     def test_home_header_and_composer_are_the_only_main_entry_points(self):
         chat = (UI / "chat/ChatScreen.kt").read_text()
         header = chat.split("private fun ChatHeader(", 1)[1].split("\n@Composable", 1)[0]
-        self.assertEqual(header.count("IconButton("), 2)
-        self.assertIn("onClick = onOpenSidebar", header)
-        self.assertIn("onClick = onNewChat", header)
+        self.assertEqual(header.count("IconButton("), 3)
+        for action in ("onOpenSidebar", "onOpenTools", "onNewChat"):
+            self.assertEqual(header.count("onClick = " + action), 1)
+        self.assertIn('painterResource(R.drawable.ic_tools), "Open tools"', header)
+        self.assertIn("onOpenTools = onOpenTools", chat)
+        app = (UI / "RivetApp.kt").read_text()
+        self.assertIn("onOpenTools = openTools", app)
         self.assertEqual(header.count("alarm()"), 1)
         self.assertIn("alarm = { AlarmControl(chatViewModel, state) }", chat)
         alarm = (UI / "chat/AlarmControl.kt").read_text()
@@ -52,6 +56,9 @@ class RedesignNavigationTest(unittest.TestCase):
         self.assertIn('onSend("/${it.token}")', chat)
         model = (UI.parent / "chat/ChatViewModel.kt").read_text()
         self.assertIn("BuiltInSlash.Feedback -> onFeedback()", model)
+        self.assertEqual(panel.count("SlashAction.Chess"), 1)
+        self.assertIn("BuiltInSlash.Chess -> onOpenChess()", model)
+        self.assertEqual(app.count("onOpenChess = openChess"), 2)
         self.assertIn("BuiltInSlash.Yolo -> toggleAutonomy(AutonomyMode.Yolo, onAutonomyChange)", model)
         self.assertIn("BuiltInSlash.BasicYolo -> toggleAutonomy(AutonomyMode.BasicYolo, onAutonomyChange)", model)
         self.assertIn("onAutonomyChange = requestAutonomy", app)
@@ -84,6 +91,8 @@ class RedesignNavigationTest(unittest.TestCase):
         self.assertIn("RivetDestination.Terminal ->", app)
         self.assertIn("onClose = { destination = RivetDestination.Tools }", app)
         tools = (UI / "processes/ProcessesScreen.kt").read_text()
+        pinned = tools.split("val actions: LazyListScope", 1)[0]
+        self.assertEqual(pinned.count('onClick = onOpenChess) { Text("Chess") }'), 1)
         self.assertIn("val (running, finished) = processItems.partition", tools)
         self.assertIn('UtilityFold(R.drawable.ic_history, "Finished processes")', tools)
         self.assertIn("mutableStateOf(false)", tools.split("private fun ProcessRow(", 1)[1])

@@ -22,6 +22,7 @@ data class AgentActivityOperation(
     val outcomeDetail: String? = null,
     val toolName: String = "",
     val workerId: String? = null,
+    val approvalExpired: Boolean = false,
 )
 
 data class AgentActivityGroup(
@@ -169,7 +170,7 @@ class AgentActivityProjection {
         val exit = value["exit_code"].primitiveContent()?.toIntOrNull()
         val error = value["error"].primitiveContent()
         val outcomeDetail = when {
-            call.name == "run_command" && exit != null -> "Exit $exit"
+            (call.name == "run_command" || call.name == "termux_command") && exit != null -> "Exit $exit"
             outcome in setOf(ActivityOutcome.Failed, ActivityOutcome.Blocked) && error != null ->
                 value["reason"].primitiveContent() ?: value["required_action"].primitiveContent()
                     ?: AgentToolError.action(error) ?: error
@@ -187,6 +188,7 @@ class AgentActivityProjection {
             outcome = outcome,
             outcomeDetail = outcomeDetail,
             toolName = call.name,
+            approvalExpired = error == "approval_expired",
         )
         val workerId = value["worker_id"].primitiveContent()?.takeIf(String::isNotBlank)
         if (call.name == "spawn_subagent") {
@@ -240,9 +242,13 @@ class AgentActivityProjection {
                 return ActivityOutcome.Unknown
             }
         }
-        if (result.name == "run_command") {
+        if (result.name == "run_command" || result.name == "termux_command") {
             val exit = value["exit_code"].primitiveContent()?.toIntOrNull()
             val sync = value["sync"].primitiveContent()
+            // Background hand-off and cached output have their own receipts.
+            // An empty or damaged envelope alone is not evidence of execution.
+            if (exit == null && value["process_id"].primitiveContent().isNullOrBlank() &&
+                value["output_id"].primitiveContent().isNullOrBlank()) return ActivityOutcome.Unknown
             if (exit != null && exit != 0 || sync in setOf("conflict", "failed", "interrupted", "pending")) {
                 return ActivityOutcome.Failed
             }
@@ -277,7 +283,7 @@ class AgentActivityProjection {
             "git_diff" -> path?.takeIf(String::isNotEmpty) ?: "Project changes"
             "rename_path" -> "${arg("path").orEmpty()} → ${output("path") ?: arg("new_name").orEmpty()}"
             "move_path" -> "${arg("path").orEmpty()} → ${output("path") ?: arg("destination").orEmpty()}"
-            "run_command", "spawn_process" -> arg("command").orEmpty()
+            "run_command", "termux_command", "spawn_process" -> arg("command").orEmpty()
             "process_output" -> arg("process_id").orEmpty()
             "start_preview" -> output("entry") ?: arg("entry").orEmpty()
             "list_processes" -> result["processes"]?.let { "${runCatching { it.jsonArray.size }.getOrDefault(0)} active" }.orEmpty()
@@ -310,7 +316,7 @@ class AgentActivityProjection {
         "rename_path" -> "Rename"
         "move_path" -> "Move"
         "delete_path" -> "Delete"
-        "run_command" -> "Run"
+        "run_command", "termux_command" -> "Run"
         "spawn_process" -> "Start background process"
         "process_output" -> "Read process output"
         "download_file" -> "Download"

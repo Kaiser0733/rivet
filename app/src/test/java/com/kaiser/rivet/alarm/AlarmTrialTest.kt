@@ -85,6 +85,71 @@ class AlarmTrialTest {
         assertTrue(checkWake(true).startsWith("Inconclusive"))
     }
 
+    @Test fun build45HasADeadlineHintAndNoNetworkRequirementForThePhoneCheck() = fixture {
+        if (!AlarmTrial.available(app)) trialBuild(true)
+        val store = AlarmStore(app, sessions)
+        assertNull(AlarmTrial.start(app, sessions, store))
+        val ticket = checkNotNull(store.trial()?.pending)
+        val job = checkNotNull(app.getSystemService(JobScheduler::class.java).getPendingJob(ticket.jobId))
+        assertEquals(JobInfo.NETWORK_TYPE_NONE, job.networkType)
+        assertTrue("A local probe shouldn't wait for ordinary job batching", job.maxExecutionDelayMillis in
+            job.minLatencyMillis..job.minLatencyMillis + 30_000L)
+        assertTrue(store.cancel(ticket))
+        assertFalse(runAlarm(app, ticket.id, ticket.jobId, this) { error("Canceled check ran") })
+        assertEquals(AlarmPhase.Cancelled, store.trial()?.phase)
+    }
+
+    @Test fun atHomeWhenTheCheckCompletesPostsOnePrivateReceipt() = fixture {
+        val store = AlarmStore(app, sessions)
+        trialBuild(true)
+        assertNull(AlarmTrial.start(app, sessions, store))
+        AlarmTrial.visible(app, false)
+        val ticket = checkNotNull(store.trial()?.pending).makeDue(sessions, late = 0L)
+        repeat(2) {
+            assertFalse(runAlarm(app, ticket.id, ticket.jobId, this, network = { error("Offline only") }))
+        }
+        AlarmTrial.visible(app, true)
+        val row = checkNotNull(store.trial())
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        val note = manager.activeNotifications.singleOrNull { it.notification.channelId == "ai-alarms" }
+        assertNotNull("No alarm notification while Rivet was out of view", note)
+        assertEquals(android.app.Notification.VISIBILITY_PRIVATE, note!!.notification.visibility)
+        assertTrue("Result must name what passed: ${row.result}", row.result.startsWith("PASS · offscreen"))
+        assertFalse(row.result.contains("Recents"))
+    }
+
+    @Test fun localReplyWithNotificationsOffExplainsTheMissingAlert() = fixture {
+        val store = AlarmStore(app, sessions)
+        trialBuild(true)
+        shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).setNotificationsEnabled(false)
+        assertNull(AlarmTrial.start(app, sessions, store))
+        AlarmTrial.visible(app, false)
+        val ticket = checkNotNull(store.trial()?.pending).makeDue(sessions, late = 0L)
+        assertFalse(runAlarm(app, ticket.id, ticket.jobId, this, network = { error("Offline only") }))
+        val row = checkNotNull(store.trial())
+        assertEquals(AlarmPhase.Completed, row.phase)
+        assertTrue(row.result, "notifications off" in row.result)
+        assertTrue(app.getSystemService(android.app.NotificationManager::class.java).activeNotifications.isEmpty())
+    }
+
+    @Test fun returningBeforeDeliveryIsNotBackgroundEvidence() = fixture {
+        val store = AlarmStore(app, sessions)
+        trialBuild(true)
+        for (home in listOf(false, true)) {
+            assertNull(AlarmTrial.start(app, sessions, store))
+            if (home) {
+                AlarmTrial.visible(app, false)
+                AlarmTrial.visible(app, true)
+            }
+            val ticket = checkNotNull(store.trial()?.pending).makeDue(sessions)
+            assertFalse(runAlarm(app, ticket.id, ticket.jobId, this, network = { error("Offline only") }))
+            val row = checkNotNull(store.trial())
+            assertTrue(row.result, row.result.startsWith("Inconclusive"))
+            assertTrue(row.result, (if (home) "reopened" else "foreground") in row.result)
+            assertTrue(row.result, "late" in row.result)
+        }
+    }
+
     @Test fun regularBuildNeitherArmsNorContinuesPrivateCheckAndFailureLeavesNoChat() = fixture {
         val alarms = AlarmStore(app, sessions)
         trialBuild(false)

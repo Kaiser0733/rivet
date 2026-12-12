@@ -1,12 +1,16 @@
 package com.kaiser.rivet.ui.provider
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
@@ -64,9 +68,13 @@ class PluginSettingsTest {
             tap("Cancel")
             await("No packs installed")
             tap("Review sample")
-            await("Install disabled")
-            tap("Install disabled")
-            await("Project overview")
+            await("Bundled with Rivet")
+            compose.onNodeWithText("Install pack").performScrollTo().assertIsDisplayed()
+                .assertIsEnabled().assertHasClickAction().performTouchInput { click() }
+            await("Installed")
+            await("Open a project chat to enable this pack.")
+            compose.onNodeWithText("Example only · Fictional project").assertDoesNotExist()
+            compose.onNodeWithText("Enable for this project").assertDoesNotExist()
             compose.onNodeWithContentDescription("Back").performClick()
             tap("Plugins")
             await("Project overview")

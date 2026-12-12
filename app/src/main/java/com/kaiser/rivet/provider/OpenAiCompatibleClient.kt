@@ -201,7 +201,7 @@ internal class OpenAiCompatibleClient(
             provider = reasoningProvider(config.type, request.model, config.baseUrl),
         )
         val completed = try {
-            withFinalUsage({ stream.finalUsage }) { http.sse(httpRequest, onEvent = stream::accept) }
+            withFinalUsage({ stream.finalUsage }) { http.sseWithProgress(httpRequest, onEvent = stream::acceptProgress) }
         } catch (e: ProviderError) {
             if (e.billedUsage != null) throw e
             if (VisionCapability.imageCountRejection(e, images.size, videoFrameLimit ?: VisionCapability.RETRY_IMAGE_LIMIT)) {
@@ -301,6 +301,10 @@ internal class OpenAiAgentStream(
     internal val finalUsage get() = usage?.takeIf { finishReason != null || it.reportedCostUsd != null }
 
     fun accept(payload: String) {
+        acceptProgress(payload)
+    }
+
+    fun acceptProgress(payload: String): Boolean {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
         openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
         root["error"]?.let { error ->
@@ -308,14 +312,20 @@ internal class OpenAiAgentStream(
                 ?: throw ProviderError.InvalidResponse("invalid stream error")
             throw providerMessage(message, error.obj()?.get("code")?.str())
         }
-        val choice = root["choices"]?.arr()?.firstOrNull()?.obj() ?: return
-        choice["finish_reason"]?.str()?.let { finishReason = it }
-        val delta = choice["delta"]?.obj() ?: return
+        val choice = root["choices"]?.arr()?.firstOrNull()?.obj() ?: return false
+        var progress = false
+        choice["finish_reason"]?.str()?.let {
+            progress = finishReason != it
+            finishReason = it
+        }
+        val delta = choice["delta"]?.obj() ?: return progress
         (delta["reasoning_content"]?.str()?.takeIf { it.isNotEmpty() }
             ?: delta["reasoning"]?.str()?.takeIf { it.isNotEmpty() })?.let { value ->
+            if (value.isNotBlank()) progress = true
             reasoning.append(value); onReasoning(value)
         }
         delta["content"]?.str()?.takeIf { it.isNotEmpty() }?.let { value ->
+            if (value.isNotBlank()) progress = true
             text.append(value); onDelta(value)
         }
         delta["tool_calls"]?.arr()?.forEach { element ->
@@ -323,12 +333,22 @@ internal class OpenAiAgentStream(
             val index = value["index"]?.jsonPrimitive?.intOrNull
                 ?: throw ProviderError.InvalidResponse("tool index missing")
             val pending = tools.getOrPut(index) { Pending() }
-            value["id"]?.str()?.takeIf { it.isNotBlank() }?.let { pending.id = it }
+            value["id"]?.str()?.takeIf { it.isNotBlank() }?.let {
+                if (pending.id != it) progress = true
+                pending.id = it
+            }
             value["function"]?.obj()?.let { function ->
-                function["name"]?.str()?.let(pending.name::append)
-                function["arguments"]?.str()?.let(pending.arguments::append)
+                function["name"]?.str()?.let {
+                    if (it.isNotBlank()) progress = true
+                    pending.name.append(it)
+                }
+                function["arguments"]?.str()?.let {
+                    if (it.isNotBlank()) progress = true
+                    pending.arguments.append(it)
+                }
             }
         }
+        return progress
     }
 
     fun response(completed: Boolean = true): AgentResponse = withFinalUsage({ finalUsage }) {

@@ -5,6 +5,10 @@ import android.content.pm.ProviderInfo
 import android.provider.DocumentsContract
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.ComposerProjectScope
+import com.kaiser.rivet.chat.ProviderRuntimeResult
+import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.SessionRunRegistry
 import com.kaiser.rivet.chat.StoredProviderRuntimeSource
@@ -37,6 +41,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -74,7 +80,8 @@ class AlarmPlanProjectTest {
         val loopback = "http://127.0.0.1:" + host.port + "/v1/responses"
         val local = Interceptor { chain ->
             val post = chain.request()
-            check(post.method == "POST" && post.url.toString() == "https://api.openai.com/v1/responses")
+            check(post.method == "POST" && post.url.toString() in setOf(
+                "https://api.openai.com/v1/responses", "https://api.river.ai/v1/chat/completions"))
             check(post.header("Authorization") == "Bearer fixture-only")
             chain.proceed(post.newBuilder().url(loopback).removeHeader("Authorization").build())
         }
@@ -97,6 +104,142 @@ class AlarmPlanProjectTest {
         val done = """{"type":"response.completed","response":{"usage":{"input_tokens":80,"output_tokens":6}}}"""
         host.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
             .setBody("data: $item\n\ndata: $done\n\n"))
+    }
+
+    @Test fun riverModelSeesOnlyCurrentProjectAfterAnOutAndBackMove() = river(moved = true)
+    @Test fun riverModelCanListAndCancelOnlyAfterOptIn() = river(moved = false)
+
+    private fun river(moved: Boolean) = runBlocking<Unit> {
+        val config = ProviderConfig("river", ProviderType.OpenAiCompatible, "River",
+            "https://api.river.ai/v1", "deepseek-ai/DeepSeek-V4.1-Flash")
+        val source = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "fixture-only") }
+        val authority = "com.kaiser.rivet.alarm.river"
+        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val other = DocumentsContract.buildTreeDocumentUri(authority, "other").toString()
+        Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = "android.permission.MANAGE_DOCUMENTS"
+            writePermission = readPermission
+        })
+        WorkspaceSelection(app).select(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        val registry = SessionRunRegistry(app)
+        val db = registry.sessions
+        val id = checkNotNull(db.create(tree.toString()).id)
+        db.rename(id, "QA-1")
+        db.setModelSelection(id, SessionModelSelection(config.id, config.model))
+        if (moved) {
+            val old = listOf(AgentMessage.user("Old project").copy(
+                composerWorkspaceId = tree.toString(), composerProjectScope = ComposerProjectScope.BoundProject))
+            db.save(old, false, id)
+            db.setWorkspace(id, other)
+            db.save(old + AgentMessage.user("FOREIGN_77").copy(composerWorkspaceId = other,
+                composerProjectScope = ComposerProjectScope.BoundProject) + AgentMessage.assistant("HIDDEN_77"), false, id)
+            db.setWorkspace(id, tree.toString())
+            assertTrue(db.hasMovedHistory(id))
+        }
+        fun post() = Json.parseToJsonElement(checkNotNull(host.takeRequest(5, TimeUnit.SECONDS)) {
+            "Coordinator made no request"
+        }.body.readUtf8()).jsonObject.also {
+            assertEquals(config.model, it.getValue("model").jsonPrimitive.content)
+            assertFalse("Foreign project reached the wire", "FOREIGN_77" in it.toString() || "HIDDEN_77" in it.toString())
+        }
+        fun tools(body: JsonObject) = body.getValue("tools").jsonArray.map {
+            it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
+        }
+        fun answer(text: String) {
+            val delta = """{"choices":[{"delta":{"content":"$text"},"finish_reason":"stop"}]}"""
+            host.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("data: $delta\n\ndata: [DONE]\n\n"))
+        }
+        fun tool(name: String, args: String) {
+            val call = """{"index":0,"id":"call-$name","type":"function","function":{"name":"$name","arguments":${JsonPrimitive(args)}}}"""
+            val delta = """{"choices":[{"delta":{"tool_calls":[$call]},"finish_reason":"tool_calls"}]}"""
+            host.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("data: $delta\n\ndata: [DONE]\n\n"))
+        }
+        val ui = ChatViewModel(app, db, source, ::providerClient, runRegistry = registry)
+        val alarms = AlarmStore(app, db)
+        val definitions = setOf("set_alarm", "list_alarms", "cancel_alarm")
+        suspend fun waitReply(value: String) {
+            val state = ui.uiState.first { it.error != null || !it.streaming && it.messages.lastOrNull()?.text == value }
+            assertNull(state.error)
+            registry.activeRuns.first { it.isEmpty() }
+        }
+        suspend fun approve() {
+            val state = ui.uiState.first { it.pendingApproval != null || it.error != null }
+            ui.approve(checkNotNull(state.pendingApproval) { state.error.orEmpty() }.approvalToken)
+        }
+        try {
+            withTimeout(25_000) {
+                ui.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id }
+                answer("Ready")
+                assertTrue(ui.send("Inspect this project."))
+                waitReply("Ready")
+                val before = post()
+                assertTrue(tools(before).none { it in definitions })
+                assertTrue(ui.enableModelAlarm(id))
+                tool("set_alarm", """{"time":"10hr","message":"Check the notebook"}""")
+                answer("Waiting")
+                assertTrue(ui.send("Use set_alarm for 10hr."))
+                val allowed = tools(post())
+                assertTrue("Missing set_alarm on the River wire: $allowed", "set_alarm" in allowed)
+                assertTrue("Missing list/cancel tools: $allowed", allowed.containsAll(definitions))
+                assertEquals(tools(before), allowed.filterNot { it in definitions })
+                approve()
+                waitReply("Waiting")
+                post()
+                val armed = checkNotNull(alarms.read(id)?.pending)
+                if (!moved) {
+                    tool("list_alarms", "{}")
+                    answer("Listed")
+                    assertTrue(ui.send("List my alarms."))
+                    waitReply("Listed")
+                    post()
+                    assertTrue(armed.id in post().toString())
+                    tool("cancel_alarm", """{"id":"${armed.id}"}""")
+                    answer("Canceled")
+                    assertTrue(ui.send("Cancel it."))
+                    approve()
+                    waitReply("Canceled")
+                    post()
+                    post()
+                    assertEquals(AlarmPhase.Cancelled, alarms.read(id)?.phase)
+                } else {
+                    val ticket = armed.makeDue(db)
+                    val cold = SessionRunRegistry(app)
+                    try {
+                        answer("Awake")
+                        repeat(2) {
+                            assertFalse(runAlarm(app, ticket.id, ticket.jobId, cold, { true }) {
+                                ChatViewModel(app, cold.sessions, source, ::providerClient, runRegistry = cold, alarmRunner = true)
+                            })
+                        }
+                        assertEquals(AlarmPhase.Completed, alarms.read(id)?.phase)
+                        val wake = post()
+                        assertTrue(tools(wake).none { it in definitions })
+                        assertTrue("Check the notebook" in wake.toString())
+                        assertTrue("HIDDEN_77" in cold.sessions.load(id).messages.toString())
+                    } finally {
+                        cold.scope.coroutineContext[Job]?.cancelAndJoin()
+                    }
+                }
+                ui.disableModelAlarm(id)
+                assertNull(alarms.read(id))
+                if (!moved) {
+                    answer("Off")
+                    assertTrue(ui.send("Check again."))
+                    waitReply("Off")
+                    assertEquals(before["tools"], post()["tools"])
+                }
+                assertEquals(if (moved) 4 else 8, host.requestCount)
+            }
+        } finally {
+            ui.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            registry.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
     }
 
     private enum class Scenario { Read, Expired, WrongAccount, NoScope, LostGrant }

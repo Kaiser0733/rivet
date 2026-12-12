@@ -15,7 +15,7 @@ internal object SingleAttempt : CoroutineContext.Element, CoroutineContext.Key<S
     override val key: CoroutineContext.Key<SingleAttempt> get() = this
     private val background = Dispatcher()
 
-    fun call(client: OkHttpClient, request: Request): Call {
+    fun call(client: OkHttpClient, request: Request, isolated: Boolean = true): Call {
         val body = requireNotNull(request.body)
         val once = object : RequestBody() {
             override fun contentType() = body.contentType()
@@ -23,7 +23,7 @@ internal object SingleAttempt : CoroutineContext.Element, CoroutineContext.Key<S
             override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
             override fun isOneShot() = true
         }
-        val transport = client.newBuilder().dispatcher(background)
+        val transport = client.newBuilder().apply { if (isolated) dispatcher(background) }
             .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
         return transport.newCall(request.newBuilder().method(request.method, once).build())
     }

@@ -4,6 +4,7 @@ import androidx.compose.runtime.key
 import com.kaiser.rivet.ui.UtilityFold
 import com.kaiser.rivet.ui.chat.displaySafeText
 import com.kaiser.rivet.ui.RivetLayout
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.LazyListScope
 import com.kaiser.rivet.ui.DisclosureBody
@@ -107,17 +108,19 @@ internal fun ToolsScreen(
     }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.statusBarsPadding().navigationBarsPadding()) {
-            RivetPageHeader("Tools", onBack)
+            Row(Modifier.fillMaxWidth().padding(end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { RivetPageHeader("Tools", onBack) }
+                RivetOutlinedButton(onClick = onOpenChess) { Text("Chess") }
+            }
             val actions: LazyListScope.() -> Unit = {
                 item {
-                    UtilityLead(R.drawable.ic_processes, "Terminal") {
+                    UtilityLead(R.drawable.ic_processes, "Terminal",
+                        detail = "Agent commands start fresh. Ask the agent to run rivet-session to keep the folder " +
+                            "and safe variables in this chat, history to list commands, or rivet-reset to clear.") {
                         RivetOutlinedButton(onClick = { terminal.open(); onOpenTerminal() }) {
                             Text(if (terminalState.running) "Open terminal" else "New terminal")
                         }
                     }
-                }
-                item {
-                    UtilityRow(R.drawable.ic_models, "Chess", "Play against a saved API", onClick = onOpenChess)
                 }
                 if (onOpenWorkers != null) item {
                     UtilityRow(R.drawable.ic_subagents, "Subagents", onClick = onOpenWorkers)
@@ -170,8 +173,9 @@ internal fun ToolsScreen(
                     }
                 } else {
                     LazyColumn(contentPadding = padding, verticalArrangement = gaps) {
+                        if (running.isNotEmpty()) processPane()
                         actions()
-                        processPane()
+                        if (running.isEmpty()) processPane()
                         checkpointsPane()
                     }
                 }
@@ -266,16 +270,25 @@ private fun ProcessRow(
     val mono = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.small) {
         Column(Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
-                .utilityClick { expanded = !expanded }
-                .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(commandFirstLine(command), Modifier.weight(1f), style = mono,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Icon(painterResource(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right),
-                    null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.weight(1f).heightIn(min = 48.dp)
+                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                    .utilityClick { expanded = !expanded },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(commandFirstLine(command), style = mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (active) Text(process.projectName, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(painterResource(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right),
+                        null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (active) {
+                    val stopping = process.status == ManagedProcessStatus.Stopping
+                    TextButton(onClick = onStop, enabled = !stopping) { Text(if (stopping) "Stopping" else "Stop") }
+                }
             }
             DisclosureBody(expanded) {
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
@@ -292,13 +305,10 @@ private fun ProcessRow(
                         Text(process.output, Modifier.fillMaxWidth().heightIn(max = 220.dp)
                             .verticalScroll(rememberScrollState()).padding(vertical = 8.dp), style = mono)
                     }
-                    if (active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (process.url != null && process.status == ManagedProcessStatus.Running) {
+                    if (process.url != null && process.status == ManagedProcessStatus.Running) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = onOpen) { Text("Open") }
                             TextButton(onClick = onCopy) { Text("Copy link") }
-                        }
-                        if (process.status != ManagedProcessStatus.Stopping) {
-                            TextButton(onClick = onStop) { Text("Stop") }
                         }
                     }
                 }

@@ -1,7 +1,11 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.requireCurrentAction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -18,6 +22,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
@@ -337,16 +342,59 @@ internal suspend fun OkHttpClient.sse(
     progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
     clockMillis: () -> Long = ::monotonicMillis,
     onEvent: (String) -> Unit,
-): Boolean {
+): Boolean = sseWithProgress(request, progressDeadlineMs, clockMillis) {
+    onEvent(it)
+    true
+}
+
+// Some OpenAI-compatible gateways send 200 headers and empty data objects while
+// waiting for a model. Only the decoder can tell whether those advanced the reply.
+internal suspend fun OkHttpClient.sseWithProgress(
+    request: Request,
+    progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
+    clockMillis: () -> Long = ::monotonicMillis,
+    onEvent: (String) -> Boolean,
+): Boolean = coroutineScope {
     requireCurrentAction()
     val context = currentCoroutineContext()
     val reply = context[SingleReply]
     reply?.claim()
     val limit = minOf(reply?.maxBytes ?: MAX_SSE_RESPONSE_BYTES, MAX_SSE_RESPONSE_BYTES)
-    val once = reply != null || context[SingleAttempt] != null
+    val isolated = reply != null || context[SingleAttempt] != null
+    val call = if (request.body != null) SingleAttempt.call(this@sseWithProgress, request, isolated)
+        else newCall(request)
+    // The read loop alone cannot notice missing headers, a silent socket or a
+    // partial line. Race it with one cancellable timer, not a timer per token.
+    val terminal = AtomicBoolean(false)
+    val progress = AtomicLong(monotonicMillis())
+    val timer = launch(Dispatchers.Default) {
+        var remaining = progressDeadlineMs
+        while (remaining > 0) {
+            delay(remaining)
+            remaining = progressDeadlineMs - (monotonicMillis() - progress.get())
+        }
+        // Cancelling this scope cancels the in-flight call. Only the winner
+        // publishes a result; stopping the turn stays ordinary cancellation.
+        if (terminal.compareAndSet(false, true)) throw ProviderError.Timeout("progress")
+    }
+    try {
+        call.readEvents(limit, terminal, progressDeadlineMs, clockMillis) { payload ->
+            onEvent(payload).also { if (it) progress.set(monotonicMillis()) }
+        }
+    } finally {
+        timer.cancel()
+    }
+}
+
+private suspend fun Call.readEvents(
+    limit: Int,
+    terminal: AtomicBoolean,
+    progressDeadlineMs: Long,
+    clockMillis: () -> Long,
+    onEvent: (String) -> Boolean,
+): Boolean {
+    val call = this
     return suspendCancellableCoroutine { cont ->
-        val call = if (once) SingleAttempt.call(this, request) else newCall(request)
-        val terminal = AtomicBoolean(false)
         cont.invokeOnCancellation {
             terminal.set(true)
             call.cancel()
@@ -388,11 +436,6 @@ internal suspend fun OkHttpClient.sse(
                                     break
                                 }
                                 if (payload.isNotEmpty()) {
-                                    // A real payload is progress, so it is accepted before
-                                    // the deadline is judged: a model that thought for
-                                    // longer than the budget and then answered must not
-                                    // have that first token thrown away.
-                                    lastProgressAt = now
                                     // A caller's callback is not provider output: when it
                                     // throws, its own error has to survive (a context-preparation
                                     // abort must not be reported as a provider that answered
@@ -400,18 +443,19 @@ internal suspend fun OkHttpClient.sse(
                                     // catch below cannot relabel it.
                                     if (!terminal.get()) {
                                         try {
-                                            onEvent(payload)
+                                            if (onEvent(payload)) {
+                                                lastProgressAt = now
+                                                continue
+                                            }
                                         } catch (e: kotlinx.coroutines.CancellationException) {
                                             throw e
                                         } catch (e: Exception) {
                                             throw StreamCallbackFailure(e)
                                         }
                                     }
-                                    continue
                                 }
                             }
-                            // Bytes that are not a payload (comments, empty events) keep a
-                            // dead stream looking alive, which is what the budget is for.
+                            // Empty events and comments are not model output.
                             if (now - lastProgressAt > progressDeadlineMs) {
                                 throw ProviderError.Timeout("progress")
                             }

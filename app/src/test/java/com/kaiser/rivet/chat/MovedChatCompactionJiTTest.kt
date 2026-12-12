@@ -79,6 +79,8 @@ class MovedChatCompactionJiTTest {
     private val summaries get() = calls.filter { it.checkpoint }
     private val replies get() = calls.filterNot { it.checkpoint }
     private var answerSize = 48_000
+    private val scripted = ArrayDeque<AgentResponse>()
+    private var failNext: ProviderError? = null
     private var rejectOnce = false
     private var rejectSummary = false
 
@@ -104,6 +106,7 @@ class MovedChatCompactionJiTTest {
             writePermission = "android.permission.MANAGE_DOCUMENTS"
         }
         val provider = Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info).get()
+        provider.nodes.getValue("root").name = name
         val file = File.createTempFile("guide", ".md", app.cacheDir).apply { writeText("$name-guide") }
         provider.nodes["instructions"] = TestDocumentsProvider.Node("AGENTS.md", "root", false, file)
         return DocumentsContract.buildTreeDocumentUri(info.authority, "root")
@@ -119,6 +122,8 @@ class MovedChatCompactionJiTTest {
                 if (rejectSummary) return AgentResponse(text = "invalid checkpoint")
                 return AgentResponse(text = """{"STATE":["green-checkpoint"]}""")
             }
+            failNext?.let { failNext = null; throw it }
+            scripted.removeFirstOrNull()?.let { return it }
             if (rejectOnce) {
                 rejectOnce = false
                 throw ProviderError.ContextOverflow()
@@ -253,6 +258,89 @@ class MovedChatCompactionJiTTest {
         assertEquals("green-next", second.messages.last().text)
         println("MOVED ordinary estimates=" + replies.map(ContextBudget::estimateRequestTokens) +
             " messageBytes=" + replies.map { wire(it).toString().toByteArray().size })
+        verifyIsolation()
+    }
+
+    @Test fun aSilentRequestEndsThinkingWithoutResendingThePrompt() = runBlocking {
+        // AgentLoop's real backoff must progress in this runBlocking fixture.
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val vm = moved()
+        failNext = ProviderError.Timeout("progress")
+        val state = vm.submit("Say OK.")
+        assertEquals("Only a deliberate Retry should resend the request", 1, calls.size)
+        assertEquals(ChatErrorAction.RetryTurn, state.errorAction)
+        assertTrue(state.error?.contains("didn't send") == true)
+        assertFalse(state.streaming)
+        assertEquals(1, store.load(id).messages.count { it.text == "Say OK." })
+        vm.retryFailedTurn()
+        withTimeout(15_000) { vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "answered" } }
+        assertEquals(2, calls.size)
+        assertEquals(1, store.load(id).messages.count { it.text == "Say OK." })
+        verifyIsolation()
+    }
+
+    @Test fun manualCompactImmediatelyAfterMoveLeavesAnHonestDurableReceipt() = runBlocking {
+        val vm = moved()
+        val active = store.load(id)
+        val state = vm.submit("/compact")
+        assertNull("An empty new partition is not a scope failure", state.error)
+        val receipt = state.messages.last().validatedContext()
+        assertEquals(CompactionNotice.COMMAND_KIND, receipt?.kind)
+        assertTrue(receipt!!.content.startsWith("/compact\n"))
+        assertTrue(receipt.content.contains("Nothing to compact in this project"))
+        assertEquals(receipt, open(CodingSessions(app)).uiState.value.messages.last().validatedContext())
+        assertEquals(active.messages, store.load(id).messages)
+        assertEquals(active.summary, store.load(id).summary)
+        assertTrue(calls.isEmpty())
+        verifyIsolation()
+    }
+
+    @Test fun aTinyMovedChatDoesNotInventACompletedSummary() = runBlocking {
+        answerSize = 1
+        val vm = moved()
+        assertNull(vm.submit("Hi").error)
+        val active = store.load(id)
+        val state = vm.submit("/compact")
+        assertNull(state.error)
+        val receipt = state.messages.last().validatedContext()
+        assertEquals(CompactionNotice.COMMAND_KIND, receipt?.kind)
+        assertTrue(receipt!!.content.contains("Nothing to compact"))
+        assertEquals(active.messages, store.load(id).messages)
+        assertNull(vm.submit("next").error)
+        assertTrue("Command receipts must stay local", calls.none { "Nothing to compact" in it.toString() })
+        verifyIsolation()
+    }
+
+    @Test fun movingDoesNotAdvertiseUnrelatedGrantNamesInTheNewProject() = runBlocking {
+        val grant = com.kaiser.rivet.workspace.AndroidGrantedFolders(app).add(folder("rivet-test"), flags)
+        assertEquals("grants/rivet-test", grant.toolPath)
+        val vm = moved()
+        assertNull(vm.submit("Which project is open?").error)
+        assertFalse("Unrequested grant paths must not look like project files",
+            "rivet-test" in replies.single().toString())
+        verifyIsolation()
+    }
+
+    @Test fun aRelativeNameCannotRouteOutsideTheMovedProjectButAnExplicitGrantCan() = runBlocking {
+        val grant = com.kaiser.rivet.workspace.AndroidGrantedFolders(app).add(folder("rivet-test"), flags)
+        val vm = moved()
+        fun read(call: String, folder: String) = AgentResponse(toolCalls = listOf(
+            AgentToolCall(call, "read_file", """{"path":"$folder/AGENTS.md"}""")))
+        scripted += read("relative", "rivet-test")
+        scripted += AgentResponse(text = "Checked the project")
+        assertNull(vm.submit("Read the project note").error)
+        fun result(call: String) = replies.last().messages.flatMap { it.toolResults }.single { it.callId == call }
+        val relative = result("relative")
+        assertTrue("A project-relative request must not fall through to a global grant", relative.error)
+        assertFalse("rivet-test-guide" in relative.content)
+
+        scripted += AgentResponse(toolCalls = listOf(
+            AgentToolCall("inventory", "list_directory", """{"path":"grants"}""")))
+        scripted += read("explicit", grant.toolPath)
+        scripted += AgentResponse(text = "Checked the grant")
+        assertNull(vm.submit("List my grants and check the granted folder").error)
+        assertTrue(grant.toolPath in result("inventory").content)
+        assertTrue("rivet-test-guide" in result("explicit").content)
         verifyIsolation()
     }
 

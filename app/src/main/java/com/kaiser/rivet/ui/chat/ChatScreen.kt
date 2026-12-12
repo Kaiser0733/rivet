@@ -206,7 +206,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                onOpenProjects: () -> Unit,
                onSendFeedback: () -> Unit = {}, onAutonomyChange: (AutonomyMode) -> Unit = {},
                autonomyMode: AutonomyMode = AutonomyMode.Ask,
-               onOpenWorker: ((String) -> Unit)? = null) {
+               onOpenWorker: ((String) -> Unit)? = null,
+               onOpenTools: () -> Unit = {}, onOpenChess: () -> Unit = {}) {
     val state by chatViewModel.uiState.collectAsState()
     val workers by chatViewModel.subagents.collectAsState()
     val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
@@ -354,6 +355,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     autonomyMode = autonomyMode,
                     canStartChat = canStartChat,
                     onOpenSidebar = onOpenSidebar,
+                    onOpenTools = onOpenTools,
                     alarm = { AlarmControl(chatViewModel, state) },
                     onNewChat = chatViewModel::newSession,
                 )
@@ -535,7 +537,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     onOpenProjects = onOpenProjects,
                     selector = modelSelector,
                     contextReading = contextReading,
-                    onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments) },
+                    onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments, onOpenChess) },
                     onCancel = chatViewModel::cancel,
                     modifier = Modifier.fillMaxWidth())
             }
@@ -545,16 +547,16 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
 
 @Composable
 private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: Boolean, onOpenSidebar: () -> Unit,
-                       alarm: @Composable () -> Unit, onNewChat: () -> Unit) {
+                       onOpenTools: () -> Unit, alarm: @Composable () -> Unit, onNewChat: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onOpenSidebar) {
             Icon(painterResource(R.drawable.ic_sidebar), "Open sidebar")
         }
-        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp),
-            style = MaterialTheme.typography.titleMedium, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
-        Box(Modifier.width(88.dp).height(48.dp), contentAlignment = Alignment.CenterEnd) {
+        Column(Modifier.weight(1f).height(48.dp).padding(horizontal = 8.dp),
+            verticalArrangement = Arrangement.Center) {
+            Text(title, style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             val mode = when (autonomyMode) {
                 AutonomyMode.Ask -> null
                 AutonomyMode.BasicYolo -> "Basic YOLO"
@@ -562,8 +564,11 @@ private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: 
             }
             if (mode != null) {
                 Text(mode, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+        IconButton(onClick = onOpenTools) {
+            Icon(painterResource(R.drawable.ic_tools), "Open tools")
         }
         alarm()
         IconButton(onClick = onNewChat, enabled = canStartChat) {
@@ -1120,11 +1125,16 @@ private fun TurnHeader(
 ) {
     val lastAnswer = turn.answerItem?.item as? AgentConversationItem.Message
     val hasAnswer = lastAnswer?.message?.text?.isNotBlank() == true
+    val commandIssue = remember(turn) {
+        if (turn.spec.isLive) null else commandStatus(turn.processItems.flatMap { entry ->
+            (entry.item as? AgentConversationItem.Activity)?.group?.operations.orEmpty()
+        })
+    }
     val outcome = FoldOutcomeObservation(
         turnStartedAt = state.turnStartedAt.takeIf { isLastTurn && turn.userItem != null },
         acceptedMessageCount = state.acceptedMessageCount,
         spec = turn.spec,
-        cleanFinish = hasAnswer && state.turnStartedWallClock == null &&
+        cleanFinish = hasAnswer && commandIssue == null && state.turnStartedWallClock == null &&
             state.run?.phase !in setOf(RunPhase.Paused, RunPhase.Stopped, RunPhase.Failed),
     )
     var observedOutcome by remember { mutableStateOf<FoldOutcomeObservation?>(null) }
@@ -1170,6 +1180,7 @@ private fun TurnHeader(
                     state.run?.phase == RunPhase.Paused -> state.run.plainState().replaceFirstChar { it.titlecase() }
                 turn.spec.isError -> "Failed"
                 turn.spec.isStopped || stoppedNotice -> "Stopped"
+                commandIssue != null -> commandIssue
                 hasAnswer && turn.spec.durationMs != null -> turn.spec.foldLabel()
                 else -> stringResource(R.string.open_tools)
             }

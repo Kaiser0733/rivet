@@ -2,6 +2,9 @@ package com.kaiser.rivet.ui
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -48,7 +51,13 @@ class ChessEntryJiTTest {
     @Before fun setup() = Dispatchers.setMain(Dispatchers.Unconfined)
     @After fun reset() = Dispatchers.resetMain()
 
-    @Test fun toolsOpensChessWithoutTouchingRunningTask() {
+    @Test fun toolsOpensChessWithoutTouchingRunningTask() = launch(Entry.Sidebar)
+    @Test fun chatHeaderAlwaysOffersToolsWhileRunning() = launch(Entry.Header)
+    @Test fun chessSlashOpensLocallyWithoutQueuingAnotherTask() = launch(Entry.Slash)
+
+    private enum class Entry { Sidebar, Header, Slash }
+
+    private fun launch(entry: Entry) {
         val app = RuntimeEnvironment.getApplication()
         val sessions = CodingSessions(app)
         val config = ProviderConfig("chat", ProviderType.OpenAi, "Chat", "https://example.invalid/v1", "chat-model")
@@ -80,10 +89,23 @@ class ChessEntryJiTTest {
             } }
             val id = chat.uiState.value.currentSessionId
             compose.setContent { if (show.value) RivetApp("test", chat, providers, models) }
-            compose.onNodeWithContentDescription("Open sidebar").performClick()
-            compose.onNodeWithText("Tools").performClick()
-            compose.onNodeWithText("Terminal").assertIsDisplayed()
-            compose.onNodeWithText("Chess").assertExists("Tools must offer Chess").assertIsDisplayed().performClick()
+            when (entry) {
+                Entry.Sidebar -> {
+                    compose.onNodeWithContentDescription("Open sidebar").performClick()
+                    compose.onNodeWithText("Tools").performClick()
+                }
+                Entry.Header -> compose.onNodeWithContentDescription("Open tools").assertIsDisplayed().performClick()
+                Entry.Slash -> {
+                    val composer = compose.onNode(hasSetTextAction())
+                    composer.performTextInput("/chess")
+                    compose.onNodeWithText("Chess").assertIsDisplayed()
+                    composer.performImeAction()
+                }
+            }
+            if (entry != Entry.Slash) {
+                compose.onNodeWithText("Terminal").assertIsDisplayed()
+                compose.onNodeWithText("Chess").assertExists("Tools must offer Chess").assertIsDisplayed().performClick()
+            }
             compose.onNodeWithText("Choose an opponent").assertIsDisplayed()
             compose.onNodeWithText("Private task").assertDoesNotExist()
             assertTrue(chat.uiState.value.streaming)
@@ -94,10 +116,12 @@ class ChessEntryJiTTest {
                 !state.streaming && state.messages.lastOrNull()?.text == "Original task finished"
             }
             compose.onNodeWithContentDescription("Back").performClick()
-            compose.onNodeWithText("Terminal").assertIsDisplayed()
-            compose.onNodeWithText("Chess").performClick()
-            compose.onNodeWithContentDescription("Back").performClick()
-            compose.onNodeWithContentDescription("Back").performClick()
+            if (entry != Entry.Slash) {
+                compose.onNodeWithText("Terminal").assertIsDisplayed()
+                compose.onNodeWithText("Chess").performClick()
+                compose.onNodeWithContentDescription("Back").performClick()
+                compose.onNodeWithContentDescription("Back").performClick()
+            }
             compose.onNodeWithText("Original task finished").assertExists()
             assertEquals(id, chat.uiState.value.currentSessionId)
             assertEquals(1, calls.get())

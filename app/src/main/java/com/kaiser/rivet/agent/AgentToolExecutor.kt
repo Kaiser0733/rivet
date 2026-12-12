@@ -505,6 +505,7 @@ class AgentToolExecutor(
                     val variables = reviewed?.exports?.keys.orEmpty()
                     val detail = buildString {
                         append(args.command)
+                        if (reviewed?.persistent == true) append("\nShell session: this chat and project")
                         if (cwd.isNotEmpty()) append("\nIn folder: $cwd")
                         if (variables.isNotEmpty()) append("\nSaved variables: " + variables.joinToString())
                     }

@@ -11,6 +11,7 @@ internal object RuntimeSnapshot {
         val grants: List<String>,
         val autonomy: AutonomyMode,
         val subagents: Boolean,
+        val explicitGrantsOnly: Boolean = false,
     )
 
     fun render(facts: Facts, replacement: Boolean): String =
@@ -20,8 +21,12 @@ internal object RuntimeSnapshot {
         append("Current project: ")
         append(facts.project?.let { "\"$it\"" } ?: "none")
         append(".\n")
-        append("Granted folders: ")
-        append(if (facts.grants.isEmpty()) "none" else facts.grants.joinToString(", "))
+        if (facts.explicitGrantsOnly && facts.grants.isNotEmpty()) {
+            append("External: list grants")
+        } else {
+            append("Granted folders: ")
+            append(if (facts.grants.isEmpty()) "none" else facts.grants.joinToString(", "))
+        }
         append(".\n")
         append(approval(facts.autonomy)).append('\n')
         append(filePolicy(facts.project != null)).append('\n')

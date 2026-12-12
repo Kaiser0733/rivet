@@ -128,6 +128,10 @@ class ShellUserFlowJiTTest {
             }
             waitFor { it.ready && !it.projectLoading && it.projectIdentity == tree.toString() }
             if (vm.uiState.value.currentSessionId != id) select(id)
+            // Ordinary calls are independent. Even the next approval starts fresh.
+            run("cd sample && export COLOR=green", false)
+            run("pwd", false)
+            run("rivet-session", false)
             run("cd sample && export COLOR=green", false)
             run("pwd", true)
             select(other)
@@ -137,7 +141,8 @@ class ShellUserFlowJiTTest {
             config = config.copy(model = "second-model")
             vm.setSessionModel(id, SessionModelSelection(config.id, config.model))
             run("printf fresh", false)
-            assertEquals(10, calls)
+            assertEquals(8, turn)
+            assertEquals("One tool and one completion per request", 2 * turn, calls)
         } finally {
             vm.stop()
             vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()

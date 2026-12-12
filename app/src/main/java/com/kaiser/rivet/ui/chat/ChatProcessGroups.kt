@@ -84,7 +84,7 @@ enum class ProcessActivityKind(val key: String) {
                     n == "download_file" || n == "write_file" -> Write
                 n == "edit" || n == "apply_patch" || n == "rename_path" ||
                     n == "move_path" || n == "delete_path" -> Edit
-                n in listOf("bash", "pwsh", "exec_command", "write_stdin", "run_command",
+                n in listOf("bash", "pwsh", "exec_command", "write_stdin", "run_command", "termux_command",
                     "spawn_process", "process_output", "list_processes", "stop_process", "start_preview") ||
                     n.startsWith("terminal_") -> Commands
                 n == "run_code" -> Code
@@ -194,9 +194,10 @@ data class ProcessGroupSummary(
     val runningDetail: String = "",
     val preparing: Boolean = false,
     val waitingApproval: Boolean = false,
-    val closed: Boolean = false
+    val closed: Boolean = false,
+    val commandStatus: String? = null,
 ) {
-    fun title(): String = formatProcessTitle(counts)
+    fun title(): String = commandStatus ?: formatProcessTitle(counts)
 
     fun liveLabel(): String {
         val base = when {
@@ -206,6 +207,37 @@ data class ProcessGroupSummary(
             else -> "Analyzing the request"
         }
         return if (runningDetail.isNotBlank()) "$base · $runningDetail" else base
+    }
+}
+
+// Closing the disclosure used to discard receipt state and turn even an
+// unanswered approval into "Ran commands". Keep the status when folded, too.
+internal fun commandStatus(operations: List<AgentActivityOperation>): String? {
+    val commands = operations.filter { it.toolName == "run_command" || it.toolName == "termux_command" }
+    val uncertain = commands.filter { it.outcome != ActivityOutcome.Completed }
+    if (uncertain.isEmpty()) return null
+    if (commands.size > 1) {
+        val results = commands.groupingBy { command ->
+            when {
+                command.outcome == ActivityOutcome.Completed -> "completed"
+                command.approvalExpired -> "expired"
+                command.outcome == ActivityOutcome.Denied -> "denied"
+                command.outcome == ActivityOutcome.Blocked -> "blocked"
+                command.outcome == ActivityOutcome.Failed -> "failed"
+                command.outcome == ActivityOutcome.Cancelled -> "cancelled"
+                else -> "unknown"
+            }
+        }.eachCount()
+        return "Commands: " + results.entries.joinToString(", ") { (label, count) -> "$count $label" }
+    }
+    val command = uncertain.single()
+    return when {
+        command.approvalExpired -> "Approval expired · command not run"
+        command.outcome == ActivityOutcome.Denied -> "Command denied"
+        command.outcome == ActivityOutcome.Blocked -> "Command blocked"
+        command.outcome == ActivityOutcome.Failed -> "Command failed"
+        command.outcome == ActivityOutcome.Cancelled -> "Command cancelled · check result"
+        else -> "Command outcome unknown"
     }
 }
 
@@ -293,6 +325,7 @@ fun processGroupSummary(
     val active = runningTool ?: waitingTool ?: preparingTool
     return ProcessGroupSummary(
         counts = calculateActivityCounts(items),
+        commandStatus = if (closed) commandStatus(operations) else null,
         running = active?.kind ?: if (liveThinking != null) ProcessActivityKind.Thinking else null,
         runningDetail = if (liveThinking != null) {
             extractLiveReasoningDetail(liveThinking)

@@ -40,6 +40,7 @@ internal fun slashRows(installed: List<Skill>, query: String, compactEnabled: Bo
     row("Commands", "Basic YOLO",
         if (autonomyMode == AutonomyMode.BasicYolo) "On · Sensitive actions still ask" else "Ask before sensitive actions",
         SlashAction.BasicYolo)
+    row("Commands", "Chess", "Play against a saved API", SlashAction.Chess)
     installed.filter { it.name.startsWith(query, ignoreCase = true) }
         .forEach { skill -> add(SlashRow(group = "Skills", name = skill.name,
             description = skill.description, skill = skill, enabled = skill.userInvocable != false)) }

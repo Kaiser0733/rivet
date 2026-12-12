@@ -2,6 +2,7 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmBudget
+import com.kaiser.rivet.alarm.AlarmCheckNotification
 import com.kaiser.rivet.alarm.AlarmPermit
 import com.kaiser.rivet.alarm.AlarmPhase
 import com.kaiser.rivet.alarm.AlarmStore
@@ -659,6 +660,12 @@ class ChatViewModel internal constructor(
     internal val armedPack = _armedPack.asStateFlow()
     internal fun unarmPack() { _armedPack.value = null }
 
+    internal fun onPackRevoked(packId: String, scope: String?) {
+        fun PackChoice.revoked() = ref.packId == packId && (scope == null || ref.scope == scope)
+        _packChoices.update { choices -> choices.filterNot { it.revoked() } }
+        _armedPack.update { armed -> armed?.takeUnless { it.choice.revoked() } }
+    }
+
     internal suspend fun pluginProject(): PluginProject? {
         val owner = selectedState
         val state = owner.value
@@ -1104,6 +1111,18 @@ class ChatViewModel internal constructor(
 
     internal val modelAlarms by lazy { sessions?.let { AlarmStore(getApplication(), it) } }
 
+    internal suspend fun alarmAccessCurrent(permit: AlarmPermit): Boolean {
+        val state = selectedState.value
+        if (state.currentSessionId != permit.session || state.currentSessionWorkspaceId != permit.workspace ||
+            state.modelSelection?.let { it != SessionModelSelection(permit.route.providerId, permit.route.modelId) } == true ||
+            readAutonomyMode() != permit.mode || sessions?.userPrompt(permit.session)?.revision() != permit.prompt ||
+            permit.workspace != null && accessibleProject(permit.workspace) == null) return false
+        val selection = SessionModelSelection(permit.route.providerId, permit.route.modelId)
+        val ready = providerSource.loadForAlarm(selection) as? ProviderRuntimeResult.Ready ?: return false
+        return ready.apiKey.isNotBlank() && providerSource.composerRoutePin(ready.config) == permit.route &&
+            providerSource.alarmAuthorizationCurrent(ready.config, ready.apiKey)
+    }
+
     internal suspend fun enableModelAlarm(id: String): Boolean {
         val store = sessions ?: return false
         val owner = selectedState
@@ -1117,6 +1136,7 @@ class ChatViewModel internal constructor(
             route != providerSource.composerRoutePin(model)) return false
         val permit = AlarmPermit(id, route, state.currentSessionWorkspaceId, store.userPrompt(id).revision(),
             readAutonomyMode())
+        if (!alarmAccessCurrent(permit)) return false
         if (owner !== selectedState || owner.value.modelSelection != state.modelSelection ||
             owner.value.currentSessionWorkspaceId != permit.workspace || owner.value.streaming) return false
         if (state.modelSelection == null) {
@@ -1175,7 +1195,7 @@ class ChatViewModel internal constructor(
         if (alarms.read(id)?.pending != ticket) return false
         val loaded = db.loadForAlarm(id)
         val permit = ticket.permit
-        if (loaded.interrupted || db.composerInboxCount(id) != 0 || db.hasMovedHistory(id)) {
+        if (loaded.interrupted || db.composerInboxCount(id) != 0) {
             return if (busy()) true else block("Chat interrupted or changed. Review it before continuing.")
         }
         if (loaded.workspaceId != permit.workspace ||
@@ -1254,7 +1274,8 @@ class ChatViewModel internal constructor(
                         ticket.probe -> AlarmTrial.result(getApplication(), ticket)
                         else -> "Resumed and saved the reply."
                     }
-                    alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome)
+                    val saved = alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome)
+                    if (saved && done && ticket.probe) AlarmCheckNotification.post(getApplication())
                 } else if (phase == AlarmPhase.Pending && !osStopped && !alarmDeferred) {
                     block("Could not confirm access or save the wake. No request sent.")
                 }
@@ -1644,6 +1665,7 @@ class ChatViewModel internal constructor(
         onFeedback: () -> Unit = {},
         onAutonomyChange: (AutonomyMode) -> Unit = {},
         useProjectForAttachments: Boolean = false,
+        onOpenChess: () -> Unit = {},
     ): Boolean {
         val trimmed = text.trim()
         val owner = selectedState
@@ -1664,6 +1686,7 @@ class ChatViewModel internal constructor(
                 BuiltInSlash.Goal -> handleGoalCommand(trimmed, requireNotNull(parseGoalCommand(SlashCommands.normalize(trimmed))))
                 BuiltInSlash.Compact -> compactHistory()
                 BuiltInSlash.Feedback -> onFeedback()
+                BuiltInSlash.Chess -> onOpenChess()
                 BuiltInSlash.Yolo -> toggleAutonomy(AutonomyMode.Yolo, onAutonomyChange)
                 BuiltInSlash.BasicYolo -> toggleAutonomy(AutonomyMode.BasicYolo, onAutonomyChange)
             }
@@ -2215,7 +2238,6 @@ class ChatViewModel internal constructor(
         owner.launchRun {
             var store: CodingSessions? = null
             try {
-                val snapshot = owner.providerSnapshot(owner.value.interruptedTurn) ?: return@launchRun
                 val sessionId = owner.value.currentSessionId
                 val sql = sessions
                 if (sessionId == null || sql == null) {
@@ -2225,16 +2247,23 @@ class ChatViewModel internal constructor(
                 }
                 store = sql
                 val workspaceId = owner.value.currentSessionWorkspaceId
+                val moved = workspaceId?.takeIf { owner.hasMovedHistory(it) }?.let(::MovedProjectHistory)
+                // The visible transcript includes the old project. With no new
+                // segment there is no provider request to admit, or to deny.
+                if (moved != null && moved.view(owner.activeMessages).isEmpty()) {
+                    owner.emptyProjectCompaction(sessionId)
+                    return@launchRun
+                }
+                val snapshot = owner.providerSnapshot(owner.value.interruptedTurn) ?: return@launchRun
                 val workspace = accessibleProject(workspaceId)
                 val admittedProject = projectGrant(workspace)
                 val folderBindings = grantedFolders.snapshotForRun().filter { it.grant.read }
                 val priorPrompt = owner.activeMessages.lastOrNull { it.isHumanUserTurn }
                 val route = providerSource.composerRoutePin(snapshot.config)
-                val moved = workspaceId?.takeIf { owner.hasMovedHistory(it) }?.let(::MovedProjectHistory)
                 if ((workspaceId != null && (workspace == null || admittedProject == null)) ||
                     (workspaceId != null && priorPrompt?.composerProjectScope == ComposerProjectScope.ChatOnly) ||
                     route == null || priorPrompt?.composerRoute?.let { it != route } == true ||
-                    (moved != null && (priorPrompt?.composerRoute == null || moved.view(owner.activeMessages).isEmpty())) ||
+                    (moved != null && priorPrompt?.composerRoute == null) ||
                     (workspaceId == null && owner.activeMessages.lastOtherProject(null) >= 0) ||
                     dataEpochs(sessionId).admit(scopeKey(workspace), dataScope(admittedProject, folderBindings),
                         safeToPin = owner.canAdoptLegacyDataScope(folderBindings)) != ActionDataEpochAdmission.Live) {
@@ -2282,7 +2311,8 @@ class ChatViewModel internal constructor(
                 val compacted = context.prepare(owner.activeMessages, force = true, reason = "manual")
                 if (!runRegistry.isActive(owner)) return@launchRun
                 if (compacted == owner.activeMessages) {
-                    owner.update { it.copy(streaming = false, activity = null,
+                    if (moved != null) owner.emptyProjectCompaction(sessionId)
+                    else owner.update { it.copy(streaming = false, activity = null,
                         notice = "Nothing to compact yet.", error = null) }
                     return@launchRun
                 }
@@ -2318,6 +2348,19 @@ class ChatViewModel internal constructor(
                     if (state.compacting) state.copy(compacting = false) else state
                 }
             }
+        }
+    }
+
+    private suspend fun SessionRun.emptyProjectCompaction(id: String) {
+        // A transcript-only reply survives reopening without becoming either
+        // a summary or a bogus "Compacted to N tokens" success marker.
+        val row = InternalContext.commandReply("/compact",
+            "Nothing to compact in this project. Earlier projects stay separate.",
+            value.currentSessionWorkspaceId)
+        sessions?.appendCommandReply(id, row)
+        update { state ->
+            if (state.currentSessionId != id) state else state.appendTranscript(row).copy(
+                streaming = false, compacting = false, activity = null, notice = null, error = null)
         }
     }
 
@@ -3338,7 +3381,6 @@ class ChatViewModel internal constructor(
                 }
                 val workspaceChangedForHistory = owner.hasMovedHistory(projectId)
                 val restrictedHistory = chatOnly || lostProject || workspaceChangedForHistory
-                if (alarm != null && restrictedHistory) return@admit
                 val localToolBlock = if (selectedWorkspace != null && snapshot.config.type == ProviderType.Local &&
                     !starterOpening) {
                     turnSupport("local tool support") {
@@ -3349,6 +3391,12 @@ class ChatViewModel internal constructor(
                 val workspace = selectedWorkspace.takeIf { localToolBlock == null }
                 val workspaceId = workspace?.tree?.toString()
                 val movedHistory = workspaceId?.takeIf { workspaceChangedForHistory }?.let(::MovedProjectHistory)
+                // A move revokes the permit. A new opt-in can use only the newly bound
+                // segment, under the same history fence as an ordinary project turn.
+                val alarmScope = !restrictedHistory || movedHistory != null
+                if (alarm != null && (!alarmScope || movedHistory?.view(activeMessages)?.isEmpty() == true)) {
+                    return@admit
+                }
                 if (goalChain != null && (goalChain.workspaceId != workspaceId || !goalRoundAllowed(revision))) {
                     return@admit
                 }
@@ -3596,6 +3644,7 @@ class ChatViewModel internal constructor(
                     grant = { id, write -> SafAgentWorkspace(liveGrant(id, write)) },
                     inbox = SharedFileCopy.sessionInbox(getApplication<Application>(), sessionId),
                     grants = folderGrants,
+                    allowGrantAliases = movedHistory == null,
                 )
                 fun externalMutation(call: AgentToolCall) =
                     phone != null && externalFileMutation(call, coordinatorFiles::grantAlias)
@@ -3756,7 +3805,7 @@ class ChatViewModel internal constructor(
                 // together exceed the JVM method limit, even before Android dexing.
                 val executeCoordinator: suspend () -> Unit = execute@{
                     val alarmStore = modelAlarms
-                    val alarmTool = if (alarm == null && alarmStore != null && sessionId != null && !restrictedHistory &&
+                    val alarmTool = if (alarm == null && alarmStore != null && sessionId != null && alarmScope &&
                         !retryingInterrupted && !starterOpening && liveScope != null && currentCloud && snapshot.config.type != ProviderType.Local) {
                         val permit = turnSupport("alarm settings") { alarmStore.read(sessionId)?.permit }
                         // The tool menu precedes commitGoalRound. Count this reserved round now,
@@ -3781,8 +3830,7 @@ class ChatViewModel internal constructor(
                         alarm != null -> tools.filter { it.name in unattendedTools }
                         else -> tools + listOfNotNull(
                             PluginRegistry.definition.takeIf { pick?.tool == true && executor != null },
-                            AlarmTool.definition.takeIf { alarmTool != null },
-                        )
+                        ) + if (alarmTool == null) emptyList() else AlarmTool.definitions
                     }
                     val composed = PromptComposition.build(snapshot.config, workspaceId != null, selectedTools, choice)
                     if (pick?.tool == true && composed.tools.none { it.name == PluginRegistry.TOOL }) {
@@ -3816,6 +3864,7 @@ class ChatViewModel internal constructor(
                         RuntimeSnapshot.updates(messages, workspaceId, RuntimeSnapshot.Facts(
                             project = if (workspaceId == null) null else owner.value.projectName ?: "the bound project",
                             grants = grantPaths,
+                            explicitGrantsOnly = movedHistory != null,
                             autonomy = turnAutonomy,
                             subagents = subagentTools != null,
                         ))
@@ -4111,7 +4160,7 @@ class ChatViewModel internal constructor(
                             val prepared = if (!permitted) PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
                                 AgentToolResult(call.id, call.name,
                                     "Chat only cannot access project files. Select Use project on the next turn to use them.", error = true)
-                            } else if (call.name == AlarmTool.NAME && alarmTool != null) {
+                            } else if (alarmTool != null && AlarmTool.definitions.any { it.name == call.name }) {
                                 alarmTool.prepare(call)
                             } else if (call.name == GoalTool.NAME && !restrictedHistory && sessionId != null && localToolBlock == null) {
                                 GoalTool.prepare(call) { state, reason ->

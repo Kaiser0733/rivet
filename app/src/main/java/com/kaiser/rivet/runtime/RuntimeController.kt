@@ -278,8 +278,10 @@ class RuntimeController(
         val spool = outputCache.begin(plan.identity)
         val launchSignal = CompletableDeferred<Unit>()
         val dispatched = AtomicBoolean()
-        val frame = state?.let { ShellFrame.forCommand(command, it) }
-        val requested = if (shell != null && command.trim() in setOf("history", "history -c", "rivet-reset")) ":" else command
+        val requested = if (shell != null && command.trim() == "rivet-session") {
+            "command -p printf '%s\\n' 'Session on for this chat and project. Use history or rivet-reset.'"
+        } else command
+        val frame = if (requested == command) ShellFrame.forCommand(command, state) else null
         val running = backgroundScope.async(actionDispatchContext() + (frame ?: EmptyCoroutineContext)) {
             launchSignal.await()
             runShell(requested, plan.directory.absolutePath, plan.environment,

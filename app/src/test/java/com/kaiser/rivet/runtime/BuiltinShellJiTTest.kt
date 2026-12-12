@@ -117,7 +117,85 @@ class BuiltinShellJiTTest {
         return Json.parseToJsonElement(result.content).jsonObject.getValue("stdout").jsonPrimitive.content
     }
 
+    @Test fun eachCommandStartsAtTheSelectedRootUnlessGivenAnExplicitCwd() = runBlocking(turn) {
+        val root = run("pwd")
+        run("mkdir sample && cd sample && export COLOR=green")
+        assertEquals(root, run("pwd"))
+        assertTrue(run("pwd", "sample").trim().endsWith("/sample"))
+        assertEquals(root, run("pwd"))
+    }
+
+    @Test fun exportsDoNotFollowIndependentCallsEvenWithAnExplicitCwd() = runBlocking(turn) {
+        run("mkdir sample; cd sample; export COLOR=green")
+        assertEquals("unset", run("printf %s \"\${COLOR-unset}\""))
+        assertEquals("unset", run("printf %s \"\${COLOR-unset}\"", "sample"))
+    }
+
+    @Test fun historyInACommandListIsNotThePlatformsDisabledFcAlias() = runBlocking(turn) {
+        run("pwd")
+        run("export COLOR=green; export SESSION_TOKEN=hidden")
+        val history = run("command -v history >/dev/null && history | tail -n 2")
+        assertTrue(history, "pwd" in history && "export" in history)
+        assertFalse("green" in history || "hidden" in history)
+        assertEquals("", run("history -c && history"))
+        assertEquals("", run("history"))
+    }
+
+    @Test fun resetCanBeFoundAndRunInsideTheShell() = runBlocking(turn) {
+        run("pwd")
+        run("command -v rivet-reset && rivet-reset")
+        assertEquals("", run("history"))
+    }
+
+    @Test fun unboundTurnExplainsOneOffControlsRatherThanFallingThroughToSystemShell() =
+        runBlocking(TurnRunContext(null, tree.toString())) {
+            assertTrue(run("history").contains("one-off"))
+            assertTrue(run("rivet-reset").contains("one-off"))
+            assertTrue(prepare("rivet-session").execute().error)
+        }
+
+    @Test fun sessionSurvivesOnlyItsOwnerAndResetCannotBeUndoneByReopening() = runBlocking(turn) {
+        val sessions = ShellSessions()
+        val route = com.kaiser.rivet.agent.ComposerRoutePin("one", "model", "pin")
+        fun reopen(owner: String = "owner", model: String = "model") =
+            TurnRunContext(owner, tree.toString()).also {
+                it.shell = sessions.bind(owner, tree.toString(), "grant", route.copy(modelId = model),
+                    com.kaiser.rivet.agent.AutonomyMode.Ask)
+            }
+        val root = run("pwd")
+        withContext(reopen()) {
+            run("command -v rivet-session")
+            run("rivet-session")
+            run("mkdir sample; cd sample; export COLOR=green")
+        }
+        withContext(reopen("other")) {
+            assertEquals("", run("history"))
+            assertEquals(root, run("pwd"))
+            assertEquals("", run("printf %s \"\$COLOR\""))
+        }
+        withContext(reopen()) {
+            assertTrue(run("pwd").trim().endsWith("/sample"))
+            assertEquals("green", run("printf %s \"\$COLOR\""))
+            assertEquals("unset", run("rivet-reset >/dev/null && printf %s \"\${COLOR-unset}\""))
+        }
+        withContext(reopen()) {
+            assertEquals("", run("history"))
+            assertEquals(root, run("pwd"))
+            assertEquals("", run("printf %s \"\$COLOR\""))
+            run("cd sample; export COLOR=blue")
+            assertEquals(root, run("pwd"))
+            assertEquals("", run("printf %s \"\$COLOR\""))
+            run("rivet-session")
+            run("cd sample; export COLOR=red")
+        }
+        for (model in listOf("other", "model")) withContext(reopen(model = model)) {
+            assertEquals(root, run("pwd"))
+            assertEquals("", run("printf %s \"\$COLOR\""))
+        }
+    }
+
     @Test fun omittedFolderAndExportsSurviveButApprovalPinsTheExactTarget() = runBlocking(turn) {
+        run("rivet-session")
         run("mkdir sample && cd sample && export COLOR='dark green'")
         val reviewed = prepare("pwd")
         assertTrue(reviewed.approval?.detail.orEmpty().contains("In folder: sample"))
@@ -131,6 +209,7 @@ class BuiltinShellJiTTest {
     }
 
     @Test fun aDifferentExportBeforeTheLeaseInvalidatesTheEarlierApproval() = runBlocking(turn) {
+        run("rivet-session")
         val pending = prepare("pwd")
         beforeSink = { run("export COLOR=red") }
         try {
@@ -139,10 +218,11 @@ class BuiltinShellJiTTest {
         } catch (rejected: ActionNoLongerAuthorized) {
             assertEquals("approval_changed", rejected.code)
         }
-        assertEquals(1, starts)
+        assertEquals(2, starts)
     }
 
     @Test fun historyIsPrivateRedactedAndResettable() = runBlocking(turn) {
+        run("rivet-session")
         run("pwd")
         run("export TRAIN=demo CLOCK=day; export API_TOKEN=do-not-clone; export GIT_CONFIG_COUNT=99")
         val history = run("history")
@@ -160,6 +240,7 @@ class BuiltinShellJiTTest {
     }
 
     @Test fun unsuccessfulOrEscapedCommandsCannotReplaceGoodState() = runBlocking(turn) {
+        run("rivet-session")
         run("export COLOR=blue")
         assertTrue(prepare("export COLOR=red; false").execute().error)
         run("cd /; export COLOR=outside")
@@ -175,13 +256,14 @@ class BuiltinShellJiTTest {
     }
 
     @Test fun overlappingOwnerCannotRaceAndStopDoesNotPublishPartialState() = runBlocking(turn) {
+        run("rivet-session")
         run("export COLOR=blue")
         val active = async { run("hold") }
         try {
             withTimeout(5000) { waiting.await() }
             val other = prepare("export COLOR=red").execute()
             assertTrue(other.content, other.error && "shell_busy" in other.content)
-            assertEquals(2, starts)
+            assertEquals(3, starts)
         } finally {
             active.cancelAndJoin()
         }

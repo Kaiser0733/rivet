@@ -70,11 +70,19 @@ internal object AlarmTrial {
 
     fun result(context: Context, ticket: AlarmTicket): String {
         val state = trace(context)
-        val hidden = state.getLong("hidden", 0)
-        val background = state.getString("token", null) == ticket.id && hidden in 1..ticket.due &&
-            !state.getBoolean("returned", false)
-        return if (background) "PASS · 1 local reply before reopening · 0 API calls"
-        else "Inconclusive · 1 local reply, but background timing wasn't confirmed"
+        val started = state.getString("token", null) == ticket.id
+        val hidden = state.getLong("hidden", 0L)
+        val now = System.currentTimeMillis()
+        val receipt = when {
+            !started || now < ticket.due -> "Inconclusive · timing unavailable"
+            hidden == 0L -> "Inconclusive · foreground reply"
+            state.getBoolean("returned", false) -> "Inconclusive · reopened before completion"
+            hidden > ticket.due -> "Inconclusive · left Rivet after the target"
+            else -> "PASS · offscreen reply before reopening"
+        }
+        val delay = ((now - ticket.due) / 1000).coerceAtLeast(0)
+        val alert = AlarmCheckNotification.blocked(context)?.let { " · $it" }.orEmpty()
+        return "$receipt · ${delay}s late · 1 local reply · 0 API calls$alert"
     }
 
     class Client : ProviderClient {

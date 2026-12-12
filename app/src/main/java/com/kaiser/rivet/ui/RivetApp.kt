@@ -133,6 +133,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         // settings sheet are booleans, so a swipe-close or a Back-close cannot disagree
         // with a separate flag.
         var destination by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
+        var chessReturn by rememberSaveable { mutableStateOf(RivetDestination.Tools) }
         var workerBackDestination by rememberSaveable { mutableStateOf(RivetDestination.Tools) }
         var modelsReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var installReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
@@ -245,6 +246,10 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
             { coroutineScope.launch { drawerState.slideTo(DrawerValue.Closed) }; Unit }
         }
         val openTools = remember { { destination = RivetDestination.Tools } }
+        val openChess: () -> Unit = {
+            chessReturn = destination
+            destination = RivetDestination.Chess
+        }
         val openModels: () -> Unit = {
             modelsReturn = destination
             destination = RivetDestination.Models
@@ -271,7 +276,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                     installZip = null
                     destination = destination.backDestination(installReturn)
                 }
-                destination == RivetDestination.Terminal || destination == RivetDestination.Chess ->
+                destination == RivetDestination.Chess -> destination = chessReturn
+                destination == RivetDestination.Terminal ->
                     destination = destination.backDestination()
                 destination == RivetDestination.Workers -> {
                     chatViewModel.closeWorker()
@@ -343,6 +349,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     ChatScreen(chatViewModel, providersViewModel,
                                         onOpenSettings = openSettings,
                                         onOpenSidebar = openHistory,
+                                        onOpenTools = openTools,
+                                        onOpenChess = openChess,
                                         onSendFeedback = sendFeedback,
                                         onAutonomyChange = requestAutonomy,
                                         autonomyMode = autonomyMode,
@@ -363,7 +371,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     terminal = chatViewModel.terminalSession,
                                     onBack = { destination = RivetDestination.Chat },
                                     onOpenTerminal = { destination = RivetDestination.Terminal },
-                                    onOpenChess = { destination = RivetDestination.Chess },
+                                    onOpenChess = openChess,
                                     onOpenWorkers = selected?.let { worker ->
                                         {
                                             workerBackDestination = RivetDestination.Tools
@@ -389,7 +397,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                             gate.value?.sessionId == target) chatViewModel.resumeSession(target)
                                         destination = RivetDestination.Chat
                                     },
-                                    onBack = { destination = RivetDestination.Tools })
+                                    onBack = { destination = chessReturn })
                             }
                             RivetDestination.Terminal -> ProtectedControls {
                                 TerminalPane(chatViewModel.terminalSession, terminalStateLine,
