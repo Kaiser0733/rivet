@@ -22,21 +22,15 @@ import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -46,12 +40,8 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AlarmOsBoundaryTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
-
-    @Before fun setup() = Dispatchers.setMain(Dispatchers.Unconfined)
-    @After fun reset() = Dispatchers.resetMain()
 
     private class Fixture : ProviderClient {
         val config = ProviderConfig("fixture", ProviderType.OpenAiCompatible,
@@ -113,7 +103,7 @@ class AlarmOsBoundaryTest {
         }
     }
 
-    @Test fun aLostJobAndRtcSignalRecoverButDoNotWakeEarlyOrTwice() = runBlocking<Unit> {
+    @Test fun aLostJobAndRtcSignalRecoverButDoNotWakeEarlyOrTwice() = alarmProcessFixture {
         val client = Fixture()
         val ticket = arm(client)
         val jobs = app.getSystemService(JobScheduler::class.java)
@@ -145,32 +135,28 @@ class AlarmOsBoundaryTest {
             runners.incrementAndGet()
             ChatViewModel(app, cold.sessions, client.source, { _, _ -> client }, runRegistry = cold, alarmRunner = true)
         }
-        try {
-            ModelAlarmReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
-            withTimeout(8_000) {
-                while (jobs.getPendingJob(ticket.jobId) == null ||
-                    alarms.scheduledAlarms.none { it.triggerAtMs == ticket.due }) delay(5)
-            }
-            verifySignals()
-            assertTrue(wake(true))
-            ticket.makeDue(cold.sessions, late = 3_600_000L)
-            assertTrue(wake(false))
-            assertEquals(0, runners.get())
-            assertFalse(wake(true))
-            assertFalse(wake(true))
-            assertEquals(1, runners.get())
-            assertEquals(3, client.calls.get())
-            val reopened = CodingSessions(app)
-            val rows = reopened.load(ticket.session).messages
-            assertEquals(1, rows.count { it.internalContext?.kind == ALARM_CONTEXT })
-            assertEquals(1, rows.count { it.text == "Reply from background" })
-            assertEquals(AlarmPhase.Completed, AlarmStore(app, reopened).read(ticket.session)?.phase)
-        } finally {
-            cold.scope.coroutineContext[Job]?.cancelAndJoin()
+        ModelAlarmReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+        withTimeout(8_000) {
+            while (jobs.getPendingJob(ticket.jobId) == null ||
+                alarms.scheduledAlarms.none { it.triggerAtMs == ticket.due }) delay(5)
         }
+        verifySignals()
+        assertTrue(wake(true))
+        ticket.makeDue(cold.sessions, late = 3_600_000L)
+        assertTrue(wake(false))
+        assertEquals(0, runners.get())
+        assertFalse(wake(true))
+        assertFalse(wake(true))
+        assertEquals(1, runners.get())
+        assertEquals(3, client.calls.get())
+        val reopened = CodingSessions(app)
+        val rows = reopened.load(ticket.session).messages
+        assertEquals(1, rows.count { it.internalContext?.kind == ALARM_CONTEXT })
+        assertEquals(1, rows.count { it.text == "Reply from background" })
+        assertEquals(AlarmPhase.Completed, AlarmStore(app, reopened).read(ticket.session)?.phase)
     }
 
-    @Test fun afterChoosingAnotherModelAndBackNoOldSignalMayDispatch() = runBlocking<Unit> {
+    @Test fun afterChoosingAnotherModelAndBackNoOldSignalMayDispatch() = alarmProcessFixture {
         val client = Fixture()
         val ticket = arm(client)
         val cold = SessionRunRegistry(app)

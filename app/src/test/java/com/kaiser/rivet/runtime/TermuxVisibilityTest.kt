@@ -44,6 +44,6 @@ class TermuxVisibilityTest {
         val actions = alarm.getElementsByTagName("action")
         val names = (0 until actions.length).map { (actions.item(it) as Element).getAttribute("android:name") }
         assertEquals(listOf("BOOT_COMPLETED", "MY_PACKAGE_REPLACED", "TIME_SET", "TIMEZONE_CHANGED")
-            .map { "android.intent.action.$it" }, names.sorted())
+            .map { "android.intent.action.$it" }.sorted(), names.sorted())
     }
 }
