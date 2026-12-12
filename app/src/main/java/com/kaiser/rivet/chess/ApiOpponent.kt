@@ -1,0 +1,110 @@
+package com.kaiser.rivet.chess
+
+import com.kaiser.rivet.agent.ActionAuthority
+import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.ComposerRoutePin
+import com.kaiser.rivet.agent.SpendAccounting
+import com.kaiser.rivet.chat.StoredProviderRuntimeSource
+import com.kaiser.rivet.chat.apiKeyRoute
+import com.kaiser.rivet.provider.AgentRequest
+import com.kaiser.rivet.provider.EndpointCatalog
+import com.kaiser.rivet.provider.ProviderClient
+import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.ReasoningLevel
+import com.kaiser.rivet.provider.SingleReply
+import com.kaiser.rivet.provider.inActionScope
+import com.kaiser.rivet.provider.providerClient
+import com.kaiser.rivet.provider.requestOutputLimit
+import com.kaiser.rivet.provider.resolvedMaxOutputTokens
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal const val REPLY_CAP = 64
+private const val STREAM_CAP = 64 * 1024
+
+internal data class ChessAccount(val pin: ComposerRoutePin, val label: String, val models: List<String>)
+
+internal data class Opponent(
+    val route: ComposerRoutePin,
+    val typed: Boolean,
+    val label: String,
+    val rate: String,
+)
+
+internal data class MoveReply(val move: Move?, val notice: String)
+
+private val modelSegment = Regex("[A-Za-z0-9_][A-Za-z0-9_:@.+-]*")
+
+internal fun validModelId(id: String) =
+    id.length in 1..200 && id.split('/').all { modelSegment.matches(it) }
+
+private fun ProviderConfig.apiLabel(pin: ComposerRoutePin): String? {
+    val url = baseUrl.trim().toHttpUrlOrNull() ?: return null
+    if ((!url.isHttps && url.host !in setOf("localhost", "127.0.0.1", "::1")) ||
+        url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null ||
+        headers.any { it.name.equals("Host", ignoreCase = true) }) return null
+    val host = if (url.port == 443 && url.isHttps) url.host else "${url.host}:${url.port}"
+    return "${name.take(64).filterNot(Char::isISOControl)} · $host · ${pin.transportFingerprint.take(6)}"
+}
+
+private fun ProviderConfig.rate(): String {
+    val price = EndpointCatalog.lookup(this)?.pricing ?: return "Price unknown"
+    return "Est. $${price.inputPerMillionUsd} in / $${price.outputPerMillionUsd} out per 1M tokens"
+}
+
+internal fun ChessGame.request(config: ProviderConfig): AgentRequest {
+    check(!position.white && result == null)
+    val input = "FEN: ${position.fen}\nLegal: " + position.legal.joinToString(" ") { it.uci }
+    check(input.length <= 1600)
+    val cap = minOf(REPLY_CAP, config.requestOutputLimit() ?: REPLY_CAP, config.resolvedMaxOutputTokens() ?: REPLY_CAP)
+    return AgentRequest(config.model, listOf(AgentMessage.user(input)),
+        "Play chess as Black. Reply with exactly one move from Legal in UCI notation. No other text.",
+        ReasoningLevel.Default, tools = emptyList(), outputLimitOverride = cap, replayReasoning = false)
+}
+
+internal class ApiOpponent(
+    private val source: StoredProviderRuntimeSource,
+    private val client: (ProviderConfig, String) -> ProviderClient = ::providerClient,
+) {
+    suspend fun accounts(): List<ChessAccount> = source.configs().mapNotNull { config ->
+        if (!config.apiKeyRoute()) return@mapNotNull null
+        val pin = source.composerRoutePin(config) ?: return@mapNotNull null
+        val label = config.apiLabel(pin) ?: return@mapNotNull null
+        val models = (listOf(config.model) + config.rememberedModels.keys).distinct()
+            .filter { validModelId(it) && it !in config.unavailableModels }
+        ChessAccount(pin, label, models)
+    }
+
+    suspend fun choose(account: ChessAccount, model: String): Opponent? {
+        if (!validModelId(model)) return null
+        val route = account.pin.copy(modelId = model)
+        val typed = model !in account.models
+        val config = source.pinnedApiConfig(route, typed) ?: return null
+        if (config.apiLabel(route) != account.label) return null
+        return Opponent(route, typed, account.label, config.rate())
+    }
+
+    suspend fun ask(opponent: Opponent, game: ChessGame, live: () -> Boolean): MoveReply {
+        val changed = MoveReply(null, "API or rate changed. Choose an opponent again.")
+        val (route, typed, label, rate) = opponent
+        fun current(config: ProviderConfig) = config.apiLabel(route) == label && config.rate() == rate
+        val authority = ActionAuthority(live, { source.pinnedApiConfig(route, typed)?.let(::current) == true })
+        if (!live()) return changed
+        val ready = source.loadPinnedApi(route, typed) ?: return changed
+        val config = ready.config
+        if (!current(config) || !authority.isLive()) return changed
+        val request = game.request(config)
+        val response = withContext(SingleReply(STREAM_CAP)) {
+            client(config, ready.apiKey).inActionScope(authority).streamAgent(request, onDelta = {})
+        }
+        if (!authority.isLive()) return changed
+        val move = game.reply(response.text)?.takeIf { response.toolCalls.isEmpty() }
+            ?: return MoveReply(null, "No legal move received.")
+        val cost = response.usage?.let {
+            it.reportedCostUsd?.takeIf { EndpointCatalog.scope(config) == "openrouter" }
+                ?: SpendAccounting.cost(it, EndpointCatalog.lookup(config)?.pricing, config.type)
+        }?.takeIf { it.isFinite() && it > 0 }
+        val receipt = SpendAccounting.liveLabel(cost)?.let { "Est. $it" } ?: "Cost not confirmed"
+        return MoveReply(move, "Black played ${move.uci} · $receipt")
+    }
+}

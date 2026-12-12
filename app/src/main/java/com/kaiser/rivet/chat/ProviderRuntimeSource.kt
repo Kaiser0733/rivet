@@ -14,6 +14,7 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.withChatModel
+import com.kaiser.rivet.provider.withModelId
 import com.kaiser.rivet.storage.SessionModelSelection
 import com.kaiser.rivet.provider.resolveChatGptToken
 import com.kaiser.rivet.runtime.CheckpointFailure
@@ -196,6 +197,21 @@ internal class StoredProviderRuntimeSource(
         return pin(config, account)
     }
 
+    // Never resolve a replacement account (or refresh OAuth) on the way to checking a saved API route.
+    internal suspend fun pinnedApiConfig(route: ComposerRoutePin, typed: Boolean): ProviderConfig? {
+        val saved = configs().singleOrNull { it.id == route.providerId } ?: return null
+        if (!saved.apiKeyRoute() || route.modelId in saved.unavailableModels) return null
+        val selected = saved.withChatModel(route.modelId)
+            ?: if (typed) saved.withModelId(route.modelId) else return null
+        return selected.takeIf { composerRoutePin(it) == route }
+    }
+
+    internal suspend fun loadPinnedApi(route: ComposerRoutePin, typed: Boolean): ProviderRuntimeResult.Ready? {
+        val config = pinnedApiConfig(route, typed) ?: return null
+        val ready = resolveConfig(config) as? ProviderRuntimeResult.Ready ?: return null
+        return ready.takeIf { it.apiKey.isNotBlank() && composerRoutePin(config) == route }
+    }
+
     private suspend fun resolveConfig(config: ProviderConfig): ProviderRuntimeResult {
         if (config.type == ProviderType.Local) {
             // Local GGUF models have no API key and never touch a remote endpoint.
@@ -228,3 +244,10 @@ internal class StoredProviderRuntimeSource(
         providerStore.mutate(providerId, transform)
     }
 }
+
+internal fun ProviderConfig.apiKeyRoute(): Boolean =
+    id.isNotBlank() && id != "github.com" && !id.endsWith(":oauth") && when (type) {
+        ProviderType.Local, ProviderType.ChatGptPlan -> false
+        ProviderType.OpenAiCompatible, ProviderType.OpenAi, ProviderType.OpenRouter,
+        ProviderType.Anthropic, ProviderType.Gemini -> true
+    }
