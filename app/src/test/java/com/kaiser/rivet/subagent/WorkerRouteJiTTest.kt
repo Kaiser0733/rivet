@@ -8,6 +8,8 @@ import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.RunJournal
 import com.kaiser.rivet.agent.RunPauseReason
 import com.kaiser.rivet.agent.RunPhase
+import com.kaiser.rivet.agent.Skill
+import com.kaiser.rivet.agent.SkillCatalog
 import com.kaiser.rivet.agent.actionIsCurrent
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
@@ -49,6 +51,28 @@ class WorkerRouteJiTTest {
     private val arrived = AtomicInteger()
     private val started = CompletableDeferred<Unit>()
     private var pause = false
+    private var skill: Skill? = null
+    private val wires = mutableListOf<AgentRequest>()
+
+    @Test fun bodyOnlyReplacementCannotResumeAnOldAssignment() {
+        skill = Skill("review", "Review a label.", "Initial advice.")
+        restore { skill = requireNotNull(skill).copy(body = "Different advice.") }
+    }
+
+    @Test fun missingSkillCannotResumeAnOldAssignment() {
+        skill = Skill("review", "Review a label.", "Initial advice.")
+        restore { skill = null }
+    }
+
+    @Test fun sameSkillCanResumeWithoutRepeatingTheBody() {
+        skill = Skill("review", "Review a label.", "Initial advice.")
+        restore(allowed = true) {}
+        for (wire in wires) {
+            val text = wire.messages.joinToString { it.text }
+            assertEquals(1, text.split("Initial advice.").size - 1)
+        }
+    }
+
     private var beforeGate: () -> Unit = {}
     private val source = object : ProviderRuntimeSource {
         override suspend fun load() = ProviderRuntimeResult.Ready(provider, "offline")
@@ -137,7 +161,8 @@ class WorkerRouteJiTTest {
     }
 
     private suspend fun validate(supervisor: SubagentSupervisor) = supervisor.validateSpawn(
-        """{"job":"Review","brief":"Check one label."}""") as SpawnValidation.Valid
+        if (skill == null) """{"job":"Review","brief":"Check one label."}"""
+        else """{"job":"Review","brief":"Check one label.","skill":"review"}""") as SpawnValidation.Valid
 
     private suspend fun spawn(supervisor: SubagentSupervisor) {
         val approved = validate(supervisor)
@@ -147,12 +172,14 @@ class WorkerRouteJiTTest {
     private fun CoroutineScope.supervisor() = SubagentSupervisor(RunServices(
         workspaceId = "workspace", runId = "run", parentSessionId = "session",
         workerStore = saved, providerSource = source,
+        skills = { skill?.let { SkillCatalog(listOf(it), emptyList(), "unchanged-listing") } },
         clientFactory = { _, _ ->
             object : ProviderClient {
                 override suspend fun listModels() = emptyList<ModelInfo>()
                 override suspend fun testConnection() = TestResult(true, "fixture")
                 override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                                  onDelta: (String) -> Unit): AgentResponse {
+                    wires += request
                     beforeGate()
                     if (actionIsCurrent()) arrived.incrementAndGet()
                     started.complete(Unit)

@@ -68,12 +68,6 @@ internal class SubagentSupervisor(
         val resuming: Boolean = false,
     )
 
-    private fun findSkill(name: String): Skill? {
-        val catalog = services.skills() ?: return null
-        return catalog.skills.firstOrNull { it.name == name }
-            ?: catalog.skills.firstOrNull { it.name.equals(name, ignoreCase = true) }
-    }
-
     private fun coordinatorOrFallback(): ProviderConfig =
         services.coordinatorConfig() ?: ProviderConfig(
             id = "coord",
@@ -121,7 +115,7 @@ internal class SubagentSupervisor(
         }
 
         val skill = if (brief.skill != null) {
-            val found = findSkill(brief.skill)
+            val found = services.findSkill(brief.skill)
             if (found == null) {
                 return SpawnValidation.Rejected("invalid_skill", "Skill '${brief.skill}' does not exist.")
             }
@@ -264,7 +258,7 @@ internal class SubagentSupervisor(
                         createdAt = System.currentTimeMillis(),
                     )
                     val route = entry.assignedRoute ?: return@withLock routeRefused()
-                    if (!assignmentIsCurrent(entry) || !services.routes.verify(worker, route, fresh = true)) {
+                    if (!assignmentIsCurrent(entry) || !services.routes.verify(worker, route, fresh = true, assignedSkill = skill)) {
                         return@withLock routeRefused()
                     }
                     updateWorker(worker)
@@ -700,7 +694,7 @@ internal class SubagentSupervisor(
                     continue
                 }
                 val entry = match.copy(assignedRoute = route)
-                val skill = record.skill?.let(::findSkill)
+                val skill = record.skill?.let { services.findSkill(it) }
                 val queuedRecord = if (record.state == RunPhase.Paused) {
                     record.copy(
                         state = RunPhase.Queued,

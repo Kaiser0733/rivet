@@ -47,6 +47,34 @@ class SkillDiscovery(private val globalRoot: File) {
             scan(workspace).also { cache.put(workspaceId, hasWorkspace, it) }
         }
 
+    // A named load checks only that name in precedence order. The full catalogue is for Settings and the picker.
+    internal suspend fun lookup(workspace: AgentWorkspace?, name: String): Skill? = withContext(Dispatchers.IO) {
+        if (name.length !in 1..64 || !namePattern.matches(name)) return@withContext null
+        val errors = mutableListOf<SkillError>()
+        if (workspace != null) {
+            for ((kind, root) in projectRoots) {
+                loadWorkspaceSkill(name, "$root/$name/$SKILL_FILE_NAME", "$root/$name", kind, errors,
+                    workspace::read)?.let { return@withContext it.skill }
+                loadWorkspaceSkill(name, "$root/$name.md", root, kind, errors,
+                    workspace::read)?.let { return@withContext it.skill }
+            }
+        }
+        val folder = File(globalRoot, name)
+        for (file in listOf(File(folder, SKILL_FILE_NAME), File(globalRoot, "$name.md"))) {
+            if (!file.isFile || !file.canonicalFile.toPath().startsWith(globalRoot.canonicalFile.toPath())) continue
+            loadFileSkill(file, name, file.parentFile!!.absolutePath, SkillRootKind.Global, errors)
+                ?.let { return@withContext it.skill }
+        }
+        val index = BuiltInSkillIndex.load()
+        index.entries.firstOrNull { it.id == name }?.let { index.resolve(it) }
+    }
+
+    private val namePattern = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
+    private val projectRoots = listOf(
+        SkillRootKind.ProjectRivet to ".rivet/skills",
+        SkillRootKind.ProjectAgents to ".agents/skills",
+    )
+
     private suspend fun scan(workspace: AgentWorkspace?): SkillCatalog = withContext(Dispatchers.IO) {
         val located = mutableListOf<LocatedSkill>()
         val errors = mutableListOf<SkillError>()
@@ -189,7 +217,7 @@ private fun acceptSkill(
                 "name \"${skill.name}\" must match \"$expectedName\"")
             null
         } else {
-            LocatedSkill(skill.copy(source = SkillSource(baseDir, kind)), kind.rank(), path)
+            LocatedSkill(skill.copy(source = SkillSource(baseDir, kind), fileDigest = InternalContext.digest(text)), kind.rank(), path)
         }
     }
 }

@@ -60,11 +60,20 @@ internal object SkillContext {
      * to the context limit so an oversized SKILL.md cannot invalidate the turn.
      */
     fun invocation(skill: Skill, workspace: String?): AgentMessage {
-        val block = renderSkillContent(skill, skill.source?.baseDir.orEmpty())
+        val block = skill.renderForModel()
         val marker = "\n\n(skill content truncated to fit the context limit)"
         val content = InternalContext.clampUtf8(block, InternalContext.MAX_CONTENT_BYTES, marker)
         return InternalContext(kind = SKILL_INVOCATION_KIND, workspaceId = workspace,
             content = content, digest = InternalContext.digest(content)).event()
+    }
+
+    fun manualCue(messages: List<AgentMessage>, workspace: String?): List<AgentMessage> {
+        val text = "Rivet help: skill(name=rivet-manual)."
+        if (messages.any { it.validatedContext()?.let { fact ->
+            fact.kind == KIND && fact.workspaceId == workspace && fact.content == text
+        } == true }) return emptyList()
+        return listOf(InternalContext(kind = KIND, workspaceId = workspace, content = text,
+            digest = InternalContext.digest(text)).event())
     }
 
     private fun catalogDescription(value: String): String {

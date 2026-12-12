@@ -27,6 +27,18 @@ data class Skill(
     val disableModelInvocation: Boolean = false,
     val userInvocable: Boolean = true,
     val source: SkillSource? = null,
+    val fileDigest: String? = null,
+    val preferenceRevision: String? = null,
 ) {
     val modelInvocable: Boolean get() = !disableModelInvocation
+}
+
+internal fun Skill.revision(): String = InternalContext.digest(listOf(
+    source?.kind?.name, source?.baseDir, name, fileDigest ?: InternalContext.digest(body),
+    preferenceRevision, userInvocable.toString(), modelInvocable.toString(),
+).joinToString("") { "${it?.length ?: -1}:${it.orEmpty()}" })
+
+internal fun Skill.renderForModel(): String {
+    val base = if (source?.kind == SkillRootKind.Global) "Installed skill: $name" else source?.baseDir.orEmpty()
+    return renderSkillContent(this, base)
 }

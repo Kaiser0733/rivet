@@ -39,6 +39,8 @@ import com.kaiser.rivet.agent.SecretRedactor
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
 import com.kaiser.rivet.agent.SkillContext
+import com.kaiser.rivet.agent.renderForModel
+import com.kaiser.rivet.agent.revision
 import com.kaiser.rivet.agent.ToolchainContext
 import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.isHumanUserTurn
@@ -92,6 +94,8 @@ internal class RunServices(
     val customPrepareTool: (suspend (workerId: String, call: AgentToolCall) -> PreparedAgentTool?)? = null,
     val projectInstructions: ProjectInstructions? = null,
     val skills: () -> SkillCatalog? = { null },
+    val namedSkill: (suspend (String) -> Skill?)? = null,
+    val retainSkill: suspend (Skill) -> Boolean = { true },
     val loadMemoryMarkdown: suspend () -> String = { "" },
     val toolchainAvailability: () -> ToolchainAvailability = { ToolchainAvailability() },
     val terminalStateLine: () -> String? = { null },
@@ -125,6 +129,12 @@ internal class RunServices(
     val routes = WorkerRoutes(this)
 }
 
+internal suspend fun RunServices.findSkill(name: String): Skill? {
+    if (namedSkill != null) return namedSkill.invoke(name.lowercase())
+    val all = skills()?.skills ?: return null
+    return all.firstOrNull { it.name == name } ?: all.firstOrNull { it.name.equals(name, ignoreCase = true) }
+}
+
 internal suspend fun RunServices.customPromptCanUse(config: ProviderConfig): Boolean =
     promptChoice.mode != UserPromptMode.Custom || customPromptRecipient?.allows(config) == true
 
@@ -154,8 +164,16 @@ internal class WorkerRunner(
         val parentAuthority = services.parentAuthorityIsLive
         val route = assignedRoute ?: services.providerSource.composerRoutePin(config)
         if (route == null || !services.routes.current(config, route) ||
-            !services.routes.verify(initialWorker, route, fresh = !resuming && assignedRoute == null)) {
+            !services.routes.verify(initialWorker, route, fresh = !resuming && assignedRoute == null, assignedSkill = skill)) {
             throw ProviderError.ProviderMessage(WORKER_ROUTE_CHANGED)
+        }
+        suspend fun sameSkill(): Boolean {
+            val name = initialWorker.skill ?: return skill == null
+            return skill != null && skill.modelInvocable && services.findSkill(name)?.revision() == skill.revision()
+        }
+        if (!sameSkill() || skill != null && (skill.renderForModel().toByteArray().size >
+                com.kaiser.rivet.agent.InternalContext.MAX_CONTENT_BYTES || !services.retainSkill(skill))) {
+            throw ProviderError.ProviderMessage("Assigned skill changed or unavailable. Choose it again.")
         }
         val receiptLog = try {
             val sessionId = currentWorker.parentSessionId
@@ -166,7 +184,7 @@ internal class WorkerRunner(
         catch (_: Exception) { null }
         val authority = ActionAuthority(
             ownerIsLive = { parentAuthority?.invoke() != false && pauseSignal() == null && !stoppedByUser() },
-            scopeIsLive = { services.workspaceIsCurrent() && services.routes.current(config, route) },
+            scopeIsLive = { services.workspaceIsCurrent() && services.routes.current(config, route) && sameSkill() },
             canDispatchEffects = !resuming || receiptLog?.ownsActionJournal == true,
             unavailableToolCode = { name ->
                 if (name in FileScopeRegistry.SHELL_TOOLS) FileScopeRegistry.WORKER_SHELL_SCOPE_UNAVAILABLE
@@ -206,7 +224,6 @@ internal class WorkerRunner(
             val projectEvents = if (services.projectInstructions != null && instructions != null) {
                 ProjectContext.updates(messages, services.workspaceId, instructions!!)
             } else emptyList()
-            val skillEvents = SkillContext.updates(messages, services.workspaceId, services.skills())
             val toolchainEvents = ToolchainContext.updates(
                 messages,
                 services.workspaceId,
@@ -228,7 +245,7 @@ internal class WorkerRunner(
             )
             val environment = TurnContext.environmentUpdate(messages, services.terminalStateLine(),
                 withContext(coordinatorContext) { services.browserContextLine() }, services.workspaceId)
-            return projectEvents + skillEvents + toolchainEvents + memoryEvents + listOfNotNull(environment)
+            return projectEvents + toolchainEvents + memoryEvents + listOfNotNull(environment)
         }
 
         val loadedTranscript = if (resuming) {

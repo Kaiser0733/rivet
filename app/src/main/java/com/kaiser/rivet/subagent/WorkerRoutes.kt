@@ -3,6 +3,8 @@ package com.kaiser.rivet.subagent
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.PromptComposition
+import com.kaiser.rivet.agent.Skill
+import com.kaiser.rivet.agent.revision
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.withChatModel
 import java.util.concurrent.ConcurrentHashMap
@@ -49,7 +51,7 @@ internal class WorkerRoutes(private val services: RunServices) {
             source.composerRoutePin(live) == pin && services.customPromptCanUse(config)
     }
 
-    private fun digest(worker: WorkerRecord, pin: ComposerRoutePin): String = InternalContext.digest(
+    private fun digest(worker: WorkerRecord, pin: ComposerRoutePin, revision: String?): String = InternalContext.digest(
         buildJsonArray {
             add("rivet-worker-route/v1")
             add(worker.id)
@@ -57,6 +59,10 @@ internal class WorkerRoutes(private val services: RunServices) {
             add(worker.parentSessionId)
             add(worker.workspaceId)
             add(services.promptChoice.revision())
+            if (revision != null) {
+                add(worker.skill)
+                add(revision)
+            }
             listOf(parentPin, pin).forEach {
                 add(it?.providerId)
                 add(it?.modelId)
@@ -65,10 +71,16 @@ internal class WorkerRoutes(private val services: RunServices) {
         }.toString(),
     )
 
-    suspend fun verify(worker: WorkerRecord, pin: ComposerRoutePin, fresh: Boolean = false): Boolean {
+    suspend fun verify(worker: WorkerRecord, pin: ComposerRoutePin, fresh: Boolean = false,
+                       assignedSkill: Skill? = null): Boolean {
         if (worker.parentSessionId != services.parentSessionId || worker.workspaceId != services.workspaceId ||
             worker.runId != services.runId || worker.configId != pin.providerId || worker.model != pin.modelId) return false
-        val expected = digest(worker, pin)
+        val revision = worker.skill?.let { name ->
+            val current = services.findSkill(name)?.takeIf { it.modelInvocable } ?: return false
+            if (fresh && assignedSkill?.revision() != current.revision()) return false
+            current.revision()
+        }
+        val expected = digest(worker, pin, revision)
         val journal = services.workerJournal
         if (journal == null) {
             // Without durable storage an assignment cannot survive this supervisor.

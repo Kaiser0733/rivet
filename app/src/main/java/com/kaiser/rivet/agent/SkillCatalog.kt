@@ -59,20 +59,26 @@ internal data class BuiltInSkillRef(
     val sha256: String,
 )
 
-// Settings previews stay outside SkillCatalog: its winners feed chat, slash commands and workers.
+// The picker can show names without reading every guide.
 internal class BuiltInSkillIndex private constructor(
     val entries: List<BuiltInSkillRef>,
     private val open: (String) -> InputStream?,
 ) {
-    suspend fun preview(ref: BuiltInSkillRef): String? = withContext(Dispatchers.IO) {
+    suspend fun preview(ref: BuiltInSkillRef): String? = resolve(ref)?.body
+
+    suspend fun resolve(ref: BuiltInSkillRef): Skill? = withContext(Dispatchers.IO) {
         if (ref !in entries) return@withContext null
         val bytes = read(open, ref.asset) ?: return@withContext null
         if (WorkspaceText.sha256(bytes) != ref.sha256) return@withContext null
         val text = decode(bytes) ?: return@withContext null
         val skill = (parseSkill(text) as? SkillParseResult.Parsed)?.skill
-        skill?.takeIf { it.name == ref.id && it.description == ref.description }?.body
-            ?.takeIf { it.isNotBlank() }
+        skill?.takeIf { it.name == ref.id && it.description == ref.description && it.body.isNotBlank() }
+            ?.copy(source = SkillSource("rivet-skills", SkillRootKind.Bundled), fileDigest = ref.sha256)
     }
+
+    fun pickerEntry(ref: BuiltInSkillRef): Skill =
+        Skill(ref.id, ref.title, "", source = SkillSource("rivet-skills", SkillRootKind.Bundled),
+            fileDigest = ref.sha256, disableModelInvocation = ref.id != "rivet-manual")
 
     companion object {
         private val ids = setOf("rivet-manual", "review-diff", "diagnose-test-failure")
