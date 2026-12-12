@@ -97,6 +97,11 @@ internal suspend fun ProviderRuntimeSource.captureComposerRoute(selection: Sessi
     return composerRoutePin(config)
 }
 
+internal suspend fun ProviderRuntimeSource.routeIsCurrent(route: ComposerRoutePin): Boolean {
+    val selection = SessionModelSelection(route.providerId, route.modelId)
+    return captureComposerRoute(selection) == route
+}
+
 internal fun selectSessionModel(
     saved: SessionModelSelection?,
     activeProviderId: String?,

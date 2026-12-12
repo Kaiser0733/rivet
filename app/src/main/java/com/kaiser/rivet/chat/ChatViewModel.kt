@@ -1657,13 +1657,14 @@ class ChatViewModel internal constructor(
         viewModelScope.launch {
             if (!ignitionIdle(sessionId, projectId) || !goalRoundAllowed(revision)) return@launch
             val snapshot = providerSnapshot() ?: return@launch
+            val route = providerSource.composerRoutePin(snapshot.config) ?: return@launch
             if (!ignitionIdle(sessionId, projectId) || !goalRoundAllowed(revision)) return@launch
             val workspace = accessibleProject(projectId)
             val round = reserveGoalRound(sessionId, projectId, workspace?.let(::ProjectStateFiles), revision)
                 ?: return@launch
             if (!ignitionIdle(sessionId, projectId) || !goalRoundAllowed(revision)) return@launch
             acceptComposerMessage(this@consumeGoalIgnition, round.message, acknowledge = false,
-                goalChain = GoalChain(snapshot, projectId, revision, readAutonomyMode(), round = round))
+                goalChain = GoalChain(snapshot, projectId, revision, readAutonomyMode(), route, round = round))
         }
     }
 
@@ -1734,6 +1735,7 @@ class ChatViewModel internal constructor(
         val workspaceId: String?,
         val revision: Long,
         val autonomy: AutonomyMode,
+        val route: ComposerRoutePin,
         val round: GoalRoundReservation? = null,
     )
 
@@ -1884,9 +1886,10 @@ class ChatViewModel internal constructor(
                 val admittedProject = projectGrant(workspace)
                 val folderBindings = grantedFolders.snapshotForRun().filter { it.grant.read }
                 val priorPrompt = owner.activeMessages.lastOrNull { it.isHumanUserTurn }
+                val route = providerSource.composerRoutePin(snapshot.config)
                 if ((workspaceId != null && (workspace == null || admittedProject == null)) ||
                     (workspaceId != null && priorPrompt?.composerProjectScope == ComposerProjectScope.ChatOnly) ||
-                    priorPrompt?.composerRoute?.let { it != providerSource.composerRoutePin(snapshot.config) } == true ||
+                    route == null || priorPrompt?.composerRoute?.let { it != route } == true ||
                     owner.activeMessages.lastOtherProject(workspaceId) >= 0 ||
                     dataEpochs(sessionId).admit(scopeKey(workspace), dataScope(admittedProject, folderBindings),
                         safeToPin = owner.canAdoptLegacyDataScope(folderBindings)) != ActionDataEpochAdmission.Live) {
@@ -1897,7 +1900,8 @@ class ChatViewModel internal constructor(
                 val authority = ActionAuthority(
                     ownerIsLive = { runRegistry.isActive(owner) && owner.stopGeneration == admissionGeneration &&
                         owner.value.currentSessionId == sessionId },
-                    scopeIsLive = { projectGrantMatches(admittedProject, workspace) && grantedFolders.isCurrent(folderBindings) },
+                    scopeIsLive = { projectGrantMatches(admittedProject, workspace) &&
+                        grantedFolders.isCurrent(folderBindings) && providerSource.routeIsCurrent(route) },
                 )
                 val pinnedArchive = sql.archiveTail(sessionId)
                 val choice = owner.promptChoice()
@@ -2839,12 +2843,12 @@ class ChatViewModel internal constructor(
             }
             try {
             val acceptedScope = acceptedUser ?: if (retryingInterrupted)
-                activeMessages.lastOrNull { it.isHumanUserTurn } else null
-            val existingPin = acceptedScope?.composerRoute
+                activeMessages.lastOrNull { it.role == AgentRole.User } else null
+            val existingPin = acceptedScope?.composerRoute ?: goalChain?.route
             val selectedAtStart = current.modelSelection
             val locked = if (existingPin != null || acceptedScope?.composerProjectScope == null) existingPin else
                 if (retryingInterrupted) null else providerSource.captureComposerRoute(selectedAtStart)
-            if (acceptedScope?.composerProjectScope != null && locked == null) {
+            if ((retryingInterrupted || acceptedScope?.composerProjectScope != null) && locked == null) {
                 failBeforeStart("Rivet couldn't confirm this message's model. Pick a model and send it again.", wasInterrupted)
                 return@launchRun
             }
@@ -2866,7 +2870,7 @@ class ChatViewModel internal constructor(
             val routeSelection = locked?.let { SessionModelSelection(it.providerId, it.modelId) } ?: selectedAtStart
             val snapshot = goalChain?.provider ?: providerSnapshot(wasInterrupted, routeSelection) ?: return@launchRun
             val admittedProvider = providerSource.composerRoutePin(snapshot.config)
-            if (locked != null && admittedProvider != locked) {
+            if (admittedProvider == null || (locked != null && admittedProvider != locked)) {
                 failBeforeStart("This message's model or connection changed. Nothing was sent. Review it before sending again.",
                     wasInterrupted)
                 return@launchRun
@@ -3085,7 +3089,8 @@ class ChatViewModel internal constructor(
                     return@launchRun
                 }
             }
-            suspend fun dataScopeIsCurrent() = projectGrantIsCurrent() && grantedFolders.isCurrent(liveFolderBindings)
+            suspend fun dataScopeIsCurrent() = projectGrantIsCurrent() && grantedFolders.isCurrent(liveFolderBindings) &&
+                providerSource.routeIsCurrent(admittedProvider)
             val effectsVerified = !retryingInterrupted || if (usesProjectJournal) {
                 currentSessionRun()?.ownsActionJournal == true
             } else localReceipts?.ownsActionJournal == true
@@ -3253,7 +3258,7 @@ class ChatViewModel internal constructor(
                         recordSpend = record,
                         readAutonomyMode = ::turnApprovalMode,
                         promptChoice = choice,
-                        customPromptRecipient = admittedProvider?.takeIf { choice.mode == UserPromptMode.Custom }?.let {
+                        customPromptRecipient = admittedProvider.takeIf { choice.mode == UserPromptMode.Custom }?.let {
                             com.kaiser.rivet.subagent.CustomWorkerRecipient(snapshot.config,
                                 it.transportFingerprint, providerSource)
                         },
@@ -3946,7 +3951,7 @@ class ChatViewModel internal constructor(
             if (!restrictedHistory && !starterOpening && completedCoordinator && value.error == null && sessionId != null &&
                 value.goal?.state == GoalState.Active && currentCoroutineContext().isActive &&
                 goalRoundAllowed(revision) && readAutonomyMode() == turnAutonomy) {
-                val chain = GoalChain(snapshot, workspaceId, revision, turnAutonomy)
+                val chain = GoalChain(snapshot, workspaceId, revision, turnAutonomy, admittedProvider)
                 val next = turnSupport("goal round reservation") {
                     reserveGoalRound(sessionId, workspaceId, workspace?.let(::ProjectStateFiles), revision)
                 }
