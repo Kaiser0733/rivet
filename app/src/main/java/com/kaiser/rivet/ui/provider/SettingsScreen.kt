@@ -101,7 +101,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal enum class SettingsSection {
-    Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills,
+    Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills, Plugins,
     Updates, About, Usage, EditMemory, BrowserMemory, UserPrompt,
 }
 
@@ -306,6 +306,7 @@ fun SettingsScreen(
                         onConnect = viewModel::connectGitHub,
                         onConnected = { section = SettingsSection.GitHub },
                     )
+                    SettingsSection.Plugins -> PluginSettings()
                     SettingsSection.Skills -> SkillsSettings(
                         catalog = skillCatalog,
                         selectedName = selectedSkill,
@@ -354,6 +355,7 @@ internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.GitHubConnect -> "Connect GitHub"
     SettingsSection.EditMemory -> "Edit project memory"
     SettingsSection.Skills -> "Skills"
+    SettingsSection.Plugins -> "Plugins"
     SettingsSection.Updates -> "Updates"
     SettingsSection.About -> "About"
     SettingsSection.Usage -> "Conversation usage"
@@ -387,6 +389,8 @@ private fun SectionList(
                     { onSelect(SettingsSection.UserPrompt) }, true)
                 SectionListItem(R.drawable.ic_skills, SettingsSection.Skills.title(), skillSummary,
                     { onSelect(SettingsSection.Skills) }, true)
+                SectionListItem(R.drawable.ic_tools, SettingsSection.Plugins.title(), "Local packs",
+                    { onSelect(SettingsSection.Plugins) }, true)
                 SectionListItem(R.drawable.ic_memory, SettingsSection.Memory.title(), memorySummary,
                     { onSelect(SettingsSection.Memory) }, false)
             }

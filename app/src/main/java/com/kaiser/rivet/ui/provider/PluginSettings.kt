@@ -1,0 +1,220 @@
+package com.kaiser.rivet.ui.provider
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.kaiser.rivet.R
+import com.kaiser.rivet.plugin.PackDetails
+import com.kaiser.rivet.plugin.PackIndex
+import com.kaiser.rivet.plugin.PackProblem
+import com.kaiser.rivet.plugin.PackRead
+import com.kaiser.rivet.plugin.PackReview
+import com.kaiser.rivet.plugin.PackSource
+import com.kaiser.rivet.plugin.PluginPackStore
+import com.kaiser.rivet.plugin.ProjectOverview
+import com.kaiser.rivet.plugin.Projection
+import com.kaiser.rivet.ui.RivetOutlinedButton
+import com.kaiser.rivet.ui.UtilityLead
+import com.kaiser.rivet.ui.UtilityRow
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private object LocalPackDocument : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+}
+
+private val localSources = setOf(
+    "com.android.externalstorage.documents",
+    "com.android.providers.downloads.documents",
+    "com.android.providers.media.documents",
+)
+
+private fun PluginPackStore.reviewDocument(context: Context, uri: Uri, checkCancelled: () -> Unit): PackReview {
+    if (uri.scheme != "content" || uri.authority !in localSources) {
+        throw PackProblem("Choose a file from device storage or Downloads.")
+    }
+    val resolver = context.contentResolver
+    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+    if (name == null || !name.endsWith(".rivetpack.json")) throw PackProblem("Choose a .rivetpack.json file.")
+    checkCancelled()
+    return resolver.openInputStream(uri)?.use { reviewLocal(it, checkCancelled) }
+        ?: throw PackProblem("Couldn't open that file.")
+}
+
+private sealed interface PackPage {
+    class Listing(val entries: List<PackIndex>) : PackPage
+    class Review(val review: PackReview) : PackPage
+    class Preview(val details: PackDetails) : PackPage
+    class Remove(val details: PackDetails) : PackPage
+}
+
+@Composable
+internal fun PluginSettings() {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var page by remember { mutableStateOf<PackPage?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun load(action: PluginPackStore.(() -> Unit) -> PackPage) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                page = withContext(Dispatchers.IO) {
+                    val store = PluginPackStore(File(context.noBackupFilesDir, "plugin-packs-v1"))
+                    store.action(currentCoroutineContext()::ensureActive)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (problem: PackProblem) {
+                error = problem.message
+            } catch (_: Exception) {
+                error = "Couldn't open or save this pack."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun list() = load { PackPage.Listing(installed()) }
+
+    LaunchedEffect(Unit) { list() }
+    val picker = rememberLauncherForActivityResult(LocalPackDocument) { uri ->
+        if (uri != null) load { check -> PackPage.Review(reviewDocument(context, uri, check)) }
+    }
+
+    key(page) {
+        DetailScroll {
+            val current = page
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            when {
+                busy -> Text("Checking local packs…")
+                current == null -> RivetOutlinedButton(onClick = ::list) { Text("Retry") }
+                current is PackPage.Listing -> {
+                    UtilityLead(R.drawable.ic_tools, "Local packs",
+                        "Review and store packs on this device. They can't run or access projects.") {
+                        RivetOutlinedButton(onClick = {
+                            try {
+                                picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                            } catch (_: ActivityNotFoundException) {
+                                error = "No document picker available."
+                            } catch (_: SecurityException) {
+                                error = "Android blocked the document picker."
+                            }
+                        }) { Text("Import local file") }
+                        RivetOutlinedButton(onClick = { load { PackPage.Review(reviewSample()) } }) {
+                            Text("Review sample")
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    if (current.entries.isEmpty()) Text("No packs installed")
+                    current.entries.forEach { entry ->
+                        UtilityRow(R.drawable.ic_tools, entry.label, "${entry.packId} · ${entry.version} · Disabled") {
+                            load { PackPage.Preview(preview(entry)) }
+                        }
+                    }
+                }
+                current is PackPage.Review -> {
+                    val review = current.review
+                    val old = review.previous
+                    Text(if (old == null) "Review pack" else "Review replacement",
+                        style = MaterialTheme.typography.titleLarge)
+                    if (old != null) {
+                        if (old.index.source != review.candidate.index.source ||
+                            old.manifest.publisher != review.candidate.manifest.publisher) {
+                            Text("Source or publisher changed. Treat this as a new pack.",
+                                color = MaterialTheme.colorScheme.error)
+                        }
+                        SectionHeading("Installed")
+                        PackInfo(old)
+                        SectionHeading("Proposed")
+                    }
+                    PackInfo(review.candidate)
+                    RivetOutlinedButton(onClick = {
+                        load { check ->
+                            install(review, check)
+                            PackPage.Listing(installed())
+                        }
+                    }) { Text(if (old == null) "Install disabled" else "Replace disabled") }
+                    RivetOutlinedButton(onClick = ::list) { Text("Cancel") }
+                }
+                current is PackPage.Preview -> {
+                    PackInfo(current.details)
+                    RivetOutlinedButton(onClick = ::list) { Text("Done") }
+                    RivetOutlinedButton(onClick = { page = PackPage.Remove(current.details) }) { Text("Remove") }
+                }
+                current is PackPage.Remove -> {
+                    Text("Remove ${current.details.index.packId} from this device?")
+                    RivetOutlinedButton(onClick = {
+                        load { check ->
+                            check()
+                            remove(current.details.index)
+                            PackPage.Listing(installed())
+                        }
+                    }) { Text("Remove pack") }
+                    RivetOutlinedButton(onClick = { page = PackPage.Preview(current.details) }) { Text("Cancel") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PackInfo(details: PackDetails) {
+    val pack = details.manifest
+    UtilityLead(R.drawable.ic_tools, pack.label, "${pack.packId} · ${pack.version}") {
+        Text(if (details.index.source == PackSource.Local) "Local file" else "Bundled with Rivet")
+        Text("Claimed publisher: ${pack.publisher} (not verified)")
+        Text("SHA-256: ${details.index.digest}", style = MaterialTheme.typography.bodySmall)
+        pack.description?.let { Text("Description: $it") }
+        Text("Disabled · No project access", style = MaterialTheme.typography.titleSmall)
+        if (pack.tools.isNotEmpty()) Text("Requested project reads")
+        for (tool in pack.tools) {
+            Text("${pack.packId} / ${tool.id}: ${tool.description}")
+            for (step in tool.steps) {
+                Text(when (step) {
+                    is PackRead.TopLevel -> "Up to ${step.limit} top-level names"
+                    is PackRead.Summary -> "Manifest summary: ${step.projection.id}"
+                })
+            }
+        }
+        if (pack.skills.isNotEmpty()) Text("Skills: " + pack.skills.joinToString { it.id })
+        if (pack.resources.isNotEmpty()) Text("References: " + pack.resources.joinToString())
+        if (details.index.source == PackSource.Sample) {
+            val example = ProjectOverview.preview(pack.tools.single(),
+                listOf("app", "README.md", "build.gradle.kts"), setOf(Projection.Android))
+            Text("Example only · Fictional project", style = MaterialTheme.typography.titleSmall)
+            Text(example.names.joinToString() + "\nBuild: " + example.manifests.joinToString { it.id })
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+}
