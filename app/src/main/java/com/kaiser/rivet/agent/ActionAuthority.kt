@@ -13,6 +13,8 @@ class ActionAuthority internal constructor(
     private val scopeIsLive: suspend () -> Boolean,
     // An older imported run can be viewed/resumed without authorizing uncertain effects.
     internal val canDispatchEffects: Boolean = true,
+    // A worker can explain its narrower scope without exposing or preparing a forbidden tool.
+    internal val unavailableToolCode: (String) -> String = { "unknown_tool" },
 ) {
     internal suspend fun isLive(): Boolean = ownerIsLive() && scopeIsLive() && ownerIsLive()
 }

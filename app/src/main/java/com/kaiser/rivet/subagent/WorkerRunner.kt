@@ -168,6 +168,10 @@ internal class WorkerRunner(
             ownerIsLive = { parentAuthority?.invoke() != false && pauseSignal() == null && !stoppedByUser() },
             scopeIsLive = { services.workspaceIsCurrent() && services.routes.current(config, route) },
             canDispatchEffects = !resuming || receiptLog?.ownsActionJournal == true,
+            unavailableToolCode = { name ->
+                if (name in FileScopeRegistry.SHELL_TOOLS) FileScopeRegistry.WORKER_SHELL_SCOPE_UNAVAILABLE
+                else "unknown_tool"
+            },
         )
         val choice = services.promptChoice
         if (choice.mode == UserPromptMode.Custom && (parentAuthority == null || !services.customPromptCanUse(config))) {

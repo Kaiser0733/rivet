@@ -565,7 +565,7 @@ class AgentLoop(
                 }
                 if (actionAuthority != null && call.name !in toolDefinitions) {
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
-                    results += stopped(call, "unknown_tool")
+                    results += stopped(call, actionAuthority.unavailableToolCode(call.name))
                     return null
                 }
                 val replayKey = operationKey(call, replay = true)
