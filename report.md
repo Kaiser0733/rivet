@@ -1,3 +1,35 @@
+# Batch E1 · manual browser controls on an inert port
+
+**Not a browser release.** Both offline unit-test variants passed. No engine or launcher is installed by this change. The unregistered activity uses an unavailable engine port and shows that browsing is off. The earlier engine and phone holds still apply.
+
+- Parent: E0 report `30046423a5c6d229dd48e4ec536b8ee739f7641a`. Product: `4655935f4dc4c9309613e904c0abe7904a9c11f6`, tree `5961c8b0dad60e88961e7efb83970d927a143653`.
+- Only 19 files in the independent companion's native controls, string resources and tests changed. Git comparison found no change to the Android manifest, primary app, shared IPC, dependencies, build scripts or updater. The default remains WebView. No provider or model calls, APK, push, merge or release.
+- **Address bar.** Go/IME commits one HTTPS destination or an encoded search. Invalid schemes, malformed hosts, ports and userinfo do not become searches. Host display uses a canonical origin supplied to the inert fixture. No typing requests, external open, cleartext retry or failed-domain fallback. The parser is not a DNS, redirect or network policy.
+- **Tab and lifecycle policy.** Two tab slots, one active visit. Releasing the previous visit must succeed before a switch; old visit/load callbacks cannot act on a replacement. Only a four-byte layout (version, count, selection, check byte) can round-trip. No addresses, history, cookies, forms or credentials are restored. Restored slots report unavailable content. Phone profile recovery, popup and Gecko session handling are not implemented here.
+- **Native controls.** Ready, Watch, Take, local barrier, hand-back, Stop and unknown-result states use E0's owner gate. In the fixture a delayed snapshot cannot override Stop or a private transition. Back cannot drive a watched page. Hand-back uses a fresh public-view callback and keeps the same visit. A changed tab or scope requires ending the old grant before fresh consent.
+- **Idle.** A fake monotonic clock exercised 5 minutes and one-time 10/20-minute intervals, active user/lease/load/media/download exclusions, pressure and closure. A stale lease could not extend the interval. No app, renderer or child-process death is inferred from this.
+
+## Evidence
+
+| Check | Result |
+|---|---|
+| Matched `BrowserHandBackJiTTest` | Exact E0 control sources: 1/3 passed. Both other-tab and other-scope cases wrongly returned a hand-back ticket. Candidate: 3/3 passed, including the same-tab/same-scope new-document control. Kotlin K2 2.1.10, JUnit 4.13.2, test SHA-256 `c71ddb1410faa212cbec4e43da9e9f017c57360ae8125604af8ded2b2a1598f8`. |
+| New capability witnesses | E0 had no manual screen, address bar or tab controller. Not counted as an assertion failure. A temporary fault copy weakened the port range, two-tab cap, watch gating, stale-load check, layout check byte and lease exclusion. 19 of the 36 new cases then failed. Candidate: 36/36 passed. The fault copy is not committed. |
+| Integrated Gradle | Debug 73/73, release unit-test variant 73/73, both without skips, errors or failures. The 36 cases above and the existing 37 are included, not additional runs. Native Android button, IME and activity fixtures used Robolectric API 28 and 35. The secure window flag and disabled empty state were checked, not physical screenshot or IME behavior. |
+| Inert policy | Both variants' merged manifests and packaged resources passed. The signature-protected service remains disabled. |
+
+Reproduce from `rivet-browser/` with the cached SDK 35, Gradle 8.13, AGP 8.9.2 and offline Robolectric 4.14.1 artifacts:
+
+```sh
+./gradlew --offline --no-daemon --max-workers 2 -Pkotlin.compiler.execution.strategy=in-process \
+  :app:testDebugUnitTest :app:testReleaseUnitTest
+python3 qa/verify-pair.py inert
+```
+
+The matched parent overlay used the unchanged test with the parent's `BrowserWire.kt`, `BrowserLease.kt` and `BrowserControl.kt`, then replaced those sources with the product versions. The portable product diff is `git diff --binary --full-index 30046423 4655935`; SHA-256 `702681038ef7a3fbd0b15e50f3bc37223f48a6f55d6b47436e3827243d87fef7`.
+
+**Before activation:** wire one shared process owner and the real local barriers into the service, activity and eligible renderer. No running pair exists in this slice. Validate actual touch, keyboard, accessibility, origin changes, POST handling, TLS, permissions, files, downloads, restore, memory, launcher art and log safety on a qualified engine and handset. The local layout codec and idle policy have host evidence only. No live sites, account login, page observations, agent browsing, physical takeover, signed-in qualification, cache or token measurements were run.
+
 # Batch E0 · inert browser control and engine preflight
 
 **Host checks passed. Browser and device gates remain on hold.** This is not an installable browser. Rivet still uses the built-in WebView. The companion is a separate, disabled build with no engine, launcher or network permission. Signed-in agent access stays off. The A–D handset verdict below has not changed.
