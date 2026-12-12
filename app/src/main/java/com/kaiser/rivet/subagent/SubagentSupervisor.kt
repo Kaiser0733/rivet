@@ -12,6 +12,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -299,7 +300,10 @@ internal class SubagentSupervisor(
         if (!entry.local) {
             liveCloudWorkers.add(worker.id)
         }
-        val job = scope.launch(start = CoroutineStart.LAZY) {
+        // Install cleanup before exposing the job. Stop/Pause can arrive while the
+        // dispatcher still holds our first continuation, before WorkerRunner starts.
+        val registered = CompletableDeferred<Unit>()
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val workerJob = coroutineContext[Job]!!
             val events = Channel<Unit>(Channel.CONFLATED)
             val idleFailure = AtomicReference<String?>()
@@ -311,6 +315,7 @@ internal class SubagentSupervisor(
                 workerJob.cancel()
             }
             try {
+                registered.await()
                 val result = if (assignmentIsCurrent(entry)) services.providerSource.loadFor(entry.config.id)
                     else ProviderRuntimeResult.Failure(WORKER_ROUTE_CHANGED)
                 val loaded = if (result is ProviderRuntimeResult.Ready &&
@@ -385,10 +390,16 @@ internal class SubagentSupervisor(
                     try {
                         val latest = workers[worker.id]
                         if (latest?.state == RunPhase.Running) {
-                            val failed = latest.lostExecution(idleFailure.get()
-                                ?: "This worker stopped before returning a result.")
-                            updateWorker(failed)
-                            services.workerStore.saveWorker(failed)
+                            val pause = currentPauseReason
+                            val interrupted = when {
+                                latest.id in userStoppedWorkers -> stoppedBeforeStart(latest)
+                                pause != null -> latest.withWorkerRun(latest.toWorkerRun().pause(pause))
+                                    .copy(activity = null, interrupted = true)
+                                else -> latest.lostExecution(idleFailure.get()
+                                    ?: "This worker stopped before returning a result.")
+                            }
+                            services.workerStore.saveWorker(interrupted)
+                            updateWorker(interrupted)
                         }
                     } finally {
                         liveCloudWorkers.remove(worker.id)
@@ -404,7 +415,8 @@ internal class SubagentSupervisor(
             liveCloudWorkers.remove(worker.id)
             activeJobs.remove(worker.id, job)
         }
-        job.start()
+        if (currentPauseReason != null || worker.id in userStoppedWorkers) job.cancel()
+        registered.complete(Unit)
     }
 
     private suspend fun drainQueue() {
@@ -489,7 +501,7 @@ internal class SubagentSupervisor(
             for (id in workerIds) {
                 val resolved = workers[id] ?: services.workerStore.loadWorker(id)?.let { stored ->
                     val record = if (stored.state == RunPhase.Running) {
-                        services.workerStore.recoverWorkersForRun(stored.runId, activeJobs.keys.toSet())
+                        services.workerStore.recoverWorkersForRun(stored.runId, activeJobs.keys.toCollection(mutableSetOf()))
                             .firstOrNull { it.id == id } ?: stored
                     } else stored
                     record.also(::updateWorker)
@@ -558,6 +570,24 @@ internal class SubagentSupervisor(
         activeJobs.values.forEach { it.cancel() }
     }
 
+    private fun stoppedBeforeStart(worker: WorkerRecord): WorkerRecord {
+        val stoppedRun = worker.toWorkerRun().finish(RunPhase.Stopped)
+        val envelope = ResultEnvelope.build(
+            workerId = worker.id,
+            state = RunPhase.Stopped,
+            claim = WorkerClaim("Stopped before starting"),
+            stopReason = "stopped",
+        )
+        return worker.withWorkerRun(stoppedRun).copy(
+            activity = null,
+            waitingReason = null,
+            summary = "Stopped",
+            envelope = envelope,
+            interrupted = true,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
     suspend fun stop(workerId: String) {
         userStoppedWorkers.add(workerId)
         var queuedWorker: QueuedWorker? = null
@@ -569,21 +599,7 @@ internal class SubagentSupervisor(
         }
         if (queuedWorker != null) {
             val worker = workers[workerId] ?: queuedWorker!!.worker
-            val stoppedRun = worker.toWorkerRun().finish(RunPhase.Stopped)
-            val envelope = ResultEnvelope.build(
-                workerId = worker.id,
-                state = RunPhase.Stopped,
-                claim = WorkerClaim("Stopped before starting"),
-                stopReason = "stopped",
-            )
-            val stoppedRecord = worker.withWorkerRun(stoppedRun).copy(
-                activity = null,
-                waitingReason = null,
-                summary = "Stopped",
-                envelope = envelope,
-                interrupted = true,
-                updatedAt = System.currentTimeMillis(),
-            )
+            val stoppedRecord = stoppedBeforeStart(worker)
             updateWorker(stoppedRecord)
             services.workerStore.saveWorker(stoppedRecord)
             services.checkpointGate.beginRunBoundary("Stopped subagent: ${worker.job} — partial")
@@ -637,8 +653,11 @@ internal class SubagentSupervisor(
     }
 
     suspend fun relaunchPaused(runId: String) {
+        // A paused record can become visible before its old job releases the file
+        // scope. Never let that cleanup remove the resumed worker's reservation.
+        if (currentPauseReason != null) joinAll()
         currentPauseReason = null
-        val storedWorkers = services.workerStore.recoverWorkersForRun(runId, activeJobs.keys.toSet())
+        val storedWorkers = services.workerStore.recoverWorkersForRun(runId, activeJobs.keys.toCollection(mutableSetOf()))
         val configs = services.providerSource.configs()
         val pool = services.poolState()
         val resolvedPool = SubagentPool.resolve(pool, configs)
@@ -739,7 +758,7 @@ internal class SubagentSupervisor(
         while (true) {
             // Admission and drainQueue publish Running before launchWorker registers the
             // job. Take the snapshot under queueLock so joinAll cannot miss that gap.
-            val snapshot = queueLock.withLock { activeJobs.values.toList() }
+            val snapshot = queueLock.withLock { activeJobs.values.toCollection(mutableListOf()) }
             if (snapshot.isEmpty()) break
             snapshot.joinAll()
         }
