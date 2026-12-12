@@ -1959,8 +1959,8 @@ class ChatViewModelTest {
         assertEquals(call.id, unknown.callId)
         assertTrue(unknown.error)
         assertTrue(unknown.content.contains("outcome is unknown"))
-        assertEquals(1, restored.messages.count { it.validatedContext()?.kind == SkillContext.KIND })
-        assertEquals(7 + restored.messages.count { it.newPromptFact() }, CodingSessions(app).fullEventCount(header.id))
+        assertEquals(0, restored.messages.count { it.validatedContext()?.kind == SkillContext.KIND })
+        assertEquals(6 + restored.messages.count { it.newPromptFact() }, CodingSessions(app).fullEventCount(header.id))
 
         val nextProvider = QueueProvider(ArrayDeque(listOf(AgentResponse(text = "Continuing"))))
         val resumed = newChatViewModel(app, CodingSessions(app),
@@ -2946,7 +2946,7 @@ class ChatViewModelTest {
             }
         }
         val appendedFacts = disk.mapNotNull { row -> row.validatedContext()?.takeIf { row.newPromptFact() } }
-        assertEquals(1, appendedFacts.count { it.kind == SkillContext.KIND })
+        assertEquals(0, appendedFacts.count { it.kind == SkillContext.KIND })
         val clocks = appendedFacts.filter { it.kind == com.kaiser.rivet.agent.TimeContext.KIND }
         // Two turns may straddle a minute. Each distinct clock is appended once.
         assertTrue(clocks.size in 1..2)

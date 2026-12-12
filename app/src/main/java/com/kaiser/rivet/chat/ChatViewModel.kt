@@ -117,6 +117,10 @@ import com.kaiser.rivet.agent.TimeContext
 import com.kaiser.rivet.agent.ToolGuidance
 import com.kaiser.rivet.agent.SafAgentWorkspace
 import com.kaiser.rivet.agent.Skill
+import com.kaiser.rivet.plugin.PackChoice
+import com.kaiser.rivet.plugin.PluginPackStore
+import com.kaiser.rivet.plugin.PluginProject
+import com.kaiser.rivet.plugin.PluginRegistry
 import com.kaiser.rivet.agent.SkillCatalog
 import com.kaiser.rivet.agent.SkillContext
 import com.kaiser.rivet.agent.ToolchainContext
@@ -124,6 +128,10 @@ import com.kaiser.rivet.agent.SkillDiscovery
 import com.kaiser.rivet.agent.globalSkillsRoot
 import com.kaiser.rivet.agent.SkillRootKind
 import com.kaiser.rivet.agent.skillGesture
+import com.kaiser.rivet.agent.requestedSkill
+import com.kaiser.rivet.agent.revision
+import com.kaiser.rivet.agent.BuiltInSkillIndex
+import com.kaiser.rivet.storage.SkillPreferenceStore
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ALL_REASONING_LEVELS
 import com.kaiser.rivet.provider.ModelLimitLearningPolicy
@@ -629,17 +637,55 @@ class ChatViewModel internal constructor(
     val projectName: StateFlow<String?> = uiState.map { it.projectName }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, selectedState.value.projectName)
 
-    // The composer's "/" list: user-invocable skills of the current project. Filled from
-    // the discovery cache when the sheet opens and at every turn start; never scanned here.
+    private val packs = PluginPackStore(File(getApplication<Application>().noBackupFilesDir, "plugin-packs-v1"))
+    private val _packChoices = MutableStateFlow<List<PackChoice>>(emptyList())
+    internal val packChoices = _packChoices.asStateFlow()
+    private val _armedPack = MutableStateFlow<ArmedPack?>(null)
+    internal val armedPack = _armedPack.asStateFlow()
+    internal fun unarmPack() { _armedPack.value = null }
 
-    // The whole catalog for Settings -> Skills, including manual-only skills and the
-    // error entries the chat path never loads.
+    internal suspend fun pluginProject(): PluginProject? {
+        val owner = selectedState
+        val state = owner.value
+        val id = state.projectIdentity ?: return null
+        if (!sameWorkspaceTree(id, state.currentSessionWorkspaceId) || state.projectLoading) return null
+        val workspace = workspaceSelection.openTree(Uri.parse(id))
+        val grant = projectGrant(workspace) ?: return null
+        return boundPluginProject(workspace, grant, state.projectName) {
+            owner === selectedState && owner.value.currentSessionId == state.currentSessionId &&
+                owner.value.projectIdentity == id && owner.value.currentSessionWorkspaceId == state.currentSessionWorkspaceId &&
+                projectGrantMatches(grant, workspace)
+        }
+    }
+
+    internal suspend fun armPack(pick: PackChoice): Boolean {
+        val owner = selectedState
+        val state = owner.value
+        val id = state.currentSessionId ?: return false
+        val workspace = state.currentSessionWorkspaceId ?: return false
+        val project = pluginProject() ?: return false
+        val route = providerSource.captureComposerRoute(state.modelSelection)
+        if (route == null || pick.ref.scope != project.stamp ||
+            !withContext(Dispatchers.IO) { runCatching { packs.resolve(pick.ref) }.isSuccess } ||
+            !project.current() || state.modelSelection != owner.value.modelSelection || pick !in packChoices.value) {
+            owner.update { it.copy(notice = "Plugin or model unavailable. Choose it again.") }
+            return false
+        }
+        _armedPack.value = ArmedPack(pick, id, workspace, state.modelSelection, route)
+        return true
+    }
+
+    private val _pickerSkills = MutableStateFlow<List<Skill>>(emptyList())
+    internal val pickerSkills = _pickerSkills.asStateFlow()
+    private val skillPreferences = SkillPreferenceStore(getApplication<Application>())
     private val _skillCatalog = MutableStateFlow<SkillCatalog?>(null)
     val skillCatalog: StateFlow<SkillCatalog?> = _skillCatalog.asStateFlow()
 
     suspend fun refreshSkillCatalog() {
+        val owner = selectedState
+        val identity = owner.value.projectIdentity
         val workspace = try {
-            workspaceSelection.restore()?.first
+            identity?.let { workspaceSelection.openTree(Uri.parse(it)) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -656,7 +702,19 @@ class ChatViewModel internal constructor(
         } catch (_: Exception) {
             return
         }
-        _skillCatalog.value = catalog
+        val choices = withContext(Dispatchers.IO) {
+            turnSupport("plugin picker") { pluginProject()?.let { packs.choices(it.stamp) } }.orEmpty()
+        }
+        val index = BuiltInSkillIndex.load()
+        val additional = index.entries.filterNot { ref -> catalog.skills.any { it.name == ref.id } }
+        val available = (catalog.skills + additional.map(index::pickerEntry)).mapNotNull {
+            skillPreferences.apply(it, identity)
+        }
+        if (selectedState === owner && owner.value.projectIdentity == identity) {
+            _pickerSkills.value = available
+            _packChoices.value = choices
+            _skillCatalog.value = catalog
+        }
     }
 
     /** The bundled entries of a directory skill, read off-main; empty for flat-file skills. */
@@ -783,6 +841,24 @@ class ChatViewModel internal constructor(
         "run-journal/model-epochs/${InternalContext.digest(sessionId)}")
 
     private fun dataEpochs(sessionId: String) = ActionDataEpochStore(dataEpochDirectory(sessionId))
+
+    private suspend fun namedSkill(workspace: SafWorkspace?, name: String): Skill? {
+        val skill = skillDiscovery.lookup(workspace?.let(::SafAgentWorkspace), name) ?: return null
+        return skillPreferences.apply(skill, workspace?.tree?.toString())
+    }
+
+    private fun taskResources(
+        id: String?, workspace: SafWorkspace?, route: ComposerRoutePin,
+        project: PluginProject?, config: ProviderConfig,
+    ): TaskResources {
+        val budget = when (config.resolvedContextWindowTokens()) {
+            in 1..4096 -> 768
+            in 4097..8192 -> 2048
+            else -> 8192
+        }
+        return TaskResources(id?.let(::dataEpochs), scopeKey(workspace), route,
+            { name -> namedSkill(workspace, name) }, packs, project, budget)
+    }
 
     private fun List<AgentMessage>.lastOtherProject(workspaceId: String?): Int =
         MovedProjectHistory.boundary(this, workspaceId)
@@ -1278,6 +1354,8 @@ class ChatViewModel internal constructor(
                 if (selectedState === target) {
                     showViewedProject(target)
                     _skillCatalog.value = null
+                    _packChoices.value = emptyList()
+                    _pickerSkills.value = emptyList()
                 }
                 target.job?.join()
                 if (selectedState === target && target.value.projectIdentity == identity && !target.value.streaming) {
@@ -1384,12 +1462,26 @@ class ChatViewModel internal constructor(
             if (command != BuiltInSlash.Goal) selectedState.update { it.copy(commandAckCount = it.commandAckCount + 1) }
             return true
         }
+        val armed = armedPack.value?.takeIf { it.session == sessionId }
+        if (armed != null) {
+            if (armed.project != project || armed.selection != selectedModel ||
+                scope == ComposerProjectScope.ChatOnly || trimmed.startsWith("/")) {
+                owner.update { it.copy(notice = "Check the project and model, or remove the plugin before sending.") }
+                return false
+            }
+            unarmPack()
+        }
         if (owner.value.queuedMessageCount > 0 || inboxWrites[owner]?.isActive == true ||
             !inboxReady(owner.value) || runRegistry.isActive(owner)) {
-            enqueueComposerSend(owner, text, scope, draftKeys, shared, selectedModel, project)
+            if (requestedSkill(trimmed) != null) {
+                owner.update { it.copy(notice = "Wait for this reply before choosing a skill.") }
+                return false
+            }
+            enqueueComposerSend(owner, text, scope, draftKeys, shared, selectedModel, project, armed)
         } else {
             val message = snapshotComposerMessage(text, sessionId, scope, draftKeys, shared)
-                .copy(composerWorkspaceId = project)
+                .copy(composerWorkspaceId = project, composerRoute = armed?.route,
+                    composerPack = armed?.choice?.let { Json.encodeToString(PackChoice.serializer(), it) })
             clearComposerAttachmentDraft(sessionId, draftKeys, shared)
             acceptComposerMessage(owner, message, acknowledge = true)
         }
@@ -1435,14 +1527,14 @@ class ChatViewModel internal constructor(
 
     private fun enqueueComposerSend(owner: SessionRun, text: String, scope: ComposerProjectScope,
                                     draftKeys: Set<String>, shared: SharedDraft?,
-                                    selection: SessionModelSelection?, workspaceId: String?) {
+                                    selection: SessionModelSelection?, workspaceId: String?, armed: ArmedPack?) {
         val draftId = owner.value.currentSessionId
         val previous = inboxWrites[owner]
         owner.update { it.copy(queuedMessageCount = it.queuedMessageCount + 1) }
         val writer = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val route = providerSource.captureComposerRoute(selection)
-                if (route == null) {
+                if (route == null || armed != null && armed.route != route) {
                     owner.update { it.copy(queuedMessageCount = (it.queuedMessageCount - 1).coerceAtLeast(0),
                         notice = "Choose a model before queuing this message. Nothing was sent.") }
                     return@launch
@@ -1453,7 +1545,8 @@ class ChatViewModel internal constructor(
                 }.first { it }
                 val id = owner.value.currentSessionId
                 val message = snapshotComposerMessage(text, draftId, scope, draftKeys, shared)
-                    .copy(composerRoute = route, composerWorkspaceId = workspaceId)
+                    .copy(composerRoute = route, composerWorkspaceId = workspaceId,
+                        composerPack = armed?.choice?.let { Json.encodeToString(PackChoice.serializer(), it) })
                 if (message.text.isBlank() && message.imagePaths.isEmpty()) {
                     owner.update { it.copy(queuedMessageCount = (it.queuedMessageCount - 1).coerceAtLeast(0),
                         notice = it.notice ?: "No attachment finished importing.") }
@@ -1803,12 +1896,12 @@ class ChatViewModel internal constructor(
             localWirePrepared = prompt.localWirePrepared, localExactPrompt = prompt.localExactPrompt)
     }
 
-    private fun turnFileTools(hasWorkspace: Boolean, skills: SkillCatalog?) =
+    private fun turnFileTools(hasWorkspace: Boolean) =
         AgentToolExecutor.definitions.mapNotNull { tool ->
             when {
                 tool.name in AgentToolExecutor.phoneOnlyNames -> null
                 hasWorkspace || tool.name in UNBOUND_FILE_TOOLS -> tool
-                tool.name == "skill" && skills?.isEmpty == false -> tool
+                tool.name == "skill" -> tool
                 else -> null
             }
         }
@@ -1819,7 +1912,7 @@ class ChatViewModel internal constructor(
         val phoneAccess = config.type != ProviderType.Local
         val archiveAvailable = !moved && sessions != null
         val tools = BrowserTools.definitions +
-            turnFileTools(hasWorkspace, _skillCatalog.value) +
+            turnFileTools(hasWorkspace) +
             (if (phoneAccess) AgentToolExecutor.definitions.filter {
                 it.name in AgentToolExecutor.phoneOnlyNames
             } else emptyList()) +
@@ -1906,11 +1999,21 @@ class ChatViewModel internal constructor(
                     return@launchRun
                 }
                 val admissionGeneration = owner.stopGeneration
+                val plugin = if (workspace != null && admittedProject != null) {
+                    boundPluginProject(workspace, admittedProject, owner.value.projectName) {
+                        projectGrantMatches(admittedProject, workspace)
+                    }
+                } else null
+                val resources = taskResources(sessionId, workspace, route, plugin, snapshot.config)
+                if (!resources.restore()) {
+                    owner.failBeforeStart(TaskResources.RESELECT)
+                    return@launchRun
+                }
                 val authority = ActionAuthority(
                     ownerIsLive = { runRegistry.isActive(owner) && owner.stopGeneration == admissionGeneration &&
                         owner.value.currentSessionId == sessionId },
                     scopeIsLive = { projectGrantMatches(admittedProject, workspace) &&
-                        grantedFolders.isCurrent(folderBindings) && providerSource.routeIsCurrent(route) },
+                        grantedFolders.isCurrent(folderBindings) && providerSource.routeIsCurrent(route) && resources.current() },
                 )
                 val pinnedArchive = if (moved == null) sql.archiveTail(sessionId) else ""
                 val choice = owner.promptChoice()
@@ -3027,18 +3130,25 @@ class ChatViewModel internal constructor(
             var instructions = turnSupport("project instructions") {
                 project?.let { projectDeadline(5_000) { it.load(observedPaths, omittedObservedPaths) } }
             }
-            val skills = if (chatOnly) null else turnSupport("project skills") {
-                projectDeadline(5_000) {
-                    if (workspace == null) skillDiscovery.catalog(null, "")
-                    else skillDiscovery.refresh(SafAgentWorkspace(workspace), requireNotNull(workspaceId))
+            val requested = if (retryingInterrupted || chatOnly || starterOpening || goalChain != null) null
+                else requestedSkill(trimmed)
+            val selectedSkill = requested?.let { name ->
+                turnSupport("selected skill") { projectDeadline(5_000) { namedSkill(workspace, name) } }
+            }
+            val gesture = selectedSkill?.let { skillGesture(trimmed, SkillCatalog(listOf(it), emptyList(), it.revision())) }
+            val pick = acceptedScope?.composerPack?.let {
+                turnSupport("selected pack") { Json.decodeFromString(PackChoice.serializer(), it) }
+            }
+            val plugin = if (workspace != null && admittedProject != null) {
+                boundPluginProject(workspace, admittedProject, current.projectName) {
+                    ownsLiveRun() && projectGrantIsCurrent() && owner.value.currentSessionWorkspaceId == projectId
                 }
+            } else null
+            if (acceptedScope?.composerPack != null && (pick == null || plugin == null || gesture != null ||
+                    chatOnly || pick.ref.scope != plugin.stamp || snapshot.config.type == ProviderType.Local)) {
+                failBeforeStart("Plugin unavailable for this project or model. Nothing was sent.", wasInterrupted)
+                return@launchRun
             }
-            if (skills != null) {
-                _skillCatalog.value = skills
-            }
-            // A `/name` gesture loads its skill for this turn; everything after the token
-            // stays the task. Retries already carry the stripped task text.
-            val gesture = if (retryingInterrupted || starterOpening || goalChain != null) null else skillGesture(trimmed, skills)
             val prompt = gesture?.task ?: trimmed
             val checkpointNotice = turnSupport("run start") {
                 if (workspaceId != null && workspace != null) {
@@ -3109,8 +3219,30 @@ class ChatViewModel internal constructor(
                     return@launchRun
                 }
             }
+            val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
+                admittedProvider, plugin, snapshot.config)
+            if (!resources.restore()) {
+                failBeforeStart(TaskResources.RESELECT, wasInterrupted)
+                return@launchRun
+            }
+            if (gesture != null && !resources.retain(gesture.skill)) {
+                failBeforeStart("Skill unavailable, changed or too large for this model. Nothing was sent.", wasInterrupted)
+                return@launchRun
+            }
+            val packEvent = if (pick != null) {
+                try {
+                    resources.select(pick, requireNotNull(workspaceId))
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    failBeforeStart("Plugin disabled, replaced or too large for this model. Nothing was sent.", wasInterrupted)
+                    return@launchRun
+                }
+            } else null
+            val useManualCue = !chatOnly && gesture == null && pick == null && !retryingInterrupted &&
+                "rivet" in trimmed.lowercase() && (trimmed.contains("settings", true) || trimmed.contains("manual", true)) &&
+                turnSupport("manual availability") { namedSkill(workspace, "rivet-manual")?.modelInvocable } == true
             suspend fun dataScopeIsCurrent() = projectGrantIsCurrent() && grantedFolders.isCurrent(liveFolderBindings) &&
-                providerSource.routeIsCurrent(admittedProvider)
+                providerSource.routeIsCurrent(admittedProvider) && resources.current()
             val effectsVerified = !retryingInterrupted || if (usesProjectJournal) {
                 currentSessionRun()?.ownsActionJournal == true
             } else localReceipts?.ownsActionJournal == true
@@ -3187,7 +3319,7 @@ class ChatViewModel internal constructor(
                     files, downloader = projectDownloader, preparePhoneIntent = phone?.let { it::prepare },
                     prepareTermuxCommand = prepareTermux,
                     preparePhoneShot = prepareCapture,
-                    skills = skills,
+                    loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }),
                     loadedSkills = loadedSkills,
                     externalDeletes = externalDeletes,
                     currentSessionId = { sessionId },
@@ -3208,7 +3340,10 @@ class ChatViewModel internal constructor(
                     },
                     downloader = projectDownloader,
                     currentWorkspaceIdentity = { workspaceId },
-                    skills = skills,
+                    pluginRead = if (coordinator && pick?.tool == true && plugin != null) {
+                        { call -> PluginRegistry(packs, plugin).prepare(call, pick) }
+                    } else null,
+                    loadSkill = resources.loader(loadedSkills, pick.takeIf { coordinator }),
                     loadedSkills = loadedSkills,
                     readCommandOutput = { id, identity -> identity?.let { runtime.cachedCommandOutput(id, it) } },
                     readToolOutput = { id ->
@@ -3248,7 +3383,9 @@ class ChatViewModel internal constructor(
                 )
             }
             val executor = turnSupport("project tools") {
-                createExecutor(gesture?.let { setOf(it.skill.name) }.orEmpty(), coordinator = true)
+                val loaded = gesture?.skill?.name ?: if (retryingInterrupted)
+                    requestedSkill(acceptedScope?.text.orEmpty().trim()) else null
+                createExecutor(setOfNotNull(loaded), coordinator = true)
             }
             activeSupervisor = null
             var subagentTools: SubagentTools? = null
@@ -3271,7 +3408,8 @@ class ChatViewModel internal constructor(
                                 ToolOutputStore(File(getApplication<Application>().filesDir, "tool-output")).save(content)
                             }
                         },
-                        projectInstructions = project, skills = { skills }, workspace = workspace, runtime = runtime,
+                        projectInstructions = project, namedSkill = { namedSkill(workspace, it) },
+                        retainSkill = resources::retain, workspace = workspace, runtime = runtime,
                         managedProcesses = managedProcesses, browser = requireNotNull(runBrowser), workspaceSelection = workspaceSelection,
                         secretValues = { secrets.sensitiveValues().toList() },
                         turnSessionId = { sessionId }, sessions = { sessions },
@@ -3317,7 +3455,7 @@ class ChatViewModel internal constructor(
                 // Only the attachment transport is eligible, not ambient workspace or grants.
                 if (acceptedScope?.composerAttachmentPaths.isNullOrEmpty()) emptyList()
                 else AgentToolExecutor.definitions.filter { it.name == "read_file" }
-            } else turnFileTools(workspace != null, skills)
+            } else turnFileTools(workspace != null)
             val tools = if (localToolBlock != null) emptyList() else
                 (if (browserTools == null || chatOnly) emptyList() else BrowserTools.definitions) + workspaceTools +
                 (if (phone == null) emptyList() else AgentToolExecutor.definitions.filter {
@@ -3326,7 +3464,12 @@ class ChatViewModel internal constructor(
                 (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
                 (if (!restrictedHistory && sessions != null) listOf(ArchiveRecall.definition) else emptyList()) +
                 (if (!restrictedHistory && sessionId != null) listOf(GoalTool.definition) else emptyList())
-            val composed = PromptComposition.build(snapshot.config, workspaceId != null, tools, choice)
+            val selectedTools = if (pick?.tool == true && executor != null) tools + PluginRegistry.definition else tools
+            val composed = PromptComposition.build(snapshot.config, workspaceId != null, selectedTools, choice)
+            if (pick?.tool == true && composed.tools.none { it.name == PluginRegistry.TOOL }) {
+                failBeforeStart("Plugin not supported by this model. Nothing was sent.", wasInterrupted)
+                return@launchRun
+            }
             fun isolatedMessages(messages: List<AgentMessage>): List<AgentMessage> {
                 // Moved-project slices are prepared before budgeting, not just before transport.
                 if (!restrictedHistory || movedHistory != null) return messages
@@ -3362,9 +3505,6 @@ class ChatViewModel internal constructor(
                 addAll(runtimeContext(messages))
                 if (workspaceId != null && workspace != null) {
                     instructions?.let { addAll(ProjectContext.updates(messages, workspaceId, it)) }
-                    if (composed.tools.any { it.name == "skill" }) {
-                        addAll(SkillContext.updates(messages, workspaceId, skills))
-                    }
                     turnSupport("toolchain context") {
                         addAll(ToolchainContext.updates(messages, workspaceId, runtime.toolchainAvailability()))
                     }
@@ -3376,7 +3516,6 @@ class ChatViewModel internal constructor(
                         projectDeadline(5_000) { goalMemoryUpdates(messages, workspaceId, workspace) }
                     }.orEmpty())
                 } else {
-                    if (composed.tools.any { it.name == "skill" }) addAll(SkillContext.updates(messages, null, skills))
                     addAll(GoalMemoryContext.updates(messages, null,
                         sessionGoal.ownedBy(sessionId), ""))
                 }
@@ -3385,7 +3524,9 @@ class ChatViewModel internal constructor(
                 if (!restrictedHistory && activeSummary.isNotBlank() && messages.none { it.role == AgentRole.Context &&
                         it.internalContext?.kind == "summary" }) add(InternalContext.summary(activeSummary, workspaceId))
                 addAll(projectContext(messages))
+                if (useManualCue && composed.tools.any { it.name == "skill" }) addAll(SkillContext.manualCue(messages, workspaceId))
                 if (gesture != null) add(SkillContext.invocation(gesture.skill, workspaceId))
+                if (!retryingInterrupted && packEvent != null) add(packEvent)
             }
             val turnId = UUID.randomUUID().toString()
             val titleEligible = !restrictedHistory && turnSupport("title claim") {
@@ -3441,6 +3582,11 @@ class ChatViewModel internal constructor(
             val setupEvents = turnSupport("initial context") {
                 initialContext(history).filter { it.validatedContext() != null }
             }.orEmpty()
+            if ((gesture != null || !retryingInterrupted && packEvent != null) &&
+                setupEvents.none { it.internalContext?.kind == com.kaiser.rivet.agent.SKILL_INVOCATION_KIND }) {
+                failBeforeStart("The selected skill couldn't be loaded. Nothing was sent.", wasInterrupted)
+                return@launchRun
+            }
             val admitted = history + setupEvents + pendingUser
             val observations = listOfNotNull(
                 if (pendingUser.isEmpty()) null else TimeContext.event(workspaceId = workspaceId),
@@ -3482,7 +3628,10 @@ class ChatViewModel internal constructor(
                     streaming = true,
                     error = null, errorAction = null,
                     notice = if (!effectsVerified) "Earlier actions couldn't be verified. This retry can look, not act."
-                        else checkpointNotice ?: projectNotice.takeIf { _ -> it.currentSessionWorkspaceId == projectId } ?: notice,
+                        else checkpointNotice ?: projectNotice.takeIf { _ -> it.currentSessionWorkspaceId == projectId } ?:
+                            gesture?.let { selected -> "Used /${selected.skill.name}" } ?: pick?.let { selected ->
+                                "Selected ${selected.label} · ${selected.ref.version}"
+                            } ?: notice,
                     unsupportedReasoning = null,
                     activity = "Working on it…",
                     lastTurnFiles = emptyList(), lastTurnFileCount = 0, undoCheckpointId = null,

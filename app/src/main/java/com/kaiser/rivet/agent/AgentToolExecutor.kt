@@ -153,6 +153,8 @@ class AgentToolExecutor(
     private val currentSessionId: () -> String? = { null },
     private val currentTurnId: String? = null,
     private val memoryTargetIsCurrent: () -> Boolean = { true },
+    private val loadSkill: (suspend (AgentToolCall, String) -> AgentToolResult)? = null,
+    private val pluginRead: ((AgentToolCall) -> PreparedAgentTool)? = null,
 ) {
     suspend fun prepare(call: AgentToolCall): PreparedAgentTool {
         if (worker && call.name in FileScopeRegistry.SHELL_TOOLS) {
@@ -306,12 +308,14 @@ class AgentToolExecutor(
                         success(call, boundedSearchValue(report), "Searched  \"${args.query.take(48)}\"")
                     }
                 }
-                // Returns catalog text only, so no workspace read or approval is needed.
+                "plugin_read" -> if (worker || pluginRead == null) invalid(call, "unknown_tool") else pluginRead.invoke(call)
                 "skill" -> {
                     val args = json.decodeFromString<SkillArgs>(call.arguments)
                     require(args.name.isNotBlank() && args.name.length <= 64)
                     PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
-                        execute(call) { skillToolResult(call, skills, args.name, loadedSkills) }
+                        execute(call) {
+                            loadSkill?.invoke(call, args.name) ?: skillToolResult(call, skills, args.name, loadedSkills)
+                        }
                     }
                 }
                 "remember" -> {

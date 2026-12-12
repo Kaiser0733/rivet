@@ -23,6 +23,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.kaiser.rivet.storage.SkillPreferenceStore
+import com.kaiser.rivet.storage.SkillUse
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -110,17 +115,19 @@ internal fun SkillsSettings(
     onSelect: (String) -> Unit,
     onLoadFiles: suspend (Skill) -> List<String>,
     onInstall: () -> Unit,
+    workspaceId: String? = null,
+    onPreferenceChanged: suspend () -> Unit = {},
 ) {
     val index by produceState<BuiltInSkillIndex?>(null) { value = BuiltInSkillIndex.load() }
     var preview by remember { mutableStateOf<BuiltInSkillRef?>(null) }
     val builtIns = index?.entries.orEmpty()
     preview?.let { ref ->
-        index?.let { SkillPreview(it, ref) { preview = null } }
+        index?.let { SkillPreview(it, ref, onPreferenceChanged) { preview = null } }
     }
     val selected = catalog?.skills?.firstOrNull { it.name == selectedName }
     if (selected != null) {
         val bundled = builtIns.firstOrNull { selected.source?.kind == SkillRootKind.Bundled && it.id == selected.name }
-        SkillDetail(selected, onLoadFiles, bundled) { preview = it }
+        SkillDetail(selected, onLoadFiles, bundled, workspaceId, onPreferenceChanged) { preview = it }
     } else {
         val listing: @Composable (Modifier) -> Unit = { modifier ->
             when {
@@ -186,7 +193,9 @@ private fun SkillsList(
                         }
                     }
                     items(section.previews, key = { "preview:${it.id}" }) { ref ->
-                        UtilityRow(R.drawable.ic_skills, ref.title, "v${ref.version} · Preview only") {
+                        val hidden = catalog.skills.any { it.name == ref.id }
+                        val detail = if (hidden) "Preview only" else "/${ref.id}"
+                        UtilityRow(R.drawable.ic_skills, ref.title, "v${ref.version} · $detail") {
                             onPreview(ref)
                         }
                     }
@@ -207,7 +216,8 @@ private fun SkillsList(
 }
 
 @Composable
-private fun SkillPreview(index: BuiltInSkillIndex, ref: BuiltInSkillRef, onClose: () -> Unit) {
+private fun SkillPreview(index: BuiltInSkillIndex, ref: BuiltInSkillRef,
+                         onChanged: suspend () -> Unit, onClose: () -> Unit) {
     val body = produceState<String?>(null, index, ref) {
         value = index.preview(ref)?.let(::displaySafeText) ?: "This preview is unavailable."
     }.value ?: return
@@ -219,6 +229,7 @@ private fun SkillPreview(index: BuiltInSkillIndex, ref: BuiltInSkillRef, onClose
                 Text("Built in · v${ref.version}", style = MaterialTheme.typography.labelMedium)
                 Text(ref.description, style = MaterialTheme.typography.titleSmall)
                 Text(body)
+                SkillUseControls(index.pickerEntry(ref), null, onChanged)
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
@@ -253,6 +264,8 @@ private fun SkillDetail(
     skill: Skill,
     onLoadFiles: suspend (Skill) -> List<String>,
     bundled: BuiltInSkillRef?,
+    workspaceId: String?,
+    onChanged: suspend () -> Unit,
     onPreview: (BuiltInSkillRef) -> Unit,
 ) {
     var files by remember(skill) { mutableStateOf<List<String>>(emptyList()) }
@@ -265,6 +278,7 @@ private fun SkillDetail(
                 RivetOutlinedButton(onClick = { onPreview(bundled) }) { Text("Preview") }
             }
         }
+        SkillUseControls(skill, workspaceId, onChanged)
         UtilityFold(R.drawable.ic_info, "Description") {
             Text(displaySafeText(skill.description))
             Text(displaySafeText(skill.source?.baseDir.orEmpty()), style = MaterialTheme.typography.bodySmall)
@@ -282,6 +296,37 @@ private fun SkillDetail(
             UtilityFold(R.drawable.ic_folder, "Bundled files") {
                 files.forEach { file -> Text(file) }
             }
+        }
+    }
+}
+
+@Composable
+private fun SkillUseControls(skill: Skill, workspaceId: String?, onChanged: suspend () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val prefs = remember(context) { SkillPreferenceStore(context) }
+    val key = prefs.key(skill, workspaceId)
+    val scope = rememberCoroutineScope()
+    var mode by remember(key) { mutableStateOf(prefs.mode(key)) }
+    var failed by remember(key) { mutableStateOf(false) }
+    val actual = if (skill.disableModelInvocation && mode == SkillUse.Available) SkillUse.Manual else mode
+    Text("Use: ${actual.label}")
+    if (failed) Text("Couldn't save the change.", color = MaterialTheme.colorScheme.error)
+    fun change(next: SkillUse) {
+        scope.launch {
+            failed = !prefs.save(key, next)
+            if (!failed) {
+                mode = next
+                onChanged()
+            }
+        }
+    }
+    Row {
+        if (actual != SkillUse.Disabled) TextButton(onClick = { change(SkillUse.Disabled) }) { Text("Disable") }
+        if (actual != SkillUse.Manual && skill.userInvocable) {
+            TextButton(onClick = { change(SkillUse.Manual) }) { Text("Manual only") }
+        }
+        if (actual != SkillUse.Available && !skill.disableModelInvocation) {
+            TextButton(onClick = { change(SkillUse.Available) }) { Text("Enable") }
         }
     }
 }

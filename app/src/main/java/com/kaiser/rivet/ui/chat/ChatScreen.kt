@@ -163,6 +163,7 @@ import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.AgentApprovalRequest
 import com.kaiser.rivet.agent.Skill
+import com.kaiser.rivet.plugin.PackChoice
 import com.kaiser.rivet.agent.PresentedFile
 import com.kaiser.rivet.agent.SlashCommands
 import com.kaiser.rivet.provider.ReasoningLevel
@@ -209,7 +210,9 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     val state by chatViewModel.uiState.collectAsState()
     val workers by chatViewModel.subagents.collectAsState()
     val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
-    val skillCatalog by chatViewModel.skillCatalog.collectAsState()
+    val pickerSkills by chatViewModel.pickerSkills.collectAsState()
+    val packs by chatViewModel.packChoices.collectAsState()
+    val armed by chatViewModel.armedPack.collectAsState()
     val providers by providersViewModel.listState.collectAsState()
     val chatModel = selectSessionModel(state.modelSelection, providers.activeId, providers.configs)
     val projectBinding = projectBindingState(state.currentSessionId, state.currentSessionWorkspaceId,
@@ -507,7 +510,13 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         }
                     }
                 }
+                armed?.takeIf { it.session == state.currentSessionId }?.let {
+                    TextButton(onClick = chatViewModel::unarmPack) {
+                        Text("Next task: ${it.choice.label} · Remove")
+                    }
+                }
                 InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
+                    packs = packs, onPickPack = chatViewModel::armPack,
                     sharedDraft = shared,
                     attachments = attachmentDraft,
                     onStageAttachments = chatViewModel::stageComposerAttachments,
@@ -517,7 +526,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     composerAckCount = state.composerAckCount,
                     commandAckCount = state.commandAckCount,
                     error = state.error, notice = state.notice, sessionId = state.currentSessionId,
-                    skills = skillCatalog?.skills.orEmpty(),
+                    skills = pickerSkills,
                     onRequestSkills = chatViewModel::refreshSkillCatalog,
                     folderName = state.projectName,
                     folderPath = com.kaiser.rivet.ui.workspaceFolderPath(state.currentSessionWorkspaceId)
@@ -1988,6 +1997,8 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      onDropAttachment: (String) -> Unit,
                      onPickerUnavailable: () -> Unit,
                      skills: List<Skill> = emptyList(),
+                     packs: List<PackChoice> = emptyList(),
+                     onPickPack: suspend (PackChoice) -> Boolean = { false },
                      onRequestSkills: suspend () -> Unit = {},
                      folderName: String?, folderPath: String?,
                      onOpenProjects: () -> Unit,
@@ -2045,9 +2056,10 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
     }
     // The "/" picker only appears while the first token is still being typed; picking a
     // row just completes the text, and sending is what loads the skill.
+    val pickerScope = rememberCoroutineScope()
     val commandQuery = skillCommandQuery(draft)
     val commandMatches = if (commandQuery == null) emptyList()
-        else slashRows(skills, commandQuery, compactEnabled = compactRowEnabled(streaming), autonomyMode = autonomyMode)
+        else slashRows(skills, commandQuery, compactEnabled = compactRowEnabled(streaming), autonomyMode = autonomyMode, packs = packs)
     var dismissedCommand by rememberSaveable { mutableStateOf<String?>(null) }
     val showCommands = commandQuery != null && dismissedCommand != draft && commandMatches.isNotEmpty()
     LaunchedEffect(commandQuery != null) {
@@ -2083,6 +2095,14 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                 Box(Modifier.panelEntry(progress)) {
                     SlashCommandPanel(commandMatches) { row ->
                         dismissedCommand = null
+                        if (row.pack != null) {
+                            pickerScope.launch {
+                                if (onPickPack(row.pack) && draftFor(drafts, sessionId) == draft) {
+                                    drafts = withDraft(drafts, sessionId, "")
+                                }
+                            }
+                            return@SlashCommandPanel
+                        }
                         val nextDraft = when (row.action) {
                             SlashAction.Goal -> "/goal "
                             null -> row.skill?.let { "/${it.name} " } ?: draft

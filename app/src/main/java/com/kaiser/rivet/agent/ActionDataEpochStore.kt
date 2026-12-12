@@ -9,6 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import com.kaiser.rivet.plugin.PackRef
 
 internal class ActionDataBinding(identity: String, incarnation: String, read: Boolean, write: Boolean) {
     init {
@@ -32,6 +35,14 @@ private fun epochDigest(fields: List<String>): String = InternalContext.digest(b
 
 internal enum class ActionDataEpochAdmission { Live, Changed, Unproven, Unavailable }
 
+@Serializable
+internal data class EpochResource(val name: String, val digest: String, val pack: PackRef? = null)
+
+@Serializable
+private data class ResourcePin(val route: String, val resources: List<EpochResource>)
+
+private data class EpochPin(val stamp: String, val resources: ResourcePin? = null)
+
 internal class ActionDataEpochStore(private val root: File) {
     private val writer = DirectoryRunStorage(root)
 
@@ -43,7 +54,7 @@ internal class ActionDataEpochStore(private val root: File) {
                 try {
                     val pin = readPin(name)
                     when {
-                        pin == scope.stamp -> ActionDataEpochAdmission.Live
+                        pin?.stamp == scope.stamp -> ActionDataEpochAdmission.Live
                         pin != null -> ActionDataEpochAdmission.Changed
                         !safeToPin -> ActionDataEpochAdmission.Unproven
                         else -> {
@@ -67,15 +78,41 @@ internal class ActionDataEpochStore(private val root: File) {
         lock.withLock { writer.delete(key(sessionId)) }
     }
 
-    private fun readPin(name: String): String? = try {
-        Files.newInputStream(File(root, name).toPath(), LinkOption.NOFOLLOW_LINKS).buffered().use { input ->
-            val bytes = ByteArray(format.length + 64) { input.read().takeIf { it >= 0 }?.toByte()
-                ?: throw IOException("Incomplete data scope pin") }
-            if (input.read() != -1) throw IOException("Oversized data scope pin")
-            val tag = bytes.toString(Charsets.US_ASCII)
-            tag.removePrefix(format).takeIf { tag.startsWith(format) && digest.matches(it) }
-                ?: throw IOException("Invalid data scope pin")
+    // Store the route and revisions in the same atomic record as the folder scope.
+    // Otherwise a missing optional file could make protected history look unrestricted.
+    suspend fun resources(scope: String, route: String, add: EpochResource? = null): List<EpochResource>? =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                val name = key(scope)
+                val pin = readPin(name) ?: return@withLock null
+                val existing = pin.resources
+                if (existing != null && existing.route != route) return@withLock null
+                val prior = existing?.resources.orEmpty()
+                if (add == null || add in prior) return@withLock prior
+                if (prior.size >= 64) return@withLock null
+                val next = ResourcePin(route, prior + add)
+                val text = format + pin.stamp + "\n" + Json.encodeToString(ResourcePin.serializer(), next)
+                if (text.toByteArray().size > MAX_BYTES) return@withLock null
+                writer.write(name, text)
+                next.resources
+            }
         }
+
+    private fun readPin(name: String): EpochPin? = try {
+        Files.newInputStream(File(root, name).toPath(), LinkOption.NOFOLLOW_LINKS).buffered().use { input ->
+            val bytes = com.kaiser.rivet.workspace.WorkspaceText.readBounded(input, MAX_BYTES)
+            val text = bytes.decodeToString(throwOnInvalidSequence = true)
+            val tag = text.substringBefore('\n')
+            val stamp = tag.removePrefix(format).takeIf { tag.startsWith(format) && digest.matches(it) }
+                ?: throw IOException("Invalid data scope pin")
+            val ref = if (text == tag) null else
+                Json.decodeFromString(ResourcePin.serializer(), text.substringAfter('\n')).also {
+                    require(digest.matches(it.route) && it.resources.size in 1..64)
+                }
+            EpochPin(stamp, ref)
+        }
+    } catch (_: com.kaiser.rivet.workspace.WorkspaceFailure) {
+        throw IOException("Oversized data scope pin")
     } catch (_: NoSuchFileException) {
         null
     }
@@ -83,6 +120,7 @@ internal class ActionDataEpochStore(private val root: File) {
     private fun key(sessionId: String) = InternalContext.digest(sessionId) + ".pin"
 
     private companion object {
+        const val MAX_BYTES = 64 * 1024
         val lock = Mutex()
         const val format = "rivet-data-epoch/v1:"
         val digest = Regex("[0-9a-f]{64}")

@@ -2,6 +2,7 @@ package com.kaiser.rivet.ui.chat
 
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.Skill
+import com.kaiser.rivet.plugin.PackChoice
 
 internal typealias SlashAction = com.kaiser.rivet.agent.BuiltInSlash
 
@@ -12,6 +13,7 @@ internal data class SlashRow(
     val action: SlashAction? = null,
     val skill: Skill? = null,
     val enabled: Boolean = true,
+    val pack: PackChoice? = null,
 )
 
 internal fun skillCommandQuery(text: String): String? {
@@ -20,7 +22,8 @@ internal fun skillCommandQuery(text: String): String? {
 }
 
 internal fun slashRows(installed: List<Skill>, query: String, compactEnabled: Boolean = true,
-                       autonomyMode: AutonomyMode = AutonomyMode.Ask): List<SlashRow> = buildList {
+                       autonomyMode: AutonomyMode = AutonomyMode.Ask,
+                       packs: List<PackChoice> = emptyList()): List<SlashRow> = buildList {
     fun row(group: String?, name: String, description: String, action: SlashAction) {
         if (action.token.startsWith(query, ignoreCase = true) ||
             name.startsWith(query, ignoreCase = true)) {
@@ -40,4 +43,9 @@ internal fun slashRows(installed: List<Skill>, query: String, compactEnabled: Bo
     installed.filter { it.name.startsWith(query, ignoreCase = true) }
         .forEach { skill -> add(SlashRow(group = "Skills", name = skill.name,
             description = skill.description, skill = skill, enabled = skill.userInvocable != false)) }
+    packs.filter { it.id.startsWith(query, ignoreCase = true) || it.ref.packId.startsWith(query, ignoreCase = true) }
+        .forEach { pick ->
+            val kind = if (pick.tool) "Project read" else "Skill"
+            add(SlashRow("Plugins", pick.label, "$kind · ${pick.ref.version}", pack = pick))
+        }
 }

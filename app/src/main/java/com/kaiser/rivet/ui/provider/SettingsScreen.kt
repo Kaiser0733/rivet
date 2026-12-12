@@ -308,13 +308,15 @@ fun SettingsScreen(
                         onConnect = viewModel::connectGitHub,
                         onConnected = { section = SettingsSection.GitHub },
                     )
-                    SettingsSection.Plugins -> PluginSettings()
+                    SettingsSection.Plugins -> PluginSettings { userPromptChat?.pluginProject() }
                     SettingsSection.Skills -> SkillsSettings(
                         catalog = skillCatalog,
                         selectedName = selectedSkill,
                         onSelect = { selectedSkill = it },
                         onLoadFiles = onLoadSkillFiles,
                         onInstall = onInstallSkill,
+                        workspaceId = userPromptChat?.uiState?.value?.projectIdentity,
+                        onPreferenceChanged = onRefreshSkills,
                     )
                     SettingsSection.Usage -> DetailScroll {
                         Text(conversationUsage?.diagnostics() ?: "No usage has been reported for this conversation.")

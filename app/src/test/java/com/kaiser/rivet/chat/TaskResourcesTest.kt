@@ -1,0 +1,86 @@
+package com.kaiser.rivet.chat
+
+import com.kaiser.rivet.agent.ActionDataBinding
+import com.kaiser.rivet.agent.ActionDataEpochAdmission
+import com.kaiser.rivet.agent.ActionDataEpochStore
+import com.kaiser.rivet.agent.ActionDataScope
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.ComposerRoutePin
+import com.kaiser.rivet.agent.Skill
+import com.kaiser.rivet.agent.SkillRootKind
+import com.kaiser.rivet.agent.SkillSource
+import com.kaiser.rivet.agent.validatedContext
+import com.kaiser.rivet.plugin.PluginPackStore
+import com.kaiser.rivet.plugin.PluginProject
+import com.kaiser.rivet.plugin.notebook
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class TaskResourcesTest {
+    @get:Rule val root = TemporaryFolder()
+    private val saved by lazy { ActionDataEpochStore(root.newFolder()) }
+    private val store by lazy { PluginPackStore(root.newFolder()) }
+    private var skill: Skill? = Skill("guide", "Test.", "One.", source = SkillSource("private", SkillRootKind.Global))
+    private val scope = ActionDataBinding("tree", "first", true, true)
+    private val route = ComposerRoutePin("one", "model", "example")
+    private val project = PluginProject(scope.stamp, "Test", { true }) { error("No project reads for a guide") }
+    private val call = AgentToolCall("guide", "skill", "{}")
+    private fun runtime(pin: ComposerRoutePin = route, budget: Int = 8192) =
+        TaskResources(saved, "tree", pin, { name -> skill?.takeIf { it.name == name } }, store, project, budget)
+
+    private suspend fun admit() {
+        val access = ActionDataScope.capture(scope, emptyList())
+        assertEquals(ActionDataEpochAdmission.Live, saved.admit("tree", access, true))
+    }
+
+    @Test fun selectionAndReferenceStayInsideTheChosenPack() = runTest {
+        admit()
+        val review = store.reviewLocal(notebook.byteInputStream())
+        store.install(review)
+        store.enable(review.candidate.index, scope.stamp)
+        val selected = store.choices(scope.stamp).single { !it.tool }
+        val resources = runtime()
+        assertTrue(resources.restore())
+        val evidence = requireNotNull(resources.select(selected, "tree")).validatedContext()!!
+        assertTrue("Private body" in evidence.content)
+        assertFalse("Private reference" in evidence.content)
+        assertFalse("run_command" in evidence.content)
+        val reader = resources.loader(emptySet(), selected)
+        assertEquals("Private reference", reader(call, "resource:checklist").content)
+        assertTrue(reader(call, "resource:other").error)
+        assertTrue(reader(call, "guide").error)
+        assertTrue(resources.loader(emptySet())(call, "resource:checklist").error)
+        assertTrue(runtime().restore())
+        assertFalse(runtime(route.copy(modelId = "other")).restore())
+        store.disable(review.candidate.index, scope.stamp)
+        assertFalse(resources.current())
+        assertFalse(runtime().restore())
+    }
+
+    @Test fun theFirstNamedSkillIsPinnedOnceAndAReplacementCannotBeSent() = runTest {
+        admit()
+        val resources = runtime()
+        assertTrue(resources.restore())
+        val read = resources.loader(emptySet())
+        val body = read(call, "guide").content
+        assertTrue("One." in body)
+        assertFalse("private" in body)
+        assertTrue("already_loaded" in read(call, "guide").content)
+        assertTrue(runtime().restore())
+        skill = skill!!.copy(body = "Another.")
+        assertFalse(resources.current())
+        assertFalse(runtime().restore())
+    }
+
+    @Test fun noNewGrantOnAMissOrOversizedSkill() = runTest {
+        admit()
+        val resources = runtime(budget = 10)
+        assertTrue(resources.restore())
+        assertTrue(resources.loader(emptySet())(call, "guide").error)
+        assertFalse(resources.retain(skill!!))
+        assertTrue(runtime(route.copy(modelId = "other")).restore())
+    }
+}

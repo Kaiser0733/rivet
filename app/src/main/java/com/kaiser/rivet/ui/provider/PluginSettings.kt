@@ -30,6 +30,9 @@ import com.kaiser.rivet.plugin.PackRead
 import com.kaiser.rivet.plugin.PackReview
 import com.kaiser.rivet.plugin.PackSource
 import com.kaiser.rivet.plugin.PluginPackStore
+import com.kaiser.rivet.plugin.PluginProject
+import com.kaiser.rivet.plugin.PluginRegistry
+import com.kaiser.rivet.plugin.checkPack
 import com.kaiser.rivet.plugin.ProjectOverview
 import com.kaiser.rivet.plugin.Projection
 import com.kaiser.rivet.ui.RivetOutlinedButton
@@ -69,21 +72,22 @@ private fun PluginPackStore.reviewDocument(context: Context, uri: Uri, checkCanc
 }
 
 private sealed interface PackPage {
-    class Listing(val entries: List<PackIndex>) : PackPage
+    class Listing(val entries: List<PackIndex>, val enabled: Set<PackIndex>) : PackPage
     class Review(val review: PackReview) : PackPage
-    class Preview(val details: PackDetails) : PackPage
+    class Preview(val details: PackDetails, val project: PluginProject?, val enabled: Boolean,
+                  val result: String? = null) : PackPage
     class Remove(val details: PackDetails) : PackPage
 }
 
 @Composable
-internal fun PluginSettings() {
+internal fun PluginSettings(projectForChat: suspend () -> PluginProject? = { null }) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf<PackPage?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    fun load(action: PluginPackStore.(() -> Unit) -> PackPage) {
+    fun load(action: suspend PluginPackStore.(() -> Unit) -> PackPage) {
         if (busy) return
         busy = true
         error = null
@@ -105,7 +109,19 @@ internal fun PluginSettings() {
         }
     }
 
-    fun list() = load { PackPage.Listing(installed()) }
+    suspend fun PluginPackStore.listing(): PackPage.Listing {
+        val project = projectForChat()
+        val entries = installed()
+        val enabled = entries.filter { project != null && activation(it, project.stamp) != null }
+        return PackPage.Listing(entries, enabled.toSet())
+    }
+
+    suspend fun PluginPackStore.details(entry: PackIndex): PackPage.Preview {
+        val project = projectForChat()
+        return PackPage.Preview(preview(entry), project, project != null && activation(entry, project.stamp) != null)
+    }
+
+    fun list() = load { listing() }
 
     LaunchedEffect(Unit) { list() }
     val picker = rememberLauncherForActivityResult(LocalPackDocument) { uri ->
@@ -121,7 +137,7 @@ internal fun PluginSettings() {
                 current == null -> RivetOutlinedButton(onClick = ::list) { Text("Retry") }
                 current is PackPage.Listing -> {
                     UtilityLead(R.drawable.ic_tools, "Local packs",
-                        "Review and store packs on this device. They can't run or access projects.") {
+                        "Install local files, then allow reads for one project at a time.") {
                         RivetOutlinedButton(onClick = {
                             try {
                                 picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
@@ -138,8 +154,9 @@ internal fun PluginSettings() {
                     Spacer(Modifier.height(16.dp))
                     if (current.entries.isEmpty()) Text("No packs installed")
                     current.entries.forEach { entry ->
-                        UtilityRow(R.drawable.ic_tools, entry.label, "${entry.packId} · ${entry.version} · Disabled") {
-                            load { PackPage.Preview(preview(entry)) }
+                        val status = if (entry in current.enabled) "Enabled here" else "Disabled"
+                        UtilityRow(R.drawable.ic_tools, entry.label, "${entry.packId} · ${entry.version} · $status") {
+                            load { details(entry) }
                         }
                     }
                 }
@@ -162,13 +179,43 @@ internal fun PluginSettings() {
                     RivetOutlinedButton(onClick = {
                         load { check ->
                             install(review, check)
-                            PackPage.Listing(installed())
+                            listing()
                         }
                     }) { Text(if (old == null) "Install disabled" else "Replace disabled") }
                     RivetOutlinedButton(onClick = ::list) { Text("Cancel") }
                 }
                 current is PackPage.Preview -> {
-                    PackInfo(current.details)
+                    val project = current.project
+                    val index = current.details.index
+                    PackInfo(current.details, current.enabled)
+                    if (project == null) {
+                        Text("Open a project chat to enable this pack.")
+                    } else {
+                        Text("Project: ${project.name}")
+                        if (current.enabled) {
+                            Text("Type / in this chat to choose a plugin for one task.")
+                            current.result?.let { Text(it) }
+                            for (tool in current.details.manifest.tools) {
+                                RivetOutlinedButton(onClick = {
+                                    load {
+                                        val pick = choices(project.stamp).single { it.ref.packId == index.packId &&
+                                            it.ref.digest == index.digest && it.tool && it.id == tool.id }
+                                        val result = PluginRegistry(this, project).read(pick)
+                                        PackPage.Preview(current.details, project, true, result)
+                                    }
+                                }) {
+                                    Text(if (current.details.manifest.tools.size == 1) "Try on this project" else "Try ${tool.id}")
+                                }
+                            }
+                        }
+                        RivetOutlinedButton(onClick = {
+                            load {
+                                checkPack(project.current(), "Project changed. Open the pack again.")
+                                if (current.enabled) disable(index, project.stamp) else enable(index, project.stamp)
+                                details(index)
+                            }
+                        }) { Text(if (current.enabled) "Disable for this project" else "Enable for this project") }
+                    }
                     RivetOutlinedButton(onClick = ::list) { Text("Done") }
                     RivetOutlinedButton(onClick = { page = PackPage.Remove(current.details) }) { Text("Remove") }
                 }
@@ -178,10 +225,10 @@ internal fun PluginSettings() {
                         load { check ->
                             check()
                             remove(current.details.index)
-                            PackPage.Listing(installed())
+                            listing()
                         }
                     }) { Text("Remove pack") }
-                    RivetOutlinedButton(onClick = { page = PackPage.Preview(current.details) }) { Text("Cancel") }
+                    RivetOutlinedButton(onClick = { load { details(current.details.index) } }) { Text("Cancel") }
                 }
             }
         }
@@ -189,14 +236,14 @@ internal fun PluginSettings() {
 }
 
 @Composable
-private fun PackInfo(details: PackDetails) {
+private fun PackInfo(details: PackDetails, enabled: Boolean = false) {
     val pack = details.manifest
     UtilityLead(R.drawable.ic_tools, pack.label, "${pack.packId} · ${pack.version}") {
         Text(if (details.index.source == PackSource.Local) "Local file" else "Bundled with Rivet")
         Text("Claimed publisher: ${pack.publisher} (not verified)")
         Text("SHA-256: ${details.index.digest}", style = MaterialTheme.typography.bodySmall)
         pack.description?.let { Text("Description: $it") }
-        Text("Disabled · No project access", style = MaterialTheme.typography.titleSmall)
+        Text(if (enabled) "Enabled · Project reads only" else "Disabled · No project access", style = MaterialTheme.typography.titleSmall)
         if (pack.tools.isNotEmpty()) Text("Requested project reads")
         for (tool in pack.tools) {
             Text("${pack.packId} / ${tool.id}: ${tool.description}")

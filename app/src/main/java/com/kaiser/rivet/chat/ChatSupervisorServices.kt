@@ -16,7 +16,7 @@ import com.kaiser.rivet.runtime.RunCheckpointGate
 import com.kaiser.rivet.runtime.RuntimeController
 import com.kaiser.rivet.agent.RunPhase
 import com.kaiser.rivet.agent.RunJournal
-import com.kaiser.rivet.agent.SkillCatalog
+import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.browser.BrowserDrivingLease
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserTools
@@ -50,7 +50,8 @@ internal object ChatSupervisorServices {
         createExecutor: (Set<String>) -> AgentToolExecutor?,
         storeToolResult: suspend (String) -> String? = { null },
         projectInstructions: ProjectInstructions?,
-        skills: () -> SkillCatalog?,
+        namedSkill: suspend (String) -> Skill?,
+        retainSkill: suspend (Skill) -> Boolean,
         workspace: SafWorkspace,
         runtime: RuntimeController,
         managedProcesses: ManagedProcesses,
@@ -84,7 +85,8 @@ internal object ChatSupervisorServices {
         createExecutor = createExecutor,
         storeToolResult = storeToolResult,
         projectInstructions = projectInstructions,
-        skills = skills,
+        namedSkill = namedSkill,
+        retainSkill = retainSkill,
         loadMemoryMarkdown = {
             val files = ProjectStateFiles(workspace)
             files.loadMemory()
