@@ -13,7 +13,7 @@ jobs:
     if: >-
       github.repository == 'Kaiser0733/rivet' &&
       github.event.repository.private == false &&
-      github.event.before == '2107d28b0a5021b7336dbc07f24787ac48e9f48a' &&
+      github.event.before == 'fd8bf5f24cfc4c94fb03a6b9f310d4cf73c2cd4a' &&
       github.event.created == false && github.event.forced == false &&
       github.event.deleted == false && github.run_attempt == '1'
     runs-on: ubuntu-24.04
@@ -53,6 +53,8 @@ jobs:
           TASKS = "https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/"
           BUILD = TASKS + "ZmDFno6BTU-Y3AnA1qF-Ug/artifacts/public/build/"
           GOOGLE = "https://dl.google.com/dl/android/maven2/androidx/annotation/"
+          KOTLIN_PATH = "org/jetbrains/kotlin/kotlin-stdlib/2.4.21/kotlin-stdlib-2.4.21.jar"
+          KOTLIN_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/" + KOTLIN_PATH
           MIB = 1024 * 1024
           start = time.monotonic()
           retry_left = True
@@ -189,6 +191,9 @@ jobs:
                   print(f"download_failed host={host} http={status}")
                   require(retry_left, f"curl_exit_{rc}")
                   retry_left = False
+                  if url == KOTLIN_MIRROR:
+                      host = "repo.maven.apache.org"
+                      args[-1] = "https://" + host + "/maven2/" + KOTLIN_PATH
                   target.unlink(missing_ok=True)
                   time.sleep(2)
               print(f"verified_bytes={target.stat().st_size}")
@@ -233,8 +238,8 @@ jobs:
                                  "a83b827cc17fd6b41c7bf5e7a2a2b40a0895b00b3e30fdfdb820b49dc7b667f3", MIB)
               experimental = fetch("annotation.aar", GOOGLE + "annotation-experimental/1.6.0/annotation-experimental-1.6.0.aar",
                                    "86ca66e1b758b439918140f87f6513d4d806d3d5637dfdac04495f3b1f5ed102", MIB)
-              kotlin = fetch("kotlin.jar", "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.4.21/kotlin-stdlib-2.4.21.jar",
-                             "bd8250210584cb659847dce9cda660f8e9906e5def7fbebcea93dc6dcb6a88a3", 4 * MIB)
+              kotlin = fetch("kotlin.jar", KOTLIN_MIRROR,
+                             "bd8250210584cb659847dce9cda660f8e9906e5def7fbebcea93dc6dcb6a88a3", 1853315)
               annotations = root / "experimental.jar"
               with ZipFile(experimental) as archive:
                   annotations.write_bytes(archive.read("classes.jar"))
