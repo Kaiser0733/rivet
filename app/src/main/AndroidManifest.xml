@@ -12,7 +12,10 @@
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
+    <uses-permission android:name="com.kaiser.rivet.browser.permission.BRIDGE" />
+
     <queries>
+        <package android:name="com.kaiser.rivet.browser" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="*/*" />

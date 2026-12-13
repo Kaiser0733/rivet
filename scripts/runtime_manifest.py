@@ -13,6 +13,8 @@ SHARED_FILES_SUFFIX = ".shared-files"
 BROWSER_UPLOADS_SUFFIX = ".browser-uploads"
 PHONE_CAPTURE_SERVICE = "com.kaiser.rivet.ui.phone.PhoneCaptureService"
 TERMUX_PACKAGE = "com.termux"
+BROWSER_PACKAGE = "com.kaiser.rivet.browser"
+BRIDGE_PERMISSION = BROWSER_PACKAGE + ".permission.BRIDGE"
 TERMUX_RECEIVER = "com.kaiser.rivet.runtime.TermuxResultReceiver"
 ALARM_JOB = "com.kaiser.rivet.alarm.ModelAlarmJob"
 ALARM_RECEIVER = "com.kaiser.rivet.alarm.ModelAlarmReceiver"
@@ -23,6 +25,7 @@ ALARM_ACTIONS = {
     "android.intent.action.TIMEZONE_CHANGED",
 }
 ALLOWED_PERMISSIONS = {
+    BRIDGE_PERMISSION,
     "android.permission.INTERNET",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
@@ -35,6 +38,7 @@ ALLOWED_PERMISSIONS = {
     "com.termux.permission.RUN_COMMAND",
 }
 REQUIRED_PERMISSIONS = {
+    BRIDGE_PERMISSION,
     "android.permission.INTERNET",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
@@ -269,8 +273,8 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     assert len(queries) <= 1, "only one queries block may be present"
     packages = [(_own_attribute(item, "android:name") or "").strip('"')
                 for item in (_elements(queries[0], "package") if queries else [])]
-    assert len(packages) <= 1 and all(name == TERMUX_PACKAGE for name in packages), (
-        "only the Termux package may be declared in queries")
+    assert len(packages) == 2 and set(packages) == {TERMUX_PACKAGE, BROWSER_PACKAGE}, (
+        "queries must name exactly Termux and Rivet Browser")
 
 
 def verify_release_runtime_manifest(manifest_xml: str) -> None:
@@ -364,5 +368,5 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     assert len(queries) <= 1, "release may contain only one queries block"
     packages = [node.get(ANDROID + "name")
                 for node in (queries[0].findall("package") if queries else [])]
-    assert len(packages) <= 1 and all(name == TERMUX_PACKAGE for name in packages), (
-        "release may declare only the Termux package in queries")
+    assert len(packages) == 2 and set(packages) == {TERMUX_PACKAGE, BROWSER_PACKAGE}, (
+        "release queries must name exactly Termux and Rivet Browser")

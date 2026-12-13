@@ -41,11 +41,11 @@ internal class BrowserPeerIdentity(private val pin: Pin, private val installed: 
 
     companion object {
         // No installed cert, signer history, intent extra or QA flag can supply a trust root.
-        fun deploymentPin(): Pin? = null
+        fun deploymentPin() = Pin("5a945192c086e9412e36d3af3f5c270198d581982b0a7b6e9b67cff3bc7fa80b", false)
 
         fun onDevice(context: Context): BrowserPeerIdentity? {
             if (Build.VERSION.SDK_INT < 28) return null
-            val pin = deploymentPin() ?: return null
+            val pin = deploymentPin()
             val pm = context.packageManager
             return BrowserPeerIdentity(pin) { name ->
                 runCatching { resolve(pm, name) }.getOrNull()

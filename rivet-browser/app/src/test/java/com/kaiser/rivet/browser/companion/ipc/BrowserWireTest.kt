@@ -31,7 +31,8 @@ class BrowserWireTest {
     }
 
     @Test fun aDebugPairCannotSupplyReleaseIdentityOrChooseAPin() {
-        assertNull(BrowserPeerIdentity.deploymentPin())
+        assertEquals(Pin("5a945192c086e9412e36d3af3f5c270198d581982b0a7b6e9b67cff3bc7fa80b", false),
+            BrowserPeerIdentity.deploymentPin())
         apps[RIVET] = rivet.copy(current = pin.copy(debuggable = true))
         assertFalse(pair.accepts(rivet.uid, companion.uid, BROWSER))
         apps[RIVET] = rivet.copy(current = pin.copy(sha256 = "b".repeat(64)))
