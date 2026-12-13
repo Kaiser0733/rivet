@@ -48,6 +48,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
+import com.kaiser.rivet.chat.ChatErrorAction
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.ui.RivetPageHeader
 import com.kaiser.rivet.ui.workspaceFolderPath
@@ -127,6 +128,10 @@ internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                                 Text("Open another folder")
                             }
                             state.currentSessionId?.let { sessionId ->
+                                if (state.errorAction == ChatErrorAction.ReviewFolder) {
+                                    Text("Choose the same folder again to start fresh with current folder permissions. " +
+                                        "Earlier messages stay in history. Rivet won't resend them.")
+                                }
                                 RivetOutlinedButton(onClick = {
                                     chooseProject(state.currentSessionWorkspaceId?.let(Uri::parse), move = sessionId)
                                 }, enabled = enabled) {

@@ -12,6 +12,13 @@ internal class MovedProjectHistory(private val workspaceId: String) {
     fun fence() = InternalContext(kind = FENCE, workspaceId = workspaceId,
         digest = InternalContext.digest("")).event()
 
+    // A failed admission saves the prompt, but no provider output. A live segment cannot be repinned.
+    fun canConfirmReturn(messages: List<AgentMessage>): Boolean {
+        val previous = messages.getOrNull(boundary(messages, workspaceId)) ?: return false
+        return previous.isHumanUserTurn && previous.composerWorkspaceId != null &&
+            view(messages).all { it.isHumanUserTurn && it.composerWorkspaceId == workspaceId }
+    }
+
     fun view(messages: List<AgentMessage>): List<AgentMessage> {
         val boundary = messages.indexOfLast {
             it.internalContext?.kind == FENCE || it.isHumanUserTurn &&

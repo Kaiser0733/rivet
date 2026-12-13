@@ -57,7 +57,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
+import java.time.Duration
 
 /** The real composer, SAF binding, session database, context planner and slash entry. No network. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -139,18 +141,22 @@ class MovedChatCompactionJiTTest {
         return vm
     }
 
-    private suspend fun ChatViewModel.move(folder: Uri) {
-        moveConversationProject(folder, flags, id)
+    private suspend fun ChatViewModel.move(folder: Uri, access: Int = flags) {
+        moveConversationProject(folder, access, id)
         withTimeout(15_000) { uiState.first { !it.projectLoading && it.currentSessionWorkspaceId == folder.toString() } }
     }
 
-    private suspend fun moved(limit: Int = 128_000, legacy: Boolean = false): ChatViewModel {
-        val source = folder("violet")
+    private suspend fun startChat(source: Uri, limit: Int = 128_000) {
         WorkspaceSelection(app).select(source, flags)
         config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Fixture", endpoint, "fixture",
             modelContextLimit = ModelContextLimit("fixture", endpoint, limit, inputLimitKind = LimitKind.InputOnly))
         id = requireNotNull(store.create(source.toString()).id)
         store.rename(id, "Fixture")
+    }
+
+    private suspend fun moved(limit: Int = 128_000, legacy: Boolean = false): ChatViewModel {
+        val source = folder("violet")
+        startChat(source, limit)
         fun oldPrompt(text: String) = if (legacy) AgentMessage.user(text) else AgentMessage.user(text).copy(
             composerProjectScope = ComposerProjectScope.BoundProject, composerWorkspaceId = source.toString())
         val old = listOf(oldPrompt("violet-earlier"), AgentMessage.assistant("violet-earlier-answer"))
@@ -183,6 +189,105 @@ class MovedChatCompactionJiTTest {
         })
         assertTrue("The original transcript survives", store.recent(id).take(original.size) == original)
         assertTrue("The pin is not destroyed", "violet-pin" in store.archiveTail(id))
+    }
+
+    private suspend fun firstMove(first: Uri): ChatViewModel {
+        startChat(first)
+        val vm = open(store)
+        assertTrue(vm.enableModelAlarm(id))
+        assertNull(vm.submit("first-question").error)
+        assertTrue("q1-guide" in replies.single().toString())
+        vm.move(folder("q2"))
+        assertNull(vm.modelAlarms?.read(id))
+        assertNull(vm.submit("second-question").error)
+        val sent = replies.last().toString()
+        assertTrue("q2-guide" in sent)
+        assertFalse("first-question" in sent || "q1-guide" in sent)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        return vm
+    }
+
+    @Test fun moveBackKeepsTheGrantButNotTheOldModelContextOrAlarm() = runBlocking {
+        val first = folder("q1")
+        val vm = firstMove(first)
+        fun stamp() = app.contentResolver.persistedUriPermissions.single { it.uri == first }.persistedTime
+        val before = stamp()
+        vm.move(first)
+        assertNull(vm.submit("back-one").error)
+        assertNull(vm.submit("back-two").error)
+        val reopened = open(CodingSessions(app))
+        assertNull(reopened.submit("back-three").error)
+        assertEquals(before, stamp())
+        assertEquals(5, replies.size)
+        replies.drop(2).forEach { request ->
+            val sent = request.toString()
+            assertTrue("q1-guide" in sent)
+            assertFalse("q2-guide" in sent || "second-question" in sent || "first-question" in sent)
+            assertFalse(request.tools.any { it.name == "set_alarm" })
+        }
+        assertTrue(store.recent(id).any { it.text == "second-question" })
+    }
+
+    @Test fun moveBackWithARevokedAndReissuedGrantStillStopsBeforeTheProvider() = runBlocking {
+        val first = folder("q1")
+        val vm = firstMove(first)
+        app.contentResolver.releasePersistableUriPermission(first,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        vm.move(first)
+        assertTrue(vm.submit("must not send").error.orEmpty().contains("folder access changed"))
+        assertEquals(2, replies.size)
+    }
+
+    @Test fun moveBackWithReadOnlyAccessCannotReuseAReadWritePin() = runBlocking {
+        val first = folder("q1")
+        val vm = firstMove(first)
+        app.contentResolver.releasePersistableUriPermission(first, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        vm.move(first, flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION.inv())
+        assertFalse(app.contentResolver.persistedUriPermissions.single { it.uri == first }.isWritePermission)
+        assertTrue(vm.submit("must not send").error.orEmpty().contains("folder access changed"))
+        assertEquals(2, replies.size)
+    }
+
+    private suspend fun blockedReturn(first: Uri): ChatViewModel {
+        val vm = firstMove(first)
+        // Build 46 persisted the same grant a second time when picking Q1.
+        app.contentResolver.takePersistableUriPermission(first,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        vm.move(first)
+        repeat(2) { assertTrue(vm.submit("unsent-$it").error.orEmpty().contains("folder access changed")) }
+        assertEquals(2, replies.size)
+        return vm
+    }
+
+    @Test fun confirmingTheReturnedFolderStartsFreshWithoutReplayingBlockedPrompts() = runBlocking {
+        val first = folder("q1")
+        val vm = blockedReturn(first)
+        vm.move(first)
+        assertEquals("No auto resend", 2, replies.size)
+        assertNull(vm.submit("fresh-start").error)
+        val reopened = open(CodingSessions(app))
+        assertNull(reopened.submit("fresh-next").error)
+        assertEquals(4, replies.size)
+        replies.drop(2).forEach { request ->
+            val sent = request.toString()
+            assertTrue("q1-guide" in sent && "fresh-start" in sent)
+            assertFalse("unsent-" in sent || "q2-guide" in sent || "second-question" in sent || "first-question" in sent)
+            assertFalse(request.tools.any { it.name == "set_alarm" })
+        }
+        val transcript = store.recent(id)
+        assertTrue(transcript.any { it.text == "first-question" })
+        assertEquals(2, transcript.count { it.text.startsWith("unsent-") })
+    }
+
+    @Test fun aDifferentGrantAfterTheWarningCannotUseTheOldConfirmation() = runBlocking {
+        val first = folder("q1")
+        val vm = blockedReturn(first)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        app.contentResolver.releasePersistableUriPermission(first,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        vm.move(first)
+        assertTrue(vm.submit("still blocked").error.orEmpty().contains("folder access changed"))
+        assertEquals(2, replies.size)
     }
 
     @Test fun slashCompactsTheNewFolderOnlyAndReopensWithoutReactivatingTheOldArchive() = runBlocking {

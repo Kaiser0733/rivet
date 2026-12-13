@@ -404,6 +404,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     ) {
                         key(state.currentSessionId) {
                             MessageList(visibleState, chatViewModel::clearError, onOpenSettings, chatViewModel::retryProjectChanges,
+                                onReviewFolder = onOpenProjects,
                                 onDiscardProjectChanges = { confirmDiscard = state.projectIdentity },
                                 onRetryInterruptedTurn = chatViewModel::retryInterruptedTurn,
                                 onDismissInterruptedTurn = chatViewModel::dismissInterruptedTurn,
@@ -633,7 +634,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         modifier: Modifier = Modifier,
                         listState: LazyListState = rememberLazyListState(),
                         workers: List<WorkerRecord> = emptyList(),
-                        onLoadOlder: () -> Unit = {}) {
+                        onLoadOlder: () -> Unit = {},
+                        onReviewFolder: () -> Unit = {}) {
     val hasOlder = state.hasOlderMessages
     val browserState by browser.state.collectAsState()
     val backend by browser.backend.current.collectAsState()
@@ -933,12 +935,14 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         ErrorRow(error, onDismissError,
                             when (state.errorAction) {
                                 ChatErrorAction.OpenSettings -> "Open Settings"
+                                ChatErrorAction.ReviewFolder -> "Open Projects"
                                 ChatErrorAction.RetryProjectChanges -> "Try again"
                                 ChatErrorAction.RetryTurn -> "Retry"
                                 ChatErrorAction.ShowDetails, null -> null
                             },
                             when (state.errorAction) {
                                 ChatErrorAction.OpenSettings -> onOpenSettings
+                                ChatErrorAction.ReviewFolder -> onReviewFolder
                                 ChatErrorAction.RetryProjectChanges -> onRetryProjectChanges
                                 ChatErrorAction.RetryTurn -> onRetryTurn
                                 ChatErrorAction.ShowDetails, null -> null

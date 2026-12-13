@@ -357,7 +357,7 @@ data class ChatUiState(
     val conversationActivity: Map<String, ConversationActivity> = emptyMap(),
 )
 
-enum class ChatErrorAction { OpenSettings, RetryProjectChanges, RetryTurn, ShowDetails }
+enum class ChatErrorAction { OpenSettings, ReviewFolder, RetryProjectChanges, RetryTurn, ShowDetails }
 
 data class WorkerSheetState(
     val workerId: String? = null,
@@ -897,9 +897,9 @@ class ChatViewModel internal constructor(
 
     private fun taskResources(
         id: String?, workspace: SafWorkspace?, route: ComposerRoutePin,
-        project: PluginProject?, config: ProviderConfig,
+        project: PluginProject?, config: ProviderConfig, accessKey: String,
     ): TaskResources {
-        return TaskResources(id?.let(::dataEpochs), scopeKey(workspace), route,
+        return TaskResources(id?.let(::dataEpochs), accessKey, route,
             { name -> namedSkill(workspace, name) }, packs, project, config.skillBudgetBytes())
     }
 
@@ -913,6 +913,47 @@ class ChatViewModel internal constructor(
     }
 
     private fun scopeKey(workspace: SafWorkspace?): String = workspace?.tree?.toString() ?: "unbound"
+
+    private suspend fun accessKey(id: String?, workspace: SafWorkspace?, moved: Boolean): String {
+        val key = scopeKey(workspace)
+        return if (moved && id != null && workspace != null) sessions?.projectAccess(id, key) ?: key else key
+    }
+
+    private data class FolderReview(
+        val session: String, val project: String, val prior: String, val stamp: String,
+        val model: SessionModelSelection?, val generation: Long, val stopGeneration: Long,
+    )
+
+    private var folderReview: FolderReview? = null
+
+    private suspend fun SessionRun.confirmFolder(
+        review: FolderReview, store: CodingSessions, workspace: SafWorkspace,
+    ) {
+        val id = review.session
+        fun current() = selectedState === this && generation == review.generation &&
+            stopGeneration == review.stopGeneration &&
+            value.currentSessionId == id && value.currentSessionWorkspaceId == review.project &&
+            value.modelSelection == review.model && value.errorAction == ChatErrorAction.ReviewFolder &&
+            !value.streaming && runRegistry.liveOwner(id) == null && value.queuedMessageCount == 0 &&
+            !hasLiveSubagents() && inboxAccepted == null && inboxWrites[this]?.isActive != true
+        check(current())
+        val binding = checkNotNull(projectGrant(workspace))
+        val scope = dataScope(binding, grantedFolders.snapshotForRun().filter { it.grant.read })
+        check(scope.stamp == review.stamp)
+        val epochs = dataEpochs(id)
+        check(epochs.admit(review.prior, scope, safeToPin = false) == ActionDataEpochAdmission.Changed)
+        val fresh = "project-return/" + UUID.randomUUID()
+        check(epochs.admit(fresh, scope, safeToPin = true) == ActionDataEpochAdmission.Live)
+        check(current())
+        val expected = activeMessages
+        withContext(NonCancellable) {
+            val fence = store.confirmProjectReturn(id, review.project, expected, review.prior, fresh)
+            activeMessages = expected + fence
+            commandShells.forget(id)
+            update { it.copy(error = null, errorAction = null, interruptedTurn = false,
+                notice = "Folder confirmed. Send a new message to start fresh. Earlier messages are still in history.") }
+        }
+    }
 
     private fun dataScope(project: android.content.UriPermission?, folders: List<LiveFolderBinding>): ActionDataScope =
         ActionDataScope.capture(project?.let {
@@ -1568,6 +1609,16 @@ class ChatViewModel internal constructor(
                 val name = projectName(workspace)
                 val id = moveSessionId ?: state.currentSessionId
                 val store = sessions
+                val review = folderReview?.takeIf { it.session == moveSessionId && it.project == identity &&
+                    state.errorAction == ChatErrorAction.ReviewFolder && state.currentSessionWorkspaceId == identity }
+                if (moveSessionId != null) folderReview = null
+                if (review != null && store != null) {
+                    if (turnSupport("confirm returned folder") { owner.confirmFolder(review, store, workspace) } == null) {
+                        owner.update { it.copy(projectError = "Folder access changed or the chat is busy. Nothing was sent.",
+                            errorAction = null) }
+                    }
+                    return@launch
+                }
                 val saved = if (id != null && store != null) {
                     turnSupport("conversation folder save") { store.setWorkspace(id, identity) } != null
                 } else true
@@ -2271,13 +2322,15 @@ class ChatViewModel internal constructor(
                 val folderBindings = grantedFolders.snapshotForRun().filter { it.grant.read }
                 val priorPrompt = owner.activeMessages.lastOrNull { it.isHumanUserTurn }
                 val route = providerSource.composerRoutePin(snapshot.config)
+                val access = accessKey(sessionId, workspace, moved != null)
                 if ((workspaceId != null && (workspace == null || admittedProject == null)) ||
                     (workspaceId != null && priorPrompt?.composerProjectScope == ComposerProjectScope.ChatOnly) ||
                     route == null || priorPrompt?.composerRoute?.let { it != route } == true ||
                     (moved != null && priorPrompt?.composerRoute == null) ||
                     (workspaceId == null && owner.activeMessages.lastOtherProject(null) >= 0) ||
-                    dataEpochs(sessionId).admit(scopeKey(workspace), dataScope(admittedProject, folderBindings),
-                        safeToPin = owner.canAdoptLegacyDataScope(folderBindings)) != ActionDataEpochAdmission.Live) {
+                    dataEpochs(sessionId).admit(access, dataScope(admittedProject, folderBindings),
+                        safeToPin = access == scopeKey(workspace) && owner.canAdoptLegacyDataScope(folderBindings))
+                    != ActionDataEpochAdmission.Live) {
                     owner.failBeforeStart("Rivet couldn't verify this chat's saved scope for compaction. Nothing was sent.")
                     return@launchRun
                 }
@@ -2287,7 +2340,7 @@ class ChatViewModel internal constructor(
                         projectGrantMatches(admittedProject, workspace)
                     }
                 } else null
-                val resources = taskResources(sessionId, workspace, route, plugin, snapshot.config)
+                val resources = taskResources(sessionId, workspace, route, plugin, snapshot.config, access)
                 if (!resources.restore()) {
                     owner.failBeforeStart(TaskResources.RESELECT)
                     return@launchRun
@@ -3443,7 +3496,7 @@ class ChatViewModel internal constructor(
                 val project = workspace?.let { ProjectInstructions(it, java.io.File(getApplication<Application>().filesDir, "AGENTS.md")) }
                 val observedPaths = linkedMapOf(WorkspacePath.ROOT to true)
                 val omittedPaths = turnSupport("observed project paths") {
-                    if (workspaceId != null) ProjectContext.current(activeMessages, workspaceId)
+                    if (workspaceId != null) ProjectContext.current(movedHistory?.view(activeMessages) ?: activeMessages, workspaceId)
                         .values.filterNot { it.removed }.forEach { instruction ->
                             observedPaths[WorkspacePath.parse(instruction.scope).parent()] = true
                         }
@@ -3525,6 +3578,7 @@ class ChatViewModel internal constructor(
                 val capturedGrants = grantBindings.associateBy { it.grant.id }
                 val folderGrants = grantBindings.map { it.grant }
                 val liveFolderBindings = grantBindings.filter { it.grant.read }
+                val access = accessKey(sessionId, selectedWorkspace, workspaceChangedForHistory)
                 val liveScope = if (!chatOnly && !lostProject && sessionId != null) {
                     val scope = dataScope(admittedProject, liveFolderBindings)
                     val other = activeMessages.lastOtherProject(projectId)
@@ -3536,11 +3590,22 @@ class ChatViewModel internal constructor(
                     }
                     // An explicit new project starts a new model view; the original transcript
                     // and earlier scopes' pins survive. It doesn't refresh a revoked grant in place.
-                    val admission = dataEpochs(sessionId).admit(scopeKey(selectedWorkspace), scope,
-                        safeToPin = (workspaceChangedForHistory && !hasCurrentTail) ||
-                            owner.canAdoptLegacyDataScope(liveFolderBindings))
+                    val admission = dataEpochs(sessionId).admit(access, scope,
+                        safeToPin = access == scopeKey(selectedWorkspace) && (workspaceChangedForHistory &&
+                            !hasCurrentTail || owner.canAdoptLegacyDataScope(liveFolderBindings)))
                     if (admission != ActionDataEpochAdmission.Live) {
                         commandShells.forget(sessionId)
+                        if (admission == ActionDataEpochAdmission.Changed && workspaceId != null &&
+                            workspaceId == projectId && acceptedScope?.isHumanUserTurn == true &&
+                            movedHistory?.canConfirmReturn(activeMessages) == true && !retryingInterrupted &&
+                            alarm == null && goalChain == null && owner === selectedState) {
+                            folderReview = FolderReview(sessionId, workspaceId, access, scope.stamp,
+                                current.modelSelection, generation, owner.stopGeneration)
+                            failBeforeStart("This chat's folder access changed. Nothing was sent. To start fresh with " +
+                                "current permissions, use Projects → Move this chat and pick this folder again. " +
+                                "Earlier messages stay in history.", wasInterrupted, ChatErrorAction.ReviewFolder)
+                            return@admit
+                        }
                         val message = if (admission == ActionDataEpochAdmission.Unavailable)
                             "Rivet couldn't verify saved access for this chat. Nothing was sent."
                         else "This chat's folder access changed. Open a new chat to use the current folders. Your history is still here."
@@ -3560,7 +3625,7 @@ class ChatViewModel internal constructor(
                     turn.sensitive = { value -> SecretRedactor.redact(value, promptSecrets) != value }
                 }
                 val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
-                    admittedProvider, plugin, snapshot.config)
+                    admittedProvider, plugin, snapshot.config, access)
                 if (!resources.restore()) {
                     sessionId?.let(commandShells::forget)
                     failBeforeStart(TaskResources.RESELECT, wasInterrupted)
@@ -3962,15 +4027,17 @@ class ChatViewModel internal constructor(
                     val history = if (tail?.role == AgentRole.Assistant && tail.toolCalls.isNotEmpty()) {
                         activeMessages.dropLast(1)
                     } else activeMessages
+                    // An earlier visit's snapshots are absent from the model view, so they cannot suppress fresh ones.
+                    val visibleHistory = movedHistory?.view(history) ?: history
                     val setupEvents = turnSupport("initial context") {
-                        initialContext(history).filter { it.validatedContext() != null }
+                        initialContext(visibleHistory).filter { it.validatedContext() != null }
                     }.orEmpty()
                     if ((gesture != null || !retryingInterrupted && packEvent != null) &&
                         setupEvents.none { it.internalContext?.kind == com.kaiser.rivet.agent.SKILL_INVOCATION_KIND }) {
                         failBeforeStart("The selected skill couldn't be loaded. Nothing was sent.", wasInterrupted)
                         return@execute
                     }
-                    val admitted = history + setupEvents + pendingUser
+                    val admitted = visibleHistory + setupEvents + pendingUser
                     val observations = listOfNotNull(
                         if (pendingUser.isEmpty()) null else TimeContext.event(workspaceId = workspaceId),
                         if (chatOnly) null else ArchiveRecall.event(pinnedArchive, workspaceId)
@@ -4320,7 +4387,9 @@ class ChatViewModel internal constructor(
                                 turnSupport("project instructions") { project.load(observedPaths, omittedObservedPaths) }
                                     ?.let { instructions = it }
                             }
-                            (turnSupport("project context") { projectContext(candidate) }.orEmpty() +
+                            (turnSupport("project context") {
+                                projectContext(movedHistory?.view(candidate) ?: candidate)
+                            }.orEmpty() +
                                 (if (workspaceId == null) emptyList() else turnSupport("worker results") {
                                     activeSupervisor?.drainUndeliveredResults(workspaceId)
                                 }.orEmpty())).filter { it.validatedContext() != null }
@@ -4928,9 +4997,10 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private fun SessionRun.failBeforeStart(message: String, interruptedTurn: Boolean = false): Nothing? {
+    private fun SessionRun.failBeforeStart(message: String, interruptedTurn: Boolean = false,
+                                           action: ChatErrorAction = ChatErrorAction.OpenSettings): Nothing? {
         update { it.copy(streaming = false, activity = null, error = message,
-            errorAction = ChatErrorAction.OpenSettings, interruptedTurn = interruptedTurn) }
+            errorAction = action, interruptedTurn = interruptedTurn) }
         return null
     }
 

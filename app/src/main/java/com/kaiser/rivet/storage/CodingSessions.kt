@@ -256,6 +256,41 @@ internal class CodingSessions(
 
     suspend fun hasMovedHistory(id: String): Boolean = onDatabase { db -> meta(db, movedKey(id)) != null }
 
+    private fun projectAccessKey(id: String, project: String) = "return-access/$id/" + hash(project)
+
+    internal suspend fun projectAccess(id: String, project: String): String = onDatabase { db ->
+        meta(db, projectAccessKey(id, project)) ?: project
+    }
+
+    // Never point a chat at a new access pin without fencing off the old prompts in the same transaction.
+    internal suspend fun confirmProjectReturn(
+        id: String, project: String, expected: List<AgentMessage>, prior: String, fresh: String,
+    ): AgentMessage = onDatabase { db ->
+        db.beginTransaction()
+        try {
+            val key = projectAccessKey(id, project)
+            check(header(db, id).workspaceId == project && meta(db, movedKey(id)) != null)
+            check((meta(db, key) ?: project) == prior && activeMessages(db, id) == expected)
+            check(!db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1",
+                arrayOf(id)).use { it.moveToFirst() })
+            val history = MovedProjectHistory(project)
+            check(history.canConfirmReturn(expected) && !hasPendingToolCall(expected.lastOrNull()))
+            val fence = history.fence()
+            val payload = json.encodeToString(AgentMessage.serializer(), fence)
+            db.insertOrThrow("events", null, ContentValues().apply {
+                put("session_id", id); put("payload", payload); put("created_at", System.currentTimeMillis())
+            })
+            db.insertOrThrow("active_events", null, ContentValues().apply {
+                put("session_id", id); put("payload", payload)
+            })
+            AlarmStore.revoke(db, id)
+            putMeta(db, key, fresh)
+            db.execSQL("UPDATE sessions SET interrupted=0, active_generation=active_generation+1 WHERE id=?", arrayOf(id))
+            db.setTransactionSuccessful()
+            fence
+        } finally { db.endTransaction() }
+    }
+
     suspend fun setModelSelection(id: String, selection: SessionModelSelection) = withAlarmDatabase { db ->
         if (modelSelection(db, id) != selection) AlarmStore.revoke(db, id)
         val values = ContentValues().apply {
@@ -414,6 +449,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
             db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
+            db.delete("metadata", "key LIKE ?", arrayOf("return-access/$id/%"))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             db.execSQL("UPDATE sessions SET interrupted=0, summary='', active_generation=active_generation+1, updated_at=? WHERE id=?",
@@ -637,6 +673,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
             db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
+            db.delete("metadata", "key LIKE ?", arrayOf("return-access/$id/%"))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             val promptKey = "user-prompt-session/$id"
