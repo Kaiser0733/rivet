@@ -52,13 +52,17 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     }
     private val go = button(R.string.go) { navigate(address.text.toString()) }
     private val cancel = button(R.string.cancel_load) { browser.cancelLoad() }
-    private val off = button(R.string.turn_off) { browser.off() }
+    private val off = button(R.string.turn_off) { leave { browser.off() } }
     private val tabs = arrayOf(
-        button(R.string.first_tab) { browser.select(0) },
-        button(R.string.second_tab) { browser.select(1) }
+        button(R.string.first_tab) { leave { browser.select(0) } },
+        button(R.string.second_tab) { leave { browser.select(1) } }
     )
-    private val add = button(R.string.new_tab, browser::add)
-    private val close = button(R.string.close_tab, browser::close)
+    private val add = button(R.string.new_tab) {
+        if (browser.count == 2) browser.add() else leave(browser::add)
+    }
+    private val close = button(R.string.close_tab) { leave(browser::close) }
+    private val confirmation = LinearLayout(context).apply { orientation = VERTICAL }
+    private var pending: Any? = null
     private val back = button(R.string.back) { back() }
     private val forward = button(R.string.forward) { browser.history(History.FORWARD) }
     private val reload = button(R.string.reload) { browser.history(History.RELOAD) }
@@ -89,12 +93,37 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         fence.addView(controls)
         addView(fence)
         addView(row(take, give, stop))
+        addView(confirmation)
         addView(permissions)
         addView(transfers)
         addView(viewport, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(row(back, forward, reload, off))
         browser.changed = ::render
         render()
+    }
+
+    private fun leave(action: () -> Unit) {
+        if (!browser.manual) return
+        if (browser.address == null) return action()
+        cancelLeave()
+        val ticket = Any()
+        pending = ticket
+        val visit = browser.live
+        val page = browser.address
+        confirmation.addView(TextView(context).apply { setText(R.string.before_leaving) })
+        confirmation.addView(row(
+            button(R.string.stay) { cancelLeave() },
+            button(R.string.leave) {
+                if (pending !== ticket) return@button
+                cancelLeave()
+                if (browser.live === visit && browser.address == page && browser.manual) action()
+            }
+        ))
+    }
+
+    private fun cancelLeave() {
+        pending = null
+        confirmation.removeAllViews()
     }
 
     private fun navigate(text: String) {
@@ -112,6 +141,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
 
     fun detach() {
         attached = false
+        cancelLeave()
         address.text.clear()
         site.text = ""
         fence.refresh()
@@ -125,6 +155,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         val enteringPrivate = browser.notice == Notice.PRIVATE && priorNotice != Notice.PRIVATE
         if (selectedSlot != browser.slot || !human || enteringPrivate || browser.address != priorAddress ||
             priorNotice == null || browser.notice == Notice.LOST && priorNotice != Notice.LOST) {
+            cancelLeave()
             address.setText(if (human) browser.address ?: browser.parkedHome.orEmpty() else "")
         }
         priorNotice = browser.notice

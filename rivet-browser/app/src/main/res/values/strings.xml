@@ -54,4 +54,7 @@
     <string name="audio_prompt">Allow this site to play sound automatically?</string>
     <string name="allow">Allow</string>
     <string name="deny">Deny</string>
+    <string name="before_leaving">This will close the live page. Unsent forms and page history will be lost.</string>
+    <string name="stay">Stay here</string>
+    <string name="leave">Continue</string>
 </resources>
