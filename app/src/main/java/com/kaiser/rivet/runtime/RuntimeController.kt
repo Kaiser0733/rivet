@@ -1235,7 +1235,7 @@ class RuntimeController(
         val temporary = mirror.temporary.apply { mkdirs() }
         if (!home.isDirectory || !temporary.isDirectory) throw MirrorFailure("storage")
         return (baseEnvironment(home, toolchain.path(), temporary, cwd) +
-            "RIVET_WORKSPACE=${mirror.worktree.absolutePath}").toTypedArray()
+            "RIVET_WORKSPACE=${mirror.worktree.canonicalPath}").toTypedArray()
     }
 
     private fun runtimeDirectory(worktree: File, cwd: String): File {

@@ -1,5 +1,7 @@
 package com.kaiser.rivet.runtime
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.provider.DocumentsContract
@@ -12,6 +14,7 @@ import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import java.io.File
 import java.io.OutputStream
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -58,6 +61,10 @@ class BuiltinShellJiTTest {
         app.contentResolver.takePersistableUriPermission(tree, flags)
         val selection = WorkspaceSelection(app)
         selection.select(tree, flags or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        installShell(app, selection)
+    }
+
+    private fun installShell(app: Context, selection: WorkspaceSelection) {
         val runtime = RuntimeController(app, selection, ManagedProcesses())
         runtime.commandProcess = object : CommandProcess() {
             override suspend fun run(
@@ -123,6 +130,29 @@ class BuiltinShellJiTTest {
         assertEquals(root, run("pwd"))
         assertTrue(run("pwd", "sample").trim().endsWith("/sample"))
         assertEquals(root, run("pwd"))
+    }
+
+    @Test fun workspaceAndPwdUseTheSamePhysicalRootAfterResetAndInsideAFolder() = runBlocking(turn) {
+        // Android can expose the same app storage as /data/user/0 and /data/data.
+        val app = RuntimeEnvironment.getApplication()
+        val storage = app.filesDir.toPath()
+        val alias = Files.createSymbolicLink(app.cacheDir.toPath().resolve("logical-files"), storage)
+        installShell(object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = alias.toFile()
+        }, WorkspaceSelection(app))
+
+        val paths = "printf '%s\\n' \"\$RIVET_WORKSPACE\" \"\$PWD\"; pwd -P"
+        val root = run("pwd -P").trimEnd()
+        assertTrue(root.startsWith("${storage.toRealPath()}/"))
+        assertEquals(listOf(root, root, root), run(paths).trimEnd().lines())
+        run("mkdir sample")
+        val nested = listOf(root, "$root/sample", "$root/sample")
+        assertEquals(nested, run(paths, "sample").trimEnd().lines())
+        run("rivet-session")
+        run("cd sample")
+        assertEquals(nested, run(paths).trimEnd().lines())
+        assertEquals(listOf(root, root, root), run("rivet-reset >/dev/null && $paths").trimEnd().lines())
     }
 
     @Test fun exportsDoNotFollowIndependentCallsEvenWithAnExplicitCwd() = runBlocking(turn) {
