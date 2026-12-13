@@ -92,7 +92,16 @@ class ModelAlarmReceiver : BroadcastReceiver() {
         registry.scope.launch {
             try {
                 withTimeoutOrNull(8_000) {
-                    AlarmStore(app, registry.sessions).reconcile(intent.action == Intent.ACTION_TIME_CHANGED)
+                    val store = AlarmStore(app, registry.sessions)
+                    // A due job may still be batched. Only the offline check fits a receiver's budget.
+                    if (intent.action == AndroidAlarmScheduler.WAKE) {
+                        val trial = store.trial()?.pending
+                        if (trial?.probe == true && intent.dataString == "rivet-alarm:${trial.id}" &&
+                            trial.due <= System.currentTimeMillis()) {
+                            runAlarm(app, trial.id, trial.jobId, registry, fromTimer = true)
+                        }
+                    }
+                    store.reconcile(intent.action == Intent.ACTION_TIME_CHANGED)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -150,24 +159,29 @@ internal suspend fun runAlarm(
     app: Application, token: String, jobId: Int,
     registry: SessionRunRegistry = SessionRunRegistry.forApplication(app),
     network: () -> Boolean = { app.networkReady() },
+    fromTimer: Boolean = false,
     runner: (AlarmTicket) -> ChatViewModel = { ChatViewModel.forAlarm(app, registry, it) },
 ): Boolean {
     val alarms = AlarmStore(app, registry.sessions)
     val ticket = alarms.pending().singleOrNull { it.jobId == jobId && it.id == token } ?: return false
+    if (fromTimer && !ticket.probe) return false
     if (ticket.probe && !AlarmTrial.available(app)) {
         alarms.finish(ticket, AlarmPhase.Blocked, "Private local check unavailable.", pendingOnly = true)
         return false
     }
     if (System.currentTimeMillis() < ticket.due || !ticket.probe && !network()) return true
-    val vm = runner(ticket)
-    try {
-        val retry = withTimeoutOrNull(8 * 60_000L) { vm.resumeAlarm(ticket, network) }
-            ?: (alarms.read(ticket.session)?.pending == ticket)
-        if (!retry) withContext(Dispatchers.IO) {
-            AndroidAlarmScheduler(app).cancel(ticket, includeJob = false)
+    suspend fun deliver(): Boolean {
+        val vm = runner(ticket)
+        try {
+            val retry = withTimeoutOrNull(8 * 60_000L) { vm.resumeAlarm(ticket, network) }
+                ?: (alarms.read(ticket.session)?.pending == ticket)
+            if (!retry) withContext(Dispatchers.IO) {
+                AndroidAlarmScheduler(app).cancel(ticket, includeJob = fromTimer)
+            }
+            return retry
+        } finally {
+            vm.closeAlarmRunner()
         }
-        return retry
-    } finally {
-        vm.closeAlarmRunner()
     }
+    return if (ticket.probe) AlarmTrial.deliver(app, alarms, ticket, fromTimer) { deliver() } else deliver()
 }

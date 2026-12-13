@@ -23,17 +23,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.kaiser.rivet.R
 import com.kaiser.rivet.alarm.AlarmCheckNotification
 import com.kaiser.rivet.alarm.AlarmPhase
 import com.kaiser.rivet.alarm.AlarmSlot
 import com.kaiser.rivet.alarm.AlarmStore
+import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.alarm.AlarmTrial
 import com.kaiser.rivet.alarm.MAX_WAKE_REQUESTS
 import com.kaiser.rivet.chat.ChatUiState
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.ui.ProtectedControls
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -93,7 +96,7 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
                         if (trialRow?.ticket != null) {
                             Text("Target ${trialRow.ticket.timeLabel}")
                             Text(when (trialRow.phase) {
-                                AlarmPhase.Pending -> "Waiting for Android. Delivery may be late."
+                                AlarmPhase.Pending -> pendingCheckStatus(trialRow.ticket)
                                 AlarmPhase.Claimed -> "Running the local check."
                                 else -> trialRow.result
                             })
@@ -148,4 +151,20 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
             dismissButton = { TextButton(onClick = { open = false }) { Text("Close") } },
         )
     }
+}
+
+@Composable
+private fun pendingCheckStatus(ticket: AlarmTicket): String {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember(ticket) { mutableStateOf(AlarmTrial.pendingStatus(context, ticket)) }
+    LifecycleResumeEffect(ticket) {
+        status = AlarmTrial.pendingStatus(context, ticket)
+        val timer = scope.launch {
+            delay(ticket.due + AlarmTrial.WINDOW_MS + 1L - System.currentTimeMillis())
+            status = AlarmTrial.pendingStatus(context, ticket)
+        }
+        onPauseOrDispose { timer.cancel() }
+    }
+    return status
 }
