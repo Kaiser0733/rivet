@@ -23,7 +23,10 @@ import com.kaiser.rivet.storage.ContextAttempt
 import com.kaiser.rivet.storage.ContextEstimate
 import com.kaiser.rivet.storage.ContextStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -38,9 +41,17 @@ import kotlinx.coroutines.withContext
 internal fun projectionCanBeSent(after: Long, baseline: Long, ceiling: Long): Boolean =
     after < ceiling && after < baseline
 
-/** Leave room above irreducible input while ensuring a manual request actually shrinks. */
-internal fun manualCompactionTarget(current: Long, floor: Long): Long =
+private const val MANUAL_TARGET = 74_000L
+private const val MANUAL_LIMIT = 80_000L
+
+private fun halfReducible(current: Long, floor: Long) =
     floor + (current - floor).coerceAtLeast(0) / 2
+
+// The planner spends at most half the room above the pinned request on its checkpoint.
+private fun withCheckpointRoom(floor: Long) = floor + 2L * TaskState.MAX_BYTES / 3
+
+internal fun manualCompactionTarget(current: Long, floor: Long): Long =
+    minOf(halfReducible(current, floor), maxOf(MANUAL_TARGET, withCheckpointRoom(floor)))
 
 /** One model call may commit at most one active-projection rewrite. */
 internal class OneCompactionGuard {
@@ -74,9 +85,6 @@ internal class ContextPreparation(
 ) {
     var summary: String = initialSummary
         private set
-
-    // One turn may call the summariser twice: the plan it made and one retry after the
-    // stubs. Beyond that the turn stops paying for summaries that are not converging.
 
     /** Net prompt cap learned from a provider error during this turn. */
     @Volatile var learnedPromptCap: Int? = null
@@ -157,10 +165,11 @@ internal class ContextPreparation(
         }
         val budget = ContextBudget.assess(config, attempt.beforeTokens, source, learnedPromptCap,
             calibration, inputKind(messages))
-        val baseline = ContextBudget.estimateRequestTokens(requestFor(expected))
+        val baseline = if (useRequestEstimate) attempt.beforeTokens else footprint(expected)
+        val deepManual = attempt.reason == "manual" && baseline > MANUAL_LIMIT && budget.allowedInputTokens >= MANUAL_LIMIT
         val idleManual = attempt.reason == "manual" && messages.lastOrNull { it.role != AgentRole.Context }
             ?.let { it.role == AgentRole.Assistant && it.toolCalls.isEmpty() } == true
-        val minimum = (AgentContext.minimumProjection(messages, keepNewest = !idleManual)
+        val minimum = (AgentContext.minimumProjection(messages, keepNewest = !idleManual, pruneNewest = !deepManual)
             ?: throw IllegalStateException("context_headroom_unavailable")).filterNot { it.internalContext?.kind == "summary" }
         val minimumTokens = ContextBudget.estimateRequestTokens(request(minimum, ""))
         // Byte pressure is only an emergency guard now; the token budget is the gate.
@@ -179,11 +188,14 @@ internal class ContextPreparation(
         val targetTokens = minOf(
             ceilingTokens - 1,
             maxOf(budget.compactToTokens.toLong(), growthTarget, floorTokens + available / 3),
-            manualCompactionTarget(baseline, floorTokens),
+            if (deepManual) manualCompactionTarget(baseline, floorTokens) else halfReducible(baseline, floorTokens),
         )
         val requiredSavings = minOf(256L, ((baseline - floorTokens) / 4).coerceAtLeast(1))
-        val acceptableTokens = if (force && attempt.reason != "manual" || baseline >= ceilingTokens)
-            minOf(ceilingTokens - 1, baseline - 1) else minOf(ceilingTokens - 1, baseline - requiredSavings)
+        val minimumSavings = if (force && attempt.reason != "manual" || baseline >= ceilingTokens) 1L else requiredSavings
+        // Bound the final request, including prefix, memory, goal, pinned archive and actual checkpoint.
+        // A very large current question is irreducible, not permission to clip the question.
+        val acceptableTokens = minOf(ceilingTokens - 1, baseline - minimumSavings,
+            if (deepManual) maxOf(MANUAL_LIMIT, withCheckpointRoom(floorTokens)) else Long.MAX_VALUE)
         if (baseline > floorTokens) onCompactionStarted()
         val summaryBudgetTokens = minOf(TaskState.MAX_BYTES / 3L,
             (targetTokens - floorTokens).coerceAtLeast(0L) / 2)
@@ -203,12 +215,13 @@ internal class ContextPreparation(
                 baseline, targetTokens + 1)?.let { return it }
         }
         // Old successful tool bodies can be removed without asking a model or changing history.
-        val pruned = AgentContext.pruneOldResults(messages, protectedTailBytes = 48 * 1024)
+        // First try a free cut. Protect roughly 60k tokens of recent results on a deep cut.
+        val pruned = AgentContext.pruneOldResults(messages, protectedTailBytes = if (deepManual) 180 * 1024 else 48 * 1024)
         if (pruned != null) {
             commitStub(durableStore, expected, pruned, stubCheckpoint, attempt, baseline, targetTokens + 1)?.let { return it }
         }
         var aggressivePruned: List<AgentMessage>? = null
-        if (AgentContext.canStubAggressively(messages)) {
+        if (!deepManual && AgentContext.canStubAggressively(messages)) {
             for ((tailBytes, protectLatest) in listOf(16 * 1024 to true, 0 to true, 0 to false)) {
                 val stubbed = AgentContext.pruneOldResults(
                     messages,
@@ -234,7 +247,6 @@ internal class ContextPreparation(
             }
         }
         val targetPlan = plan(targetTokens, summaryBudgetTokens)
-        val ceilingPlan = plan(acceptableTokens, summaryBudgetCeiling)
         if (targetPlan == null) {
             val shortened = if (summary.isNotBlank() && summaryLimitBytes > 0)
                 pinned.fit(summaryLimitBytes)?.encode() else null
@@ -245,13 +257,22 @@ internal class ContextPreparation(
                 }
             }
         }
-        for ((plan, budget) in listOf(targetPlan to summaryBudgetTokens, ceilingPlan to summaryBudgetCeiling).distinct()) {
-            if (plan == null || plan.retained == messages) continue
+        // A second binary search projects the entire tail repeatedly. Only plan the
+        // fallback when needed; a deep manual cut must never pay a second time.
+        val plans = sequence {
+            targetPlan?.let { yield(it to summaryBudgetTokens) }
+            if (!deepManual || targetPlan == null) {
+                plan(acceptableTokens, summaryBudgetCeiling)?.let { yield(it to summaryBudgetCeiling) }
+            }
+        }
+        for ((plan, budget) in plans.distinct()) {
+            if (plan.retained == messages) continue
             val state = try {
                 // A helper must not recover a registered value masked on the main wire,
                 // including via the checkpoint's local quotes and archive keywords.
-                val safeRows = plan.removed.map { SecretRedactor.redact(it, redactions) }
-                mergeCheckpoint(previous, goal, safeRows, id, inputLimitBytes, (budget * 3).toInt())
+                fun safeEvents() = plan.removed.map { SecretRedactor.redact(it, redactions) }
+                val safeRows = if (deepManual) withContext(Dispatchers.Default) { safeEvents() } else safeEvents()
+                mergeCheckpoint(previous, goal, safeRows, id, inputLimitBytes, (budget * 3).toInt(), deepManual)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -259,17 +280,22 @@ internal class ContextPreparation(
                 recordFailure(durableStore, id, attempt, e.message?.takeIf { it.startsWith("context_") }
                     ?: e.javaClass.simpleName)
                 break
-            } ?: continue
-            val after = ContextBudget.estimateRequestTokens(projectedRequest(messages, plan.retained, state))
-            if (projectionCanBeSent(after, baseline, acceptableTokens + 1)) {
-                return commit(durableStore, expected, plan.retained, state, attempt.copy(afterTokens = after),
-                    summaryCoversRemoved = true)
             }
+            if (state != null) {
+                val after = ContextBudget.estimateRequestTokens(projectedRequest(messages, plan.retained, state))
+                if (projectionCanBeSent(after, baseline, acceptableTokens + 1)) {
+                    // A bounded digest must never authorize trimming the original archive.
+                    return commit(durableStore, expected, plan.retained, state, attempt.copy(afterTokens = after),
+                        summaryCoversRemoved = !deepManual)
+                }
+            }
+            if (deepManual) throw IllegalStateException("context_headroom_unavailable")
         }
 
-        val fallbackStubbed = aggressivePruned
-            ?: AgentContext.pruneOldResults(messages, protectedTailBytes = 0, minimumSavingsBytes = 256, protectLatestToolGroup = false)
-            ?: pruned
+        val fallbackStubbed = if (deepManual) pruned else {
+            aggressivePruned ?: AgentContext.pruneOldResults(messages, protectedTailBytes = 0,
+                minimumSavingsBytes = 256, protectLatestToolGroup = false) ?: pruned
+        }
         if (fallbackStubbed != null) {
             commitStub(durableStore, expected, fallbackStubbed, stubCheckpoint, attempt, baseline, acceptableTokens + 1)
                 ?.let { return it }
@@ -320,7 +346,8 @@ internal class ContextPreparation(
         request(ProjectContext.projection(source, retained, state, workspaceId), state)
 
     private suspend fun mergeCheckpoint(previous: TaskCheckpoint, goal: String, removed: List<AgentMessage>,
-                                        id: String, inputLimitBytes: Int, summaryLimitBytes: Int): String? {
+                                        id: String, inputLimitBytes: Int, summaryLimitBytes: Int,
+                                        singlePass: Boolean): String? {
         if (goal.toByteArray(Charsets.UTF_8).size >= summaryLimitBytes) return null
         val instruction = "$CHECKPOINT_INSTRUCTION Aim for at most $summaryLimitBytes UTF-8 bytes."
         val emptyRequest = AgentRequest(config.model, listOf(AgentMessage.user("")),
@@ -340,22 +367,26 @@ internal class ContextPreparation(
         }
         val chunkBudget = availableInputBytes - oldSection.toByteArray(Charsets.UTF_8).size - newHeader.length
         if (chunkBudget <= 0) throw IllegalStateException("context_headroom_unavailable")
-        val chunks = try { AgentContext.summaryChunks(removed, chunkBudget) }
-            catch (_: IllegalArgumentException) { throw IllegalStateException("context_headroom_unavailable") }
-        if (chunks.isEmpty()) throw IllegalStateException("context_headroom_unavailable")
+        val digest = try {
+            if (singlePass) withContext(Dispatchers.Default) {
+                AgentContext.summaryChunks(removed, chunkBudget, singlePass = true, redactions = redactions)
+            } else AgentContext.summaryChunks(removed, chunkBudget, redactions = redactions)
+        } catch (_: IllegalArgumentException) { throw IllegalStateException("context_headroom_unavailable") }
+        if (digest.chunks.isEmpty()) throw IllegalStateException("context_headroom_unavailable")
         var merged = previous
-        chunks.forEachIndexed { index, chunk ->
-            val input = buildString {
+        digest.chunks.forEachIndexed { index, chunk ->
+            val input = SecretRedactor.redact(buildString {
                 if (index == 0) append(oldSection)
                 append(newHeader).append(chunk)
-            }
+            }, redactions)
             if (input.toByteArray(Charsets.UTF_8).size > availableInputBytes) {
                 throw IllegalStateException("context_headroom_unavailable")
             }
-            merged = merged.merge(summarizeOnce(SecretRedactor.redact(input, redactions), instruction, allowed, id), goal)
+            merged = merged.merge(summarizeOnce(input, instruction, allowed, id), goal)
         }
+        currentCoroutineContext().ensureActive()
         val archive = (ArchiveRecall.breadcrumbs(removed) + merged.archiveIndex).distinct()
-        return merged.copy(archiveIndex = archive)
+        return merged.copy(archiveIndex = archive, omitted = merged.omitted || digest.abbreviated)
             .withUserAnchors(removed).fit(summaryLimitBytes)?.encode()
     }
 

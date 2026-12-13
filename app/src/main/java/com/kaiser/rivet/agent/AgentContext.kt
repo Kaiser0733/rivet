@@ -226,21 +226,23 @@ internal object AgentContext {
                 upper = middle - 1
             } else lower = middle + 1
         }
-        val kept = retained(boundary ?: return null)
-        val removed = sourceGroups.indices.filterNot { it in kept }.flatMap(sourceGroups::get)
+        val firstKept = boundary ?: return null
+        val kept = retained(firstKept)
+        val removed = (0 until firstKept).filterNot { it == latestUser }.flatMap(sourceGroups::get)
         if (removed.isEmpty()) return null
         val tail = kept.flatMap(groups::get)
         return ContextPlan(tail, "", serializedBytes(messages), serializedBytes(tail), removed)
     }
 
-    fun minimumProjection(messages: List<AgentMessage>, keepNewest: Boolean = true): List<AgentMessage>? {
+    fun minimumProjection(messages: List<AgentMessage>, keepNewest: Boolean = true,
+                          pruneNewest: Boolean = true): List<AgentMessage>? {
         val groups = completeGroups(messages)?.filter { it.singleOrNull()?.role != AgentRole.Context } ?: return null
         if (groups.isEmpty()) return ProjectContext.projection(messages, emptyList())
         val newest = groups.lastIndex
         val latestUser = groups.indexOfLast { it.singleOrNull()?.role == AgentRole.User }
         val retained = (setOfNotNull(latestUser.takeIf { it >= 0 }, newest.takeIf { keepNewest }).sorted()).flatMap { index ->
             val group = groups[index]
-            if (group.size == 2) pruneToolGroup(group) else group
+            if (pruneNewest && group.size == 2) pruneToolGroup(group) else group
         }
         return ProjectContext.projection(messages, retained)
     }
@@ -270,39 +272,92 @@ internal object AgentContext {
 
     fun validGroups(messages: List<AgentMessage>): Boolean = completeGroups(messages) != null
 
-    /** Complete-group chunks for multi-pass switch-down summarisation. */
-    fun summaryChunks(messages: List<AgentMessage>, maxBytes: Int): List<String> {
+    data class SummaryInput(val chunks: List<String>, val abbreviated: Boolean = false)
+
+    /** Keep full switch-down chunks. A deep manual cut gets a single helper budget. */
+    fun summaryChunks(messages: List<AgentMessage>, maxBytes: Int, singlePass: Boolean = false,
+                      redactions: Collection<String> = emptyList()): SummaryInput {
         require(maxBytes > 0)
         val groups = completeGroups(messages)
             ?: throw IllegalArgumentException("summary_input_limit")
-        if (groups.isEmpty()) return emptyList()
         val chunks = mutableListOf<String>()
         val current = StringBuilder()
+        var used = 0
+        var abbreviated = false
         fun flush() {
             if (current.isNotEmpty()) {
                 chunks += current.toString()
                 current.setLength(0)
+                used = 0
             }
         }
         for (group in groups) {
             var row: String? = null
+            var bytes = 0
             for ((detailLimit, includeToolBody) in listOf(1200 to true, 1200 to false, 600 to false,
                     240 to false, 80 to false, 24 to false, 0 to false)) {
-                val candidate = summarizeGroup(group, detailLimit, includeToolBody)
-                if (candidate.isNotEmpty() && candidate.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+                val candidate = summarizeGroup(group, detailLimit, includeToolBody, redactions)
+                bytes = candidate.toByteArray(Charsets.UTF_8).size
+                if (bytes in 1..maxBytes) {
+                    if (singlePass && (!includeToolBody || group.any { message ->
+                            message.text.length > detailLimit ||
+                                message.toolResults.any { it.content.length > TOOL_RESULT_PRUNE_THRESHOLD }
+                        })) abbreviated = true
                     row = candidate
                     break
                 }
             }
-            if (row == null) throw IllegalArgumentException("summary_input_limit")
-            if (current.isNotEmpty() &&
-                current.toString().toByteArray(Charsets.UTF_8).size + row.toByteArray(Charsets.UTF_8).size > maxBytes) {
-                flush()
+            if (singlePass && (row == null || used + bytes > maxBytes)) {
+                return SummaryInput(listOf(digest(groups, maxBytes, redactions)), abbreviated = true)
             }
+            if (row == null) throw IllegalArgumentException("summary_input_limit")
+            if (used + bytes > maxBytes) flush()
             current.append(row)
+            used += bytes
         }
         flush()
-        return chunks
+        return SummaryInput(chunks, abbreviated)
+    }
+
+    /** Reserve whole call/result records first. Share the rest across the conversation,
+     * rather than filling the entire helper with a few old tool bodies. */
+    private fun digest(groups: List<List<AgentMessage>>, maxBytes: Int, redactions: Collection<String>): String {
+        val header = "[Abbreviated events. Omitted details remain in the conversation.]\n"
+        val gap = "[Additional complete groups omitted.]\n"
+        val budget = maxBytes - header.length - gap.length
+        require(budget > 0)
+        val tools = groups.map { group ->
+            if (group.size == 2) summarizeGroup(group, 160, false, redactions, digest = true) else null
+        }
+        var room = budget - tools.sumOf { it?.toByteArray()?.size ?: 0 }
+        var remaining = tools.count { it == null }
+        val rows = groups.mapIndexed { i, group ->
+            tools[i] ?: run {
+                val limit = maxOf(48, room / remaining--)
+                val message = group.single()
+                val role = if (message.role == AgentRole.User) "USER: " else "ASSISTANT: "
+                val text = redact(message.text)
+                val allowance = limit - role.length - 1
+                val preview = if (text.toByteArray().size <= allowance) text else {
+                    // Include conclusions as well as openings, without splitting a Unicode scalar.
+                    val end = text.takeLast(allowance).dropWhile { it.isLowSurrogate() }
+                    val tail = InternalContext.clampUtf8(end.reversed(), allowance / 3).reversed()
+                    InternalContext.clampUtf8(text, allowance, " [...] " + tail)
+                }
+                "$role$preview\n".also { room -= it.toByteArray().size }
+            }
+        }
+        if (room >= 0) return header + rows.joinToString("")
+        // Pathological event counts or very large parallel tool groups: never split a pair,
+        // fabricate coverage or silently take only the end of the transcript.
+        fun edge(sequence: Sequence<String>): List<String> {
+            var left = budget / 2
+            return sequence.takeWhile { left -= it.toByteArray().size; left >= 0 }.toList()
+        }
+        val first = edge(rows.asSequence())
+        val last = edge(rows.asReversed().asSequence())
+        require(first.isNotEmpty() || last.isNotEmpty())
+        return header + first.joinToString("") + gap + last.asReversed().joinToString("")
     }
 
     fun summarizeInput(messages: List<AgentMessage>, maxBytes: Int = SUMMARY_INPUT_BYTES): String {
@@ -339,7 +394,8 @@ internal object AgentContext {
         return result
     }
 
-    private fun summarizeGroup(group: List<AgentMessage>, detailLimit: Int, includeToolBody: Boolean): String = buildString {
+    private fun summarizeGroup(group: List<AgentMessage>, detailLimit: Int, includeToolBody: Boolean,
+                               redactions: Collection<String> = emptyList(), digest: Boolean = false): String = buildString {
         for (message in group) {
             when (message.role) {
                 AgentRole.Context -> append("INTERNAL CONTEXT: ").append(clipped(message.internalContext?.scope.orEmpty(), 160)).append('\n')
@@ -353,20 +409,23 @@ internal object AgentContext {
                         append("ASSISTANT: [empty response]\n")
                     }
                     message.toolCalls.forEach { call ->
-                        append("TOOL CALL: ").append(clipped(call.name, 160))
-                        toolTarget(call, detailLimit)?.let { append(' ').append(it) }
+                        append("TOOL CALL: ").append(clipped(SecretRedactor.redact(call.name, redactions), 160))
+                        toolTarget(call, detailLimit, redactions)?.let { append(' ').append(it) }
                         append('\n')
                     }
                 }
                 AgentRole.Tool -> message.toolResults.forEach { result ->
-                    append("TOOL RESULT: ").append(clipped(result.name, 160)).append(' ')
-                    if (result.name == "run_command") append(commandSummary(result))
+                    append("TOOL RESULT: ").append(clipped(SecretRedactor.redact(result.name, redactions), 160)).append(' ')
+                    if (result.name == "run_command") append(commandSummary(result, redactions))
                     else append(if (result.error) "error " else "ok ")
                         .append(clipped(result.summary, minOf(180, detailLimit)))
                     if (includeToolBody) {
                         append('\n').append(prePruneToolResult(redact(result.content)))
                     } else if (result.content.isNotEmpty()) {
-                        append(" [body omitted for input budget]")
+                        if (digest && (result.error || result.summary == result.name && result.name != "run_command")) {
+                            append(' ').append(clipped(result.content, 100))
+                        }
+                        append(if (digest) " [excerpt]" else " [body omitted for input budget]")
                     }
                     append('\n')
                 }
@@ -390,7 +449,7 @@ internal object AgentContext {
         return markers.firstOrNull { it.toByteArray(Charsets.UTF_8).size <= maxBytes }
     }
 
-    private fun commandSummary(result: AgentToolResult): String {
+    private fun commandSummary(result: AgentToolResult, redactions: Collection<String>): String {
         val value = parseObject(result.content)
         val exitCode = (value?.get("exit_code") as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
         val timedOut = (value?.get("timed_out") as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
@@ -406,11 +465,11 @@ internal object AgentContext {
             if (value == null) append(" status=malformed")
             append(" exit_code=").append(exitCode ?: "unknown")
             append(" timed_out=").append(timedOut ?: "unknown")
-            append(" sync=").append(sync?.let { clipped(it, 40) } ?: "unknown")
+            append(" sync=").append(sync?.let { clipped(SecretRedactor.redact(it, redactions), 40) } ?: "unknown")
             append(" stdout_truncated=").append(stdoutTruncated ?: "unknown")
             append(" stderr_truncated=").append(stderrTruncated ?: "unknown")
             (value?.get("sync_path") as? JsonPrimitive)?.content?.let {
-                append(" sync_path=").append(clipped(it, 120))
+                append(" sync_path=").append(clipped(SecretRedactor.redact(it, redactions), 120))
             }
         }
     }
@@ -433,13 +492,14 @@ internal object AgentContext {
         null
     }
 
-    private fun toolTarget(call: AgentToolCall, maxChars: Int = 200): String? {
+    private fun toolTarget(call: AgentToolCall, maxChars: Int, redactions: Collection<String>): String? {
         val fields = try { Json.parseToJsonElement(call.arguments).jsonObject }
             catch (_: IllegalArgumentException) { return null }
         val path = listOf("path", "cwd", "destination").firstNotNullOfOrNull { key ->
             (fields[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
         }
-        if (path != null) return clipped(path, maxChars)
+        // Mask the decoded target before clipping can split a registered value.
+        if (path != null) return clipped(SecretRedactor.redact(path, redactions), maxChars)
         return null
     }
 
