@@ -8,7 +8,8 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.viewModelScope
@@ -23,7 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.*
@@ -34,7 +37,7 @@ import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w360dp-h720dp")
+@Config(sdk = [33], qualifiers = "w360dp-h720dp")
 class BrowserSettingsJiTTest {
     @get:Rule val compose = createComposeRule()
     @Before fun useTestDispatcher() = Dispatchers.setMain(Dispatchers.Unconfined)
@@ -61,9 +64,11 @@ class BrowserSettingsJiTTest {
             }
         }
         try {
+            runBlocking { withTimeout(10_000) { chat.uiState.first { it.ready && !it.projectLoading } } }
             compose.setContent { if (visible.value) RivetApp("test", chat, providers, models) }
-            compose.onNodeWithContentDescription("Open sidebar").performClick()
-            compose.onNodeWithText("Settings").performClick()
+            compose.onNodeWithContentDescription("Open sidebar").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Settings").performSemanticsAction(SemanticsActions.OnClick)
+            await("Browser memory")
             tap("Choose app")
             if (companionSelected) {
                 await("Using Rivet Browser")

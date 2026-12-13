@@ -43,9 +43,11 @@ class BrowserCompanionRunJiTTest {
     @Test fun missingCompanionDoesNotOpenWebViewThroughExistingSession() {
         chooseCompanion()
         val browser = BrowserRuntime.forApp(app, null)
-        browser.userOpen()
-        assertFalse(browser.state.value.visible)
-        assertFalse(browser.state.value.rendererVisible)
+        try {
+            browser.userOpen()
+            assertFalse(browser.state.value.visible)
+            assertFalse(browser.state.value.rendererVisible)
+        } finally { browser.close() }
     }
 
     @Test fun absentCompanionDoesNotAdvertiseWebView() = turn(companion = true)
