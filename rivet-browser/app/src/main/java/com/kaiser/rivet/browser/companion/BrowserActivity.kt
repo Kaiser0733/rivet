@@ -1,61 +1,66 @@
 package com.kaiser.rivet.browser.companion
 
 import android.app.Activity
-import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
-import com.kaiser.rivet.browser.companion.control.BrowserControl
-import com.kaiser.rivet.browser.companion.engine.UnavailableBrowser
 
-// Not registered or launchable until an actual renderer and the privacy gates qualify.
 internal class BrowserActivity : Activity() {
-    private val browser = ManualBrowser(BrowserControl(), UnavailableBrowser)
-    private val idleCheck = Runnable { browser.checkIdle() }
     private lateinit var chrome: BrowserChrome
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(null)
+        // A launcher is not a command channel. Never restore Android's saved view hierarchy.
+        intent = Intent()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
-        chrome = BrowserChrome(this, browser)
+        chrome = BrowserProcess.open(this)
+        chrome.isSaveFromParentEnabled = false
         chrome.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (Build.VERSION.SDK_INT >= 30) {
             chrome.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         }
-        setContentView(chrome)
-        browser.changed = {
-            chrome.render()
-            chrome.removeCallbacks(idleCheck)
-            browser.remaining()?.let { chrome.postDelayed(idleCheck, it) }
+        if (Build.VERSION.SDK_INT >= 35) {
+            chrome.setOnApplyWindowInsetsListener { view, insets ->
+                val mask = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
+                val safe = insets.getInsets(mask)
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                WindowInsets.CONSUMED
+            }
         }
+        setContentView(chrome)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(Intent())
     }
 
     override fun onStart() {
         super.onStart()
-        browser.activity(true)
+        BrowserProcess.visible(chrome, true)
     }
 
     override fun onStop() {
-        browser.activity(false)
+        BrowserProcess.visible(chrome, false)
         super.onStop()
-    }
-
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) browser.off(pressure = true)
     }
 
     @Deprecated("No history dispatch from watch mode")
     override fun onBackPressed() {
-        if (!chrome.back()) finish()
+        if (!chrome.back()) moveTaskToBack(true)
+    }
+
+    @Deprecated("Manual document picker only")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (resultCode == RESULT_OK) BrowserProcess.result(chrome, requestCode, data)
+        else BrowserProcess.result(chrome, requestCode, null)
     }
 
     override fun onDestroy() {
-        chrome.removeCallbacks(idleCheck)
-        browser.changed = {}
+        BrowserProcess.detach(chrome)
         super.onDestroy()
     }
 }

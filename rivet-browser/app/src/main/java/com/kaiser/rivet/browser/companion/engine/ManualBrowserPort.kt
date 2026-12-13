@@ -15,6 +15,8 @@ internal sealed interface Navigation {
 // Commands are local nonblocking handoffs. A closed tab must stop before another can open.
 internal interface ManualBrowserPort {
     val available: Boolean
+    val resident: Boolean get() = false
+    fun cancelLoad(visit: TabVisit) {}
     fun openBlank(visit: TabVisit): Boolean
     fun release(visit: TabVisit): Boolean
     fun navigate(load: Load, command: Navigation): Boolean

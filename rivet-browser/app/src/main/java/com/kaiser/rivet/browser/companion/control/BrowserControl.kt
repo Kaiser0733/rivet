@@ -3,7 +3,7 @@ package com.kaiser.rivet.browser.companion.control
 import com.kaiser.rivet.browser.ipc.BrowserWire.State
 import java.util.UUID
 
-internal class BrowserControl {
+internal class BrowserControl(private val statusOnly: Boolean = false) {
     enum class Owner { OFF, USER, HAND_BACK, AGENT, REVOKING }
 
     class Chrome(
@@ -25,7 +25,7 @@ internal class BrowserControl {
     @Synchronized
     fun state(): State = when {
         binding == null || owner == Owner.OFF -> State.DETACHED
-        page?.privacy != PageClass.PUBLIC -> State.PRIVATE
+        statusOnly || page?.privacy != PageClass.PUBLIC -> State.PRIVATE
         checkResult -> State.CHECK_RESULT
         owner == Owner.AGENT -> State.WATCH
         paused != null || owner != Owner.USER -> State.PAUSED
@@ -41,7 +41,7 @@ internal class BrowserControl {
         val resume = owner == Owner.USER && !checkResult && grant != null &&
             grant.binding == binding && grant.task == paused && grant.page.tab == tab &&
             page?.tab == tab && page?.privacy == PageClass.PUBLIC && page?.scope == grant.page.scope
-        return Chrome(owner, paused != null, resume, binding != null && checkResult)
+        return Chrome(owner, paused != null, resume, !statusOnly && binding != null && checkResult)
     }
 
     @Synchronized
@@ -50,11 +50,18 @@ internal class BrowserControl {
         return offer(binding ?: return null, paused ?: return null, page ?: return null)
     }
 
-    @Synchronized
     fun manual(send: () -> Unit): Boolean {
-        if (owner != Owner.USER) return false
-        send()
-        return true
+        // Only the main thread can change personal ownership. Don't hold Binder status behind Gecko startup.
+        if (statusOnly) {
+            if (!humanInputAllowed()) return false
+            send()
+            return true
+        }
+        return synchronized(this) {
+            if (owner != Owner.USER) return false
+            send()
+            true
+        }
     }
 
     @Synchronized
@@ -68,6 +75,7 @@ internal class BrowserControl {
     fun disconnect(channel: UUID): Revocation? {
         if (channel != binding) return null
         binding = null
+        if (statusOnly) return null
         return revoke(stop = true)
     }
 
@@ -105,7 +113,7 @@ internal class BrowserControl {
 
     @Synchronized
     fun offer(channel: UUID, task: BrowserTask, reviewed: BrowserPage): HandBack? {
-        if (binding != channel || owner != Owner.USER || checkResult) return null
+        if (statusOnly || binding != channel || owner != Owner.USER || checkResult) return null
         if (paused != null && paused != task) return null
         if (reviewed != page || reviewed.privacy != PageClass.PUBLIC) return null
         val prior = lastGrant?.page

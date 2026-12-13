@@ -7,6 +7,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
+import com.kaiser.rivet.browser.companion.BrowserProcess
 import com.kaiser.rivet.browser.companion.control.BrowserControl
 import com.kaiser.rivet.browser.companion.privacy.SafeBrowserDiagnostics
 import com.kaiser.rivet.browser.companion.privacy.SafeBrowserDiagnostics.Event
@@ -22,14 +23,14 @@ import com.kaiser.rivet.browser.ipc.fitsBrowserWire
 import java.util.UUID
 
 class BrowserBridgeService : Service() {
-    private val control = BrowserControl()
     private var endpoint: BrowserEndpoint? = null
 
     override fun onBind(intent: Intent): IBinder? {
+        if (!BrowserProcess.bridgeEnabled) return null
         val target = intent.component ?: return null
         if (target.packageName != BROWSER || target.className != BRIDGE) return null
         val pair = BrowserPeerIdentity.onDevice(this) ?: return null
-        return BrowserEndpoint(control) { uid ->
+        return BrowserEndpoint(BrowserProcess.control) { uid ->
             checkPermission(PERMISSION, -1, uid) == PackageManager.PERMISSION_GRANTED &&
                 pair.accepts(uid, Process.myUid(), BROWSER)
         }.also { endpoint = it }

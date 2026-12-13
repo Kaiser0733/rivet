@@ -9,6 +9,7 @@ internal class BrowserTabs(
     enum class Result { CHANGED, SAME, FULL, HELD }
     private class Slot(val id: UUID = UUID.randomUUID(), var unavailable: Boolean = false) {
         var visited = false
+        var home: String? = null
     }
 
     private val slots = MutableList(restored?.count ?: 1) { Slot(unavailable = restored != null) }
@@ -20,6 +21,12 @@ internal class BrowserTabs(
     val current get() = slots[selected].id
     val count get() = slots.size
     val unavailable get() = slots[selected].unavailable
+
+    val home get() = slots[selected].home.takeIf { unavailable }
+
+    fun rememberHome(visit: TabVisit, origin: String?) {
+        if (visit === live) slots[selected].home = origin
+    }
 
     fun layout() = BrowserProfileStore.Layout(count, selected)
 

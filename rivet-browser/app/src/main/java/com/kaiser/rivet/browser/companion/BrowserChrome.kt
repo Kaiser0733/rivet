@@ -2,6 +2,8 @@ package com.kaiser.rivet.browser.companion
 
 import android.content.Context
 import android.text.InputType
+import android.text.TextUtils
+import android.view.inputmethod.InputMethodManager
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -14,12 +16,26 @@ import com.kaiser.rivet.browser.companion.control.BrowserControl.Owner
 import com.kaiser.rivet.browser.companion.engine.Navigation.History
 
 internal class BrowserChrome(context: Context, private val browser: ManualBrowser) : LinearLayout(context) {
+    private var attached = true
     private val status = TextView(context).apply {
-        textSize = 18f
+        textSize = 14f
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val site = TextView(context).apply { isSaveEnabled = false }
-    private val fence = HumanInputFence(context) { browser.manual }
+    private val site = TextView(context).apply {
+        isSaveEnabled = false
+        textDirection = TEXT_DIRECTION_LTR
+        setSingleLine()
+        ellipsize = TextUtils.TruncateAt.START
+        setTextIsSelectable(true)
+    }
+    private val warning = TextView(context).apply {
+        setText(R.string.save_layout_failed)
+        visibility = GONE
+    }
+    val viewport = HumanInputFence(context) { attached && browser.manual && browser.origin != null && !browser.loading }
+    val permissions = LinearLayout(context).apply { orientation = VERTICAL }
+    val transfers = LinearLayout(context).apply { orientation = VERTICAL }
+    private val fence = HumanInputFence(context) { attached && browser.manual }
     private val address = EditText(context).apply {
         setHint(R.string.address)
         isSingleLine = true
@@ -30,11 +46,13 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_GO) return@setOnEditorActionListener false
-            browser.go(text.toString())
+            navigate(text.toString())
             true
         }
     }
-    private val go = button(R.string.go) { browser.go(address.text.toString()) }
+    private val go = button(R.string.go) { navigate(address.text.toString()) }
+    private val cancel = button(R.string.cancel_load) { browser.cancelLoad() }
+    private val off = button(R.string.turn_off) { browser.off() }
     private val tabs = arrayOf(
         button(R.string.first_tab) { browser.select(0) },
         button(R.string.second_tab) { browser.select(1) }
@@ -48,42 +66,82 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private val give = button(R.string.hand_back, browser::handBack)
     private val stop = button(R.string.stop_work, browser::stop)
     private var selectedSlot = browser.slot
+    private var priorNotice: Notice? = null
+    private var priorAddress: String? = null
+    private val base = (8 * resources.displayMetrics.density).toInt()
 
     init {
         orientation = VERTICAL
-        val inset = (12 * resources.displayMetrics.density).toInt()
-        setPadding(inset, inset, inset, inset)
+        status.setPadding(base, base, base, 0)
+        site.setPadding(base, 0, base, 0)
+        warning.setPadding(base, 0, base, 0)
+        addView(warning)
         addView(status)
         addView(site)
         val controls = LinearLayout(context).apply {
             orientation = VERTICAL
             addView(row(tabs[0], tabs[1], add, close))
-            addView(row(address, go).apply {
+            addView(row(address, go, cancel).apply {
                 (address.layoutParams as LayoutParams).weight = 4f
             })
-            addView(row(back, forward, reload))
+
         }
         fence.addView(controls)
         addView(fence)
         addView(row(take, give, stop))
+        addView(permissions)
+        addView(transfers)
+        addView(viewport, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(row(back, forward, reload, off))
         browser.changed = ::render
         render()
     }
 
-    fun back(): Boolean = browser.history(History.BACK)
+    private fun navigate(text: String) {
+        if (!attached || !browser.manual || browser.loading) return
+        browser.go(text)
+        if (browser.loading) {
+            address.clearFocus()
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+        }
+    }
+
+    fun warnLayout(failed: Boolean) = warning.visible(failed)
+
+    fun back(): Boolean = attached && browser.history(History.BACK)
+
+    fun detach() {
+        attached = false
+        address.text.clear()
+        site.text = ""
+        fence.refresh()
+        viewport.refresh()
+    }
 
     fun render() {
+        if (!attached) return
         val state = browser.chrome
         val human = browser.manual
-        if (selectedSlot != browser.slot || !human || browser.notice == Notice.PRIVATE) {
-            address.text.clear()
+        val enteringPrivate = browser.notice == Notice.PRIVATE && priorNotice != Notice.PRIVATE
+        if (selectedSlot != browser.slot || !human || enteringPrivate || browser.address != priorAddress ||
+            priorNotice == null || browser.notice == Notice.LOST && priorNotice != Notice.LOST) {
+            address.setText(if (human) browser.address ?: browser.parkedHome.orEmpty() else "")
         }
+        priorNotice = browser.notice
+        priorAddress = browser.address
         selectedSlot = browser.slot
         status.setText(message(state.owner, state.checkResult, state.paused))
         site.text = browser.origin.takeIf { human }.orEmpty()
         site.visible(site.text.isNotEmpty())
         fence.refresh()
-        listOf(address, go, add, close).forEach { it.isEnabled = human }
+        viewport.refresh()
+        viewport.visibility = if (browser.origin != null && !browser.loading) VISIBLE else INVISIBLE
+        listOf(add, close, off).forEach { it.isEnabled = human }
+        address.isEnabled = human && !browser.loading
+        go.isEnabled = address.isEnabled
+        go.visible(!browser.loading)
+        cancel.visible(browser.loading)
+        cancel.isEnabled = human && browser.loading
         tabs.forEachIndexed { index, button ->
             button.visible(index < browser.count)
             button.isSelected = index == browser.selected
@@ -111,6 +169,14 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             notice == Notice.HELD -> R.string.held
             notice == Notice.FULL -> R.string.full
             notice == Notice.INVALID -> R.string.invalid
+            notice == Notice.RESTORE && browser.parkedHome != null -> R.string.parked
+            notice == Notice.BLOCKED -> R.string.blocked
+            notice == Notice.DENIED -> R.string.permission_denied
+            notice == Notice.FILE_LIMIT -> R.string.file_limit
+            notice == Notice.POPUP -> R.string.popup
+            notice == Notice.REPOST -> R.string.repost
+            notice == Notice.CANCELLED -> R.string.cancelled
+            notice == Notice.LOST -> R.string.lost
             notice == Notice.FAILED -> R.string.failed
             notice == Notice.BUSY -> R.string.loading
             notice == Notice.RESTORE -> R.string.restore
@@ -124,7 +190,11 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private fun button(label: Int, action: () -> Unit) = Button(context).apply {
         setText(label)
         isAllCaps = false
-        setOnClickListener { action() }
+        textSize = 14f
+        minimumHeight = (48 * resources.displayMetrics.density).toInt()
+        val gap = (4 * resources.displayMetrics.density).toInt()
+        setPadding(gap, 0, gap, 0)
+        setOnClickListener { if (attached) action() }
     }
 
     private fun row(vararg items: View) = LinearLayout(context).apply {

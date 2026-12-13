@@ -22,13 +22,15 @@ internal class ManualBrowser(
     private val idle: BrowserIdleController = BrowserIdleController()
 ) {
     enum class Notice {
-        READY, UNAVAILABLE, RESTORE, BUSY, FAILED, INVALID, FULL, STOPPED, PRIVATE, PRESSURE, HELD
+        READY, UNAVAILABLE, RESTORE, BUSY, FAILED, INVALID, FULL, STOPPED, PRIVATE, PRESSURE, HELD,
+        BLOCKED, POPUP, REPOST, LOST, CANCELLED, DENIED, FILE_LIMIT
     }
 
     private val tabs = BrowserTabs(port, restored)
     private var current: Load? = null
     private var history = emptySet<History>()
-    private var loading = false
+    var loading = false
+        private set
     private var foreground = true
     private var media = false
     private var downloading = false
@@ -36,6 +38,11 @@ internal class ManualBrowser(
     var changed: () -> Unit = {}
     var origin: String? = null
         private set
+    var address: String? = null
+        private set
+    val parkedHome get() = tabs.home
+    val live get() = tabs.live
+
     var notice = when {
         !port.available -> Notice.UNAVAILABLE
         restored != null -> Notice.RESTORE
@@ -54,9 +61,17 @@ internal class ManualBrowser(
     fun can(action: History) = manual && !loading && !chrome.checkResult && action in history
 
     fun go(text: String) {
-        if (!manual || text.isBlank()) return
+        if (!manual || loading || text.isBlank()) return
         val target = BrowserAddressPolicy.commit(text) ?: return show(Notice.INVALID)
         begin(Navigation.Go(target))
+    }
+
+    fun cancelLoad() {
+        val load = current ?: return
+        if (!manual) return
+        port.cancelLoad(load.visit)
+        forgetView()
+        show(if (tabs.release()) Notice.CANCELLED else Notice.HELD)
     }
 
     fun history(action: History): Boolean {
@@ -69,21 +84,24 @@ internal class ManualBrowser(
         control.manual {
             if (command is History && !can(command)) return@manual
             val visit = tabs.activate() ?: return@manual show(Notice.UNAVAILABLE)
+            tabs.rememberHome(visit, null)
             forgetView()
             val load = Load(visit)
             current = load
             loading = true
-            if (!tabs.begin(load, command)) {
+            notice = Notice.BUSY
+            if (!tabs.begin(load, command) && current === load) {
                 current = null
                 loading = false
                 notice = Notice.FAILED
-            } else notice = Notice.BUSY
+            }
         }
         changed()
     }
 
     fun transition(visit: TabVisit): Load? {
         if (visit !== tabs.live || chrome.owner == Owner.OFF) return null
+        tabs.rememberHome(visit, null)
         forgetView()
         val load = Load(visit)
         current = load
@@ -111,6 +129,35 @@ internal class ManualBrowser(
         changed()
     }
 
+    // Personal chrome is local. Even a public-looking URL can carry an existing login.
+    fun personal(load: Load, site: BrowserAddressPolicy.Target?, safe: Set<History>, why: Notice = Notice.FAILED) {
+        if (current !== load || load.visit !== tabs.live || !manual) return
+        current = null
+        loading = false
+        address = site?.address
+        origin = site?.origin
+        history = if (site != null) safe.toSet() else emptySet()
+        tabs.rememberHome(load.visit, site?.origin?.takeIf { site.address.trimEnd('/') == it })
+        control.observe(null)?.let(::drain)
+        show(if (site == null) why else Notice.PRIVATE)
+    }
+
+    fun historyChanged(visit: TabVisit, safe: Set<History>) {
+        if (visit !== tabs.live || address == null || !manual || loading) return
+        history = safe.toSet()
+        changed()
+    }
+
+    fun rendererLost(visit: TabVisit) {
+        if (visit !== tabs.live) return
+        forgetView()
+        show(if (tabs.release()) Notice.LOST else Notice.HELD)
+    }
+
+    fun blocked(visit: TabVisit, reason: Notice) {
+        if (visit === tabs.live && manual) show(reason)
+    }
+
     fun add() = changeTab { tabs.add() }
     fun close() = changeTab { tabs.close() }
     fun select(index: Int) = changeTab { tabs.select(index) }
@@ -134,6 +181,7 @@ internal class ManualBrowser(
     private fun forgetView() {
         current = null
         origin = null
+        address = null
         history = emptySet()
         loading = false
         media = false
@@ -183,6 +231,9 @@ internal class ManualBrowser(
         changed()
     }
 
+    fun playing(value: Boolean) = busy(value, downloading)
+    fun transferring(value: Boolean) = busy(media, value)
+
     fun busy(playing: Boolean, activeDownload: Boolean) {
         media = playing
         downloading = activeDownload
@@ -196,7 +247,7 @@ internal class ManualBrowser(
     }
 
     fun remaining(): Long? {
-        if (tabs.live == null) return null
+        if (chrome.owner == Owner.OFF || (tabs.live == null && !port.resident)) return null
         return idle.remaining(foreground, chrome.owner != Owner.USER, loading, media, downloading)
     }
 

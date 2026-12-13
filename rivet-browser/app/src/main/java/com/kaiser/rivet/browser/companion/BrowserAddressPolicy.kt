@@ -20,6 +20,12 @@ internal object BrowserAddressPolicy {
         )
     }
 
+    // Engine callbacks are never search terms. An absent or invalid address is not evidence of a page.
+    fun web(value: String?): Target? {
+        if (value == null || !value.startsWith("https://", true) || value != value.trim()) return null
+        return commit(value)?.takeUnless { it.search }
+    }
+
     fun commit(raw: String): Target? {
         if (raw.length > 4096 || raw.any { it.isISOControl() || it.category == CharCategory.FORMAT }) return null
         val input = raw.trim()
