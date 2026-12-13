@@ -1,3 +1,145 @@
+# Batch E · combined source checkpoint
+
+**HOLD. This is not an installable release or a phone pass.** The integrated candidate includes the A–D repairs. WebView remains the default; the companion is optional, human-operated, and still gated by engine and device checks. The v1 bridge exchanges status only. No personal page, signed-in action, real guest tool or model access is enabled. No APK was assembled, signed, uploaded or delivered. No push, merge, release, owner quota or live cache test.
+
+## Exactly what was tested
+
+Product `4e996f772af688df74891e1e38e0f8aa5705bef6`, tree `d4b66354e435ec527ea5e15491e066e6638de69e`. Linear history from E1 `e6f129393cf405dbff8a1207f7e38508f7c7cc6d`, above the A–D repair `b1f6e178`. Every changed Git blob and file mode matched the original frozen lane deltas; 66 distinct paths, no overlap. The engine API prerequisite appears once. This report and the engine lab guide are documentation-only additions after the checks.
+
+| Lane | Frozen source | Source paths | Independent evidence tip |
+|---|---|---:|---|
+| Engine | `fe86ff15 → e986c3dc → c1bbdaf3` | 11 | `a0222983` |
+| Owner QA | `005a1cbb → 6f2359b8` | 6 | `047a1de3` |
+| Isolated guest policy | `0502c5db` | 4 | `6b47a105` |
+| Host | `c81510f2 → e2aa62e3 → 31e3a43e → dc7855c3` | 24 | `d1848a5e` |
+| Companion above `fe86ff15` | `20fca465 → 0698a702` | 21 | `ce08816f` |
+
+### Combined-tree evidence only
+
+- Python 3.12: **138/138** in `scripts`, **25/25** in `rivet-browser/qa`. No skips. Run `python3 -B -m unittest discover -s DIR -p 'test_*.py' -v` in each directory's parent with the corresponding directory name.
+- Offline [engine controls](rivet-browser/qa/engine-lab.md): exact 15 source hashes before and after. Per side, 10 Java files compiled and four JS modules parsed. The three observed address-log calls dropped to zero, three callbacks remained, two diagnostic payload constants dropped to zero, and six synthetic JS log emissions dropped to zero. No claim about the rest of Gecko or Android logs. SDK 37.2 dependency inventory: **51/51** pins matched without a runtime.
+- Offline, single Gradle worker, JDK 21. Two compile-only browser variants, **31 tasks**, checked the pinned Gecko 162 declarations. Both outputs included the actual activity, qualified factory, engine and delegates. No renderer was linked by that test. A cloud reset interrupted a prior compile; only the completed run after exact source recovery counts.
+- Inert browser debug and release: **121/121 in each variant**, 19 suites per variant, zero failures, errors or skips. Each includes three repeat-path cases, four wire cases, 12 guest-port and eight snapshot cases. Both merged inert manifests and packaged resource checks passed. The inert class outputs contain no Gecko linkage. The same test in two build variants is not two independent physical trials.
+- Host focused regression: **508/508** in 114 XML suites with no failures, errors or skips. Same host filters as the lane report below, plus `--tests '*.PromptPrefixTest' --tests '*.PrefixEfficiencyTest'` (three matching cases). Included Settings, status-only routing, worker, stalled turn, command receipt, plugin, shell, alarm and chess controls. This was not a full app run. Both merged manifests confirmed the private trial flag, API 26/35, source code 43, and a single signature-bridge use and companion query. No live cache, provider or device test.
+- Source policy checks: host and companion agree on IDs, explicit launcher, signature permission, current certificate pin, narrow package queries, and one bridge service. The status channel still has four methods and no navigation or observation payload. No host Gecko import, visible guest binding, updater change or added application binary. These checks do not verify cross-UID behaviour or a packaged program.
+
+### Before a phone verdict
+
+1. Rebuild the expanded patched ARM64 library through approved private infrastructure and verify it. The earlier three-log feasibility run and the historical stock archive are **not** admissible engines. Verify the real manifest, resources, DEX and native contents. Obtain the exact approved icon and verify both launcher masks.
+2. Use the existing production signer under owner control. The host source still says code 43; the reported install is code 45. An owner test candidate must advance beyond the **current** installed code and include the private alarm trial. Never uninstall or clear either app, transfer old profiles or expose a signing key. State measured sizes before a private transfer.
+3. Run the [physical matrix](rivet-browser/qa/acceptance.md) against those exact bytes. Android install orders, Binder trust, system logs and other privacy sinks, independent controlled origin, real human Google sign-in, safe restore, takeover/hand-back, Stop, no replay, PSS strictly below 1,953,125 KiB, token behaviour and A–D handset regressions are unverified. Watch/take controls and guest logic in fixtures are not a live agent route. Missing controls or coverage mean **not qualified**.
+4. Keep signed-in access disabled. The [conditional phone walk](rivet-browser/qa/owner-phone.md) is not a test invitation. No F–H delivery or public distribution follows from this checkpoint.
+
+## Independent lane records
+
+The following are the original lane reports, not extra runs on the combined tree. Do not add their totals to the counts above. Earlier historical reports follow once.
+
+## E · Host browser selection and the manual companion boundary
+
+**Base:** `e6f129393cf405dbff8a1207f7e38508f7c7cc6d`, carrying the A–D repair line. **Product:** `dc7855c3e5c6bb92107e1c4ce3775d1dd9ae0364`. No APK was assembled and no live provider was contacted in this lane.
+
+- Settings → Browser is separate from Browser memory. Built-in is still the default. Selecting Rivet Browser requires an enabled, signed pair and a live reply; failure does not grant access. A missing, replaced or dead app after selection does not switch back. The user can switch back even when the companion is gone.
+- The app checks the release pin on both sides, separate UIDs/current profile, the exact launcher, service and signature permission. A fresh explicit binding has a three-second status deadline and closes on completion, cancellation, death or timeout. A foreground user tap opens the launcher without a URL, cookie, page, task or action. A reply is a point-in-time status, not a continuing lease.
+- Switching is blocked during active or waiting turns, browser operations or teardown. Old tool tickets cannot regain access after a round trip. Coordinator and worker do not get WebView tools on the companion path. Stale requests get a refusal instead of a page, and hidden WebView UI, browser previews, phone shots, URL handoff and direct phone-tool launch of the companion are fenced. Project workers and non-browser tools do not depend on WebView availability.
+- This is **manual-only**. The compiled v1 interfaces carry integer codes, counters, nonces and a callback handle, not observations or commands. The agent cannot read, act on or replay a private tab through this channel. There is no live companion task to hand back or auto-resume yet. The existing in-app WebView is a separate profile.
+
+### Evidence
+
+- **Host JiT:** Exact E1 with only the candidate test fixtures: **1/6 passed**, then **6/6** on this product. On E1 a saved companion choice still exposed WebView tools, a stale status call returned WebView details, and manual entry opened WebView. Both 360 × 720 dp Android 13 walks reached Browser memory but found no Choose app selector. On the product the missing app is explained on repeated taps, its prior selection does not cause fallback, and the user can explicitly restore the built-in browser. The unchanged default control passed on both. An earlier walk failed before the sidebar, so those early failures were discarded; the matched run cleans up the prior browser and verifies the settings page first.
+- **Focused app:** **505/505** in 112 non-empty XML suites, no errors or skips. The 18 new host tests include the six above, API 26/28 blocked routes, both worker and coordinator, fencing, cancellation, failed saves, old tickets, existing chat and settings. Additional checks: 379 browser, 24 worker/registry, 13 A transport and receipts, 3 B plugin, 22 C terminal and 46 D alarm/chess. This is not the full app suite.
+- **Independent wire:** The candidate `BrowserWireTest` on E1 sources passed 3/4 (the release pin was null); **4/4** on this product's shared sources. The compiled host interfaces have two calls and two callbacks, and the app-owned debug classes JAR contains the release pin and no Gecko implementation classes. No install or cross-UID test is implied.
+- **Manifest:** Both dedicated permission and package-query controls failed against E1 and passed here; runtime manifest module **38/38**. The generated debug and release main manifests passed the same narrow package/permission checks, app ID and alarm trial checks. Code 43 remained untouched.
+- **Python:** Default CPython 3.12: 135 passed, three shared-extension skips. With the host's CPython 3.12 shared SSL and Unicode modules plus their matching SSL libraries, **138/138** including the loopback fixtures. That count includes the 38 manifest checks.
+
+**Replay:** JDK 21, SDK 35, Gradle 8.13, offline Robolectric, one worker and one fork. Copy only `BrowserCompanionRunJiTTest.kt` and `BrowserSettingsJiTTest.kt` into the same test packages on exact E1 for the host negative control. Use the candidate manifest test module against the parent validator for the two corresponding checks. The fixture model captures requests locally; it is not a paid or signed-in provider.
+
+```sh
+./gradlew --offline --no-daemon --max-workers 1 -Pkotlin.compiler.execution.strategy=in-process \
+  -PrivetAlarmTrial=true :app:processReleaseMainManifest :app:testDebugUnitTest \
+  --tests 'com.kaiser.rivet.browser.*' --tests '*.Browser*Test' --tests '*.ThinkingIdleJiTTest' \
+  --tests '*.PlanReceiptJiTTest' --tests '*.ProjectPackSettingsJiTTest' --tests '*.PluginSettingsTest' \
+  --tests '*.TerminalTurnJiTTest' --tests '*.TerminalDispatchJiTTest' --tests '*.BuiltinTerminalJiTTest' \
+  --tests '*.BuiltinShellJiTTest' --tests '*.ShellUserFlowJiTTest' --tests '*.Alarm*Test' --tests '*.ChessEntryJiTTest' \
+  --tests '*.SubagentEngineTest' --tests '*.WorkerRouteJiTTest' --tests '*.SessionRunRegistryTest'
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+**Not verified here:** production install or upgrade on Build 45, two signed apps across Android UIDs, Gecko in the shipped companion, real profile retention, handset log capture, combined RAM, live takeover/hand-back or kill-mid-submit, real model behavior, token/cache savings and Samsung alarm timing. The host remains `com.kaiser.rivet`; source code 43 is unchanged. An authorized owner-only upgrade must use a version code above 45 and the same production signer. Do not uninstall or reset either profile. Public agent work and signed-in agent access remain off.
+
+# Batch E1 · Personal companion and GeckoView adapter
+
+Source: verified E1 `e6f129393cf405dbff8a1207f7e38508f7c7cc6d` → engine API prerequisite `fe86ff15d62d15f160c941ef1330179b2def5064` → `20fca4651007a0e46ba1b430c0bd0e90c8198c6f` → `0698a7022d7e9447d5d8c246fc6463320ec59675`. Product is private. No launcher in the inert build and no stock runtime fallback. The qualified manifest declares one launcher, a signature-protected status service and no URL or task dispatch through intents. The shared controller answers status without launching Gecko. Even a public-looking personal page cannot grant a lease. The old pure controller tests do not prove live takeover.
+
+- A tap opens one ordinary Gecko session. HTTPS, redirects and committed origins are separate from typed search; errors, renderer loss, new windows and reposts never trigger a fallback navigation. Switch, close and off ask before dropping a settled personal page. A simple root can be offered for another tap in this process. Only selected slot/count persist, not page URLs, DOM, actions, passwords or submitted forms. The engine profile is not cleared on stop.
+- The view detaches across rotation, not the live session. Slot-bound callbacks and detached native controls are discarded. The companion owns the monotonic idle check and pressure callback after the window leaves. Media and active copying withhold idle; closing the last tab does not hide a resident runtime from idle. Off is wired to release the session, request Gecko shutdown and end only the dedicated companion process.
+- Downloads need an explicit local tap and a separate Android document choice. No automatic app launch, raw site filename, shared workspace or public model output. One transfer at a time, 128 MB cap. A cancelled/interrupted copy can leave a partial document; the user must inspect it. Trusted audio autoplay prompt only on a matching visible origin. Device permissions, uploads, popup windows and form resubmission are denied here.
+- Parent JiT on clean `e6f12939` with only `BrowserRepeatJiTTest` (SHA-256 `58102df4cf0628e51653bb41fc2727da3a07775bcbf47ed1db1c9f0f9489fdd8`): 1/3. Two precise failures: line 28 expected one Go handoff but saw two; line 51 lost a newly typed draft on background/return. Explicit retry after failure passed.
+- On `0698a702`, from `rivet-browser/`: offline, one worker, JDK 21, SDK 35. `:app:testDebugUnitTest :app:testReleaseUnitTest` gave **101/101 per inert variant** (17 XML suites each, no skips/errors/failures). Each had matched JiT 3/3, document 18/18, window 4/4 and download 3/3. The window uses a host fake and the download checks do not exercise a real provider. `python3 qa/verify-pair.py inert` passed both merged inert manifests and resource policies.
+- Separate `:app:compileDebugKotlin :app:compileReleaseKotlin -Privet.gve.checkOnly=true -Privet.gve.api=<verified 162 API JAR>`: 31 tasks executed successfully. Activity, factory, Gecko engine and delegates were present as class files for both variants. The API-only source check deliberately does not load or package the stock engine; its manifests do not prove the admitted build. No shipping engine, Google login, device, RAM, Binder or dynamic privacy claim follows.
+- Seven source-manifest assertions and eight negative application-source checks passed. These do not inspect an actual merged engine or system log.
+
+**Holds:** No admitted engine in these checks, real production package/signature, matched cross-UID Binder, approved icon, synthetic isolated lab, physical renderer, actual Google session, download on device, process/PSS tracing or zero-private-URI logcat evidence. No live-model traffic, cache check, signed-in agent access, site state export, real watch/take/hand-back, stock substitute, APK assembly, merge or release. No claim of a complete E verdict.
+
+### Batch E engine/privacy lane • HOLD • 2026-12-13
+
+Private changes on E1 `e6f12939`: `fe86ff15` isolates compile-only API declarations;
+`e986c3dc` adds a pinned replay, 14-file secondary source patch and separate
+SDK 37.2 consumer; `c1bbdaf3` adds the count-only lab collector. No binary checked
+in or published. [Operator procedure and scope](rivet-browser/qa/engine-lab.md).
+
+- Pinned Firefox parent and patched candidate both compiled 10 Java files,
+  parsed four JS modules and matched 15/15 source hashes at each stage.
+  Address-bearing Log.d calls 3 → 0; callbacks 3/3 → 3/3; two selected payload
+  constants 2 → 0; actual JS forwarding methods with mock sinks 6/6 → 0/6.
+  These are component controls, not app-level Android privacy evidence.
+- 17/17 host tests. Offline AGP 9.5.3 runtime inventory 51/51 matched;
+  missing library and stock inputs both blocked. Both replay bodies passed
+  Python syntax checks. No candidate AAR was built locally.
+- [Public feasibility run](https://github.com/Kaiser0733/rivet/actions/runs/49074855338)
+  used 6,067 MiB for checkout (89,893 → 83,826) and 5,162 MiB thereafter
+  (83,826 → 78,664). Even counting 1,037 MiB disk and 4,933 MiB free RAM
+  scratch together at recovery, only 4,434 MiB remain after the 1,536 MiB guard,
+  short of the observed post-checkout footprint alone. The verified sparse
+  audit tree (~93 MiB, 489,949 indexed paths) is not buildable. The validated
+  checkout guard needs 10,240 MiB free on one volume. Another shared RAM mount
+  would compete with Java and the OS, not add physical memory. Here only JDK 21,
+  build tools 35/36 and an x86_64 emulator image were found, not the validated
+  JDK 25 / Android build tools 37 library builder or an isolated ARM64 pair.
+- Remaining HOLD: reproduce twice privately, review release compatibility and
+  provenance, inspect signed pair, run the physical log matrix with both live
+  stock controls, independently review other sinks, acceptance and handset
+  behavior. No APK, install, credentials, Google, signing, merge or release.
+  Authenticated agent access remains off.
+
+# Batch E2 · guest semantic fence, offline only
+
+**Manual-only runtime.** The read-only policy has no shipping issuer, guest profile, renderer, IPC method, consent path, or provider hook. It grants no access to personal pages, even if a page looks public. A storage verdict in a unit fixture is not isolation on Android. Signed-in access stays off.
+
+- Product `0502c5db51501d66596f79fcc19c7b157bb0633c` (tree `9b9a74eb85f37023c4b450bd03fa0722490a53c0`), parent `e6f129393cf405dbff8a1207f7e38508f7c7cc6d`. The two implementation and two test files live under `companion/semantics/guest` to separate this narrow guest policy from personal browsing. No other product path, build, manifest, AIDL or model request changed.
+- One native review binds one guest document to E0's current lease. The port samples trusted local state under the same owner fence at read, receipt, row lookup and last export. Current binding, task, route, page and top frame must match. Unknown or mixed views stop reads. Public status alone is insufficient. There is one outstanding read or reply and no effect verb.
+- Field handles belong to an immutable, pre-reviewed catalogue. A renderer reply supplies field identity and state only, never on-page text or a URL. The format has no authority token. Full evidence carries a fresh local display handle; deltas carry base/new revisions and ordered changes or removals. A bad or missing base gets at most one fresh full view per selection. Over-cap surfaces are rejected whole, not silently clipped. This pilot does not paginate or extract arbitrary text.
+- The exact cumulative D parent `b2cbc493` and repaired A–D `b1f6e178` had no companion or IPC source. E1 had only connect/status AIDL and no guest semantic port. These are missing-feature witnesses, **not** historical exposure or compile-error reds.
+
+## Evidence and gaps
+
+Kotlin K2 2.1.10 targeting JVM 17, JUnit 4.13.2: **20/20 passed** (12 `SemanticPortTest`, 8 `SemanticSnapshotTest`). The same compiled tests on a disposable copy with storage, surface, sender, final-view, recipient, row, resync and bound checks weakened had **14 assertion failures** and 6 passes. The faulty copy is not committed. Both runs use the unmodified E1 owner and wire. Tested input diff `git diff --binary --full-index e6f12939 0502c5d`, SHA-256 `b8aed363d5a24c2a45b4fdac31e4cac923f1d5668655ef04f8f92b2b55a64032`.
+
+Checks covered an authorized synthetic guest, personal and unknown profile refusals, an unrecognized frame, tab limits, mixed/private or changing views, changed routes, Take while waiting, hand-back, late replies, missing and duplicated rows, and hostile/oversize labels. A same-revision no-op encoded as `delta 1 1` (9 UTF-8 bytes). The 24-row positive at the 96-byte label limit stayed below 3,072 bytes. Neither number includes transport overhead or measures a provider token bill.
+
+To repeat the focused test on a full checkout, compile `BrowserWire.kt`, `BrowserLease.kt`, `BrowserControl.kt` and the four files in this product diff together, then run JUnitCore on both classes in `com.kaiser.rivet.browser.companion.semantics.guest`. This lane did not run the full Gradle suite, a real renderer or a physical device. No network, APK, signature, owner account or provider quota was used for these tests.
+
+**Still gated:** actual Android guest isolation and destruction, trusted native sender and visibility evidence, host-side per-send and history checks, memory, no-log testing and physical takeover. Nothing here observes personal tabs or authorizes a browser action. No user data, renderer attachment, signed-in task, production egress, live billing or cache claim.
+
+# Batch E · independent owner acceptance preparation
+
+**HOLD for physical validation.** New QA only. No product fixes, build or owner handoff. No app code, updater, version, provider or credential changes.
+
+- Exact E1 base `e6f129393cf405dbff8a1207f7e38508f7c7cc6d`. Checkers `005a1cbbc8ad4a970fc40b24e896648eefcfa667`; protocol `6f2359b8034755b672c0fdf319efc503cff5a89b`. Six added files under [rivet-browser/qa](rivet-browser/qa/owner-checks.md). These are new validators and test instructions, not parent-red product fixes.
+- `python3 -B -m unittest -v test_owner_acceptance` from that directory passed **8/8**. The live A/B and memory command lines also accepted valid synthetic fixtures and refused invalid ones. Not additional device trials. The 1,953,125 KiB boundary is exclusive.
+- Android build tools 36.0.0 verified the original owner Build 45 package, signer, version and local alarm trial. The old P6 Quick Launcher matched the 15 native files but failed the companion identity check. Matching native bytes alone do not establish an upgrade, patched logging or privacy.
+- [Lab protocol](rivet-browser/qa/acceptance.md) separates system logs, other privacy sinks, takeover/no replay, complete process memory and A–D retests from the [conditional phone walk](rivet-browser/qa/owner-phone.md). The private main update must exceed the verified installed code and retain the exact production signer. Never uninstall or clear data. Quote the actual transfer and installation sizes before any download.
+- No signed pair, physical install, live model, Google sign-in, privacy, human takeover, memory, token or cache verdict here. Signed-in agent access remains off. No owner quota, public binary, merge or release.
+
 # Batch E1 · manual browser controls on an inert port
 
 **Not a browser release.** Both offline unit-test variants passed. No engine or launcher is installed by this change. The unregistered activity uses an unavailable engine port and shows that browsing is off. The earlier engine and phone holds still apply.
