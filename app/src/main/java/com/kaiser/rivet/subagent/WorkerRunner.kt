@@ -60,6 +60,7 @@ import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
 import com.kaiser.rivet.provider.OpenAiCompatibleClient
 import com.kaiser.rivet.provider.metered
+import com.kaiser.rivet.provider.nativePlan
 import com.kaiser.rivet.provider.inActionScope
 import com.kaiser.rivet.provider.withLimitLearning
 import com.kaiser.rivet.runtime.RunCheckpointGate
@@ -332,6 +333,7 @@ internal class WorkerRunner(
             }
             val loop = AgentLoop(
                 actionAuthority = authority,
+                retryEmptyResponse = !config.nativePlan,
                 resumeReceipts = receiptLog?.attempts.orEmpty(),
                 journalTool = { key, receipt ->
                     if (parentAuthority != null) checkNotNull(receiptLog).write(key, receipt)

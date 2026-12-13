@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -46,6 +47,33 @@ import org.junit.Test
 
 class SubagentEngineTest {
     private enum class ReceiptState { Intact, Missing, Unreadable }
+
+    @Test fun aBilledPlanWorkerReplyWithoutAUsableCallIsNotSentAgain() = runTest {
+        val config = cloudConfig("plan", "gpt-6.3-astra").copy(type = ProviderType.ChatGptPlan,
+            baseUrl = "https://api.openai.com/v1")
+        assertEquals(listOf(AgentUsage(100, 50)), workerMarkupReceipts(config))
+    }
+
+    @Test fun theSameMarkupOnACompatibleWorkerKeepsItsRetryBudget() = runTest {
+        assertEquals(List(6) { AgentUsage(100, 50) }, workerMarkupReceipts(cloudConfig("byo")))
+    }
+
+    private suspend fun workerMarkupReceipts(config: ProviderConfig): List<AgentUsage?> {
+        val store = WorkerSessionStore.inMemory()
+        val receipts = mutableListOf<AgentUsage?>()
+        val services = testServices(store, listOf(config),
+            clientFactory = { _, _ -> ControllableClient(responseText = "<|DSML|calls>") },
+            onRecordSpend = { _, usage, _ -> receipts += usage })
+        val worker = WorkerRecord("test-worker", "test-run", "test-session", "test-workspace",
+            "Summarize", "Summarize the notes", configId = config.id, model = config.model,
+            state = RunPhase.Running)
+        store.saveWorker(worker)
+        val result = WorkerRunner(services).run(worker, WorkerBrief(worker.job, worker.brief), config,
+            "fixture", null, false, kotlin.coroutines.EmptyCoroutineContext, pauseSignal = { null },
+            stoppedByUser = { false }, onUpdate = {})
+        assertEquals(RunPhase.Failed, result.state)
+        return receipts
+    }
 
     @Test fun workerCannotReplayAnUnrecordedCompletion() = verifyWorkerRecovery(ReceiptState.Intact)
 

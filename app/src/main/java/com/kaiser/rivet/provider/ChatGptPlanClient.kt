@@ -28,6 +28,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+internal const val PLAN_USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
+
 internal val ProviderConfig.nativePlan: Boolean
     get() = type == ProviderType.ChatGptPlan &&
         Endpoints.openAiResponses(baseUrl) == "https://api.openai.com/v1/responses"
@@ -299,13 +301,11 @@ internal class ResponsesAgentStream(
             "response.completed" -> finish(PlanTerminal.Completed, root)
             "response.failed" -> {
                 finish(PlanTerminal.Failed, root)
-                // Provider-specific error mapping lives here (rivet §13):
-                // subscription_sharing_* codes never reach the generic httpError().
                 val error = root["response"]?.obj()?.get("error")?.obj()
                 val code = error?.get("code")?.str()
                 val message = error?.get("message")?.str()
                 terminalError = when (code) {
-                    "subscription_sharing_usage_limit_exceeded" -> ProviderError.UsageLimit()
+                    PLAN_USAGE_LIMIT_CODE -> ProviderError.UsageLimit()
                     else -> providerMessage(message ?: "request failed", code)
                 }
             }
@@ -318,7 +318,7 @@ internal class ResponsesAgentStream(
                 val message = error?.get("message")?.str()
                     ?: root["message"]?.str()
                 terminalError = when (code) {
-                    "subscription_sharing_usage_limit_exceeded" -> ProviderError.UsageLimit()
+                    PLAN_USAGE_LIMIT_CODE -> ProviderError.UsageLimit()
                     else -> providerMessage(message ?: "stream error", code)
                 }
             }

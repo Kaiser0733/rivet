@@ -315,6 +315,45 @@ class PlanCacheJiTTest {
         assertTrue(report, "Latest cache read: Not reported" in report)
     }
 
+    @Test fun completedMarkupWithoutAnAnswerOrCallDoesNotSpendAnotherPlanRequest() = runBlocking<Unit> {
+        open()
+        server.enqueue(answer("<|DSML|function_calls></|DSML|function_calls>"))
+        server.enqueue(answer("Unwanted retry"))
+        val state = send("One reply")
+        assertEquals(1, server.requestCount)
+        assertEquals(ProviderError.EmptyResponse.text(), state.error)
+        assertTrue(store.load(id).messages.none { it.toolCalls.isNotEmpty() || it.toolResults.isNotEmpty() })
+        val usage = requireNotNull(store.usage(id).plan)
+        assertEquals(1L, usage.completed)
+        assertEquals(0L, usage.retries)
+        assertEquals(30L, usage.input.sum)
+        assertEquals(4L, usage.output.sum)
+    }
+
+    @Test fun explicitSubscriptionLimitOnHttp429IsNotATemporaryThrottle() = runBlocking<Unit> {
+        open()
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0.01")
+            .setBody("""{"error":{"type":"rate_limit_error","code":"subscription_sharing_usage_limit_exceeded","message":"cap"}}"""))
+        server.enqueue(answer("Unwanted retry"))
+        val state = send("One reply")
+        assertEquals(1, server.requestCount)
+        assertEquals(ProviderError.UsageLimit().text(), state.error)
+        val usage = requireNotNull(store.usage(id).plan)
+        assertEquals(1L, usage.rejected)
+        assertEquals(0L, usage.retries)
+        assertEquals(0L, usage.input.reported)
+    }
+
+    @Test fun similarThrottleCodesAndUntrustedMessageTextStillRetry() = runBlocking<Unit> {
+        open()
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0.01")
+            .setBody("""{"error":{"code":"subscription_sharing_usage_limit_exceeded_soon","message":"subscription_sharing_usage_limit_exceeded"}}"""))
+        server.enqueue(answer())
+        assertNull(send("One reply").error)
+        assertEquals(2, server.requestCount)
+        assertEquals(1L, store.usage(id).plan?.retries)
+    }
+
     @Test fun paidEmptyCompletionDoesNotTriggerAnAutomaticResend() = runBlocking<Unit> {
         open()
         server.enqueue(event("""{"type":"response.completed","response":{"usage":{"input_tokens":81,"output_tokens":7}}}"""))

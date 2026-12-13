@@ -77,6 +77,7 @@ class AgentLoop(
     private val actionAuthority: ActionAuthority? = null,
     private val advisoryRepeatReminders: Boolean = true,
     private val allowRequestRetry: Boolean = true,
+    private val retryEmptyResponse: Boolean = true,
 ) {
     private data class MemoryProposal(
         val tool: PreparedAgentTool,
@@ -311,7 +312,8 @@ class AgentLoop(
                         if (it.toolCalls.isEmpty() && it.text.isBlank()) throw ProviderError.EmptyResponse
                     }
                 } catch (error: ProviderError) {
-                    if (!allowRequestRetry) throw error
+                    // Normalizing a completed reply can strip the last visible tool marker.
+                    if (!allowRequestRetry || (!retryEmptyResponse && error === ProviderError.EmptyResponse)) throw error
                     val backoff = error.requestRetryDelay(retries++) ?: throw error
                     streamed.setLength(0)
                     onRequestRetry()

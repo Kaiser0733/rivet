@@ -4135,6 +4135,7 @@ class ChatViewModel internal constructor(
                     val loop = AgentLoop(
                         actionAuthority = actionAuthority,
                         allowRequestRetry = alarm == null,
+                        retryEmptyResponse = !snapshot.config.nativePlan,
                         secretValues = redactions,
                         advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
                             PromptComposition.profile(snapshot.config) == PromptProfile.Guided,

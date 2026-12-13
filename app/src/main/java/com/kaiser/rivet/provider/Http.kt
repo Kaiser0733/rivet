@@ -102,12 +102,14 @@ internal fun errorBodyText(body: String?): String? {
         ?: obj["message"]?.str()
 }
 
-internal fun errorBodyCode(body: String?): String? {
+internal fun errorBodyCode(body: String?, httpStatus: Int? = null): String? {
     val error = parseJsonObject(body ?: return null)?.get("error")?.obj()
     // Providers disagree on where the machine-readable code lives, and a numeric HTTP code
     // says nothing that the status line did not: prefer the first value that is a word.
     val values = listOf("status", "type", "code")
         .mapNotNull { key -> error?.get(key)?.str() }
+    // A generic rate-limit type can accompany a definitive subscription code.
+    if (httpStatus == 429 && PLAN_USAGE_LIMIT_CODE in values) return PLAN_USAGE_LIMIT_CODE
     return values.firstOrNull { value -> value.any(Char::isLetter) } ?: values.firstOrNull()
 }
 
@@ -124,7 +126,7 @@ internal fun parseRetryAfter(value: String, nowMillis: Long = System.currentTime
 fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderError {
     val retryAfterMs = retryAfter?.let(::parseRetryAfter)
     val detail = errorBodyText(body)
-    val providerCode = errorBodyCode(body)
+    val providerCode = errorBodyCode(body, code)
     val evidence = ModelLimitEvidence.parse(code, body, providerCode)
     return when {
         // The body says what the key is missing (an unpaid plan, a disabled API, a region
@@ -138,6 +140,7 @@ fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderErr
             )
         code in setOf(400, 413, 422) && isContextOverflow(body.orEmpty()) ->
             ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens, evidence?.limitKind ?: LimitKind.Unknown)
+        code == 429 && providerCode == PLAN_USAGE_LIMIT_CODE -> ProviderError.UsageLimit()
         // Resource exhaustion is the per-minute capacity signal, so it must be read before
         // the billing words: Google says "Quota exceeded … per minute" for a limit that
         // clears on its own, and "check your billing" is the wrong advice for it.
