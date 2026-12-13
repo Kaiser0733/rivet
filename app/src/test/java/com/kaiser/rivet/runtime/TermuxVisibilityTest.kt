@@ -25,7 +25,7 @@ class TermuxVisibilityTest {
         val packages = (queries.item(0) as Element).getElementsByTagName("package")
         val names = (0 until packages.length)
             .map { (packages.item(it) as Element).getAttribute("android:name") }
-        assertEquals(listOf("com.termux"), names)
+        assertEquals(listOf("com.kaiser.rivet.browser", "com.termux"), names)
     }
 
     @Test fun theTermuxResultReceiptHasNoPublicAndroidEntryPoint() {
