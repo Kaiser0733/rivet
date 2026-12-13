@@ -1,0 +1,105 @@
+import java.security.MessageDigest
+
+plugins { id 'com.android.application' version '9.5.3' }
+
+// Only for a separate, isolated review. Qualified = admitted to lab, NOT privacy passed.
+def requested = gradle.startParameter.taskNames
+def inventoryOnly = requested == ['inventoryDependencies'] || requested == [':inventoryDependencies']
+def path = providers.gradleProperty('rivet.gve.aar').orNull
+def digest = providers.gradleProperty('rivet.gve.sha256').orNull
+def sourceRoot = file('../app/src')
+def ipc = file('../../browser-ipc/src/main')
+if (providers.gradleProperty('rivet.gve.api').present || providers.gradleProperty('rivet.gve.checkOnly').present) {
+    throw new GradleException('API stubs are never an engine.')
+}
+if (inventoryOnly) {
+    if (path || digest) throw new GradleException('Dependency inventory accepts no engine.')
+} else {
+    if (!path || !new File(path).isAbsolute() || !(digest ==~ /[a-f0-9]{64}/)) {
+        throw new GradleException('A privately rebuilt library and independently reviewed SHA-256 are required.')
+    }
+    def check = providers.exec {
+        commandLine 'python3', '-I', file('../qa/engine_intake.py'), 'verify', '--aar', path, '--sha256', digest
+        ignoreExitValue = true
+    }.result.get()
+    if (check.exitValue != 0) throw new GradleException('Engine intake failed.')
+    if (!file('../app/src/qualified/AndroidManifest.xml').isFile()) {
+        throw new GradleException('Missing browser runtime overlay.')
+    }
+}
+
+android {
+    namespace = 'com.kaiser.rivet.browser.companion'
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
+    buildToolsVersion = '36.0.0'
+    defaultConfig {
+        applicationId = 'com.kaiser.rivet.browser'
+        minSdk = 28
+        targetSdk = 35
+        ndk { abiFilters.add('arm64-v8a') }
+    }
+    buildFeatures { aidl = true }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    sourceSets {
+        main {
+            def dirs = [new File(ipc, 'java'), new File(sourceRoot, 'main/java'), new File(sourceRoot, 'qualified/java')]
+            aidl.srcDirs = [new File(ipc, 'aidl')]
+            java.srcDirs = dirs
+            kotlin.srcDirs = dirs
+            manifest.srcFile new File(sourceRoot, 'qualified/AndroidManifest.xml')
+            res.srcDirs = [new File(sourceRoot, 'main/res'), new File(sourceRoot, 'qualified/res')]
+            assets.srcDirs = [new File(sourceRoot, 'main/assets'), new File(sourceRoot, 'qualified/assets')]
+        }
+    }
+    androidResources { noCompress += 'ja' }
+    packaging { jniLibs { keepDebugSymbols += '**/*.so' } }
+}
+androidComponents { beforeVariants(selector().withBuildType('debug')) { it.enable = false } }
+
+dependencies {
+    if (!inventoryOnly) implementation files(path)
+    // A direct AAR has no POM. Direct closure from the exact Mozilla
+    // 162.0.20261204170453 POM, 91c1d8946742f206802c715c5dd7a70141c572f5b21f752cb7eec1df4279a183.
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
+    implementation 'androidx.annotation:annotation:1.11.0'
+    implementation 'androidx.annotation:annotation-experimental:1.6.0'
+    implementation 'androidx.collection:collection:1.7.0'
+    implementation 'androidx.core:core:1.19.1'
+    implementation 'androidx.lifecycle:lifecycle-common:2.11.0'
+    implementation 'androidx.lifecycle:lifecycle-process:2.11.0'
+    implementation 'com.google.android.gms:play-services-fido:21.3.1'
+    implementation 'org.yaml:snakeyaml:2.2'
+    implementation 'androidx.media3:media3-common:1.11.1'
+    implementation 'androidx.media3:media3-datasource:1.11.1'
+    implementation 'androidx.media3:media3-decoder:1.11.1'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.11.1'
+}
+
+def runtime = providers.provider { configurations.getByName('releaseRuntimeClasspath') }
+def inventory = tasks.register('inventoryDependencies') {
+    inputs.files(runtime)
+    doLast {
+        def rows = runtime.get().files.collect { item ->
+            if (item.name.startsWith('geckoview')) throw new GradleException('Unexpected renderer.')
+            def checksum = HexFormat.of().formatHex(MessageDigest.getInstance('SHA-256').digest(item.bytes))
+            if (!inventoryOnly && item.canonicalFile == new File(path).canonicalFile) {
+                if (checksum != digest) throw new GradleException('Library changed after intake.')
+                return null
+            }
+            checksum + '  ' + item.name
+        }.findAll().sort()
+        def pins = file('runtime.sha256')
+        if (inventoryOnly) {
+            def report = layout.buildDirectory.file('reports/runtime.sha256').get().asFile
+            report.parentFile.mkdirs()
+            report.text = rows.join('\n') + '\n'
+            println('Runtime files reviewed: ' + rows.size())
+        }
+        if (!pins.isFile() || rows != pins.readLines()) throw new GradleException('Runtime hashes need review.')
+    }
+}
+tasks.named('preBuild') { dependsOn inventory }

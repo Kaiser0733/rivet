@@ -1,0 +1,500 @@
+diff --git a/mobile/android/app/geckoview-prefs.js b/mobile/android/app/geckoview-prefs.js
+index 3cf841dd1bdb037f06875758fda328c2b77d8854..dd3a1e13fb4c01a08cc3a4406597c98244500f5e 100644
+--- a/mobile/android/app/geckoview-prefs.js
++++ b/mobile/android/app/geckoview-prefs.js
+@@ -149,8 +149,13 @@ pref("chrome.override_package.global", "browser");
+ pref("chrome.override_package.mozapps", "browser");
+ pref("chrome.override_package.passwordmgr", "browser");
+
+-// Allow Console API to log messages on stdout (bug 1480544)
+-pref("devtools.console.stdout.chrome", true);
++// Never forward pages to logcat or stdout at startup.
++pref("devtools.console.stdout.chrome", false);
++pref("consoleservice.logcat", false);
++pref("geckoview.logging", "Fatal");
++// Android passkeys are not supported by this embedding.
++pref("security.webauth.webauthn", false);
++pref("security.webauthn.enable_conditional_mediation", false);
+
+ // Enable capture attribute for file input (bug 1553603)
+ pref("dom.capture.enabled", true);
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHLSResourceWrapper.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHLSResourceWrapper.java
+index 4f8b709ae5b731a5add29034408e60592acd37d2..2a46bd1cc2a03c710ef2b588f0c33fd4a7d53164 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHLSResourceWrapper.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHLSResourceWrapper.java
+@@ -7,14 +7,13 @@ package org.mozilla.gecko.media;
+ import android.util.Log;
+ import org.mozilla.gecko.annotation.WrapForJNI;
+ import org.mozilla.gecko.mozglue.JNIObject;
+-import org.mozilla.geckoview.BuildConfig;
+ import org.mozilla.geckoview.GeckoResult;
+ import org.mozilla.geckoview.WebRequest;
+ import org.mozilla.geckoview.WebResponse;
+
+ public class GeckoHLSResourceWrapper {
+   private static final String LOGTAG = "GeckoHLSResourceWrapper";
+-  private static final boolean DEBUG = !BuildConfig.MOZILLA_OFFICIAL;
++  private static final boolean DEBUG = false;
+   private BaseHlsPlayer mPlayer = null;
+   private boolean mDestroy = false;
+
+@@ -42,7 +41,6 @@ public class GeckoHLSResourceWrapper {
+
+   private GeckoHLSResourceWrapper(
+       final String url, final BaseHlsPlayer.ResourceCallbacks callback) {
+-    if (DEBUG) Log.d(LOGTAG, "GeckoHLSResourceWrapper created with url = " + url);
+     assertTrue(callback != null);
+
+     mPlayer = GeckoPlayerFactory.getPlayer();
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsPlayer.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsPlayer.java
+index f0211dd297006cfba3ebb96a8d05bb702bd97357..632dd56e4a0695091d0a08d3cd506f68e075b270 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsPlayer.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsPlayer.java
+@@ -21,7 +21,6 @@ import androidx.media3.common.Timeline;
+ import androidx.media3.common.TrackGroup;
+ import androidx.media3.common.Tracks;
+ import androidx.media3.common.util.UnstableApi;
+-import androidx.media3.common.util.Util;
+ import androidx.media3.datasource.DefaultDataSource;
+ import androidx.media3.exoplayer.DefaultLoadControl;
+ import androidx.media3.exoplayer.ExoPlayer;
+@@ -42,7 +41,6 @@ import java.util.concurrent.FutureTask;
+ import java.util.concurrent.atomic.AtomicInteger;
+ import org.mozilla.gecko.GeckoAppShell;
+ import org.mozilla.gecko.annotation.ReflectionTarget;
+-import org.mozilla.geckoview.BuildConfig;
+ import org.mozilla.geckoview.GeckoResult;
+ import org.mozilla.geckoview.GeckoSession;
+ import org.mozilla.geckoview.WebRequest;
+@@ -54,7 +52,7 @@ public class GeckoHlsPlayer
+     implements BaseHlsPlayer, ExoPlayer.Listener, HttpChannelDataSource.ChannelProvider {
+   private static final String LOGTAG = "GeckoHlsPlayer";
+   private static final int MAX_TIMELINE_ITEM_LINES = 3;
+-  private static final boolean DEBUG = !BuildConfig.MOZILLA_OFFICIAL;
++  private static final boolean DEBUG = false;
+
+   private static final AtomicInteger sPlayerId = new AtomicInteger(0);
+   /*
+@@ -463,7 +461,7 @@ public class GeckoHlsPlayer
+     assertTrue(isPlayerThread());
+
+     if (DEBUG) {
+-      Log.e(LOGTAG, "playerFailed", e);
++      Log.e(LOGTAG, "playerFailed");
+     }
+     mIsPlayerInitDone = false;
+     if (mReleaseStarted) {
+@@ -773,9 +771,6 @@ public class GeckoHlsPlayer
+     final Uri uri = Uri.parse(url);
+     final MediaSource mediaSource =
+         buildDataSourceFactory(ctx).createMediaSource(MediaItem.fromUri(uri));
+-    if (DEBUG) {
+-      Log.d(LOGTAG, "Uri is " + uri + ", ContentType is " + Util.inferContentType(uri));
+-    }
+     mPlayer.setPlayWhenReady(false);
+     mPlayer.setMediaSource(mediaSource);
+     mPlayer.prepare();
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
+index f15e5ed5708d21e0be574e15f0aee8296738260d..ad4cbfda627f81c72150f4c1a70a4efe2544146d 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
+@@ -325,7 +325,7 @@ public class GeckoMediaDrmBridge implements GeckoMediaDrm {
+     try {
+       mDrm.setPropertyString("origin", originID);
+     } catch (final RuntimeException e) {
+-      Log.w(LOGTAG, "Failed to set origin ID property: " + e.getMessage());
++      Log.w(LOGTAG, "Failed to set origin ID property");
+     }
+   }
+
+@@ -558,7 +558,6 @@ public class GeckoMediaDrmBridge implements GeckoMediaDrm {
+             new URI(mURL + "&signedRequest=" + URLEncoder.encode(new String(mDrmRequest), "UTF-8"));
+         urlConnection = (HttpURLConnection) ProxySelector.openConnectionWithProxy(finalURI);
+         urlConnection.setRequestMethod("POST");
+-        if (DEBUG) Log.d(LOGTAG, "Provisioning, posting url =" + finalURI.toString());
+
+         // Add data
+         urlConnection.setRequestProperty("Accept", "*/*");
+@@ -585,9 +584,9 @@ public class GeckoMediaDrmBridge implements GeckoMediaDrm {
+           Log.d(LOGTAG, "Provisioning, server returned HTTP error code :" + responseCode);
+         }
+       } catch (final IOException e) {
+-        Log.e(LOGTAG, "Got exception during posting provisioning request ...", e);
++        Log.e(LOGTAG, "Got exception during posting provisioning request ...");
+       } catch (final URISyntaxException e) {
+-        Log.e(LOGTAG, "Got exception during creating uri ...", e);
++        Log.e(LOGTAG, "Got exception during creating uri ...");
+       } finally {
+         if (urlConnection != null) {
+           urlConnection.disconnect();
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/IntentUtils.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/IntentUtils.java
+index e1d8d930ebf815479416fe557602dd91cf3ca9c3..7605f6922eccb8fcd269c44a9fb854f35da47261 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/IntentUtils.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/IntentUtils.java
+@@ -164,12 +164,9 @@ public class IntentUtils {
+         }
+       } while (cur.moveToNext());
+     } catch (final UnsupportedOperationException e) {
+-      Log.e(LOGTAG, "Failed to query child documents", e);
++      Log.e(LOGTAG, "Failed to query child documents");
+     }
+
+-    if (DEBUG) {
+-      Log.e(LOGTAG, "Failed to resolve uri. uri=" + uri.toString());
+-    }
+     return null;
+   }
+
+@@ -218,9 +215,6 @@ public class IntentUtils {
+         return sb.toString();
+       }
+     }
+-    if (DEBUG) {
+-      Log.e(LOGTAG, "Failed to resolve uri. uri=" + uri.toString());
+-    }
+     return null;
+   }
+
+@@ -364,7 +358,7 @@ public class IntentUtils {
+                 filePath, relativePath, docUri, displayName, mimeType, lastModified, size));
+       }
+     } catch (final UnsupportedOperationException e) {
+-      Log.e(LOGTAG, "Failed to query child documents", e);
++      Log.e(LOGTAG, "Failed to query child documents");
+     }
+   }
+
+@@ -383,11 +377,6 @@ public class IntentUtils {
+             uri, DocumentsContract.getTreeDocumentId(uri));
+     final ArrayList<ContentMetaData> children = new ArrayList<ContentMetaData>();
+     queryTreeDocumentUri(context, rootName, queryUri, 0, children);
+-    if (DEBUG) {
+-      for (final ContentMetaData data : children) {
+-        Log.d(LOGTAG, data.toString());
+-      }
+-    }
+     return children;
+   }
+
+@@ -414,7 +403,7 @@ public class IntentUtils {
+         }
+       }
+     } catch (final UnsupportedOperationException e) {
+-      Log.e(LOGTAG, "Failed to query root documents", e);
++      Log.e(LOGTAG, "Failed to query root documents");
+     }
+
+     return "/";
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/ContentInputStream.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/ContentInputStream.java
+index c157789892a9c82808e216aaab43c6f2890335d4..b3e56808fa62aaf6904851eecb305c0f03ed922d 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/ContentInputStream.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/ContentInputStream.java
+@@ -38,18 +38,18 @@ import org.mozilla.gecko.annotation.WrapForJNI;
+     try {
+       mFd = cr.openAssetFileDescriptor(uri, "r");
+       if (mFd == null) {
+-        Log.e(LOGTAG, "Cannot open the uri: " + aUri + " (no file descriptor)");
++        Log.e(LOGTAG, "Cannot open content");
+         close();
+         return;
+       }
+       setInputStream(mFd.createInputStream());
+
+       if (aPDFOnly && !checkHeaders(HEADERS)) {
+-        Log.e(LOGTAG, "Cannot open the uri: " + aUri + " (invalid header)");
++        Log.e(LOGTAG, "Cannot open content");
+         close();
+       }
+     } catch (final Exception e) {
+-      Log.e(LOGTAG, "Cannot open the uri: " + aUri, e);
++      Log.e(LOGTAG, "Cannot open content");
+       close();
+     }
+   }
+@@ -60,7 +60,7 @@ import org.mozilla.gecko.annotation.WrapForJNI;
+       try {
+         mFd.close();
+       } catch (final IOException e) {
+-        Log.e(LOGTAG, "Cannot close the file descriptor", e);
++        Log.e(LOGTAG, "Cannot close the file descriptor");
+       } finally {
+         mFd = null;
+       }
+@@ -154,16 +154,14 @@ import org.mozilla.gecko.annotation.WrapForJNI;
+           return false;
+         }
+         fd.close();
+-        Log.d(LOGTAG, "The uri is readable: " + uri);
+         return true;
+       }
+     } catch (final Exception e) {
+       // A SecurityException could happen if the uri is no more valid or if
+       // we're in an isolated process.
+-      Log.e(LOGTAG, "Cannot read the uri: " + uri, e);
++      Log.e(LOGTAG, "Cannot read content");
+     }
+
+-    Log.d(LOGTAG, "The uri isn't readable: " + uri);
+     return false;
+   }
+
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java
+index 19376d1656767da35595ffd6b180c02056d38697..e67ec7e0aa92158e6a143059d5138450fa67c83c 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java
+@@ -815,7 +815,7 @@ import org.mozilla.gecko.util.ThreadUtils;
+       try {
+         inputContentInfo.requestPermission();
+       } catch (final Exception e) {
+-        Log.e(LOGTAG, "InputContentInfo.requestPermission() failed.", e);
++        Log.e(LOGTAG, "InputContentInfo.requestPermission() failed.");
+         return false;
+       }
+     }
+@@ -834,10 +834,10 @@ import org.mozilla.gecko.util.ThreadUtils;
+       mEditableClient.insertImage(
+           outputStream.toByteArray(), inputContentInfo.getDescription().getMimeType(0));
+     } catch (final FileNotFoundException e) {
+-      Log.e(LOGTAG, "Cannot open provider URI.", e);
++      Log.e(LOGTAG, "Cannot open provider URI.");
+       return false;
+     } catch (final IOException e) {
+-      Log.e(LOGTAG, "Cannot read/write provider URI.", e);
++      Log.e(LOGTAG, "Cannot read/write provider URI.");
+       return false;
+     } finally {
+       if (requestPermission) {
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
+index b8bebd0dd652ea62993feecc6de55eeab3fb28a7..e02993762966163d49fcc8195cb128db11638400 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
+@@ -776,11 +776,11 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
+       new Pref<>("apz.allow_double_tap_zooming", true);
+   /* package */ final Pref<Integer> mGlMsaaLevel = new Pref<>("webgl.msaa-samples", 4);
+   /* package */ final Pref<String> mGeckoViewLogLevel =
+-      new Pref<>("geckoview.logging", BuildConfig.DEBUG_BUILD ? "Debug" : "Warn");
++      new Pref<>("geckoview.logging", "Fatal");
+   /* package */ final Pref<Boolean> mConsoleServiceToLogcat =
+-      new Pref<>("consoleservice.logcat", true);
++      new Pref<>("consoleservice.logcat", false);
+   /* package */ final Pref<Boolean> mDevToolsConsoleToLogcat =
+-      new Pref<>("devtools.console.stdout.chrome", true);
++      new Pref<>("devtools.console.stdout.chrome", false);
+   /* package */ final Pref<Boolean> mAboutConfig = new Pref<>("general.aboutConfig.enable", false);
+   /* package */ final PrefWithoutDefault<Boolean> mFissionEnabled =
+       new PrefWithoutDefault<>("fission.autostart");
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/PromptController.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/PromptController.java
+index cc33a1a7b63411e853c8654c6e8d7a7162c90938..18acec54823ccca20ced8e720e014304e515932f 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/PromptController.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/PromptController.java
+@@ -10,7 +10,6 @@ import java.security.Principal;
+ import java.util.HashMap;
+ import java.util.Map;
+ import javax.security.auth.x500.X500Principal;
+-import org.json.JSONException;
+ import org.mozilla.gecko.util.EventCallback;
+ import org.mozilla.gecko.util.GeckoBundle;
+ import org.mozilla.geckoview.Autocomplete.AddressSaveOption;
+@@ -160,11 +159,7 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.WebAuthnRelatedOriginPr
+       final PromptHandler<PromptType> handler) {
+     final PromptType prompt = handler.newPrompt(message, mStorage);
+     if (prompt == null) {
+-      try {
+-        Log.e(LOGTAG, "Invalid prompt: " + message.toJSONObject().toString());
+-      } catch (final JSONException ex) {
+-        Log.e(LOGTAG, "Invalid prompt, invalid data", ex);
+-      }
++      Log.e(LOGTAG, "Invalid prompt data");
+
+       return GeckoResult.fromException(new IllegalArgumentException("Invalid prompt data."));
+     }
+@@ -294,7 +289,7 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.WebAuthnRelatedOriginPr
+           try {
+             issuers[i] = new X500Principal(Base64.decode(issuersEncoded[i], Base64.DEFAULT));
+           } catch (final IllegalArgumentException ex) {
+-            Log.e(LOGTAG, "Error decoding issuer '" + issuersEncoded[i] + "'", ex);
++            Log.e(LOGTAG, "Error decoding issuer");
+             issuers = null;
+             break;
+           }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/TranslationsController.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/TranslationsController.java
+index 455ae9fc3735d000647d381c231c58191c88f78e..51d7204fd30b37ec9b04b4e50c091832da2fe778 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/TranslationsController.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/TranslationsController.java
+@@ -405,7 +405,7 @@ public class TranslationsController {
+         final @NonNull Boolean neverTranslate, final @NonNull String origin) {
+       ThreadUtils.warnOnHandlerThread();
+       if (DEBUG) {
+-        Log.d(LOGTAG, "Setting never translate for specified site uri origin: " + origin);
++        Log.d(LOGTAG, "Updating translation exclusion");
+       }
+       final GeckoBundle bundle = new GeckoBundle(2);
+       bundle.putBoolean("neverTranslate", neverTranslate);
+diff --git a/mobile/shared/modules/geckoview/GeckoViewNavigation.sys.mjs b/mobile/shared/modules/geckoview/GeckoViewNavigation.sys.mjs
+index f13150bc961c994dfab625be28e80864e08613a8..03af2166cf486eb84774c7f0d44e8a3857c78404 100644
+--- a/mobile/shared/modules/geckoview/GeckoViewNavigation.sys.mjs
++++ b/mobile/shared/modules/geckoview/GeckoViewNavigation.sys.mjs
+@@ -155,7 +155,6 @@ export class GeckoViewNavigation extends GeckoViewModule {
+
+   // Bundle event handler.
+   async onEvent(aEvent, aData) {
+-    debug`onEvent: event=${aEvent}, data=${aData}`;
+
+     switch (aEvent) {
+       case "GeckoView:GoBack":
+@@ -309,8 +308,6 @@ export class GeckoViewNavigation extends GeckoViewModule {
+   }
+
+   handleNewSession(aUri, aOpenWindowInfo, aWhere, aFlags, aName) {
+-    debug`handleNewSession: uri=${aUri && aUri.spec}
+-                             where=${aWhere} flags=${aFlags}`;
+
+     let browser = undefined;
+     this._handleNewSessionAsync({
+@@ -392,8 +389,6 @@ export class GeckoViewNavigation extends GeckoViewModule {
+     aTriggeringPrincipal,
+     aPolicyContainer
+   ) {
+-    debug`createContentWindow: uri=${aUri && aUri.spec}
+-                                where=${aWhere} flags=${aFlags}`;
+
+     if (!this.enabled) {
+       Components.returnCode = Cr.NS_ERROR_ABORT;
+@@ -482,9 +477,6 @@ export class GeckoViewNavigation extends GeckoViewModule {
+
+   // nsIBrowserDOMWindow.
+   createContentWindowInFrame(aUri, aParams, aWhere, aFlags, aName) {
+-    debug`createContentWindowInFrame: uri=${aUri && aUri.spec}
+-                                       where=${aWhere} flags=${aFlags}
+-                                       name=${aName}`;
+
+     if (aWhere === Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
+       return this.window.moduleManager.onPrintWindow(aParams);
+@@ -531,7 +523,6 @@ export class GeckoViewNavigation extends GeckoViewModule {
+     referrerInfo = null,
+     name = null,
+   }) {
+-    debug`_handleOpenUriAsync: uri=${uri?.spec} where=${where} flags=${flags}`;
+
+     if (
+       await lazy.LoadURIDelegate.load(
+@@ -714,7 +705,7 @@ export class GeckoViewNavigation extends GeckoViewModule {
+       try {
+         rawPerms = Services.perms.getAllForPrincipal(contentPrincipal);
+       } catch (ex) {
+-        warn`Could not get permissions for principal. ${ex}`;
++        warn`Request rejected`;
+       }
+       permissions = rawPerms.map(this.serializePermission);
+
+diff --git a/mobile/shared/modules/geckoview/GeckoViewProgress.sys.mjs b/mobile/shared/modules/geckoview/GeckoViewProgress.sys.mjs
+index 502a00efe8b4f5a0b50e5678e7e3af2f3b81abcc..4a3f01168ba8aeebe8d8a47f660e5c5ccb2f0a47 100644
+--- a/mobile/shared/modules/geckoview/GeckoViewProgress.sys.mjs
++++ b/mobile/shared/modules/geckoview/GeckoViewProgress.sys.mjs
+@@ -214,7 +214,6 @@ class ProgressTracker extends Tracker {
+   }
+
+   start(aUri) {
+-    debug`ProgressTracker start ${aUri}`;
+
+     if (this._eventReceived) {
+       // A request was already in process, let's cancel it
+@@ -238,7 +237,6 @@ class ProgressTracker extends Tracker {
+   }
+
+   changeLocation(aUri) {
+-    debug`ProgressTracker changeLocation ${aUri}`;
+
+     const data = this._data;
+     data.locationChange = true;
+@@ -279,7 +277,6 @@ class ProgressTracker extends Tracker {
+       return;
+     }
+
+-    debug`ProgressTracker onStateChange: uri=${displaySpec}`;
+
+     const isPageReload =
+       (aWebProgress.loadType & Ci.nsIDocShell.LOAD_CMD_RELOAD) != 0;
+@@ -323,8 +320,6 @@ class ProgressTracker extends Tracker {
+       return;
+     }
+
+-    debug`ProgressTracker onLocationChange: location=${aLocationURI.displaySpec},
+-                             flags=${aFlags}`;
+
+     if (aFlags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE) {
+       this.stop(/* isSuccess */ false);
+@@ -439,8 +434,6 @@ class ProgressTracker extends Tracker {
+       return;
+     }
+
+-    debug`ProgressTracker updateProgress data=${this._debugData()}
+-           progress=${progress}`;
+
+     this.eventDispatcher.sendRequest("GeckoView:ProgressChanged", {
+       progress,
+@@ -512,8 +505,6 @@ class SecurityTracker extends Tracker {
+   }
+
+   onLocationChange(aWebProgress, aRequest, aLocationURI, aFlags) {
+-    debug`SecurityTracker onLocationChange: location=${aLocationURI.displaySpec},
+-                             flags=${aFlags}`;
+
+     this._hostChanged = true;
+   }
+@@ -598,7 +589,6 @@ export class GeckoViewProgress extends GeckoViewModule {
+   }
+
+   onEvent(aEvent, aData, aCallback) {
+-    debug`onEvent: event=${aEvent}, data=${aData}`;
+
+     switch (aEvent) {
+       case "GeckoView:GetQWACStatus":
+diff --git a/mobile/shared/modules/geckoview/GeckoViewUtils.sys.mjs b/mobile/shared/modules/geckoview/GeckoViewUtils.sys.mjs
+index 2d18b40b4d41b91aa1ee8d001ad38661fdfcbf8a..92674ab15a671470984289d53c4f8c8faafba31f 100644
+--- a/mobile/shared/modules/geckoview/GeckoViewUtils.sys.mjs
++++ b/mobile/shared/modules/geckoview/GeckoViewUtils.sys.mjs
+@@ -335,7 +335,20 @@ export var GeckoViewUtils = {
+    * @param aTag Name of the Log.sys.mjs logger to forward logs to.
+    * @param aScope Scope to add the logging functions to.
+    */
++  // Android: suppress payloads before either appender or console receives them.
++  // Preserve the return shape and the debug.foo = value proxy contract.
++  _silentLogging(aScope) {
++    const scope = aScope || {};
++    for (const name of ["debug", "warn"]) {
++      scope[name] = new Proxy(() => {}, { set: () => true });
++    }
++    return scope;
++  },
++
+   initLogging(aTag, aScope) {
++    if (AppConstants.platform == "android") {
++      return this._silentLogging(aScope);
++    }
+     aScope = aScope || {};
+     const tag = "GeckoView." + aTag.replace(/^GeckoView\.?/, "");
+
+@@ -370,6 +383,9 @@ export var GeckoViewUtils = {
+    * @param aScope Scope to add the logging functions to.
+    */
+   initLoggingConsole(aTag, aScope) {
++    if (AppConstants.platform == "android") {
++      return this._silentLogging(aScope);
++    }
+     aScope = aScope || {};
+     const tag = "GeckoView." + aTag.replace(/^GeckoView\.?/, "");
+
+diff --git a/mobile/shared/modules/geckoview/LoadURIDelegate.sys.mjs b/mobile/shared/modules/geckoview/LoadURIDelegate.sys.mjs
+index ada051e41f8f4f18c3e980192586cdcb4640e48c..2596b84bd9b8f071ebc90e4b7a808519834dd0fa 100644
+--- a/mobile/shared/modules/geckoview/LoadURIDelegate.sys.mjs
++++ b/mobile/shared/modules/geckoview/LoadURIDelegate.sys.mjs
+@@ -52,7 +52,7 @@ export const LoadURIDelegate = {
+         try {
+           errorPageURI = response ? Services.io.newURI(response) : null;
+         } catch (e) {
+-          warn`Failed to parse URI '${response}`;
++          warn`Request rejected`;
+           errorPageURI = null;
+           Components.returnCode = Cr.NS_ERROR_ABORT;
+         }
