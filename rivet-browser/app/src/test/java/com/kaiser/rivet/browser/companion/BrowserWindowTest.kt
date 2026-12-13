@@ -8,9 +8,11 @@ import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import com.kaiser.rivet.browser.companion.control.BrowserControl
+import com.kaiser.rivet.browser.companion.engine.BrowserDocument
 import com.kaiser.rivet.browser.companion.engine.BrowserProfileStore
 import com.kaiser.rivet.browser.companion.engine.InertPort
 import com.kaiser.rivet.browser.companion.engine.ManualBrowserPort
+import com.kaiser.rivet.browser.companion.engine.Navigation
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -94,5 +96,87 @@ class BrowserWindowTest {
         assertEquals(1, stopped)
         assertEquals(BrowserControl.Owner.OFF, browser.chrome.owner)
         assertEquals(1, fake.requests.size)
+    }
+
+    private fun BrowserChrome.loadPage(input: String, final: String) {
+        input().setText(input)
+        button(R.string.go).performClick()
+        BrowserDocument(browser, checkNotNull(fake.active)).apply {
+            begin(fake.load)
+            start()
+            assertTrue(location(final))
+            stop(true)
+        }
+        assertEquals(final, input().text.toString())
+        assertEquals(View.VISIBLE, viewport.visibility)
+    }
+
+    @Test fun switchingAndClosingOfferTheSameHomeWithoutReplayingThePage() {
+        val screen = show()
+        screen.loadPage("one.example", "https://one.example/guide")
+        screen.button(R.string.new_tab).performClick()
+        screen.button(R.string.leave).performClick()
+        screen.loadPage("two.example", "https://two.example/")
+        screen.button(R.string.new_tab).performClick()
+        assertEquals(2, browser.count)
+        screen.button(R.string.first_tab).performClick()
+        screen.button(R.string.leave).performClick()
+        assertEquals("https://one.example", screen.input().text.toString())
+        assertEquals(View.INVISIBLE, screen.viewport.visibility)
+        assertNull(fake.active)
+        screen.button(R.string.second_tab).performClick()
+        assertEquals("https://two.example", screen.input().text.toString())
+        screen.button(R.string.close_tab).performClick()
+        assertEquals("https://one.example", screen.input().text.toString())
+        assertEquals(2, fake.requests.size)
+        screen.button(R.string.go).performClick()
+        assertEquals(3, fake.requests.size)
+        assertEquals("https://one.example", (fake.requests.last() as Navigation.Go).target.address)
+    }
+
+    @Test fun homeThenReturnKeepsTheLivePageThroughARoutineBackgroundTrim() {
+        val screen = show()
+        screen.loadPage("one.example", "https://one.example/")
+        val visit = fake.active
+        state.visible(false)
+        state.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        state.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        fake.barriers.toList().forEach { it() }
+        state.visible(true)
+        assertSame(visit, fake.active)
+        assertEquals("https://one.example/", screen.input().text.toString())
+        assertEquals(View.VISIBLE, screen.viewport.visibility)
+        assertEquals(0, stopped)
+        assertEquals(1, fake.requests.size)
+    }
+
+    @Test fun severePressureStillReleasesThePageAndColdRestoreIsLayoutOnly() {
+        val screen = show()
+        screen.loadPage("one.example", "https://one.example/")
+        state.visible(false)
+        state.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        fake.barriers.single().invoke()
+        assertNull(fake.active)
+        assertEquals(1, stopped)
+        val cold = BrowserProcess.State(activity.applicationContext, BrowserControl(statusOnly = true), surface)
+        assertEquals("", cold.attach(activity).input().text.toString())
+        assertEquals(1, fake.requests.size)
+    }
+
+    @Test fun lateKeyboardEditFromAnotherTabCannotClearTheParkedHome() {
+        val screen = show()
+        screen.loadPage("one.example", "https://one.example/")
+        screen.button(R.string.new_tab).performClick()
+        screen.button(R.string.leave).performClick()
+        screen.loadPage("two.example", "https://two.example/")
+        val old = screen.input()
+        old.requestFocus()
+        val keyboard = checkNotNull(old.onCreateInputConnection(EditorInfo()))
+        screen.button(R.string.first_tab).performClick()
+        screen.button(R.string.leave).performClick()
+        assertEquals("https://one.example", screen.input().text.toString())
+        keyboard.deleteSurroundingText(100, 100)
+        assertEquals("https://one.example", screen.input().text.toString())
+        assertEquals(2, fake.requests.size)
     }
 }

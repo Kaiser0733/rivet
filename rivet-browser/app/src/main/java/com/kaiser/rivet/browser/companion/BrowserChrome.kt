@@ -36,7 +36,9 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     val permissions = LinearLayout(context).apply { orientation = VERTICAL }
     val transfers = LinearLayout(context).apply { orientation = VERTICAL }
     private val fence = HumanInputFence(context) { attached && browser.manual }
-    private val address = EditText(context).apply {
+    private var address = newAddress()
+
+    private fun newAddress(): EditText = EditText(context).apply {
         setHint(R.string.address)
         isSingleLine = true
         isSaveEnabled = false
@@ -44,14 +46,17 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        setOnEditorActionListener { _, action, _ ->
-            if (action != EditorInfo.IME_ACTION_GO) return@setOnEditorActionListener false
+        setOnEditorActionListener { editor, action, _ ->
+            if (editor !== address || action != EditorInfo.IME_ACTION_GO) return@setOnEditorActionListener false
             navigate(text.toString())
             true
         }
     }
     private val go = button(R.string.go) { navigate(address.text.toString()) }
     private val cancel = button(R.string.cancel_load) { browser.cancelLoad() }
+    private val addressRow = row(address, go, cancel).apply {
+        (address.layoutParams as LayoutParams).weight = 4f
+    }
     private val off = button(R.string.turn_off) { leave { browser.off() } }
     private val tabs = arrayOf(
         button(R.string.first_tab) { leave { browser.select(0) } },
@@ -85,10 +90,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         val controls = LinearLayout(context).apply {
             orientation = VERTICAL
             addView(row(tabs[0], tabs[1], add, close))
-            addView(row(address, go, cancel).apply {
-                (address.layoutParams as LayoutParams).weight = 4f
-            })
-
+            addView(addressRow)
         }
         fence.addView(controls)
         addView(fence)
@@ -153,7 +155,17 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         val state = browser.chrome
         val human = browser.manual
         val enteringPrivate = browser.notice == Notice.PRIVATE && priorNotice != Notice.PRIVATE
-        if (selectedSlot != browser.slot || !human || enteringPrivate || browser.address != priorAddress ||
+        val switched = selectedSlot != browser.slot
+        if (switched) {
+            // A keyboard can deliver a queued edit after the old tab loses focus.
+            val old = address
+            address = newAddress()
+            old.clearFocus()
+            old.text.clear()
+            addressRow.removeView(old)
+            addressRow.addView(address, 0, old.layoutParams)
+        }
+        if (switched || !human || enteringPrivate || browser.address != priorAddress ||
             priorNotice == null || browser.notice == Notice.LOST && priorNotice != Notice.LOST) {
             cancelLeave()
             address.setText(if (human) browser.address ?: browser.parkedHome.orEmpty() else "")

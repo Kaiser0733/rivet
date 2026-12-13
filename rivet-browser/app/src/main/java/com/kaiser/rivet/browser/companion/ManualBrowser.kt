@@ -137,7 +137,9 @@ internal class ManualBrowser(
         address = site?.address
         origin = site?.origin
         history = if (site != null) safe.toSet() else emptySet()
-        tabs.rememberHome(load.visit, site?.origin?.takeIf { site.address.trimEnd('/') == it })
+        // Park the site, not its path, and never offer a callback or search as a retry.
+        val home = site?.takeUnless { '?' in it.address || '#' in it.address }?.origin
+        tabs.rememberHome(load.visit, home)
         control.observe(null)?.let(::drain)
         show(if (site == null) why else Notice.PRIVATE)
     }

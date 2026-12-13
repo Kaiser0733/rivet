@@ -91,8 +91,13 @@ internal object BrowserProcess {
         override fun onLowMemory() = browser.off(pressure = true)
 
         override fun onTrimMemory(level: Int) {
-            if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) browser.off(pressure = true)
+            // Android can send BACKGROUND on Home. A live document can't be rebuilt without a request.
+            val critical = level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL until
+                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            val disposable = chrome == null && browser.address == null
+            if (critical || disposable && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                browser.off(pressure = true)
+            }
         }
 
         private fun refresh() {
