@@ -7,6 +7,31 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// The old, rejected frontend is useful only for compile-time API compatibility.
+// Keep all outputs and source sets separate. Never package a stock engine.
+val apiCheck = providers.gradleProperty("rivet.gve.checkOnly").orNull?.toBooleanStrict() ?: false
+val apiPath = providers.gradleProperty("rivet.gve.api").orNull
+check(apiCheck == (apiPath != null)) { "API checks need both checkOnly=true and a pinned API JAR." }
+check(!providers.gradleProperty("rivet.gve.aar").isPresent &&
+    !providers.gradleProperty("rivet.gve.sha256").isPresent) {
+    "Engine inputs only belong to the separate SDK 37.2 build."
+}
+if (apiCheck) {
+    val allowed = setOf(":app:compileDebugKotlin", ":app:compileReleaseKotlin")
+    val requested = gradle.startParameter.taskNames
+    check(requested.isNotEmpty() && requested.all { it in allowed }) {
+        "API-only mode cannot assemble, install, run or package an application."
+    }
+    val jar = file(checkNotNull(apiPath))
+    check(jar.isFile && jar.length() == 1665712L &&
+        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(jar.readBytes())) ==
+        "736c6044f2bd19b829f5938274bcf6be573ddcaa3bd8701088cab09b3464052f") {
+        "Wrong API JAR; only the reviewed 162.0.20261204170453 declarations are accepted."
+    }
+    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("api-check-only"))
+    dependencies.add("compileOnly", files(jar))
+}
+
 android {
     namespace = "com.kaiser.rivet.browser.companion"
     compileSdk = 35
@@ -21,6 +46,7 @@ android {
     sourceSets.getByName("main") {
         aidl.srcDir(rootProject.file("../browser-ipc/src/main/aidl"))
         java.srcDir(rootProject.file("../browser-ipc/src/main/java"))
+        java.srcDir(if (apiCheck) "src/qualified/java" else "src/inert/java")
     }
 
     compileOptions {
