@@ -13,7 +13,7 @@ jobs:
     if: >-
       github.repository == 'Kaiser0733/rivet' &&
       github.event.repository.private == false &&
-      github.event.before == '9a30855912d9bfda8072913178e6561c2979432d' &&
+      github.event.before == 'bf32eceb326c75d97ee5d24ca515bd43463a939b' &&
       github.event.created == false && github.event.forced == false &&
       github.event.deleted == false && github.run_attempt == '1'
     runs-on: ubuntu-24.04
@@ -40,6 +40,7 @@ jobs:
           import sys
           import tempfile
           import time
+          from urllib.parse import urlsplit
           from zipfile import ZipFile
 
           REV = "28eab01ab96ba4885f9f693a946bf027b7d15658"
@@ -53,6 +54,7 @@ jobs:
           GOOGLE = "https://dl.google.com/dl/android/maven2/androidx/annotation/"
           MIB = 1024 * 1024
           start = time.monotonic()
+          retry_left = True
           stage = "setup"
           layer = "preflight"
 
@@ -87,7 +89,8 @@ jobs:
           def run(args, cwd=None, limit=240):
               with tempfile.TemporaryFile(dir=root) as log:
                   p = subprocess.Popen(args, cwd=cwd or root, env=env, stdin=subprocess.DEVNULL,
-                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                       stdout=log, start_new_session=True,
+                                       stderr=subprocess.DEVNULL if args[0] == "curl" else subprocess.STDOUT)
                   deadline = min(time.monotonic() + limit, start + 4800)
                   try:
                       while p.poll() is None:
@@ -101,6 +104,8 @@ jobs:
                           p.wait()
                   log.seek(max(0, log.tell() - MIB))
                   tail = log.read()
+              if args[0] == "curl":
+                  return p.returncode, tail
               if p.returncode:
                   hints = {
                       b"apk_task_denied": "forbidden_task",
@@ -138,12 +143,34 @@ jobs:
 
 
           def fetch(name, url, expected, max_bytes):
+              global retry_left
               begin(name)
               target = root / name
-              run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
-                   "--max-redirs", "5", "--connect-timeout", "20", "--max-time", "600",
-                   "--max-filesize", str(max_bytes), "-o", target, url], limit=630)
-              require(sha(target) == expected, "sha256_mismatch")
+              host = urlsplit(url).hostname
+              require(host and host.isascii() and all(c.isalnum() or c in ".-" for c in host), "host")
+              args = ["curl", "-q", "-fsL", "--proto", "=https", "--proto-redir", "=https",
+                      "--max-redirs", "5", "--connect-timeout", "20", "--max-time", "600",
+                      "--max-filesize", str(max_bytes), "-o", target, "-w", "%{http_code}", url]
+              end = min(time.monotonic() + 630, start + 4800)
+              while True:
+                  status = "000"
+                  try:
+                      left = end - time.monotonic()
+                      require(left > 0, "deadline")
+                      rc, raw = run(args, limit=left)
+                      if len(raw) == 3 and raw.isdigit():
+                          status = raw.decode("ascii")
+                      if not rc:
+                          require(sha(target) == expected, "sha256_mismatch")
+                          break
+                  except Exception:
+                      print(f"download_failed host={host} http={status}")
+                      raise
+                  print(f"download_failed host={host} http={status}")
+                  require(retry_left, f"curl_exit_{rc}")
+                  retry_left = False
+                  target.unlink(missing_ok=True)
+                  time.sleep(2)
               print(f"verified_bytes={target.stat().st_size}")
               return target
 
