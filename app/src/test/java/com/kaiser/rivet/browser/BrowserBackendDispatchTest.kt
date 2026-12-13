@@ -4,6 +4,7 @@ import android.content.Context
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.browser.ipc.BROWSER
 import com.kaiser.rivet.runtime.PhoneIntents
+import com.kaiser.rivet.storage.CodingSessions
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -38,6 +39,31 @@ class BrowserBackendDispatchTest {
         route.choose(BrowserBackend.BUILT_IN) { false }
         val restored = BrowserBackendRouter.forApp(app, CompanionBrowserClient(app)) { true }
         assertTrue(restored.current.value.builtIn)
+    }
+
+    @Test fun switchBackPreservesExistingChatAndSettingsButNeverRevivesTheOldWorker() = runBlocking {
+        val sessions = CodingSessions(app)
+        val id = requireNotNull(sessions.create(null).id)
+        sessions.rename(id, "Existing project")
+        val original = sessions.load(id)
+        val browserPrefs = app.getSharedPreferences("browser", Context.MODE_PRIVATE)
+        check(browserPrefs.edit().putString("fixture_marker", "existing").commit())
+        check(app.getSharedPreferences("browser_backend", Context.MODE_PRIVATE).edit()
+            .putString("choice", "companion").commit())
+        val session = BrowserRuntime.forApp(app, null)
+        val tools = BrowserTools(session)
+        val lease = BrowserDrivingLease()
+        val call = AgentToolCall("late", "browser_status", "{}")
+        val pending = requireNotNull(tools.prepare(call, "worker", lease))
+        session.backend.choose(BrowserBackend.BUILT_IN) { false }
+        assertTrue(session.backend.current.value.builtIn)
+        for (attempt in listOf(pending, requireNotNull(tools.prepare(call, "worker", lease)))) {
+            val result = attempt.execute()
+            assertTrue(result.error)
+            assertTrue(result.content, "browser_backend_changed" in result.content)
+        }
+        assertEquals("existing", browserPrefs.getString("fixture_marker", null))
+        assertEquals(original, sessions.load(id))
     }
 
     @Test fun neitherCoordinatorNorWorkerCanReadDrivePreviewUploadOrOpenASelectedCompanion() = runBlocking {
