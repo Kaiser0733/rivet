@@ -396,6 +396,18 @@ class ChatViewModel internal constructor(
         BrowserRuntime.forApp(app, com.kaiser.rivet.local.LocalRuntime.models())
     val browser: BrowserSession get() = viewedBrowser
     val browserLease = BrowserDrivingLease()
+    internal val browserRouter = BrowserRuntime.router(app)
+    private val companionClient = com.kaiser.rivet.browser.CompanionBrowserClient(app)
+
+    internal suspend fun chooseBrowser(backend: com.kaiser.rivet.browser.BrowserBackend) =
+        browserRouter.choose(backend, runRegistry::hasBrowserWork)
+
+    internal suspend fun openCompanion(activity: android.app.Activity?) =
+        browserRouter.open { activity != null && companionClient.launch(activity) }
+
+    private fun phoneTools(builtIn: Boolean) = AgentToolExecutor.definitions.filter {
+        it.name in AgentToolExecutor.phoneOnlyNames && (builtIn || it.name != "open_url" && it.name != "phone_shot")
+    }
 
     private fun browserFor(identity: String?): BrowserSession =
         BrowserRuntime.forProject(getApplication(), com.kaiser.rivet.local.LocalRuntime.models(),
@@ -2177,11 +2189,10 @@ class ChatViewModel internal constructor(
         val hasWorkspace = workspaceId != null
         val phoneAccess = config.type != ProviderType.Local
         val archiveAvailable = !moved && sessions != null
-        val tools = BrowserTools.definitions +
+        val builtIn = browserRouter.current.value.builtIn
+        val tools = (if (builtIn) BrowserTools.definitions else emptyList()) +
             turnFileTools(hasWorkspace) +
-            (if (phoneAccess) AgentToolExecutor.definitions.filter {
-                it.name in AgentToolExecutor.phoneOnlyNames
-            } else emptyList()) +
+            (if (phoneAccess) phoneTools(builtIn) else emptyList()) +
             (if (hasWorkspace) SubagentTools.definitions else emptyList()) +
             (if (archiveAvailable) listOf(ArchiveRecall.definition) else emptyList()) +
             (if (!moved && value.currentSessionId != null) listOf(GoalTool.definition) else emptyList())
@@ -3417,7 +3428,8 @@ class ChatViewModel internal constructor(
                     PROJECT_ACCESS_LOST_MESSAGE
                 } else null
                 val externalTurnId = UUID.randomUUID().toString()
-                val runBrowser = if (chatOnly || alarm != null) null else turnSupport("browser setup") {
+                val builtIn = browserRouter.current.value.builtIn
+                val runBrowser = if (!builtIn || chatOnly || alarm != null) null else turnSupport("browser setup") {
                     val browserProject = workspaceId ?: projectId.takeUnless { lostProject }
                     browserFor(browserProject).also { it.bindProject(browserProject ?: "unbound") }
                 }
@@ -3581,7 +3593,11 @@ class ChatViewModel internal constructor(
                     currentSessionRun()?.ownsActionJournal == true
                 } else localReceipts?.ownsActionJournal == true
                 val actionAuthority = ActionAuthority(ownsLiveRun, ::dataScopeIsCurrent,
-                    canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true)
+                    canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true,
+                    unavailableToolCode = { name ->
+                        if (!builtIn && (name.startsWith("browser_") || name == "open_url" || name == "phone_shot"))
+                            "browser_manual_only" else "unknown_tool"
+                    })
                 val scoped = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
                     .inActionScope(actionAuthority)
                 val metered = if (alarm == null) scoped else AlarmBudget(scoped)
@@ -3593,7 +3609,7 @@ class ChatViewModel internal constructor(
                 val prepareTermux = phone?.let {
                     { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
                 }
-                val capture = if (phone == null) null else turnSupport("phone capture") {
+                val capture = if (!builtIn || phone == null) null else turnSupport("phone capture") {
                     (getApplication<Application>() as? RivetApplication)?.phoneCapture
                 }
                 val saveCapture: (suspend (String) -> AgentFileSnapshot)? = workspace?.let { selected ->
@@ -3728,7 +3744,8 @@ class ChatViewModel internal constructor(
                 var supervisorScopeJob: Job? = null
                 var supervisorCollector: Job? = null
                 var completedCoordinator = false
-                if (workspaceId != null && workspace != null && browserTools != null && checkpoints != null) {
+                if (workspaceId != null && workspace != null && checkpoints != null &&
+                    !chatOnly && alarm == null && (!builtIn || browserTools != null)) {
                     turnSupport("worker supervisor") {
                         val scopeJob = SupervisorJob(viewModelScope.coroutineContext[Job])
                         supervisorScopeJob = scopeJob
@@ -3738,7 +3755,7 @@ class ChatViewModel internal constructor(
                             providerSource = providerSource, approvals = approvals,
                             clientFactory = { route, key -> owner.trackedClient(route, key, sessionId, worker = true) },
                             checkpointGate = checkpoints, coordinatorConfig = { snapshot.config },
-                            browserTools = requireNotNull(browserWithFiles(null)), browserLease = browserLease,
+                            browserTools = browserWithFiles(null), browserLease = browserLease,
                             createExecutor = { loaded, config -> createExecutor(loaded, config) },
                             storeToolResult = { content ->
                                 withContext(Dispatchers.IO) {
@@ -3747,7 +3764,7 @@ class ChatViewModel internal constructor(
                             },
                             projectInstructions = project, namedSkill = { namedSkill(workspace, it) },
                             retainSkill = resources::retain, workspace = workspace, runtime = runtime,
-                            managedProcesses = managedProcesses, browser = requireNotNull(runBrowser), workspaceSelection = workspaceSelection,
+                            managedProcesses = managedProcesses, browser = runBrowser, workspaceSelection = workspaceSelection,
                             secretValues = { secrets.sensitiveValues().toList() },
                             turnSessionId = { sessionId }, sessions = { sessions },
                             recordSpend = record,
@@ -3795,9 +3812,7 @@ class ChatViewModel internal constructor(
                 } else turnFileTools(workspace != null)
                 val tools = if (localToolBlock != null) emptyList() else
                     (if (browserTools == null || chatOnly) emptyList() else BrowserTools.definitions) + workspaceTools +
-                    (if (phone == null) emptyList() else AgentToolExecutor.definitions.filter {
-                        it.name in AgentToolExecutor.phoneOnlyNames
-                    }) +
+                    (if (phone == null) emptyList() else phoneTools(builtIn)) +
                     (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
                     (if (!restrictedHistory && sessions != null) listOf(ArchiveRecall.definition) else emptyList()) +
                     (if (!restrictedHistory && sessionId != null) listOf(GoalTool.definition) else emptyList())

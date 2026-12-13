@@ -18,6 +18,8 @@ internal object AgentToolError {
         it.name.lowercase() to it.message
     }
     private val actions = workspaceActions + mapOf(
+        "browser_manual_only" to "Only the user may open Rivet Browser. Do not retry or use another tool to reach the page.",
+        "browser_backend_changed" to "The selected browser changed. This action was not sent. Do not retry.",
         "project_timeout" to "This operation timed out. Check the files or process before retrying.",
         "sync_required" to "Rivet could not safely reconcile project changes. Stop and review the project before retrying.",
         "workspace_unavailable" to "Choose the project again before retrying the command.",

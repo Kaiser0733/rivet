@@ -42,6 +42,7 @@ class BrowserTools private constructor(
         this(session, BrowserUploadTool(app, BrowserUploadSource(workspace, inbox), runId), runId)
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val ticket = session.backend.current.value
 
     suspend fun prepare(
         call: AgentToolCall,
@@ -62,6 +63,11 @@ class BrowserTools private constructor(
         visionSupport: () -> VisionSupport,
     ): PreparedAgentTool? {
         if (call.name !in NAMES) return null
+        try {
+            session.backend.enter(ticket)
+        } catch (_: BrowserFailure) {
+            return PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { disabled(call) }
+        }
         val prepared = try {
             val args = runCatching { json.parseToJsonElement(call.arguments).jsonObject }
                 .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
@@ -98,29 +104,39 @@ class BrowserTools private constructor(
             throw e
         } catch (_: Exception) {
             failed(call, "browser_error", "The browser action could not be prepared.")
-        }
+        } finally { session.backend.leave() }
         return prepared?.withExecute {
             requireCurrentAction()
-            session.noteAgentTool(call.name)
-            val result = try { prepared.execute() } catch (e: BrowserFailure) {
-                if (e.code == "browser_user_driving") userDriving(call, e.message)
-                else failure(call, e.code, e.message)
-            } catch (failure: ActionNoLongerAuthorized) {
-                session.finishChatBrowserWork(runId, keepError = true)
-                throw failure
-            } catch (cancelled: CancellationException) {
-                session.finishChatBrowserWork(runId, keepError = true)
-                throw cancelled
-            } catch (_: Exception) {
-                failure(call, "browser_error", "The browser action could not finish.")
-            }
-            updateCard(result)
-            result
+            try { session.backend.enter(ticket) }
+            catch (_: BrowserFailure) { return@withExecute disabled(call) }
+            try { perform(call, prepared) } finally { session.backend.leave() }
         }
+    }
+
+    private fun disabled(call: AgentToolCall) = AgentToolResult(call.id, call.name,
+        AgentToolError.content("browser_backend_changed"), error = true, summary = "Browser changed")
+
+    private suspend fun perform(call: AgentToolCall, prepared: PreparedAgentTool): AgentToolResult {
+        session.noteAgentTool(call.name)
+        val result = try { prepared.execute() } catch (e: BrowserFailure) {
+            if (e.code == "browser_user_driving") userDriving(call, e.message)
+            else failure(call, e.code, e.message)
+        } catch (failure: ActionNoLongerAuthorized) {
+            session.finishChatBrowserWork(runId, keepError = true)
+            throw failure
+        } catch (cancelled: CancellationException) {
+            session.finishChatBrowserWork(runId, keepError = true)
+            throw cancelled
+        } catch (_: Exception) {
+            failure(call, "browser_error", "The browser action could not finish.")
+        }
+        updateCard(result)
+        return result
     }
 
     // Deadlines and declined approvals can return from the agent loop without entering execute.
     internal fun noteTurnResults(results: List<AgentToolResult>) {
+        if (ticket !== session.backend.current.value || !ticket.builtIn) return
         results.lastOrNull { it.name in NAMES && (it.error || it.name !in cardObservers) }
             ?.takeIf { it.error || it.summary == "Stopped  ${it.name}" }?.let(::updateCard)
     }

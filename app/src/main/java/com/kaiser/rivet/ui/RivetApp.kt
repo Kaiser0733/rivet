@@ -141,14 +141,22 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         val terminalStateLine by chatViewModel.terminalStatusLine.collectAsState()
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val browserState by chatViewModel.browser.state.collectAsState()
-        val sendFeedback: () -> Unit = {
+        val browserSelection by chatViewModel.browserRouter.current.collectAsState()
+        fun browserNotice(text: String) {
+            android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
+        }
+        fun openSite(url: String) {
+            if (!chatViewModel.browserRouter.current.value.builtIn) {
+                browserNotice("Switch to the built-in browser in Settings to open this link.")
+                return
+            }
             coroutineScope.launch {
-                runCatching {
-                    chatViewModel.browser.openVisual("https://vastraalabs.online/feedback",
-                        userInitiated = true)
-                }
+                try { chatViewModel.browser.openVisual(url, userInitiated = true) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { browserNotice("Couldn’t open this link.") }
             }
         }
+        val sendFeedback: () -> Unit = { openSite("https://vastraalabs.online/feedback") }
         var confirmYolo by rememberSaveable { mutableStateOf(false) }
         val persistAutonomy: (AutonomyMode) -> Unit = { value ->
             if (!autonomySaving && value != autonomyMode) {
@@ -321,7 +329,11 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                                 onOpenTools = { closeSidebarThen(openTools) },
                                                 onOpenBrowser = {
                                                     closeSidebarThen {
-                                                        if (com.kaiser.rivet.browser.BrowserDrivingPolicy.cardVisible(
+                                                        if (!chatViewModel.browserRouter.current.value.builtIn) {
+                                                            coroutineScope.launch {
+                                                                chatViewModel.openCompanion(activity)?.let(::browserNotice)
+                                                            }
+                                                        } else if (com.kaiser.rivet.browser.BrowserDrivingPolicy.cardVisible(
                                                                 browserState.agentRunActive, browserState.agentVisualActive,
                                                                 browserState.watchVisible, browserState.visible))
                                                             chatViewModel.browser.watch()
@@ -332,14 +344,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                                 onOpenSettings = { closeSidebarThen(openSettings) },
                                                 onBuyMeCoffee = {
                                                     closeSidebarThen {
-                                                        coroutineScope.launch {
-                                                            runCatching {
-                                                                chatViewModel.browser.openVisual(
-                                                                    "https://www.buymeacoffee.com/Vastraalabs",
-                                                                    userInitiated = true,
-                                                                )
-                                                            }
-                                                        }
+                                                        openSite("https://www.buymeacoffee.com/Vastraalabs")
                                                     }
                                                 },
                                             )
@@ -514,7 +519,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                     }
                 }
             }
-            if (browserState.visible || (browserState.rendererVisible && !browserState.teardownRequested)) {
+            if (browserSelection.builtIn &&
+                (browserState.visible || (browserState.rendererVisible && !browserState.teardownRequested))) {
                 BrowserScreen(
                     chatViewModel.browser,
                     onClose = { chatViewModel.browser.close() },

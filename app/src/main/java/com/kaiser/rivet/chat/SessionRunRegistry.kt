@@ -82,6 +82,7 @@ internal class SessionRunRegistry(app: Application) {
 
     fun isActive(owner: SessionRun): Boolean = activeRuns.value.values.any { it === owner }
     fun hasActiveRuns(): Boolean = activeRuns.value.isNotEmpty()
+    internal fun hasBrowserWork(): Boolean = hasActiveRuns() || queued.value.isNotEmpty()
     fun activeCount(): Int = activeRuns.value.size
     fun isQueued(sessionId: String?): Boolean = sessionId in queued.value
     fun waitingTurn(id: String?): WaitingTurn? = queued.value[id]

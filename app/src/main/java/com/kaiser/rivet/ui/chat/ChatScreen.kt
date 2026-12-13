@@ -636,7 +636,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         onLoadOlder: () -> Unit = {}) {
     val hasOlder = state.hasOlderMessages
     val browserState by browser.state.collectAsState()
-    val showBrowserCard = browserState.chatPreviewVisible(state.currentSessionId)
+    val backend by browser.backend.current.collectAsState()
+    val showBrowserCard = backend.builtIn && browserState.chatPreviewVisible(state.currentSessionId)
     val deliverables = remember(state.messages) { presentedFilesForTurns(state.messages) }
     val projection = remember(state.currentSessionId) { AgentActivityProjection() }
     val timeline = remember(projection, state.messages, state.transcriptStart, state.toolLifecycle, state.messageReasoning, workers) {

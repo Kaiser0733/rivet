@@ -273,7 +273,8 @@ class BrowserSession(
     private val models: LocalModelManager?,
 ) : ComponentCallbacks2 {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val actionLock = BrowserActionLock()
+    internal val backend = BrowserRuntime.router(app)
+    private val actionLock = BrowserActionLock(backend)
     private val uploads = BrowserUploads(SystemClock::elapsedRealtime)
     internal var userFilePicker: ((UploadInput, (Array<Uri>?) -> Unit) -> Boolean)? = null
     private val prefs = app.getSharedPreferences("browser", Context.MODE_PRIVATE)
@@ -402,6 +403,7 @@ class BrowserSession(
     fun beginAgentRun(sessionId: String? = null) = beginAgentRun(sessionId, UUID.randomUUID().toString())
 
     @Synchronized fun beginAgentRun(sessionId: String?, runId: String) {
+        if (!backend.current.value.builtIn) return
         uploads.bind(runId)
         if (_state.value.driving == BrowserDriving.User) {
             releaseJob?.cancel()
@@ -465,6 +467,7 @@ class BrowserSession(
     fun userOpen() = userOpen(activeUrl.ifBlank { _state.value.url })
 
     private fun userOpen(target: String) {
+        if (!backend.current.value.builtIn) return
         startMemoryBudget()
         idleJob?.cancel(); idleJob = null
         idleArming.onActivity()
@@ -488,6 +491,7 @@ class BrowserSession(
 
     /** Watch an existing AI visual session without reloading it. */
     fun watch() {
+        if (!backend.current.value.builtIn) return
         idleJob?.cancel(); idleJob = null
         idleArming.onActivity()
         lastActivityAt = System.currentTimeMillis()
@@ -498,6 +502,7 @@ class BrowserSession(
     }
 
     internal fun openChatBrowser() {
+        if (!backend.current.value.builtIn) return
         val current = _state.value
         val page = current.chatPage ?: return
         if (current.rendererVisible && !current.teardownRequested && current.url == page.url) {
@@ -525,6 +530,7 @@ class BrowserSession(
 
     /** MainActivity.onStop: the same three-minute clock, not a second timer. */
     fun onAppBackground() {
+        if (!backend.current.value.builtIn) return
         appBackgrounded = true
         if (idleArming.onBackground(renderer != null || _state.value.rendererVisible,
                 System.currentTimeMillis())) armIdle()
@@ -532,6 +538,7 @@ class BrowserSession(
 
     /** MainActivity.onStart: enforce an expired deadline, or rearm a still-hidden browser. */
     fun onAppForeground() {
+        if (!backend.current.value.builtIn) return
         appBackgrounded = false
         val now = System.currentTimeMillis()
         val visible = _state.value.visible
@@ -3078,6 +3085,7 @@ class BrowserSession(
                 "The visual browser is resetting. Try again in a moment.")
         }
         requireCurrentAction()
+        if (!backend.current.value.builtIn) throw BrowserFailure("browser_backend_changed")
         textPage = null
         if (agentAction) markChatBrowserWork()
         val existing = renderer

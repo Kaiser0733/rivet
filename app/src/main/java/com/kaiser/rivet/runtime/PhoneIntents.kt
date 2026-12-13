@@ -59,6 +59,7 @@ internal class PhoneIntents(
                     if ((packageName == null) == (alias == null)) return invalid(call)
                     val raw = packageName ?: requireNotNull(alias)
                     val packageId = PhoneIntentSpec.packageId(raw) ?: return invalid(call)
+                    if (packageId == com.kaiser.rivet.browser.ipc.BROWSER) return invalid(call, "browser_manual_only")
                     Launch("Open an app?", raw, "app_open_requested", "app_not_found") {
                         start(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(packageId))
                     }
