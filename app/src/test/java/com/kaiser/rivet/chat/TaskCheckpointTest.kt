@@ -259,6 +259,22 @@ class TaskCheckpointTest {
         assertTrue("the old work still has room to shrink", prep.footprint(next) in 80_001L..100_000L)
     }
 
+    @Test fun aTrailingMemorySnapshotDoesNotMakeTheNewestToolPairDisposable() = runBlocking {
+        val rows = buildList {
+            repeat(45) { add(AgentMessage.assistant("Finding $it " + "x".repeat(11_000))) }
+            add(AgentMessage.user("Read the complete file"))
+            add(AgentMessage.assistant("", listOf(AgentToolCall("read", "read_file", "{}"))))
+            add(AgentMessage.tools(listOf(AgentToolResult("read", "read_file", "x".repeat(260_000)))))
+        }
+        val history = rows + GoalMemoryContext.updates(rows, "project", null, "- current-memory")
+        val provider = SummaryProvider("""{"STATE":["Reviewed"]}""")
+        val prep = largeManual(ProjectionStore(), provider)
+        val next = prep.prepare(history, force = true, reason = "manual")
+        assertTrue("logical last tool result was stubbed", next.takeLast(3) == rows.takeLast(3))
+        assertTrue(prep.requestFor(next).messages.any { "current-memory" in it.text })
+        assertTrue(prep.footprint(next) in 80_001L..100_000L)
+    }
+
     private fun preparation(provider: ProviderClient, type: ProviderType = ProviderType.Gemini): ContextPreparation {
         val endpoint = "https://example.invalid"
         val base = ProviderConfig("test", type, "Test", endpoint, "small",

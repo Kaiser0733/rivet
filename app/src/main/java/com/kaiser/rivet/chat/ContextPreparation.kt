@@ -214,9 +214,14 @@ internal class ContextPreparation(
             commitStub(durableStore, expected, withoutOldReasoning, stubCheckpoint, attempt,
                 baseline, targetTokens + 1)?.let { return it }
         }
-        // Old successful tool bodies can be removed without asking a model or changing history.
         // First try a free cut. Protect roughly 60k tokens of recent results on a deep cut.
-        val pruned = AgentContext.pruneOldResults(messages, protectedTailBytes = if (deepManual) 180 * 1024 else 48 * 1024)
+        val pruned = if (deepManual) {
+            // Use the same logical tail as minimumProjection: a later memory snapshot
+            // must not make a large, unfinished tool exchange eligible for stubbing.
+            val end = messages.indexOfLast { it.role != AgentRole.Context } + 1
+            AgentContext.pruneOldResults(messages.subList(0, end), protectedTailBytes = 180 * 1024)
+                ?.plus(messages.subList(end, messages.size))
+        } else AgentContext.pruneOldResults(messages, protectedTailBytes = 48 * 1024)
         if (pruned != null) {
             commitStub(durableStore, expected, pruned, stubCheckpoint, attempt, baseline, targetTokens + 1)?.let { return it }
         }
