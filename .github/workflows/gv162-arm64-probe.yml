@@ -13,7 +13,7 @@ jobs:
     if: >-
       github.repository == 'Kaiser0733/rivet' &&
       github.event.repository.private == false &&
-      github.event.before == 'bf32eceb326c75d97ee5d24ca515bd43463a939b' &&
+      github.event.before == '2107d28b0a5021b7336dbc07f24787ac48e9f48a' &&
       github.event.created == false && github.event.forced == false &&
       github.event.deleted == false && github.run_attempt == '1'
     runs-on: ubuntu-24.04
@@ -33,6 +33,7 @@ jobs:
             /usr/bin/python3 -I -u - "$RUNNER_TEMP" "$ANDROID_HOME" "$JAVA_HOME_25_X64" <<'PY'
           import hashlib
           import os
+          import re
           from pathlib import Path
           import shutil
           import signal
@@ -106,6 +107,25 @@ jobs:
                   tail = log.read()
               if args[0] == "curl":
                   return p.returncode, tail
+              if layer == "library_graph":
+                  if p.returncode:
+                      failures = re.findall(
+                          rb"(?:> Task |Execution failed for task ')((?::[A-Za-z0-9_.-]{1,96}){1,12})(?: FAILED\b|'\.)",
+                          tail)
+                      for name in list(dict.fromkeys(failures))[:20]:
+                          print("library_failure task=" + name.decode("ascii"))
+                  audit = root / "gradle-home/library-graph.audit"
+                  if audit.is_file():
+                      require(audit.stat().st_size <= MIB, "guard_audit_size")
+                      rows = dict.fromkeys(audit.read_text(encoding="ascii").splitlines())
+                      for row in rows:
+                          require(re.fullmatch(
+                              r"(?:allow=local_lint|deny=(?:application|feature|test|asset|sign|apk|"
+                              r"publish|upload|install|bundle|android_test|invalid_path)) "
+                              r"task=(?::[A-Za-z0-9_.-]{1,96}){1,12}", row), "guard_audit_format")
+                          print("library_guard " + row)
+                      require(not any(row.startswith("deny=") for row in rows),
+                              f"forbidden_task_exit_{p.returncode}")
               if p.returncode:
                   hints = {
                       b"apk_task_denied": "forbidden_task",
@@ -329,19 +349,63 @@ jobs:
               gh = root / "gradle-home"
               gh.mkdir()
               guard = root / "library-only.gradle"
-              guard.write_text("""
+              guard.write_text(r"""
           gradle.startParameter.offline = true
           gradle.startParameter.maxWorkerCount = 2
           gradle.taskGraph.whenReady { graph ->
+              def requested = graph.hasTask(':geckoview:assembleDebug')
+              def localLint = 'com.android.build.gradle.internal.tasks.PrepareLintJarForPublish'
+              def audit = new File(gradle.gradleUserHomeDir, 'library-graph.audit')
+              def denied = false
               graph.allTasks.each { task ->
-                  if (task.project.plugins.hasPlugin('com.android.application') ||
-                      task.project.plugins.hasPlugin('com.android.dynamic-feature') ||
-                      task.name ==~ /(?i).*(AndroidTest|Signing|Apk|Publish|Upload|Install|BundleRelease).*/ ||
-                      task.name ==~ /(?i)sign.*/) {
-                      throw new GradleException('apk_task_denied')
+                  def plugins = task.project.plugins
+                  def path = task.path
+                  def name = task.name
+                  def reason = null
+                  // AGP only copies the optional local lint.jar into the AAR inputs here.
+                  // Never exempt publication by name alone, or in an app/test graph.
+                  if (!(path ==~ /(?::[A-Za-z0-9_.-]{1,96}){1,12}/)) {
+                      path = ':redacted'
+                      reason = 'invalid_path'
+                  } else if (plugins.hasPlugin('com.android.application')) {
+                      reason = 'application'
+                  } else if (plugins.hasPlugin('com.android.dynamic-feature')) {
+                      reason = 'feature'
+                  } else if (plugins.hasPlugin('com.android.test')) {
+                      reason = 'test'
+                  } else if (plugins.hasPlugin('com.android.asset-pack')) {
+                      reason = 'asset'
+                  } else if (requested && path == ':geckoview:prepareLintJarForPublish' &&
+                             plugins.hasPlugin('com.android.library') &&
+                             task.class.name == localLint + '_Decorated' &&
+                             task.class.superclass.name == localLint &&
+                             task.outputs.files.files.size() == 1 &&
+                             task.outputs.files.singleFile.name == 'lint.jar') {
+                      audit.append("allow=local_lint task=${path}\n", 'US-ASCII')
+                  } else if (name ==~ /(?i).*AndroidTest.*/) {
+                      reason = 'android_test'
+                  } else if (name ==~ /(?i)(.*Signing.*|sign.*)/) {
+                      reason = 'sign'
+                  } else if (name ==~ /(?i)(.*Apk.*|packageDebug|packageRelease)/) {
+                      reason = 'apk'
+                  } else if (name ==~ /(?i).*Publish.*/) {
+                      reason = 'publish'
+                  } else if (name ==~ /(?i).*Upload.*/) {
+                      reason = 'upload'
+                  } else if (name ==~ /(?i).*Install.*/) {
+                      reason = 'install'
+                  } else if (name ==~ /(?i)(.*BundleRelease.*|bundleDebug)/) {
+                      reason = 'bundle'
+                  }
+                  if (reason != null) {
+                      audit.append("deny=${reason} task=${path}\n", 'US-ASCII')
+                      denied = true
                   }
               }
-              if (graph.hasTask(':geckoview:assembleDebug')) {
+              if (denied) {
+                  throw new GradleException('apk_task_denied')
+              }
+              if (requested) {
                   new File(gradle.gradleUserHomeDir, 'library-graph.checked').text = 'checked'
               }
           }
