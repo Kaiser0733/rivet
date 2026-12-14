@@ -1,7 +1,7 @@
-name: E owner test APKs (not a Release)
+name: E repair bc0b625 test APKs (not a Release)
 on:
   push:
-    branches: ['feature/e-integrated']
+    branches: ['fix/e-build46-device-verdict']
     paths: ['.github/workflows/e-owner-sign.yml']
 permissions: {}
 concurrency:
@@ -15,7 +15,7 @@ jobs:
     if: >-
       github.repository == 'Kaiser0733/rivet' && github.repository_id == '1363811041' &&
       github.event.repository.private == false && github.event.repository.fork == false &&
-      github.ref == 'refs/heads/feature/e-integrated' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/fix/e-build46-device-verdict' && github.event_name == 'push' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false &&
       github.actor == 'Kaiser0733' && github.actor_id == '245542040' &&
       github.triggering_actor == github.actor && github.run_attempt == '1'
@@ -44,7 +44,7 @@ jobs:
           test "$GITHUB_ACTOR_ID" = 245542040
           test "$GITHUB_TRIGGERING_ACTOR" = Kaiser0733
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_WORKFLOW_REF" = "Kaiser0733/rivet/.github/workflows/e-owner-sign.yml@refs/heads/feature/e-integrated"
+          test "$GITHUB_WORKFLOW_REF" = "Kaiser0733/rivet/.github/workflows/e-owner-sign.yml@refs/heads/fix/e-build46-device-verdict"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           python3 -IB - <<'PY'
           import hashlib,json,os,re,subprocess
@@ -63,16 +63,20 @@ jobs:
               return item['sha']
           sha=g['GITHUB_SHA']
           event=json.loads(Path(g['GITHUB_EVENT_PATH']).read_bytes())
+          assert event['before']=='bc0b62588b104bf777debde42b801dd6ac3c033a' and event['ref']=='refs/heads/fix/e-build46-device-verdict'
           assert __debug__ and event['after']==sha and not any(event[k] for k in ('forced','created','deleted'))
           m=api('')
           assert m['id']==1363811041 and m['owner']['id']==245542040 and m['private'] is False and m['fork'] is False
           assert m['default_branch']=='main'
           commit=api('/commits/'+sha)
           assert commit['sha']==sha and [p['sha'] for p in commit['parents']]==[event['before']]
-          assert len(commit['files'])==1 and commit['files'][0]['filename']==wf and commit['files'][0]['status'] in ('added','modified')
-          # 43a7174f: pin every subtree except the single newly added or corrected signer workflow.
+          assert len(commit['files'])==1 and commit['files'][0]['filename']==wf and commit['files'][0]['status']=='modified'
+          # Only one signer-only commit over the exact reviewed parent; no rebuild in this job.
+          base=api('/git/commits/'+event['before'])
+          assert base['sha']==event['before'] and base['tree']['sha']=='dda03ea2060b9226db337bb8b9179b0bf9abdb46'
+          assert [p['sha'] for p in base['parents']]==['20733163a8075ac5734ad660343721f67992ebd7']
           tid=commit['commit']['tree']['sha']
-          tid=descend(api('/git/trees/'+tid),'.github','5a750d9f82d94d3ff8477ad8db807d552c95b76d6242cbb2a83e07e8ded6a9f5','040000')
+          tid=descend(api('/git/trees/'+tid),'.github','064c80a612cdd775c52be653510c08465020da16d1d9d9055a89aee750d9a825','040000')
           tid=descend(api('/git/trees/'+tid),'workflows','2ad360cc85b5148cbf049f60cc6ab16ac92286e7ec3e2d8a2fe85604a5fbcfed','040000')
           bid=descend(api('/git/trees/'+tid),'e-owner-sign.yml','098ab920df978c3b21b1a4f6d212865a5fd254696812a15d58868c684c0104aa','100644')
           assert commit['files'][0]['sha']==bid
@@ -135,13 +139,13 @@ jobs:
           def read(raw):
               required(0<len(raw)<65536)
               return json.loads(raw,object_pairs_hook=unique)
-          PRODUCT='4e996f772af688df74891e1e38e0f8aa5705bef6'
-          REPORT='43a7174f5ea813416656917e52073bdc0d53de6f'
+          PRODUCT='20733163a8075ac5734ad660343721f67992ebd7'
+          REPORT='bc0b62588b104bf777debde42b801dd6ac3c033a'
           LAB='076c29db0f2b013b9cf8870738ca2cef7031e033ace359c04937d2b3069f1b5e'
           PIN={'engine':('c7fde0ed562f9dd53268e6170a2133cf94048f3153f9bbbf8c683e5d83d21cb9',
                          '4430d69b138374f87b7717400385438109577b5bc47d593c9dd467d8087c28c6','gv162-arm64-e','push'),
-               'stage':('80a9883c4f6c0385de267ca0ba24279e9990a72efffd964c2220263d9bbc7a52',
-                        '942a9bcb83603e7d7d7eb89ad41bb41aa83d915677519dc058c38140d5423ec4','e-owner-stage','workflow_dispatch')}
+               'stage':('d0ddf05a1e6660642651c912dc68f1457ddaaa68ead45387192a541870afff4a',
+                        'd9dcff7ff3e95833981fee1db41991f59412cd325bc320ca84d740ae1bfce6ef','e-owner-stage','workflow_dispatch')}
           ROLES={'rivet':'unsigned/rivet-46.apk','browser':'unsigned/rivet-browser-46.apk'}
           def validate(s):
               fields=('lab repository_id environment_id engine_run engine_commit engine_zip_sha256 engine_sha256 '
@@ -149,6 +153,9 @@ jobs:
                       'workflow_sha256 engine_workflow_sha256 stage_workflow_sha256').split()
               required(set(s)==set(fields) and all(type(v) is str for v in s.values()))
               required(H(s['lab'].encode())==LAB)
+              # Commit to all independently reviewed data except the digest of this workflow itself.
+              review={k:v for k,v in s.items() if k!='workflow_sha256'}
+              required(H(json.dumps(review,sort_keys=True,separators=(',',':')).encode())=='73c38fdc0b516a8ce88be58bd9605f7ddfcae23436d5e1a7df733e839306b276')
               for k,v in s.items():
                   if k=='lab' or (k=='environment_id' and v=='0'): continue
                   if k.endswith('sha256'):
@@ -428,7 +435,7 @@ jobs:
         if: success() && github.repository == 'Kaiser0733/rivet' && github.event.repository.private == false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rivet-e-46-test-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rivet-e-46-repair-bc0b625-test-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/owner/public/1-Rivet-E-46.apk
             ${{ runner.temp }}/owner/public/2-Rivet-Browser-E-46.apk
