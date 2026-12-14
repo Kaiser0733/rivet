@@ -1,3 +1,11 @@
+# Skills settings lint fix · 14 December 2026
+
+[Android Build 49267642172](https://github.com/Kaiser0733/rivet/actions/runs/49267642172) on `405a55a654ce16fb023003b12ec22a5f7b2c31b3` passed unit tests, then failed lint at `SettingsScreen.kt:324`. The Skills page read `StateFlow.value` during composition, so a workspace change could go unnoticed.
+
+The page now observes the chat state with `collectAsState()` while Skills is open. It still passes the project identity to the same preference store, or null without a chat. No lint suppression or workflow change.
+
+**Local checks on tree `359ec0facc3c07c80ca605fc19c4b5878b16f1e1`:** The direct-read source check failed on the parent and passed here. All 53 focused Python checks passed. Full local Android Gradle lint passed (0 errors, 164 warnings, 8 informational notices). The disposable host mirror disabled only the terminal emulator native build; analyses ran sequentially to fit the available memory. No new CI or device verdict, APK, merge or release.
+
 # Android CI follow-up · 14 December 2026
 
 [Android Build 49261312689](https://github.com/Kaiser0733/rivet/actions/runs/49261312689) on `bb543631` passed Python but failed **5 of 2,946 Android tests**. This follow-up covers all five in one batch. Current source tree: `afb141c2e3c112468965bc402bfcd03f756c9f74`. The earlier report below applies to the original batch, not this retest.
