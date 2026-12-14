@@ -123,7 +123,7 @@ class ApiOpponentTest {
             for (changed in listOf(
                 f.config.copy(type = ProviderType.ChatGptPlan),
                 f.config.copy(type = ProviderType.OpenAi),
-                f.config.copy(baseUrl = f.server.url("/different").toString()),
+                f.config.copy(baseUrl = f.config.baseUrl + "different"),
                 f.config.copy(headers = listOf(ProviderHeader("X-Account", "different"))),
                 f.config.copy(model = "new"),
                 f.config.copy(unavailableModels = setOf("demo")),

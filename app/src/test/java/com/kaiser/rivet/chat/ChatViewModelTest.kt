@@ -552,9 +552,12 @@ class ChatViewModelTest {
         val second = DocumentsContract.buildTreeDocumentUri(secondAuthority, "root")
         projectDocuments(firstAuthority)
         projectDocuments(secondAuthority)
-        WorkspaceSelection(app).select(first, projectGrantFlags)
         val store = CodingSessions(app)
+        // First access migrates the legacy chat into the selected folder. Do that before
+        // selecting A so an empty legacy chat cannot tie our transcript's updatedAt.
         val id = requireNotNull(store.create(first.toString()).id)
+        WorkspaceSelection(app).select(first, projectGrantFlags)
+        assertEquals(listOf(id), store.list().filter { it.workspaceId == first.toString() }.map { it.id })
         val transcript = listOf(AgentMessage.user("Earlier question"), AgentMessage.assistant("Earlier answer"))
         store.save(transcript, interrupted = false)
         val config = ProviderConfig("test", ProviderType.OpenAi, "Test", "https://example.invalid/v1", "test-model")
@@ -565,17 +568,20 @@ class ChatViewModelTest {
 
         viewModel.selectProject(second, projectGrantFlags)
         val ready = await(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
-        assertTrue(id != ready.currentSessionId)
+        val secondId = requireNotNull(ready.currentSessionId)
+        assertTrue(id != secondId)
+        assertEquals(second.toString(), store.load(secondId).workspaceId)
         assertTrue(ready.messages.isEmpty())
         assertEquals(first.toString(), store.load(id).workspaceId)
         assertEquals(transcript, store.recent(id))
-        val secondId = ready.currentSessionId
         viewModel.selectProject(first, projectGrantFlags)
-        assertEquals(transcript, await(viewModel) { it.currentSessionId == id && !it.projectLoading }.messages)
+        val restored = await(viewModel) { !it.projectLoading && it.projectIdentity == first.toString() }
+        assertEquals(id, restored.currentSessionId)
+        assertEquals(transcript, restored.messages)
         viewModel.selectProject(second, projectGrantFlags)
-        assertEquals(secondId, await(viewModel) {
-            it.projectIdentity == second.toString() && !it.projectLoading
-        }.currentSessionId)
+        val reopened = await(viewModel) { !it.projectLoading && it.projectIdentity == second.toString() }
+        assertEquals(secondId, reopened.currentSessionId)
+        assertTrue(reopened.messages.isEmpty())
     }
 
     @Test fun starterUsesTheEmptyBoundProjectAndRunsTheBriefWithoutAPicker() = runBlocking {

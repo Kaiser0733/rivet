@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chess.ChessFixture
 import com.kaiser.rivet.chess.moveResponse
+import com.kaiser.rivet.chess.startChessLoopback
 import com.kaiser.rivet.provider.ModelInfo
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderHeader
@@ -67,7 +68,7 @@ class ConcurrentChessTest {
                     }
                 }
                 val app = RuntimeEnvironment.getApplication()
-                val route = ProviderConfig("task", ProviderType.OpenAiCompatible, "Task", taskApi.url("/").toString(),
+                val route = ProviderConfig("task", ProviderType.OpenAiCompatible, "Task", taskApi.startChessLoopback(),
                     "chat-one", headers = listOf(ProviderHeader("X-Account", "chat-only-header")),
                     rememberedModels = mapOf("chat-two" to ModelInfo("chat-two", "Other")))
                 fixture.save()

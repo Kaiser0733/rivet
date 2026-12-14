@@ -8,6 +8,7 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.ProviderStore
 import com.kaiser.rivet.storage.SecretStore
 import java.io.File
+import java.net.InetAddress
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +21,14 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.robolectric.RuntimeEnvironment
 
+// Cancelling a request can put the other localhost address first on the next one-shot POST.
+// Bind and advertise the same single address; never enable retries to reach a mock listener.
+internal fun MockWebServer.startChessLoopback(): String {
+    val host = "127.0.0.1"
+    start(InetAddress.getByName(host), 0)
+    return "http://$host:$port/"
+}
+
 internal class ChessFixture : AutoCloseable {
     private val app = RuntimeEnvironment.getApplication()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -30,7 +39,7 @@ internal class ChessFixture : AutoCloseable {
     val store = ProviderStore(app, secrets, dataStore)
     val source = StoredProviderRuntimeSource(store, secrets)
     val server = MockWebServer()
-    val config = ProviderConfig("game", ProviderType.OpenAiCompatible, "Chess API", server.url("/").toString(),
+    val config = ProviderConfig("game", ProviderType.OpenAiCompatible, "Chess API", server.startChessLoopback(),
         "demo", headers = listOf(ProviderHeader("X-Account", "stored-header")))
     val api = ApiOpponent(source)
 
