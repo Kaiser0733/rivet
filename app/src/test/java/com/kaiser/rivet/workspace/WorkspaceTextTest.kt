@@ -1,5 +1,6 @@
 package com.kaiser.rivet.workspace
 
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,17 +28,29 @@ class WorkspaceTextTest {
             }.reason)
         }
     }
+    private fun stream(size: Int) = object : InputStream() {
+        var remaining = size
+        override fun read(): Int = if (remaining-- > 0) 'x'.code else -1
+    }
     @Test fun sizeIsBoundedEvenWithoutProviderMetadata() {
-        fun stream(size: Int) = object : InputStream() {
-            var remaining = size
-            override fun read(): Int = if (remaining-- > 0) 'x'.code else -1
-        }
         val limit = 16 * 1024 * 1024
         assertEquals(limit, WorkspaceText.MAX_BYTES)
         assertEquals(limit, WorkspaceText.readBounded(stream(limit)).size)
+    }
+    @Test fun oversizedStreamStopsOnTheFirstExcessByte() {
+        val input = stream(WorkspaceText.MAX_BYTES + 2)
         assertEquals(WorkspaceFailure.Reason.TOO_LARGE, assertThrows(WorkspaceFailure::class.java) {
-            WorkspaceText.readBounded(stream(limit + 1))
+            WorkspaceText.readBounded(input)
         }.reason)
+        assertEquals('x'.code, input.read())
+        assertEquals(-1, input.read())
+    }
+    @Test fun shortReadsCrossSegmentsWithoutChangingBytes() {
+        val data = ByteArray(32_771) { it.toByte() }
+        val input = object : ByteArrayInputStream(data) {
+            override fun read(bytes: ByteArray, off: Int, len: Int) = super.read(bytes, off, minOf(len, 37))
+        }
+        assertArrayEquals(data, WorkspaceText.readBounded(input, data.size))
     }
     @Test fun boundedReadDoesNotPadShortInputsOrReadPastItsProbe() {
         assertArrayEquals(byteArrayOf(), WorkspaceText.readBounded("".byteInputStream(), 0))

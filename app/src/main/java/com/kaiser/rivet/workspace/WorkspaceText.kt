@@ -1,12 +1,12 @@
 package com.kaiser.rivet.workspace
 
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
+import okio.Buffer
 import okio.utf8Size
 
 data class TextSnapshot(val path: WorkspacePath, val text: String, val sha256: String, val size: Long, val modifiedTime: Long?)
@@ -23,19 +23,17 @@ object WorkspaceText {
 
     fun readBounded(input: InputStream, limit: Int = MAX_BYTES, checkCancelled: () -> Unit = {}): ByteArray {
         require(limit in 0..MAX_BYTES)
-        val output = object : ByteArrayOutputStream(minOf(limit, 8192)) {
-            // The stream never escapes, so a full buffer needn't be copied.
-            fun finish(): ByteArray = if (count == buf.size) buf else toByteArray()
-        }
+        // Providers can omit file size. Keep segments until EOF confirms the result fits.
+        val output = Buffer()
         val buffer = ByteArray(8192)
         while (true) {
             checkCancelled()
-            val count = input.read(buffer, 0, minOf(buffer.size, limit - output.size() + 1))
-            if (count < 0) break
-            if (output.size() + count > limit) throw WorkspaceFailure(WorkspaceFailure.Reason.TOO_LARGE)
+            val remaining = limit - output.size.toInt()
+            val count = input.read(buffer, 0, minOf(buffer.size, remaining + 1))
+            if (count < 0) return output.readByteArray()
+            if (count > remaining) throw WorkspaceFailure(WorkspaceFailure.Reason.TOO_LARGE)
             output.write(buffer, 0, count)
         }
-        return output.finish()
     }
 
     fun isBinaryMime(mime: String, name: String = ""): Boolean {
