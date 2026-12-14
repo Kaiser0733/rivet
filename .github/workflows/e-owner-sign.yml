@@ -1,7 +1,7 @@
-name: E repair bc0b625 test APKs (not a Release)
+name: E repair fd72cb65 test APKs (not a Release)
 on:
   push:
-    branches: ['fix/e-build46-device-verdict']
+    branches: ['fix/canonical-transcript-context']
     paths: ['.github/workflows/e-owner-sign.yml']
 permissions: {}
 concurrency:
@@ -15,7 +15,7 @@ jobs:
     if: >-
       github.repository == 'Kaiser0733/rivet' && github.repository_id == '1363811041' &&
       github.event.repository.private == false && github.event.repository.fork == false &&
-      github.ref == 'refs/heads/fix/e-build46-device-verdict' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/fix/canonical-transcript-context' && github.event_name == 'push' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false &&
       github.actor == 'Kaiser0733' && github.actor_id == '245542040' &&
       github.triggering_actor == github.actor && github.run_attempt == '1'
@@ -44,7 +44,7 @@ jobs:
           test "$GITHUB_ACTOR_ID" = 245542040
           test "$GITHUB_TRIGGERING_ACTOR" = Kaiser0733
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_WORKFLOW_REF" = "Kaiser0733/rivet/.github/workflows/e-owner-sign.yml@refs/heads/fix/e-build46-device-verdict"
+          test "$GITHUB_WORKFLOW_REF" = "Kaiser0733/rivet/.github/workflows/e-owner-sign.yml@refs/heads/fix/canonical-transcript-context"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           python3 -IB - <<'PY'
           import hashlib,json,os,re,subprocess
@@ -63,7 +63,7 @@ jobs:
               return item['sha']
           sha=g['GITHUB_SHA']
           event=json.loads(Path(g['GITHUB_EVENT_PATH']).read_bytes())
-          assert event['before']=='bc0b62588b104bf777debde42b801dd6ac3c033a' and event['ref']=='refs/heads/fix/e-build46-device-verdict'
+          assert event['before']=='fd72cb651451cb4f7169335fcd6d19cfc0a5e5e8' and event['ref']=='refs/heads/fix/canonical-transcript-context'
           assert __debug__ and event['after']==sha and not any(event[k] for k in ('forced','created','deleted'))
           m=api('')
           assert m['id']==1363811041 and m['owner']['id']==245542040 and m['private'] is False and m['fork'] is False
@@ -72,11 +72,50 @@ jobs:
           assert commit['sha']==sha and [p['sha'] for p in commit['parents']]==[event['before']]
           assert len(commit['files'])==1 and commit['files'][0]['filename']==wf and commit['files'][0]['status']=='modified'
           # Only one signer-only commit over the exact reviewed parent; no rebuild in this job.
-          base=api('/git/commits/'+event['before'])
-          assert base['sha']==event['before'] and base['tree']['sha']=='dda03ea2060b9226db337bb8b9179b0bf9abdb46'
-          assert [p['sha'] for p in base['parents']]==['20733163a8075ac5734ad660343721f67992ebd7']
+          def check_change(rev,tree,parent,expected):
+              change=api('/commits/'+rev)
+              assert change['sha']==rev and change['commit']['tree']['sha']==tree
+              assert [p['sha'] for p in change['parents']]==[parent]
+              changed=sorted((f['filename'],f['status']) for f in change['files'])
+              assert changed==expected
+          check_change(event['before'],'50ef37a08a8e2429dc47c6007e16aa4b5c3bd6be','18fa3cc8de492b18f68d210f472028117ca4e61e',[
+              ('report.md','modified'),
+          ])
+          check_change('18fa3cc8de492b18f68d210f472028117ca4e61e','da3bd0750c7915a838ec54e6c4fd8003898bdba7','f671265894cfa0e57dc43f6413aee2e1385322c0',[
+              ('app/src/main/java/com/kaiser/rivet/workspace/WorkspaceText.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/workspace/SafWorkspaceTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/workspace/WorkspaceTextTest.kt','modified'),
+          ])
+          check_change('f671265894cfa0e57dc43f6413aee2e1385322c0','d62b1ced0416a861f94395c6e318b57610382539','04ba380dfc3a9b4f02aa4ca08a59d1378493296d',[
+              ('report.md','modified'),
+          ])
+          check_change('04ba380dfc3a9b4f02aa4ca08a59d1378493296d','359ec0facc3c07c80ca605fc19c4b5878b16f1e1','405a55a654ce16fb023003b12ec22a5f7b2c31b3',[
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/SettingsScreen.kt','modified'),
+          ])
+          check_change('405a55a654ce16fb023003b12ec22a5f7b2c31b3','8f769b278b2869370004bc36ee61622e4ec61cdf','e4f35a96640b90fc674d78a838be221cc48b6929',[
+              ('report.md','modified'),
+          ])
+          check_change('e4f35a96640b90fc674d78a838be221cc48b6929','afb141c2e3c112468965bc402bfcd03f756c9f74','bb54363113194d468a33c33693e8ac0c76d79287',[
+              ('app/src/main/java/com/kaiser/rivet/workspace/WorkspaceText.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/ChatViewModelTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chess/ApiOpponentTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chess/ChessFixture.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/chess/ConcurrentChessTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/workspace/WorkspaceTextTest.kt','modified'),
+          ])
+          check_change('bb54363113194d468a33c33693e8ac0c76d79287','f4a16e027f58755e7db021bec952b19af2d42189','4aea03428940bbb437462b371db5f66f385dbbc6',[
+              ('scripts/test_improvements.py','modified'),
+              ('scripts/test_terminal_https.py','modified'),
+          ])
+          check_change('4aea03428940bbb437462b371db5f66f385dbbc6','66711d35a8991495ba691aaa220bffbb026e4ab2','130423378244bd35517287a931ef9525af03bf2b',[
+              ('report.md','modified'),
+          ])
+          original_product_id='130423378244bd35517287a931ef9525af03bf2b'
+          original=api('/git/commits/'+original_product_id)
+          assert original['sha']=='130423378244bd35517287a931ef9525af03bf2b' and original['tree']['sha']=='690f44a99c2ca5a8945eb5a4b0f2e2c10bfd5be8'
+          assert [p['sha'] for p in original['parents']]==['9238c77e8602ae77f9dafdb16b51956a02d43275']
           tid=commit['commit']['tree']['sha']
-          tid=descend(api('/git/trees/'+tid),'.github','064c80a612cdd775c52be653510c08465020da16d1d9d9055a89aee750d9a825','040000')
+          tid=descend(api('/git/trees/'+tid),'.github','65bb75a1bfe3eabf96f0c9903e855b503f05e23529afbf4e44df52094a02b08b','040000')
           tid=descend(api('/git/trees/'+tid),'workflows','2ad360cc85b5148cbf049f60cc6ab16ac92286e7ec3e2d8a2fe85604a5fbcfed','040000')
           bid=descend(api('/git/trees/'+tid),'e-owner-sign.yml','098ab920df978c3b21b1a4f6d212865a5fd254696812a15d58868c684c0104aa','100644')
           assert commit['files'][0]['sha']==bid
@@ -139,13 +178,13 @@ jobs:
           def read(raw):
               required(0<len(raw)<65536)
               return json.loads(raw,object_pairs_hook=unique)
-          PRODUCT='20733163a8075ac5734ad660343721f67992ebd7'
-          REPORT='bc0b62588b104bf777debde42b801dd6ac3c033a'
+          PRODUCT='18fa3cc8de492b18f68d210f472028117ca4e61e'
+          REPORT='fd72cb651451cb4f7169335fcd6d19cfc0a5e5e8'
           LAB='076c29db0f2b013b9cf8870738ca2cef7031e033ace359c04937d2b3069f1b5e'
           PIN={'engine':('c7fde0ed562f9dd53268e6170a2133cf94048f3153f9bbbf8c683e5d83d21cb9',
                          '4430d69b138374f87b7717400385438109577b5bc47d593c9dd467d8087c28c6','gv162-arm64-e','push'),
-               'stage':('d0ddf05a1e6660642651c912dc68f1457ddaaa68ead45387192a541870afff4a',
-                        'd9dcff7ff3e95833981fee1db41991f59412cd325bc320ca84d740ae1bfce6ef','e-owner-stage','workflow_dispatch')}
+               'stage':('45e5c41796a39d8967004c12158bb31201b14152e45158ee8e02a740f1325bc6',
+                        '46bbc93727627eea6e8523b9ee16d48ce64e3d98c63ef47a352faa2b7b4a9ff6','e-owner-stage','workflow_dispatch')}
           ROLES={'rivet':'unsigned/rivet-46.apk','browser':'unsigned/rivet-browser-46.apk'}
           def validate(s):
               fields=('lab repository_id environment_id engine_run engine_commit engine_zip_sha256 engine_sha256 '
@@ -155,7 +194,7 @@ jobs:
               required(H(s['lab'].encode())==LAB)
               # Commit to all independently reviewed data except the digest of this workflow itself.
               review={k:v for k,v in s.items() if k!='workflow_sha256'}
-              required(H(json.dumps(review,sort_keys=True,separators=(',',':')).encode())=='73c38fdc0b516a8ce88be58bd9605f7ddfcae23436d5e1a7df733e839306b276')
+              required(H(json.dumps(review,sort_keys=True,separators=(',',':')).encode())=='266218486b61ab138a159b5d3622de0753df25ae40c6426e8541919386b47698')
               for k,v in s.items():
                   if k=='lab' or (k=='environment_id' and v=='0'): continue
                   if k.endswith('sha256'):
@@ -435,7 +474,7 @@ jobs:
         if: success() && github.repository == 'Kaiser0733/rivet' && github.event.repository.private == false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rivet-e-46-repair-bc0b625-test-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rivet-e-46-repair-fd72cb65-test-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/owner/public/1-Rivet-E-46.apk
             ${{ runner.temp }}/owner/public/2-Rivet-Browser-E-46.apk
