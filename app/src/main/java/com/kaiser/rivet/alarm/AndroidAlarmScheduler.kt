@@ -80,6 +80,7 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
 
 class ModelAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val arrival = AlarmArrival()
         when (intent.action) {
             AndroidAlarmScheduler.WAKE, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> Unit
@@ -95,10 +96,9 @@ class ModelAlarmReceiver : BroadcastReceiver() {
                     val store = AlarmStore(app, registry.sessions)
                     // A due job may still be batched. Only the offline check fits a receiver's budget.
                     if (intent.action == AndroidAlarmScheduler.WAKE) {
-                        val trial = store.trial()?.pending
-                        if (trial?.probe == true && intent.dataString == "rivet-alarm:${trial.id}" &&
-                            trial.due <= System.currentTimeMillis()) {
-                            runAlarm(app, trial.id, trial.jobId, registry, fromTimer = true)
+                        val token = intent.dataString?.takeIf { it.startsWith("rivet-alarm:") }?.substringAfter(':')
+                        if (!token.isNullOrEmpty()) {
+                            runAlarm(app, token, alarmJobId(token), registry, fromTimer = true, arrival = arrival)
                         }
                     }
                     store.reconcile(intent.action == Intent.ACTION_TIME_CHANGED)
@@ -126,11 +126,12 @@ class ModelAlarmJob : JobService() {
     private val running = mutableMapOf<Int, Job>()
 
     override fun onStartJob(params: JobParameters): Boolean {
+        val arrival = AlarmArrival()
         val token = params.extras.getString(AndroidAlarmScheduler.ID) ?: return false
         if (running.containsKey(params.jobId)) return false
         val work = scope.launch(start = CoroutineStart.LAZY) {
             val retry = try {
-                runAlarm(application, token, params.jobId)
+                runAlarm(application, token, params.jobId, arrival = arrival)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -160,11 +161,11 @@ internal suspend fun runAlarm(
     registry: SessionRunRegistry = SessionRunRegistry.forApplication(app),
     network: () -> Boolean = { app.networkReady() },
     fromTimer: Boolean = false,
+    arrival: AlarmArrival = AlarmArrival(),
     runner: (AlarmTicket) -> ChatViewModel = { ChatViewModel.forAlarm(app, registry, it) },
 ): Boolean {
     val alarms = AlarmStore(app, registry.sessions)
-    val ticket = alarms.pending().singleOrNull { it.jobId == jobId && it.id == token } ?: return false
-    if (fromTimer && !ticket.probe) return false
+    val ticket = alarms.pendingWake(token, jobId, fromTimer) ?: return false
     if (ticket.probe && !AlarmTrial.available(app)) {
         alarms.finish(ticket, AlarmPhase.Blocked, "Private local check unavailable.", pendingOnly = true)
         return false
@@ -183,5 +184,5 @@ internal suspend fun runAlarm(
             vm.closeAlarmRunner()
         }
     }
-    return if (ticket.probe) AlarmTrial.deliver(app, alarms, ticket, fromTimer) { deliver() } else deliver()
+    return if (ticket.probe) AlarmTrial.deliver(app, alarms, ticket, fromTimer, arrival) { deliver() } else deliver()
 }

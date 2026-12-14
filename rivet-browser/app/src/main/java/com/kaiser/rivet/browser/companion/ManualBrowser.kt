@@ -31,7 +31,8 @@ internal class ManualBrowser(
     private var history = emptySet<History>()
     var loading = false
         private set
-    private var foreground = true
+    var foreground = true
+        private set
     private var media = false
     private var downloading = false
 
@@ -55,6 +56,7 @@ internal class ManualBrowser(
     val count get() = tabs.count
     val chrome get() = control.chrome(tabs.current)
     val manual get() = port.available && control.humanInputAllowed()
+    val needsRestart get() = !port.available && port.resident && control.humanInputAllowed()
     val closing get() = chrome.owner == Owner.OFF && tabs.live != null
 
     fun layout() = tabs.layout()

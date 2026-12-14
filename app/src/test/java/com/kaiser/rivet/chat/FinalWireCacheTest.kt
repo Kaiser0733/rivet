@@ -1,0 +1,217 @@
+package com.kaiser.rivet.chat
+
+import android.graphics.Bitmap
+import com.kaiser.rivet.agent.*
+import com.kaiser.rivet.provider.*
+import com.kaiser.rivet.storage.AgentSessionCodec
+import com.kaiser.rivet.storage.AgentSessionStore
+import com.kaiser.rivet.storage.CodingSessions
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [28])
+class FinalWireCacheTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val plan = route(ProviderType.ChatGptPlan, "gpt-6.3-astra")
+    private val routes = listOf(
+        plan, plan.copy(baseUrl = "https://proxy.invalid/v1"),
+        route(ProviderType.OpenAi, "gpt-4o"),
+        route(ProviderType.OpenAiCompatible, "deepseek-chat", "https://api.deepseek.com/v1"),
+        route(ProviderType.OpenAiCompatible, "custom", "https://proxy.invalid/v1"),
+        route(ProviderType.OpenRouter, "provider/model"),
+        route(ProviderType.Anthropic, "claude-sonnet-4"),
+        route(ProviderType.Gemini, "gemini-2.5-flash"),
+    )
+    private val tool = AgentToolDefinition("browser_shot", "Take a screenshot",
+        Json.parseToJsonElement("""{"type":"object","properties":{}}""").jsonObject)
+    private val bodies = mutableListOf<String>()
+    private val field = OkHttpClient::class.java.getDeclaredField("interceptors").apply { isAccessible = true }
+    private val original = http.interceptors
+
+    // Stop after the real serializer, before DNS. Even the native-only routes retain their actual shape.
+    @Before fun seal() {
+        val fixture = Interceptor { chain ->
+            val request = chain.request()
+            check(request.method == "POST")
+            val body = Buffer()
+            requireNotNull(request.body).writeTo(body)
+            bodies += body.readUtf8()
+            val events = when {
+                request.url.encodedPath.endsWith("/responses") -> listOf(
+                    """{"type":"response.output_text.delta","delta":"done"}""",
+                    """{"type":"response.completed","response":{}}""")
+                request.url.encodedPath.endsWith("/messages") -> listOf(
+                    """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}""",
+                    """{"type":"message_delta","delta":{"stop_reason":"end_turn"}}""",
+                    """{"type":"message_stop"}""")
+                request.url.encodedPath.endsWith(":streamGenerateContent") -> listOf(
+                    """{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]}""")
+                else -> listOf("""{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}""", "[DONE]")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(events.joinToString("") { "data: $it\n\n" }.toResponseBody()).build()
+        }
+        field.set(http, listOf(fixture))
+        check(http.interceptors.single() === fixture)
+    }
+
+    @After fun restore() = field.set(http, original)
+
+    private fun route(type: ProviderType, model: String, url: String = type.defaultBaseUrl) =
+        ProviderConfig("fixture", type, "Fixture", url, model).withManualVision(true)
+
+    private fun request(route: ProviderConfig, rows: List<AgentMessage>) =
+        AgentRequest(route.model, modelMessages(rows, enforceWorkspace = true, freezeSentPrefix = true),
+            "Static guidance", route.reasoning, listOf(tool))
+
+    private suspend fun send(route: ProviderConfig, rows: List<AgentMessage>): Wire {
+        bodies.clear()
+        val response = providerClient(route, "fixture-only").streamAgent(request(route, rows)) {}
+        assertEquals("done", response.text)
+        return Wire(bodies.single())
+    }
+
+    private class Wire(val raw: String) {
+        private val body = Json.parseToJsonElement(raw).jsonObject
+        private val key = listOf("messages", "input", "contents").single { it in body }
+        val items = body.getValue(key).jsonArray.map { it.toString() }
+        val settings = JsonObject(body - key).toString()
+
+        fun prefixOf(next: Wire, label: String) {
+            assertTrue("$label: envelope or tool drift", settings == next.settings)
+            assertTrue("$label: missing continuation", next.items.size > items.size)
+            items.indices.forEach { assertTrue("$label: prior item $it changed", items[it] == next.items[it]) }
+        }
+    }
+
+    private fun pair(marker: String, path: String? = null) = listOf(
+        AgentMessage.assistant("", listOf(AgentToolCall("same_id", tool.name, "{}")),
+            transportState = """{"provider":"gemini","call_signatures":{"same_id":"sig_${marker.last()}"}}"""),
+        AgentMessage.tools(listOf(AgentToolResult("same_id", tool.name, """{"note":"$marker"}""",
+            imagePath = path, imageMime = path?.let { "image/jpeg" }))),
+    )
+
+    private fun memory(rows: List<AgentMessage>, fact: String) =
+        GoalMemoryContext.updates(rows, null, null, "- $fact")
+
+    @Test fun appendedMemoryAndReusedCallIdsDoNotRewriteTheFirstExchange() = runBlocking {
+        val first = memory(emptyList(), "fact_A") + AgentMessage.user("inspect") + pair("receipt_A")
+        val answered = first + AgentMessage.assistant("noted")
+        val next = answered + memory(answered, "fact_B") + AgentMessage.user("continue") + pair("receipt_B")
+        val reopened = AgentSessionCodec.decode(AgentSessionCodec.encode(next).value)
+        assertTrue(memory(reopened, "fact_B").isEmpty())
+        for (route in routes) {
+            val before = send(route, first)
+            val after = send(route, next)
+            before.prefixOf(after, route.model)
+            for (part in listOf("fact_A", "fact_B", "receipt_A", "receipt_B")) {
+                assertEquals(route.model, 1, after.items.count { part in it })
+            }
+            assertEquals(route.model, 2, after.items.count { "same_id" in it })
+            assertEquals(route.model, 2, after.items.count { "call_rivet_1" in it })
+            if (route.type == ProviderType.Gemini) {
+                assertTrue(after.items.single { "sig_B" in it }.contains("call_rivet_1"))
+            }
+            assertTrue(route.model, after.raw == send(route, reopened).raw)
+            assertTrue(route.model, after.raw == withContext(ModelRetry) { send(route, reopened) }.raw)
+        }
+    }
+
+    @Test fun transientScreenshotsAndNewPhotosChangeOnlyTheMediaBoundary() = runBlocking {
+        val image = File(app.cacheDir, "first.png")
+        val other = File(app.cacheDir, "second.png")
+        try {
+            for ((index, file) in listOf(image, other).withIndex()) {
+                val bitmap = Bitmap.createBitmap(3 + index, 3, Bitmap.Config.ARGB_8888)
+                file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                bitmap.recycle()
+            }
+            val first = listOf(AgentMessage.user("inspect")) + pair("text_receipt", image.path)
+            val next = first + AgentMessage.assistant("noted") + AgentMessage.user("continue")
+            val photo = AgentMessage.user("first photo").copy(userImagePath = image.path)
+            val shared = listOf(AgentMessage.user("start"), AgentMessage.assistant("ok"), photo)
+            val text = shared + AgentMessage.assistant("noted") + AgentMessage.user("question")
+            val replaced = text + AgentMessage.assistant("ok") + photo.copy(text = "new photo", userImagePath = other.path)
+            for (route in routes) {
+                val shot = send(route, first)
+                val later = send(route, next)
+                assertTrue(route.model, "image/jpeg" in shot.items.last())
+                assertFalse(route.model, "image/jpeg" in later.raw)
+                assertTrue(route.model, "text_receipt" in later.raw)
+                assertTrue(route.model, shot.settings == later.settings)
+                assertTrue(route.model, shot.items.dropLast(1) == later.items.take(shot.items.lastIndex))
+                val attached = send(route, shared)
+                attached.prefixOf(send(route, text), route.model)
+                val swapped = send(route, replaced)
+                val i = attached.items.lastIndex
+                assertTrue(route.model, attached.items.take(i) == swapped.items.take(i))
+                assertTrue(route.model, "image/jpeg" in attached.items[i])
+                assertTrue(route.model, "first photo" in swapped.items[i] && "image/jpeg" !in swapped.items[i])
+                assertEquals(route.model, 1, swapped.items.count { "image/jpeg" in it })
+            }
+        } finally {
+            image.delete()
+            other.delete()
+        }
+    }
+
+    @Test fun compactionChangesHistoryOnceAndKeepsTheLatestMemoryAndPair() = runBlocking {
+        app.deleteDatabase("coding-sessions.db")
+        AgentSessionStore(app).clear()
+        val db = CodingSessions(app)
+        val id = requireNotNull(db.load().id)
+        val old = memory(emptyList(), "old_fact") + AgentMessage.user("x".repeat(84000)) +
+            AgentMessage.assistant("noted")
+        val history = old + memory(old, "current_fact") + AgentMessage.user("inspect") + pair("recent_receipt")
+        db.save(history, interrupted = false)
+        val config = plan.withManualContextWindow(32768)
+        var summaries = 0
+        val summarizer = object : ProviderClient by providerClient(config, "fixture-only") {
+            override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                                             onDelta: (String) -> Unit): AgentResponse {
+                assertEquals(RequestPurpose.Compaction, request.purpose)
+                summaries++
+                return AgentResponse(text = """{"OPEN THREADS":["inspect"]}""")
+            }
+        }
+        val context = ContextPreparation(db, id, summarizer, config, "fixture", "", useRequestEstimate = true) {
+            rows, _ -> request(config, rows)
+        }
+        val compacted = context.prepare(history)
+        assertEquals(1, summaries)
+        val restored = CodingSessions(app).load(id)
+        assertTrue(restored.summary.isNotBlank())
+        val following = restored.messages + AgentMessage.assistant("done") + AgentMessage.user("continue")
+        for (route in routes) {
+            val prior = send(route, history)
+            val reset = send(route, compacted)
+            assertTrue(route.model, prior.settings == reset.settings)
+            assertTrue(route.model, reset.raw.length < prior.raw.length)
+            assertTrue(route.model, "current_fact" in reset.raw && "recent_receipt" in reset.raw)
+            assertFalse(route.model, "old_fact" in reset.raw)
+            assertTrue(route.model, reset.raw == send(route, restored.messages).raw)
+            reset.prefixOf(send(route, following), route.model)
+        }
+    }
+}

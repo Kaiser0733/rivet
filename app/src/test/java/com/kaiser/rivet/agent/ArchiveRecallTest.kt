@@ -15,7 +15,7 @@ class ArchiveRecallTest {
         assertEquals(null, ArchiveRecall.exactAnswer(question, emptyList()))
         assertEquals(null, ArchiveRecall.exactAnswer(question, listOf(hit.copy(match = "A different fact."))))
         assertEquals(null, ArchiveRecall.exactAnswer("Review this paste.\n$question", listOf(hit)))
-        assertEquals("From you, turn 1:\n\nThe code word is juniper.", ArchiveRecall.exactAnswer(question, listOf(hit)))
+        assertEquals("From you, turn 1 (time unknown, historical, not current):\n\nThe code word is juniper.", ArchiveRecall.exactAnswer(question, listOf(hit)))
     }
 
     @Test fun referencesToPriorFactsRequireRecall() {
@@ -32,7 +32,7 @@ class ArchiveRecallTest {
     @Test fun theAnswerIsAnExactQuoteOrAnExplicitMiss() {
         val candidate = "The code word is monsoon-42 and the number is 5000."
         val hit = ArchiveWindow("You", 1, 0, ArchiveRecall.sentence("Hi. $candidate", listOf("code word")), emptyList())
-        assertEquals("From you, turn 1:\n\n$candidate", ArchiveRecall.directAnswer(listOf(hit)))
+        assertEquals("From you, turn 1 (time unknown, historical, not current):\n\n$candidate", ArchiveRecall.directAnswer(listOf(hit)))
         assertEquals(ArchiveRecall.NOT_FOUND, ArchiveRecall.directAnswer(emptyList()))
     }
 

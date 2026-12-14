@@ -62,7 +62,7 @@ class BrowserDispatchJiTTest {
             AgentToolCall("key", "browser_key", "{}"),
             AgentToolCall("script", "browser_eval", "{}"),
             AgentToolCall("read", "browser_read", "{}")) {
-            if (it.name == "browser_read") ok(it) else {
+            if (it.name == "browser_read") AgentToolResult(it.id, it.name, """{"text":"Fixture page"}""") else {
                 markActionDispatched()
                 refusal(it, "outcome_unknown")
             }

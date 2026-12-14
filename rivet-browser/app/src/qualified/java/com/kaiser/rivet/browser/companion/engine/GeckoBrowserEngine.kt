@@ -56,14 +56,19 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         renderer.isSaveEnabled = false
         renderer.setAutofillEnabled(false)
         renderer.setSession(session)
+        check(available && view === renderer)
         screen.viewport.addView(renderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         session.setActive(foreground)
     }
 
     private fun removeView() {
-        view?.releaseSession()
-        chrome?.viewport?.removeAllViews()
+        val renderer = view
         view = null
+        try {
+            renderer?.releaseSession()
+        } finally {
+            chrome?.viewport?.removeAllViews()
+        }
     }
 
     override fun detach() {
@@ -99,7 +104,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
             .build()
         val engine = GeckoRuntime.create(context, policy)
         runtime = engine
-        engine.delegate = GeckoRuntime.Delegate { finishProcess() }
+        engine.delegate = GeckoRuntime.Delegate { runtimeStopped() }
         with(engine.settings) {
             check(configFilePath == "" && !remoteDebuggingEnabled && !consoleOutputEnabled)
             check(!pauseForDebuggerEnabled && !aboutConfigEnabled && !loginAutofillEnabled)
@@ -109,10 +114,24 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         return engine
     }
 
+    private fun runtimeStopped() {
+        if (closing || !foreground || chrome == null) return finishProcess()
+        // Gecko invalidates all sessions on shutdown. Keep the visible shell, never replay a load.
+        failed = true
+        runtime = null
+        val old = pane
+        pane = null
+        safely { old?.dispose() }
+        safely { removeView() }
+        val visit = browser.live
+        if (visit != null) browser.rendererLost(visit) else browser.changed()
+    }
+
     override fun openBlank(visit: TabVisit): Boolean {
         if (!available || !foreground || chrome == null || pane != null || !browser.manual) return false
         val opened = safely {
             val engine = runtime()
+            check(available)
             val session = GeckoSession()
             val delegates = GeckoBrowserDelegates(
                 session, visit, browser, downloads,
@@ -122,7 +141,9 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
             pane = delegates
             delegates.install()
             session.open(engine)
+            check(available && pane === delegates)
             display(session)
+            check(available && pane === delegates)
         }
         if (!opened) {
             failed = true

@@ -57,7 +57,9 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private val addressRow = row(address, go, cancel).apply {
         (address.layoutParams as LayoutParams).weight = 4f
     }
-    private val off = button(R.string.turn_off) { leave { browser.off() } }
+    private val off = button(R.string.turn_off) {
+        if (browser.needsRestart) browser.off() else leave { browser.off() }
+    }
     private val tabs = arrayOf(
         button(R.string.first_tab) { leave { browser.select(0) } },
         button(R.string.second_tab) { leave { browser.select(1) } }
@@ -179,7 +181,8 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         fence.refresh()
         viewport.refresh()
         viewport.visibility = if (browser.origin != null && !browser.loading) VISIBLE else INVISIBLE
-        listOf(add, close, off).forEach { it.isEnabled = human }
+        listOf(add, close).forEach { it.isEnabled = human }
+        off.isEnabled = human || browser.needsRestart
         address.isEnabled = human && !browser.loading
         go.isEnabled = address.isEnabled
         go.visible(!browser.loading)
@@ -208,6 +211,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             owner == Owner.HAND_BACK -> R.string.handing_back
             unresolved -> R.string.uncertain
             owner == Owner.AGENT -> R.string.watch
+            browser.needsRestart -> R.string.restart
             notice == Notice.PRIVATE -> R.string.private_page
             notice == Notice.HELD -> R.string.held
             notice == Notice.FULL -> R.string.full

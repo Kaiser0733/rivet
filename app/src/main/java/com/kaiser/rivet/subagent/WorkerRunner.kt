@@ -250,7 +250,7 @@ internal class WorkerRunner(
             }
             // Goal is deliberately excluded from workers (§3.7); only project memory is passed.
             val memoryEvents = GoalMemoryContext.updates(
-                messages = messages,
+                messages = messages + projectEvents,
                 workspace = services.workspaceId,
                 goal = null,
                 memory = memoryMarkdown,
@@ -268,6 +268,8 @@ internal class WorkerRunner(
             }
         } else null
 
+        var resumeNote = if (loadedTranscript?.messages?.isNotEmpty() == true && receiptLog?.ownsActionJournal == true)
+            RunContext.note(currentWorker.toWorkerRun().record, services.secretValues()) else null
         var activeSummary = loadedTranscript?.summary ?: currentWorker.summary
         val composed = PromptComposition.build(config, workspace = true, tools = tools, choice = choice)
         val meteredClient = client.metered { usage, estimated -> services.recordSpend(config, usage, estimated) }
@@ -289,7 +291,7 @@ internal class WorkerRunner(
                     // Old worker transcript rows are never native composer turns. They are
                     // attributed only for projection; their durable bytes don't change.
                     if (event.isHumanUserTurn) event.copy(provenance = MessageProvenance.Delegated) else event
-                }, services.workspaceId, enforceWorkspace = true, freezeSentPrefix = true),
+                }, services.workspaceId, enforceWorkspace = true, freezeSentPrefix = true) + listOfNotNull(resumeNote),
                 system = composed.system,
                 reasoning = config.reasoning,
                 tools = composed.tools,
@@ -303,7 +305,6 @@ internal class WorkerRunner(
         if (loadedTranscript != null && loadedTranscript.messages.isNotEmpty()) {
             durable.addAll(loadedTranscript.messages)
             durable.addAll(contextEventsFor(durable))
-            durable.addAll(RunContext.updates(durable, services.workspaceId, currentWorker.toWorkerRun().record))
         } else {
             durable.addAll(contextEventsFor(emptyList()))
             if (skill != null) {
@@ -348,6 +349,7 @@ internal class WorkerRunner(
                         onReasoning = { onActivity() },
                         onDelta = { delta -> onActivity(); onText(delta) },
                     )
+                    resumeNote = null
                     try {
                         services.workerStore.recordUsage(
                             sessionId = currentWorker.id,

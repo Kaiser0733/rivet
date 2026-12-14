@@ -18,6 +18,7 @@ import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.RequestPurpose
+import com.kaiser.rivet.provider.nativePlan
 import com.kaiser.rivet.storage.AgentSessionCodec
 import com.kaiser.rivet.storage.ContextAttempt
 import com.kaiser.rivet.storage.ContextEstimate
@@ -66,6 +67,16 @@ internal class OneCompactionGuard {
     }
 }
 
+// Native Responses never sends stored assistant thoughts. Keep signed replay data and the transcript intact.
+internal fun AgentRequest.forContextWindow(config: ProviderConfig): AgentRequest {
+    if (!config.nativePlan || messages.none { it.reasoning != null }) return this
+    return copy(messages = messages.map { row ->
+        val thought = row.reasoning ?: return@map row
+        if (row.role != AgentRole.Assistant || thought.blocks.any { it.signature != null || it.redacted }) row
+        else row.copy(reasoning = null)
+    })
+}
+
 /** Builds the request that is actually sent, then changes only its durable active projection. */
 internal class ContextPreparation(
     private val store: ContextStore?,
@@ -81,8 +92,13 @@ internal class ContextPreparation(
     private val useRequestEstimate: Boolean = false,
     private val redactions: List<String> = emptyList(),
     private val movedHistory: MovedProjectHistory? = null,
-    private val request: (List<AgentMessage>, String) -> AgentRequest,
+    request: (List<AgentMessage>, String) -> AgentRequest,
 ) {
+    private val compose = request
+
+    private fun request(rows: List<AgentMessage>, state: String) =
+        compose(rows, state).forContextWindow(config)
+
     var summary: String = initialSummary
         private set
 

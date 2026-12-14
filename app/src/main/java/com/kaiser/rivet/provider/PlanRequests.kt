@@ -1,6 +1,7 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentUsage
+import java.io.IOException
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.Response
@@ -26,12 +27,34 @@ internal class PlanExchanges : EventListener() {
     private var accepted = 0
     private var rejected = 0
 
+    private var inFlight = false
+    private var status: Int? = null
+    private var changedRoute = false
+
+    @Synchronized override fun callStart(call: Call) { inFlight = true }
+    @Synchronized override fun callEnd(call: Call) { inFlight = false }
+    @Synchronized override fun callFailed(call: Call, ioe: IOException) { inFlight = false }
+
     @Synchronized override fun requestHeadersStart(call: Call) {
         posts++
     }
 
     @Synchronized override fun responseHeadersEnd(call: Call, response: Response) {
+        status = response.code
+        changedRoute = changedRoute || response.request.url != call.request().url
         if (response.isSuccessful) accepted++ else rejected++
+    }
+
+    @Synchronized fun attemptReceipt(facts: AttemptFacts?, completed: Boolean): ProviderAttemptReceipt {
+        // A cancelled call can still be racing requestHeadersStart. Only a settled zero is known.
+        val started = if (posts == 0 && inFlight) -1 else posts
+        val single = posts == 1 && accepted + rejected == 1
+        val result = facts?.finish(completed && single && accepted == 1)
+        return ProviderAttemptReceipt(started, status.takeIf { single }, when {
+            !single || accepted != 1 -> null
+            changedRoute -> CacheObservation(CacheOutcome.Unsupported)
+            else -> result
+        })
     }
 
     @Synchronized fun mayHaveRun() = posts > rejected

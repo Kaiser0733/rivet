@@ -42,4 +42,4 @@ internal fun contextPercent(usedTokens: Long, contextWindow: Int): Int =
         .coerceIn(0.0, 100.0).roundToInt()
 
 internal fun contextReadingForRequest(config: ProviderConfig, request: AgentRequest): ContextMeterReading =
-    contextReading(config, ContextBudget.estimateRequestTokens(request))
+    contextReading(config, ContextBudget.estimateRequestTokens(request.forContextWindow(config)))

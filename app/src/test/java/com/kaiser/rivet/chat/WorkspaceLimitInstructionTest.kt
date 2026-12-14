@@ -26,7 +26,7 @@ class WorkspaceLimitInstructionTest {
     @Test fun saysWhereUndoStopsInTheSessionSnapshot() {
         val snapshot = RuntimeSnapshot.render(RuntimeSnapshot.Facts(
             project = "bigproj", grants = emptyList(), autonomy = AutonomyMode.Ask, subagents = false),
-            replacement = false)
+            at = java.time.Instant.EPOCH)
         assertFalse(briefing.contains(".rivetignore"))
         assertTrue(snapshot.contains("outside the workspace and outside Undo"))
         assertFalse(briefing.contains("HOME and TMPDIR"))

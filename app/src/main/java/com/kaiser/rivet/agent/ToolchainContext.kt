@@ -21,7 +21,8 @@ internal object ToolchainContext {
             append("; TOOLCHAIN AUDIT FAILED: writable user entry points ")
             append(availability.writableEntryPoints.joinToString(", "))
         }
-        append(". HTTP downloads use busybox wget; curl is not part of this toolchain.")
+        append(". At setup: curl=").append(availability.downloads.curl.label)
+        append(", wget=").append(availability.downloads.wget.label).append('.')
     }
 
     fun updates(messages: List<AgentMessage>, workspace: String,

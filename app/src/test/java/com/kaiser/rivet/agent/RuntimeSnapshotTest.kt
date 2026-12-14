@@ -27,7 +27,7 @@ class RuntimeSnapshotTest {
         val first = RuntimeSnapshot.updates(emptyList(), "ws", facts()).single()
         val second = RuntimeSnapshot.updates(listOf(first), "ws", facts(autonomy = AutonomyMode.Yolo))
             .single().validatedContext()!!
-        assertTrue(second.content.startsWith(RuntimeSnapshot.REPLACES))
+        assertTrue(second.content.contains(RuntimeSnapshot.REPLACES))
         assertTrue(second.content.contains("Full YOLO is on"))
         assertTrue(second.content.contains("Subagents are available"))
     }
@@ -43,8 +43,7 @@ class RuntimeSnapshotTest {
         val second = RuntimeSnapshot.updates(listOf(first), "ws", facts(autonomy = AutonomyMode.BasicYolo)).single()
         val user = AgentMessage.user("Do the thing")
         val sent = modelMessages(listOf(first, user, second, AgentMessage.user("Again")))
-        val snapshots = sent.filter { it.text.contains("describes your current session") ||
-            it.text.contains("replaces earlier versions of this context") }
+        val snapshots = sent.filter { it.text.startsWith(RuntimeSnapshot.INTRO) }
         assertEquals(1, snapshots.size)
         assertTrue(snapshots.single().text.contains("Basic YOLO"))
     }
@@ -71,11 +70,7 @@ class RuntimeSnapshotTest {
     @Test fun snapshotStaysWithinItsTokenBudget() {
         val sample = RuntimeSnapshot.Facts("bigproj", listOf("grants/ab12/Documents"),
             AutonomyMode.Ask, subagents = true)
-        val first = RuntimeSnapshot.render(sample, replacement = false)
-        val later = RuntimeSnapshot.render(sample, replacement = true)
-        println("snapshot chars first=${first.length} later=${later.length}")
-        assertEquals(376, first.length)
-        assertEquals(416, later.length)
+        val rendered = RuntimeSnapshot.render(sample, java.time.Instant.EPOCH)
+        assertTrue("State grew to ${rendered.toByteArray().size} bytes", rendered.toByteArray().size <= 512)
     }
-
 }

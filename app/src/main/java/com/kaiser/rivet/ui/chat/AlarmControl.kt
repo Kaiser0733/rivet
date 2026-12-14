@@ -96,8 +96,7 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
                         if (trialRow?.ticket != null) {
                             Text("Target ${trialRow.ticket.timeLabel}")
                             Text(when (trialRow.phase) {
-                                AlarmPhase.Pending -> pendingCheckStatus(trialRow.ticket)
-                                AlarmPhase.Claimed -> "Running the local check."
+                                AlarmPhase.Pending, AlarmPhase.Claimed -> pendingCheckStatus(trialRow.ticket, trialRow.phase == AlarmPhase.Claimed)
                                 else -> trialRow.result
                             })
                         }
@@ -154,11 +153,11 @@ internal fun AlarmControl(vm: ChatViewModel, state: ChatUiState) {
 }
 
 @Composable
-private fun pendingCheckStatus(ticket: AlarmTicket): String {
+private fun pendingCheckStatus(ticket: AlarmTicket, claimed: Boolean): String {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var status by remember(ticket) { mutableStateOf(AlarmTrial.pendingStatus(context, ticket)) }
-    LifecycleResumeEffect(ticket) {
+    var status by remember(ticket, claimed) { mutableStateOf(AlarmTrial.pendingStatus(context, ticket)) }
+    LifecycleResumeEffect(ticket, claimed) {
         status = AlarmTrial.pendingStatus(context, ticket)
         val timer = scope.launch {
             delay(ticket.due + AlarmTrial.WINDOW_MS + 1L - System.currentTimeMillis())

@@ -1,6 +1,5 @@
 package com.kaiser.rivet.provider
 
-import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentReasoning
 import com.kaiser.rivet.agent.AgentReasoningBlock
@@ -28,6 +27,16 @@ internal class OpenAiCompatibleClient(
     private val config: ProviderConfig,
     private val apiKey: String,
 ) : ProviderClient {
+    private var attempts: ProviderAttemptScope? = null
+
+    internal fun tracking(scope: ProviderAttemptScope) =
+        OpenAiCompatibleClient(config, apiKey).also {
+            it.attempts = scope
+            it.visionConfig = visionConfig
+            it.onVisionObserved = onVisionObserved
+            it.onImageCapObserved = onImageCapObserved
+        }
+
     private var visionConfig = config
     var onVisionObserved: suspend (String, Boolean, Long) -> Unit = { _, _, _ -> }
     var onImageCapObserved: suspend (String, Int, Long) -> Unit = { _, _, _ -> }
@@ -75,7 +84,7 @@ internal class OpenAiCompatibleClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
+        val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
         val support = visionSupport(request.model)
         val learnable = VisionCapability.canLearn(config, request.model)
         val imageCap = VisionCapability.learnedImageCap(visionConfig, request.model)
@@ -200,17 +209,23 @@ internal class OpenAiCompatibleClient(
             model = request.model,
             provider = reasoningProvider(config.type, request.model, config.baseUrl),
         )
-        val completed = try {
-            withFinalUsage({ stream.finalUsage }) { http.sseWithProgress(httpRequest, onEvent = stream::acceptProgress) }
-        } catch (e: ProviderError) {
-            if (e.billedUsage != null) throw e
-            if (VisionCapability.imageCountRejection(e, images.size, videoFrameLimit ?: VisionCapability.RETRY_IMAGE_LIMIT)) {
-                throw ImageInputCountRejected(e, images.size)
+        return attempts.attempt(config, request) { transport, facts ->
+            stream.facts = facts
+            val completed = try {
+                withFinalUsage({ stream.finalUsage }) {
+                    transport.sseWithProgress(httpRequest, onEvent = stream::acceptProgress)
+                }
+            } catch (e: ProviderError) {
+                if (e.billedUsage != null) throw e
+                if (VisionCapability.imageCountRejection(e, images.size, videoFrameLimit ?: VisionCapability.RETRY_IMAGE_LIMIT)) {
+                    throw ImageInputCountRejected(e, images.size)
+                }
+                VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw ImageInputRejected(it) }
+                throw e
             }
-            VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw ImageInputRejected(it) }
-            throw e
+            if (!completed) facts?.markInterrupted()
+            ImageResponse(stream.response(completed), images.size)
         }
-        return ImageResponse(stream.response(completed), images.size)
     }
 
     private fun base(url: String): Request.Builder {
@@ -304,8 +319,11 @@ internal class OpenAiAgentStream(
         acceptProgress(payload)
     }
 
+    internal var facts: AttemptFacts? = null
+
     fun acceptProgress(payload: String): Boolean {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
+        facts?.accept(root)
         openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
         root["error"]?.let { error ->
             val message = error.obj()?.get("message")?.str()

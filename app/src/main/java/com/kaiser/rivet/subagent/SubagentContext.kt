@@ -18,6 +18,10 @@ object SubagentContext {
     const val OFF_LINE =
         "Subagents are off in Settings → Subagents. Do not call spawn_subagent unless the user asks to set them up."
 
+    /** A tool handler can exist with an empty, stale or unticked allow-list. */
+    fun available(state: SubagentPoolState, configs: List<ProviderConfig>): Boolean =
+        SubagentPool.resolve(state, configs).canSpawn
+
     fun poolContent(
         state: SubagentPoolState,
         configs: List<ProviderConfig>,

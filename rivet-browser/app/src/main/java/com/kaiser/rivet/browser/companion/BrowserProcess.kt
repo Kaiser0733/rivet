@@ -1,6 +1,7 @@
 package com.kaiser.rivet.browser.companion
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
@@ -47,6 +48,7 @@ internal object BrowserProcess {
         control: BrowserControl,
         val surface: BrowserSurface
     ) : ComponentCallbacks2 {
+        private val memory = context.getSystemService(ActivityManager::class.java)
         private val store = BrowserProfileStore(context.noBackupFilesDir)
         private var layout = store.read()
         private val handler = Handler(Looper.getMainLooper())
@@ -92,11 +94,25 @@ internal object BrowserProcess {
 
         override fun onTrimMemory(level: Int) {
             // Android can send BACKGROUND on Home. A live document can't be rebuilt without a request.
-            val critical = level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL until
-                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            val runningCritical = level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL until
+                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            // Cold startup can hold the main thread until a transient trim is already stale.
+            if (runningCritical && chrome != null && browser.foreground && browser.manual &&
+                browser.loading && memoryRecovered()) return
+            val critical = runningCritical || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
             val disposable = chrome == null && browser.address == null
             if (critical || disposable && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
                 browser.off(pressure = true)
+            }
+        }
+
+        private fun memoryRecovered(): Boolean {
+            val info = ActivityManager.MemoryInfo()
+            return try {
+                memory?.getMemoryInfo(info)
+                !info.lowMemory && info.threshold > 0 && info.availMem > info.threshold
+            } catch (_: RuntimeException) {
+                false
             }
         }
 

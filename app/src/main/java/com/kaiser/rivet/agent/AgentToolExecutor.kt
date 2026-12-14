@@ -950,6 +950,7 @@ class AgentToolExecutor(
         var stderr = slice.stderr
         var stdoutCut = result.stdoutTruncated || slice.stdoutTruncated
         var stderrCut = result.stderrTruncated || slice.stderrTruncated
+        val observation = RuntimeDiagnostics.command(result)
         val failure = result.error ?: when {
             result.sync == "failed" -> "sync_failed"
             result.sync == "conflict" -> "sync_conflict"
@@ -957,6 +958,11 @@ class AgentToolExecutor(
             else -> null
         }
         fun value() = buildJsonObject {
+            observation?.let { put("runtime_observation", it) }
+            if (observation == RuntimeDiagnostics.BATTERY) {
+                put("requested_timeout_ms", args.timeoutMs)
+                put("effective_timeout_ms", builtinCommandTimeout(args.timeoutMs.toLong()))
+            }
             failure?.let {
                 put("error", it)
                 AgentToolError.action(it)?.let { action ->
@@ -1008,6 +1014,8 @@ class AgentToolExecutor(
         }
         val summary = when {
             result.sync == "failed" || result.sync == "conflict" -> "Project sync failed"
+            observation == RuntimeDiagnostics.BATTERY -> "Command not started: low battery"
+            observation == RuntimeDiagnostics.SSL_LOADER -> "Command failed: stderr reports Python _ssl load failure"
             result.error != null -> "Failed  run_command"
             result.processId != null -> "Command running in background"
             result.timedOut -> "Command timed out"

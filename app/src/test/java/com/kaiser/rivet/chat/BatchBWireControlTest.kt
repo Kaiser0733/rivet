@@ -119,7 +119,26 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String) {
     assertEquals(first.toList(), requests[1].getValue("messages").jsonArray.take(first.size))
     assertEquals(requests[0]["tools"], requests[1]["tools"])
     // 3312bd51 after deleting only the one catalogue message and its trailing comma.
-    // Chat-only had no catalogue. The clock is the sole dynamic value normalized.
+    // Compare the complete body to the older golden after undoing only the reviewed,
+    // independently asserted session facts. Neither tool order nor past messages are normalized.
+    val stamp = Regex("""Current Rivet state as of \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \(app; supersedes older notes; not permission\)\.""")
+    val stateTail = "No subagents in this chat.\\nBrowser origin: unknown. " +
+        "Remote run/version, queue age, GPU, start/step/ETA, cancellations, account, quota, score, " +
+        "checkpoint/artifact: unknown. Verify; never restart from notes.\\nJobs: none verified"
+    fun beforeSnapshot(body: String): String {
+        assertEquals(1, stamp.findAll(body).count())
+        assertTrue(stateTail in body)
+        assertFalse("Subagents are available in this chat." in body)
+        return body.replaceFirst(stamp, "The following describes your current session:")
+            .replaceFirst("Approval prompts are on (sensitive actions).",
+                "Approval prompts are on — Rivet will ask before sensitive actions.")
+            .replaceFirst("Grants, HOME and TMPDIR: outside the workspace and outside Undo.",
+                "Files: edit the bound project in place; granted folders are outside the project and outside Undo; " +
+                    "HOME and TMPDIR are outside the workspace and outside Undo.")
+            .replaceFirst(stateTail, "Subagents are available in this chat.")
+            .replaceFirst(". At setup: curl=unknown, wget=unknown.",
+                ". HTTP downloads use busybox wget; curl is not part of this toolchain.")
+    }
     val baseline = listOf(
         "077ccc558d7af8d08a4d6ef13530d79456c785cee8fdc6ce1d267447d2dc19a3",
         "b9ca44bc2d8b26c81e4796b3f699eb752775112aa430aeb5ad0b35d3fabe263a",
@@ -132,7 +151,8 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String) {
         for (marker in listOf("review-diff", "diagnose-test-failure", "project-overview", "rivetpack")) {
             assertFalse("Unused $marker appeared on request $i", body.contains(marker))
         }
-        val fixed = body.replace(clock, "Current time: fixture.")
+        val timed = body.replace(clock, "Current time: fixture.")
+        val fixed = if (i == 2) timed else beforeSnapshot(timed)
         val tools = requests[i].getValue("tools").jsonArray.size
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
         val bytes = fixed.encodeToByteArray().size

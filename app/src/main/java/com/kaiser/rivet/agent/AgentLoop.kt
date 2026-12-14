@@ -758,7 +758,7 @@ class AgentLoop(
                                 if (prepared.effect.changesWorkspace) mutationsAttempted++
                                 started = true
                                 lifecycle(call, AgentToolLifecycleStage.Started)
-                                classify(prepared.execute()).also(executedResult::set)
+                                classify(ToolPayload.checked(prepared.execute())).also(executedResult::set)
                             }
                         }
                     } catch (e: ActionNoLongerAuthorized) {
@@ -1015,6 +1015,7 @@ class AgentLoop(
         val content = result.content
         val summary = result.summary.take(256).dropLastWhile { it.isHighSurrogate() }
         if (content.toByteArray(Charsets.UTF_8).size <= limit) return result.copy(summary = summary)
+        val notice = ToolPayload.notice(call, partial = true)
         val stored = try { storeToolResult(call, content) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
@@ -1022,9 +1023,10 @@ class AgentLoop(
             var excerpt = content.take(minOf(content.length, limit / 3))
                 .dropLastWhile(Char::isHighSurrogate)
             while (excerpt.isNotEmpty()) {
-                val candidate = JsonObject(mapOf(
+                val candidate = JsonObject(notice + mapOf(
                     "truncated" to JsonPrimitive(true),
                     "output_id" to JsonPrimitive(stored),
+                    "fetch_offset" to JsonPrimitive(0),
                     "fetch" to JsonPrimitive("read_tool_output"),
                     "original_bytes" to JsonPrimitive(content.toByteArray(Charsets.UTF_8).size),
                     "excerpt" to JsonPrimitive(excerpt),
@@ -1032,7 +1034,7 @@ class AgentLoop(
                 if (candidate.toByteArray(Charsets.UTF_8).size <= limit) {
                     return result.copy(content = candidate, summary = summary)
                 }
-                excerpt = excerpt.dropLast(excerpt.length / 2)
+                excerpt = excerpt.dropLast(maxOf(1, excerpt.length / 2))
                     .dropLastWhile(Char::isHighSurrogate)
             }
         }
@@ -1043,7 +1045,7 @@ class AgentLoop(
             val size = (low + high) / 2
             val head = content.take(size).dropLastWhile(Char::isHighSurrogate)
             val tail = content.takeLast(size).dropWhile(Char::isLowSurrogate)
-            val candidate = JsonObject(mapOf(
+            val candidate = JsonObject(notice + mapOf(
                 "truncated" to JsonPrimitive(true),
                 "head" to JsonPrimitive(head),
                 "tail" to JsonPrimitive(tail),

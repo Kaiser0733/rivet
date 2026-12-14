@@ -126,6 +126,7 @@ import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.storage.UserPromptChoice
 import com.kaiser.rivet.storage.UserPromptMode
 import com.kaiser.rivet.agent.RuntimeSnapshot
+import com.kaiser.rivet.agent.RuntimeDiagnostics
 import com.kaiser.rivet.agent.TimeContext
 import com.kaiser.rivet.agent.ToolGuidance
 import com.kaiser.rivet.agent.SafAgentWorkspace
@@ -149,7 +150,11 @@ import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ALL_REASONING_LEVELS
 import com.kaiser.rivet.provider.ModelLimitLearningPolicy
 import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.AttemptOwner
+import com.kaiser.rivet.provider.AttemptSink
 import com.kaiser.rivet.provider.ChatGptPlanClient
+import com.kaiser.rivet.provider.ProviderAttemptScope
+import com.kaiser.rivet.provider.tracking
 import com.kaiser.rivet.provider.RequestPurpose
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.metered
@@ -1248,6 +1253,10 @@ class ChatViewModel internal constructor(
         if (alarms.read(id)?.pending != ticket) return false
         val loaded = db.loadForAlarm(id)
         val permit = ticket.permit
+        if (ticket.probe && (permit.workspace != null || loaded.messages.isNotEmpty() ||
+                loaded.summary.isNotEmpty() || alarms.trial()?.pending != ticket)) {
+            return block("Local check chat changed. No request sent.")
+        }
         if (loaded.interrupted || db.composerInboxCount(id) != 0) {
             return if (busy()) true else block("Chat interrupted or changed. Review it before continuing.")
         }
@@ -1268,7 +1277,9 @@ class ChatViewModel internal constructor(
                 goal.roundsStarted >= goal.maxRounds)) return block("Goal changed or at its limit. No request sent.")
         val memory = files?.loadMemory().orEmpty()
         val page = db.transcriptBefore(id)
-        val history = db.list()
+        // The one-use test chat has no visible sidebar. Don't scan unrelated real
+        // conversations in a cold receiver's eight-second budget.
+        val history = if (ticket.probe) emptyList() else db.list()
         val name = projectName(workspace)
         val usage = db.usage(id)
         val workers = storedWorkers(id)
@@ -1323,6 +1334,7 @@ class ChatViewModel internal constructor(
                                 it.text.isNotBlank()
                         } == true
                     val outcome = when {
+                        !done && ticket.probe -> AlarmTrial.INTERRUPTED
                         !done -> "Interrupted. A request may have been billed. No automatic retry."
                         ticket.probe -> AlarmTrial.result(getApplication(), ticket)
                         else -> "Resumed and saved the reply."
@@ -1442,8 +1454,8 @@ class ChatViewModel internal constructor(
         if (!ownsProject()) return
         val run = if (selectedState.value.streaming) currentSessionRun() else {
             try {
-                val lastPrompt = activeMessages.retryPrompt()?.text
-                journal?.recoverLatest(sessionId, lastPrompt)
+                val lastPrompt = activeMessages.retryPrompt()
+                journal?.recoverLatest(sessionId, lastPrompt?.text, RunContext.anchor(lastPrompt))
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 selectedState.update { it.copy(notice = "Rivet couldn't read the saved run state.") }
@@ -1464,7 +1476,6 @@ class ChatViewModel internal constructor(
         val goal = projectGoal.ownedBy(sessionId) ?: sessionGoal.ownedBy(sessionId)
         if (!selectedState.value.streaming) {
             currentRun = run.takeUnless { obsoletePause }
-            selectedState.runResumeContext = currentRun?.resumable == true
             if (run != null && recoveredWorkers != null) {
                 showRecoveredWorkers(owner, recoveredWorkers)
                 lateWorkerWriteWatch = viewModelScope.launch {
@@ -1811,7 +1822,7 @@ class ChatViewModel internal constructor(
         val attachments = _composerAttachments.value[draftSessionId].orEmpty()
             .filter { it.key in draftKeys && !it.preparing }
         val message = composerMessage(text, attachments, shared?.imageName) { File(folder, it).absolutePath }
-        return message.copy(composerProjectScope = scope,
+        return message.copy(composerProjectScope = scope, composerTurnId = UUID.randomUUID().toString(),
             composerAttachmentPaths = (attachments.filterNot { it.image }.map { "inbox/${it.name}" } +
                 listOfNotNull(shared?.attachmentPath)).distinct())
     }
@@ -2118,11 +2129,12 @@ class ChatViewModel internal constructor(
     }
 
     private fun SessionRun.trackedClient(config: ProviderConfig, key: String, id: String?,
-                                         worker: Boolean = false): ProviderClient {
+                                         owner: AttemptOwner = AttemptOwner.Coordinator): ProviderClient {
         val client = clientFactory(config, key)
         val store = sessions ?: return client
-        if (id == null || client !is ChatGptPlanClient) return client
-        return client.observing { receipt ->
+        if (id == null || config.type == ProviderType.Local) return client
+        val worker = owner == AttemptOwner.Worker
+        val observed = if (client !is ChatGptPlanClient) client else client.observing { receipt ->
             val counts = store.recordPlanReceipt(id, receipt, worker)
             // Stop and provider failures never reach finish(), which loads successful responses.
             update { state ->
@@ -2131,6 +2143,13 @@ class ChatViewModel internal constructor(
                 else state.copy(usage = saved.copy(plan = counts))
             }
         }
+        return observed.tracking(ProviderAttemptScope(owner) { _, _ ->
+            store.beginCacheAttempt(id)?.let { token ->
+                AttemptSink { receipt ->
+                    store.finishCacheAttempt(token, receipt.posts, receipt.status, receipt.observation)
+                }
+            }
+        })
     }
 
     private suspend fun SessionRun.expandArchiveQueries(client: ProviderClient, config: ProviderConfig, prompt: String,
@@ -2236,7 +2255,7 @@ class ChatViewModel internal constructor(
         }
 
     private fun SessionRun.idleContextRequest(config: ProviderConfig, workspaceId: String?, messages: List<AgentMessage>,
-                                   pinnedArchive: String, choice: UserPromptChoice, moved: Boolean): AgentRequest {
+                                   choice: UserPromptChoice, moved: Boolean): AgentRequest {
         val hasWorkspace = workspaceId != null
         val phoneAccess = config.type != ProviderType.Local
         val archiveAvailable = !moved && sessions != null
@@ -2250,8 +2269,7 @@ class ChatViewModel internal constructor(
         val state = value
         val refreshed = if (moved) messages else messages + GoalMemoryContext.updates(messages, workspaceId,
             state.goal.ownedBy(state.currentSessionId), state.memoryMarkdown)
-        val current = refreshed + listOfNotNull(ArchiveRecall.event(pinnedArchive, workspaceId))
-        return coordinatorRequest(config, workspaceId, current, PromptComposition.build(config, hasWorkspace, tools, choice))
+        return coordinatorRequest(config, workspaceId, refreshed, PromptComposition.build(config, hasWorkspace, tools, choice))
     }
 
     private fun readContextMeter(config: ProviderConfig, request: AgentRequest): ContextMeterReading =
@@ -2263,12 +2281,11 @@ class ChatViewModel internal constructor(
         val ticket = generation
         val owner = selectedState
         val moved = state.currentSessionWorkspaceId?.takeIf { owner.hasMovedHistory(it) }?.let(::MovedProjectHistory)
-        val pinned = state.currentSessionId?.takeIf { moved == null }?.let { sessions?.archiveTail(it) }.orEmpty()
         val choice = try { owner.promptChoice() } catch (e: CancellationException) { throw e }
             catch (_: Exception) { return }
         val meter = readContextMeter(config,
             owner.idleContextRequest(config, state.currentSessionWorkspaceId,
-                moved?.view(owner.activeMessages) ?: owner.activeMessages, pinned, choice, moved != null))
+                moved?.view(owner.activeMessages) ?: owner.activeMessages, choice, moved != null))
         if (ticket == generation && !selectedState.value.streaming) selectedState.update { it.copy(contextMeter = meter) }
     }
 
@@ -2351,7 +2368,6 @@ class ChatViewModel internal constructor(
                     scopeIsLive = { projectGrantMatches(admittedProject, workspace) &&
                         grantedFolders.isCurrent(folderBindings) && providerSource.routeIsCurrent(route) && resources.current() },
                 )
-                val pinnedArchive = if (moved == null) sql.archiveTail(sessionId) else ""
                 val choice = owner.promptChoice()
                 if (choice.mode == UserPromptMode.Custom &&
                     SecretRedactor.redact(choice.text, secrets.sensitiveValues()) != choice.text) {
@@ -2370,7 +2386,7 @@ class ChatViewModel internal constructor(
                         moved == null || it.workspaceId == workspaceId
                     }?.text },
                     useRequestEstimate = true, redactions = secrets.sensitiveValues().toList(), movedHistory = moved) { messages, _ ->
-                    owner.idleContextRequest(snapshot.config, workspaceId, messages, pinnedArchive, choice, moved != null)
+                    owner.idleContextRequest(snapshot.config, workspaceId, messages, choice, moved != null)
                 }
                 val compacted = context.prepare(owner.activeMessages, force = true, reason = "manual")
                 if (!runRegistry.isActive(owner)) return@launchRun
@@ -2598,9 +2614,6 @@ class ChatViewModel internal constructor(
                     goalAttachOffer = project == null && session != null)
             }
             updates += GoalMemoryContext.updates(candidate, workspaceId, goal, memory)
-            if (runResumeContext) currentSessionRun()?.takeIf { it.workspaceId == workspaceId }?.let {
-                updates += RunContext.updates(candidate, workspaceId, it)
-            }
             pendingRollback?.let { text ->
                 val content = text.take(500)
                 updates += InternalContext(kind = "rollback", workspaceId = workspaceId,
@@ -2617,18 +2630,23 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun SessionRun.startRun(workspace: SafWorkspace, workspaceId: String, title: String,
-                                            originalPrompt: String, sessionId: String?, resuming: Boolean): String? {
+                                            originalPrompt: String, sessionId: String?, resuming: Boolean,
+                                            anchor: String?, onResume: (RunRecord) -> Unit): String? {
         if (sessionId == null) return null
         val journal = turnSupport("run journal open") { workspaceRunJournal(workspaceId, ProjectStateFiles(workspace)) }
         runJournal = journal
         val priorRun = currentSessionRun()?.takeIf { it.workspaceId == workspaceId }
-        val previous = priorRun.takeIf { resuming }
+        // Transcript restoration can finish before the background journal refresh.
+        val previous = if (!resuming) null else priorRun?.takeIf { it.turnAnchor == anchor } ?: anchor?.let { key ->
+            turnSupport("recover interrupted run") { journal?.recoverLatest(sessionId, originalPrompt, key) }
+        }
         val promptDigest = InternalContext.digest(originalPrompt.trim())
         // A displayed or cached run is not proof that its durable receipt still exists.
         val verified = previous?.let { prior ->
             turnSupport("recover action journal") { journal?.loadForDispatch(prior.id) }
                 ?.takeIf { it.ownsActionJournal && !it.importedForDisplay &&
-                    it.sessionId == sessionId && it.workspaceId == workspaceId && it.promptDigest == promptDigest }
+                    it.sessionId == sessionId && it.workspaceId == workspaceId && it.promptDigest == promptDigest &&
+                    it.turnAnchor == anchor }
         }
         if (!resuming && priorRun?.resumable == true) {
             turnSupport("previous run journal") {
@@ -2639,11 +2657,11 @@ class ChatViewModel internal constructor(
         val resumed = verified?.takeIf { it.phase == RunPhase.Paused }
         val next = if (resumed != null) RunMachine.resume(resumed)
         else RunMachine.start(RunMachine.begin(UUID.randomUUID().toString(), workspaceId, title, sessionId = sessionId))
-            .copy(toolReceipts = verified?.toolReceipts.orEmpty(), promptDigest = promptDigest,
+            .copy(toolReceipts = verified?.toolReceipts.orEmpty(), promptDigest = promptDigest, turnAnchor = anchor,
                 ownsActionJournal = !resuming || verified != null)
         currentRun = next
-        runResumeContext = previous != null
         if (journal != null && !saveRunProgress(next)) runJournal = null
+        else if (resumed != null && anchor != null) onResume(resumed)
         turnSupport("run notifications") {
             if (resumed == null && batteryAskStore.shouldAsk()) {
                 batteryAskStore.markAsked()
@@ -2705,7 +2723,6 @@ class ChatViewModel internal constructor(
             catch (_: IllegalStateException) { return }
         val seal = if (finishCheckpoint) checkpointGate.detachRunSeal(next.workspaceId) else null
         currentRun = next
-        runResumeContext = false
         if (saveRunProgress(next) &&
             (phase == RunPhase.Done || phase == RunPhase.Stopped)) {
             spendStore.clearRunTotals(next.id)
@@ -3379,7 +3396,9 @@ class ChatViewModel internal constructor(
                 currentCloud = !SpendStore.isLocal(snapshot.config.baseUrl)
                 providerKnown = true
                 apiKey = snapshot.apiKey
-                val client = owner.trackedClient(snapshot.config, snapshot.apiKey, sessionId)
+                val client = if (alarm?.probe == true) clientFactory(snapshot.config, snapshot.apiKey)
+                    else owner.trackedClient(snapshot.config, snapshot.apiKey, sessionId,
+                        if (alarm != null) AttemptOwner.Alarm else AttemptOwner.Coordinator)
                 providerSource.observeVision(client, snapshot.config)
                 fun visionSupport() = (client as? OpenAiCompatibleClient)?.visionSupport(snapshot.config.model)
                     ?: VisionCapability.assess(snapshot.config)
@@ -3531,13 +3550,16 @@ class ChatViewModel internal constructor(
                     return@admit
                 }
                 val prompt = gesture?.task ?: trimmed
+                val anchor = RunContext.anchor(acceptedWithPin ?: acceptedScope)
+                var resumeNote: AgentMessage? = null
                 val checkpointNotice = turnSupport("run start") {
                     if (workspaceId != null && workspace != null) {
-                        startRun(workspace, workspaceId, prompt, trimmed, sessionId, retryingInterrupted)
+                        startRun(workspace, workspaceId, prompt, trimmed, sessionId, retryingInterrupted, anchor) { paused ->
+                            if (wasInterrupted) resumeNote = RunContext.note(paused, promptSecrets)
+                        }
                     } else {
                         if (!retryingInterrupted) {
                             currentRun = null
-                            runResumeContext = false
                             resetSpend()
                             update { it.copy(run = null) }
                         }
@@ -3818,7 +3840,7 @@ class ChatViewModel internal constructor(
                             workspaceId = workspaceId, runId = currentSessionRun()?.id ?: UUID.randomUUID().toString(),
                             parentSessionId = owner.value.currentSessionId, workerStore = workerStore,
                             providerSource = providerSource, approvals = approvals,
-                            clientFactory = { route, key -> owner.trackedClient(route, key, sessionId, worker = true) },
+                            clientFactory = { route, key -> owner.trackedClient(route, key, sessionId, AttemptOwner.Worker) },
                             checkpointGate = checkpoints, coordinatorConfig = { snapshot.config },
                             browserTools = browserWithFiles(null), browserLease = browserLease,
                             createExecutor = { loaded, config -> createExecutor(loaded, config) },
@@ -3940,17 +3962,28 @@ class ChatViewModel internal constructor(
                         // must also stay out of this model view. The transcript itself is untouched.
                         return messages.drop(start)
                     }
-                    suspend fun runtimeContext(messages: List<AgentMessage>): List<AgentMessage> =
-                        RuntimeSnapshot.updates(messages, workspaceId, RuntimeSnapshot.Facts(
+                    val canOfferWorkers = subagentTools != null && composed.tools.any { it.name == SubagentTools.SPAWN_TOOL }
+                    fun runtimeContext(messages: List<AgentMessage>, configs: List<ProviderConfig>): List<AgentMessage> {
+                        val index = messages.indexOfLast { it.isHumanUserTurn }
+                        val tail = if (index >= 0 && anchor != null && RunContext.anchor(messages[index]) == anchor)
+                            messages.subList(index, messages.size) else emptyList()
+                        val facts = RuntimeSnapshot.Facts(
                             project = if (workspaceId == null) null else owner.value.projectName ?: "the bound project",
                             grants = grantPaths,
                             explicitGrantsOnly = movedHistory != null,
                             autonomy = turnAutonomy,
-                            subagents = subagentTools != null,
-                        ))
+                            subagents = canOfferWorkers && SubagentContext.available(runPool, configs),
+                            diagnostics = RuntimeDiagnostics.observations(tail, workspaceId),
+                        )
+                        val live = RuntimeSnapshot.live(facts, tail, managedProcesses.activeForWorkspace(workspaceId),
+                            runBrowser?.state?.value, sessionId)
+                        return RuntimeSnapshot.updates(messages, workspaceId, live)
+                    }
                     suspend fun projectContext(messages: List<AgentMessage>): List<AgentMessage> = buildList {
                         if (chatOnly) return@buildList
-                        addAll(runtimeContext(messages))
+                        val configs = if (canOfferWorkers && workspaceId != null && workspace != null)
+                            turnSupport("worker models") { providerSource.configs() }.orEmpty() else emptyList()
+                        addAll(runtimeContext(messages, configs))
                         if (workspaceId != null && workspace != null) {
                             instructions?.let { addAll(ProjectContext.updates(messages, workspaceId, it)) }
                             turnSupport("toolchain context") {
@@ -3958,10 +3991,11 @@ class ChatViewModel internal constructor(
                             }
                             turnSupport("worker context") {
                                 addAll(SubagentContext.poolUpdates(messages, workspaceId, runPool,
-                                    providerSource.configs(), snapshot.config))
+                                    configs, snapshot.config))
                             }
+                            val withGuidance = messages + this
                             addAll(turnSupport("goal and memory context") {
-                                projectDeadline(5_000) { goalMemoryUpdates(messages, workspaceId, workspace) }
+                                projectDeadline(5_000) { goalMemoryUpdates(withGuidance, workspaceId, workspace) }
                             }.orEmpty())
                         } else {
                             addAll(GoalMemoryContext.updates(messages, null,
@@ -3982,7 +4016,6 @@ class ChatViewModel internal constructor(
                             (sessions?.claimAutoTitle(sessionId) == true || sessions?.hasPendingAutoTitle(sessionId) == true)
                     } == true
                     val archive = sessions?.takeIf { alarm == null && sessionId != null && !restrictedHistory }
-                    var pinnedArchive = turnSupport("archive pins") { archive?.archiveTail(requireNotNull(sessionId)) }.orEmpty()
                     val recalling = alarm == null && !chatOnly && goalChain == null && !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
                         turnSupport("archive history") {
                             if (sessionId == null) false else archive?.hasArchiveHistory(sessionId, retryingInterrupted)
@@ -3996,11 +4029,11 @@ class ChatViewModel internal constructor(
                         turnSupport("archive recall") {
                             archive.searchArchive(sessionId, recallQueries, excludeLastUser = retryingInterrupted).also { hits ->
                                 archive.pinArchive(sessionId, hits)
-                                pinnedArchive = archive.archiveTail(sessionId)
                             }
                         }.orEmpty()
                     } else emptyList()
                     val recalledAnswer = ArchiveRecall.exactAnswer(prompt, recallWindows)
+                    val recalledEvidence = ArchiveRecall.event(ArchiveRecall.format(recallWindows), workspaceId)
                     val redactions = promptSecrets
                     // A verified moved project can compact only the segment visible to the
                     // coordinator. Chat-only and inaccessible projects still have no summary path.
@@ -4014,7 +4047,11 @@ class ChatViewModel internal constructor(
                         onCompactionStarted = {
                             if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = true) }
                         }) { messages, _ ->
-                        coordinatorRequest(snapshot.config, workspaceId, isolatedMessages(messages), composed)
+                        val visible = isolatedMessages(messages)
+                        val note = resumeNote?.takeIf { RunContext.anchor(visible.retryPrompt()) == anchor }
+                        val recall = recalledEvidence?.takeIf { event -> visible.none { it.internalContext == event.internalContext } }
+                        val input = if (note == null && recall == null) visible else visible + listOfNotNull(recall, note)
+                        coordinatorRequest(snapshot.config, workspaceId, input, composed)
                     }
                     // A retry always re-runs the transcript that is already there. The failed
                     // request left its user message in it, and a failure after partial output also
@@ -4039,8 +4076,8 @@ class ChatViewModel internal constructor(
                     }
                     val admitted = visibleHistory + setupEvents + pendingUser
                     val observations = listOfNotNull(
-                        if (pendingUser.isEmpty()) null else TimeContext.event(workspaceId = workspaceId),
-                        if (chatOnly) null else ArchiveRecall.event(pinnedArchive, workspaceId)
+                        if (pendingUser.isEmpty()) null else TimeContext.admit(admitted, workspaceId, prompt),
+                        recalledEvidence
                     ).filter { event ->
                         val currentFact = event.validatedContext()
                         admitted.asReversed().firstNotNullOfOrNull { prior ->
@@ -4081,7 +4118,7 @@ class ChatViewModel internal constructor(
                         } == true
                         if (!committed) return@execute
                     }
-                    val updatedHistory = if (transcriptSaved && pendingUser.isNotEmpty() &&
+                    val updatedHistory = if (alarm?.probe != true && transcriptSaved && pendingUser.isNotEmpty() &&
                         owner.value.sessions.none { it.id == sessionId && it.hasMessages }) {
                         turnSupport("conversation list") { sessions?.list() }
                     } else null
@@ -4202,6 +4239,7 @@ class ChatViewModel internal constructor(
                                     stream(request.copy(replayReasoning = false))
                                 }
                             } finally { runtimePhase?.log("model request end") }
+                            resumeNote = null
                             publishReasoning()
                             if (runRegistry.isActive(owner) && !userCancelled) {
                                 val text = streamPreview.toString()
@@ -4257,7 +4295,6 @@ class ChatViewModel internal constructor(
                                     val id = requireNotNull(sessionId)
                                     val hits = archive.searchArchive(id, queries, excludeLastUser = true)
                                     archive.pinArchive(id, hits)
-                                    pinnedArchive = archive.archiveTail(id)
                                     AgentToolResult(call.id, call.name,
                                         ArchiveRecall.format(hits).ifBlank { "No matching archive passages." },
                                         summary = "Searched the conversation archive")
@@ -4498,7 +4535,7 @@ class ChatViewModel internal constructor(
                         completedCoordinator = result.stopReason == AgentStopReason.Completed
                         if (runRegistry.isActive(owner)) {
                             owner.runtimeContext?.finishStart()
-                            finish(result, durable, snapshot.config, revision)
+                            finish(result, durable, snapshot.config, revision, localCheck = alarm?.probe == true)
                             acceptedPersisted = true
                             if (!userCancelled && !starterOpening && titleEligible && result.stopReason == AgentStopReason.Completed &&
                                 owner.value.error == null) {
@@ -4662,7 +4699,6 @@ class ChatViewModel internal constructor(
                             if (pauseRequested && live.phase == RunPhase.Running) {
                                 val paused = RunMachine.pause(live, pauseReason)
                                 currentRun = paused
-                                runResumeContext = true
                                 checkpointGate.finishRunCheckpoint(live.workspaceId)
                                 saveRunProgress(paused)
                                 try { markTurnInterrupted(true) } catch (_: Exception) { }
@@ -4705,7 +4741,7 @@ class ChatViewModel internal constructor(
         )
         val response = try {
             kotlinx.coroutines.withTimeout(30_000) {
-                clientFactory(config, snapshot.apiKey).metered { usage, estimated ->
+                trackedClient(config, snapshot.apiKey, sessionId, AttemptOwner.Title).metered { usage, estimated ->
                     record(config, usage, estimated)
                 }.inActionScope(authority).streamAgent(request) {}
             }
@@ -4769,6 +4805,7 @@ class ChatViewModel internal constructor(
 
     private suspend fun SessionRun.finish(
         result: AgentRunResult, durable: List<AgentMessage>, config: ProviderConfig, revision: Long,
+        localCheck: Boolean,
     ) {
         val error = when (result.stopReason) {
             AgentStopReason.Completed -> null
@@ -4804,7 +4841,7 @@ class ChatViewModel internal constructor(
             }
         }
         val renameRevision = titleRenameRevision
-        val history = turnSupport("conversation list") { sessions?.list() }
+        val history = if (localCheck) null else turnSupport("conversation list") { sessions?.list() }
         if (renameRevision == titleRenameRevision && history != null) publishHistory(history)
         val usage = turnSupport("conversation usage") { value.currentSessionId?.let { sessions?.usage(it) } }
         val errorAction = error?.takeIf { alarmId == null }?.let { ChatErrorAction.RetryTurn }

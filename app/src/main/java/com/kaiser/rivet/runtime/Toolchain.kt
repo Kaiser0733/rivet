@@ -109,8 +109,10 @@ internal class Toolchain(context: Context) {
         python = pythonWarning == null && pythonExecutable?.isFile == true,
         git = git?.isFile == true,
         writableEntryPoints = entryAudit?.violations?.map { it.name } ?: emptyList(),
+        downloads = downloadSetup,
     )
 
+    @Volatile private var downloadSetup = DownloadSetup()
     @Volatile private var prepared = false
     @Volatile private var pythonReady = false
     @Volatile private var pythonWarning: String? = null
@@ -193,6 +195,7 @@ internal class Toolchain(context: Context) {
                 val fetch = nativeDir?.let { File(it, "librivetfetch.so") }
                 targets += downloadTargets(fetch?.takeIf { pythonReady && it.isFile }, File("/system/bin/curl").canExecute())
                 syncLinks(farm, targets, pruneEmpty = true)
+                downloadSetup = DownloadSetup.observe(path(), fetch)
                 if (pythonReady) preparePip()
                 entryAudit = ToolchainEntryAudit.audit(
                     farmLinks = publishedLinks(farm),
@@ -421,11 +424,38 @@ internal fun markToolchainExecutables(home: File): Int {
     return changed
 }
 
+/** Effective default PATH at farm setup, not a promise about later shell aliases or HTTPS. */
+internal enum class DownloadEntry(val label: String) {
+    System("system"), Wrapper("wrapper"), Missing("not found"), Unknown("unknown")
+}
+
+internal data class DownloadSetup(
+    val curl: DownloadEntry = DownloadEntry.Unknown,
+    val wget: DownloadEntry = DownloadEntry.Unknown,
+) {
+    companion object {
+        fun observe(path: String, launcher: File?): DownloadSetup {
+            val dirs = path.split(':').filter { it.isNotEmpty() }
+            fun resolve(name: String): DownloadEntry = try {
+                val file = dirs.asSequence().map { File(it, name) }.firstOrNull { it.isFile && it.canExecute() }
+                when {
+                    file == null -> DownloadEntry.Missing
+                    file.parent in SYSTEM_PATH.split(':') -> DownloadEntry.System
+                    launcher != null && file.canonicalFile == launcher.canonicalFile -> DownloadEntry.Wrapper
+                    else -> DownloadEntry.Unknown
+                }
+            } catch (_: Exception) { DownloadEntry.Unknown }
+            return DownloadSetup(resolve("curl"), resolve("wget"))
+        }
+    }
+}
+
 internal data class ToolchainAvailability(
     val busybox: Boolean = false,
     val python: Boolean = false,
     val git: Boolean = false,
     val writableEntryPoints: List<String> = emptyList(),
+    val downloads: DownloadSetup = DownloadSetup(),
 ) {
     val any: Boolean get() = busybox || python || git
 }

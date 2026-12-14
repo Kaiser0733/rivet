@@ -95,7 +95,7 @@ internal fun terminalStateLine(
     return when {
         readings.thermalStatus >= THERMAL_SEVERE -> "Terminal: paused — phone is too hot"
         !readings.charging && battery != null && battery < BATTERY_LOW_PERCENT ->
-            "Terminal: paused — battery low"
+            "Terminal: low battery — long commands cannot start"
         storage == StorageLevel.Full -> "Terminal: paused — storage full"
         lastStop != null -> "Terminal: stopped a command — $lastStop"
         activeCount > 0 -> "Terminal: busy ($activeCount of $slots ${if (slots == 1) "slot" else "slots"})"

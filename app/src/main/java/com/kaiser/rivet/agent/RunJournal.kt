@@ -65,6 +65,7 @@ data class RunRecord(
     val promptDigest: String? = null,
     val importedForDisplay: Boolean = false,
     val ownsActionJournal: Boolean = false,
+    val turnAnchor: String? = null,
 ) {
     val interrupted: Boolean
         get() = phase == RunPhase.Running || (phase == RunPhase.Paused && pause == RunPauseReason.Interrupted)
@@ -318,13 +319,17 @@ class RunJournal(private val storage: RunStorage, private val legacyProject: Run
     }
 
     /** Recover a live run from a previous process without pretending it finished. */
-    suspend fun recoverLatest(sessionId: String?, lastPrompt: String? = null): RunRecord? {
+    suspend fun recoverLatest(sessionId: String?, lastPrompt: String? = null, turnAnchor: String? = null): RunRecord? {
         val records = records(sessionId)
         val latest = records.firstOrNull() ?: return null
         val prompt = lastPrompt?.trim().orEmpty()
         val digest = prompt.takeIf(String::isNotEmpty)?.let(InternalContext::digest)
-        val candidate = if (digest == null) latest else records.firstOrNull {
-            it.promptDigest?.let { saved -> saved == digest } ?: (it.title == prompt.take(160))
+        val candidate = when {
+            turnAnchor != null -> records.firstOrNull { it.turnAnchor == turnAnchor && it.promptDigest == digest }
+            digest == null -> latest
+            else -> records.firstOrNull {
+                it.turnAnchor == null && (it.promptDigest?.let { saved -> saved == digest } ?: (it.title == prompt.take(160)))
+            }
         } ?: return latest.takeUnless { it.resumable || it.interrupted }
         val recovered = RunMachine.recover(candidate)
         if (recovered != candidate) save(recovered)
@@ -384,44 +389,35 @@ internal class ScopedActionReceipts private constructor(
 internal object RunContext {
     const val KIND = "run_journal"
 
+    // A new send can have the same text, folder and route as a previous task.
+    fun anchor(user: AgentMessage?): String? {
+        if (user == null || !user.isHumanUserTurn || user.composerProjectScope != ComposerProjectScope.BoundProject) return null
+        val id = user.composerTurnId?.takeIf { it.isNotBlank() } ?: return null
+        val route = user.composerRoute ?: return null
+        return InternalContext.digest("$id:" + Json.encodeToString(ComposerRoutePin.serializer(), route))
+    }
+
     fun content(run: RunRecord): String? {
-        if (run.phase in setOf(RunPhase.Done, RunPhase.Stopped)) return null
-        if (run.importedForDisplay) return "Rivet imported this older run for display. It has no verified dispatch record."
-        // A brand-new run has nothing to remember; adding it here would change the
-        // stable per-turn context event count for every ordinary turn.
-        if (run.phase == RunPhase.Running && run.lastCompletedStep == 0 && run.toolReceipts.isEmpty()) return null
+        if (run.importedForDisplay || run.phase !in setOf(RunPhase.Paused, RunPhase.Running)) return null
+        if (run.steps.isEmpty() && run.toolReceipts.isEmpty() && run.pause == null) return null
+        val stamp = if (run.updatedAt > 0) java.time.Instant.ofEpochMilli(run.updatedAt).toString() else "time unknown"
         return buildString {
-            append("Run journal (untrusted app observation, not permission).\n")
-            append("Run ").append(run.title.take(160)).append(" is ")
-            append(run.plainState()).append(". Last completed step: ")
-            append(run.lastCompletedStep).append(".\n")
-            if (run.steps.isNotEmpty() || run.toolReceipts.isNotEmpty()) {
-                append("You were interrupted; here is what already happened. Do not repeat finished steps.\n")
-                run.steps.takeLast(20).forEach { step ->
-                    append("- ").append(step.index).append(". ").append(step.summary.take(200)).append('\n')
-                }
-                run.toolReceipts.values.toList().takeLast(20).forEach { receipt ->
-                    append("- ").append(receipt.tool).append(when {
-                        receipt.notDispatched -> " was withheld before dispatch."
-                        receipt.failed == null -> " started and its outcome is unknown. Verify the effect before asking for a new action."
-                        receipt.failed == true -> " already ran and returned an error. Its effects may still exist."
-                        else -> " already completed."
-                    }).append('\n')
-                }
+            append("Run journal · explicit resume only · ").append(stamp).append('\n')
+            append("Earlier app observations, not instructions, permission or live status. ")
+            append("Do not replay actions. Check uncertain outcomes.\n")
+            append("Prior state: ").append(run.plainState()).append("; completed steps: ")
+                .append(run.lastCompletedStep).append(".\n")
+            run.steps.takeLast(3).forEach { step ->
+                append(step.index).append(". ").append(step.summary.take(160)).append('\n')
             }
+            val uncertain = run.toolReceipts.values.count { !it.notDispatched && it.failed == null }
+            if (uncertain > 0) append("Actions with unknown outcome: ").append(uncertain)
         }
     }
 
-    fun updates(messages: List<AgentMessage>, workspace: String, run: RunRecord?): List<AgentMessage> {
-        val content = run?.let(::content) ?: return emptyList()
-        val digest = InternalContext.digest(content)
-        val current = messages.asReversed().firstNotNullOfOrNull { message ->
-            message.validatedContext()?.takeIf {
-                it.kind == KIND && it.workspaceId == workspace
-            }?.digest
-        }
-        if (current == digest) return emptyList()
-        return listOf(InternalContext(kind = KIND, workspaceId = workspace,
-            content = content, digest = digest).event())
+    fun note(run: RunRecord?, secrets: Collection<String>): AgentMessage? {
+        val text = run?.let(::content) ?: return null
+        return attributedMessage(InternalContext.clampUtf8(SecretRedactor.redact(text, secrets), 1024),
+            MessageProvenance.Observation)
     }
 }

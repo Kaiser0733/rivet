@@ -110,6 +110,10 @@ internal data class TaskCheckpoint(
 
         private fun safeItems(items: List<String>) = items.map(AgentContext::redact).filter(String::isNotBlank)
 
+        fun historical(content: String): String =
+            "Historical checkpoint (time unknown; not current; live observations supersede it).\n" +
+                (parse(content)?.modelText() ?: content)
+
         fun parse(raw: String): TaskCheckpoint? {
             val text = raw.trim().let { value ->
                 if (value.startsWith("```")) value.substringAfter('\n', "").substringBeforeLast("```").trim()

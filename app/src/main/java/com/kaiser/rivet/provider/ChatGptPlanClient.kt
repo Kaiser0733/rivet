@@ -7,7 +7,6 @@ import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentUsage
-import com.kaiser.rivet.agent.modelMessages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -53,9 +52,15 @@ internal class ChatGptPlanClient(
     private val accessToken: String,
     private val observe: (suspend (PlanReceipt) -> Unit)? = null,
 ) : ProviderClient {
+    private var attempts: ProviderAttemptScope? = null
+
+    internal fun tracking(scope: ProviderAttemptScope) =
+        ChatGptPlanClient(config, accessToken, observe).also {
+            it.attempts = scope
+        }
 
     fun observing(sink: suspend (PlanReceipt) -> Unit): ChatGptPlanClient =
-        if (config.nativePlan) ChatGptPlanClient(config, accessToken, sink) else this
+        if (config.nativePlan) ChatGptPlanClient(config, accessToken, sink).also { it.attempts = attempts } else this
 
     override suspend fun listModels(): List<ModelInfo> {
         val request = base(Endpoints.openAiModels(config.baseUrl)).get().build()
@@ -86,7 +91,7 @@ internal class ChatGptPlanClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
+        val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
         val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
@@ -130,15 +135,16 @@ internal class ChatGptPlanClient(
             .build()
         val stream = ResponsesAgentStream(onReasoning = onReasoning, onDelta = onDelta, model = request.model)
         val exchanges = if (config.nativePlan) PlanExchanges() else null
-        val transport = if (exchanges == null) http else http.newBuilder()
-            .retryOnConnectionFailure(false).eventListener(exchanges).build()
         try {
-            transport.responsesSse(httpRequest, onEvent = stream::accept)
-            val result = stream.response()
-            if (config.nativePlan && result.text.isBlank() && result.toolCalls.isEmpty()) {
-                throw ProviderError.InvalidResponse("empty completed response", ProviderError.EmptyResponse.text())
+            return attempts.attempt(config, request, exchanges) { transport, facts ->
+                stream.facts = facts
+                transport.responsesSse(httpRequest, onEvent = stream::accept)
+                val result = stream.response()
+                if (config.nativePlan && result.text.isBlank() && result.toolCalls.isEmpty()) {
+                    throw ProviderError.InvalidResponse("empty completed response", ProviderError.EmptyResponse.text())
+                }
+                result
             }
-            return result
         } catch (failure: ProviderError) {
             val error = when {
                 failure is ProviderError.OutputLimitExceeded ->
@@ -282,8 +288,11 @@ internal class ResponsesAgentStream(
     @Volatile var terminal: PlanTerminal? = null
         private set
 
+    internal var facts: AttemptFacts? = null
+
     fun accept(payload: String) {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
+        facts?.accept(root)
         if (terminal != null) throw ProviderError.InvalidResponse("event after terminal response")
         val type = root["type"]?.str()
         when (type) {

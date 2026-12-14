@@ -28,6 +28,8 @@ internal data class AlarmPermit(
     val generation: String = UUID.randomUUID().toString(),
 )
 
+internal fun alarmJobId(id: String) = 0x40000000 or (id.hashCode() and 0x0fffffff)
+
 @Serializable
 internal data class AlarmTicket(
     val permit: AlarmPermit,
@@ -41,7 +43,7 @@ internal data class AlarmTicket(
     val id: String = UUID.randomUUID().toString(),
 ) {
     val session get() = permit.session
-    val jobId get() = 0x40000000 or (id.hashCode() and 0x0fffffff)
+    val jobId get() = alarmJobId(id)
     val timeLabel get() = Instant.ofEpochMilli(due).atZone(ZoneId.of(zone))
         .format(DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX"))
 

@@ -118,7 +118,7 @@ class RunJournalTest {
         assertNull(newChat)
         assertNull(newChat?.recoveryMessage())
         assertFalse(newChat?.resumable == true)
-        assertTrue(RunContext.updates(emptyList(), "ws", original.ownedBy("chat-c")).isEmpty())
+        assertTrue(RunContext.note(original.ownedBy("chat-c"), emptyList()) == null)
         assertEquals(RunPhase.Running, journal.load(original.id)?.phase)
         assertEquals(second.id, journal.recoverLatest("chat-b")?.id)
 
@@ -126,7 +126,7 @@ class RunJournalTest {
         assertEquals(original.id, resumed.id)
         assertEquals(RunPauseReason.Interrupted, resumed.pause)
         assertTrue(resumed.recoveryMessage().orEmpty().contains("12 completed step"))
-        assertTrue(RunContext.updates(emptyList(), "ws", resumed.ownedBy("chat-a")).isNotEmpty())
+        assertTrue(RunContext.note(resumed.ownedBy("chat-a"), emptyList()) != null)
     }
 
     @Test fun recoveryCanFindTheInterruptedTurnThatOwnsTheTranscriptTail() = runBlocking {

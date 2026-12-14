@@ -3,6 +3,8 @@ package com.kaiser.rivet.storage
 import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.CompactionNotice
+import com.kaiser.rivet.agent.canonicalAppend
+import com.kaiser.rivet.agent.canonicalToolRows
 import com.kaiser.rivet.agent.recordedPresentationsAt
 import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.agent.isTranscriptEvent
@@ -10,6 +12,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.ArchiveRecall
@@ -30,6 +33,7 @@ import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.StarterBrief
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import com.kaiser.rivet.provider.AgentRequest
+import com.kaiser.rivet.provider.CacheObservation
 import com.kaiser.rivet.provider.PlanReceipt
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
@@ -39,6 +43,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -170,15 +175,25 @@ internal class CodingSessions(
     suspend fun load(sessionId: String): AgentSession = onDatabase { db -> load(db, sessionId) }
 
     private fun load(db: SQLiteDatabase, id: String, recover: Boolean = true): AgentSession {
-        val header = header(db, id)
-        validateProjection(db, id)
-        trimCompactedHistory(db, id)
-        val summary = summary(db, id)
-        val active = activeMessages(db, id)
-        val interrupted = hasPendingToolCall(active.lastOrNull()) ||
-            (header.interrupted && hasUnfinishedTurn(active))
-        val messages = if (recover) recoverInterrupted(db, id, interrupted, active) else active
-        return AgentSession(messages, interrupted, id, header.title, header.workspaceId, summary, modelSelection(db, id))
+        // Different CodingSessions instances have different mutexes. Inspect
+        // and close the pending batch in the same SQLite transaction.
+        db.beginTransaction()
+        try {
+            val header = header(db, id)
+            validateProjection(db, id)
+            trimCompactedHistory(db, id)
+            val summary = summary(db, id)
+            val stored = activeMessages(db, id)
+            val active = canonicalToolRows(stored, recoverMissing = InterruptedTurnRecovery::pendingResult)
+            if (active !== stored) replaceProjection(db, id, stored.size, active, summary)
+            val interrupted = hasPendingToolCall(active.lastOrNull()) ||
+                (header.interrupted && hasUnfinishedTurn(active))
+            val messages = if (recover) recoverInterrupted(db, id, interrupted, active) else active
+            val session = AgentSession(messages, interrupted, id, header.title, header.workspaceId,
+                summary, modelSelection(db, id))
+            db.setTransactionSuccessful()
+            return session
+        } finally { db.endTransaction() }
     }
 
     suspend fun modelSelection(id: String): SessionModelSelection? = onDatabase { modelSelection(it, id) }
@@ -316,31 +331,25 @@ internal class CodingSessions(
             val count = db.rawQuery("SELECT COUNT(*) FROM active_events WHERE session_id=?", arrayOf(id)).use {
                 it.moveToFirst(); it.getInt(0)
             }
-            if (alarm != null) check(messages.size > count)
             val tail = db.rawQuery("SELECT id,payload FROM active_events WHERE session_id=? ORDER BY id DESC LIMIT 2", arrayOf(id)).use {
                 buildList { while (it.moveToNext()) add(it.getLong(0) to decode(it.getString(1))) }
             }
             val last = tail.firstOrNull()?.second
-            val retractEmpty = messages.size == count - 1 && last?.role == AgentRole.Assistant &&
+            val rows = canonicalAppend(messages, count, last)
+            if (alarm != null) check(rows.size > count)
+            val retractEmpty = rows.size == count - 1 && last?.role == AgentRole.Assistant &&
                 last.text.isBlank() && last.toolCalls.isEmpty() &&
-                (count == 1 || messages.lastOrNull() == tail.getOrNull(1)?.second)
-            if (!retractEmpty && (messages.size < count || (count > 0 && messages[count - 1] != last))) {
+                (count == 1 || rows.lastOrNull() == tail.getOrNull(1)?.second)
+            if (!retractEmpty && (rows.size < count || (count > 0 && rows[count - 1] != last))) {
                 throw IllegalStateException("Session event prefix changed")
-            }
-            if (hasPendingToolCall(last) && messages.size > count) {
-                val next = messages[count]
-                require(next.role == AgentRole.Tool &&
-                    next.toolResults.map { it.callId to it.name } == last!!.toolCalls.map { it.id to it.name }) {
-                    "Pending tool call requires its correlated results"
-                }
             }
             if (retractEmpty) {
                 db.delete("active_events", "id=?", arrayOf(tail.first().first.toString()))
                 db.execSQL("DELETE FROM events WHERE id=(SELECT MAX(id) FROM events WHERE session_id=?)", arrayOf(id))
             }
-            for (index in count until messages.size) {
-                val message = messages[index]
-                recordPresentedFiles(db, id, messages, index)
+            for (index in count until rows.size) {
+                val message = rows[index]
+                recordPresentedFiles(db, id, rows, index)
                 val payload = json.encodeToString(AgentMessage.serializer(), message)
                 db.insertOrThrow("events", null, ContentValues().apply {
                     put("session_id", id)
@@ -353,7 +362,7 @@ internal class CodingSessions(
             }
             trimCompactedHistory(db, id)
             db.execSQL("UPDATE sessions SET interrupted=?, updated_at=? WHERE id=?",
-                arrayOf(if (interrupted || hasPendingToolCall(messages.lastOrNull())) 1 else 0,
+                arrayOf(if (interrupted || hasPendingToolCall(rows.lastOrNull())) 1 else 0,
                     System.currentTimeMillis(), id))
             if (inboxItemId != null) {
                 check(db.delete("composer_inbox", "session_id=? AND id=?",
@@ -436,6 +445,7 @@ internal class CodingSessions(
     suspend fun clear(sessionId: String?) = onDatabase { db ->
         val id = sessionId ?: activeId(db)
         header(db, id)
+        val oldGap = runCatching { coverageGaps.marker(id) }.getOrNull()
         db.beginTransaction()
         try {
             AlarmStore.revoke(db, id)
@@ -448,6 +458,8 @@ internal class CodingSessions(
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
             db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
+            db.delete("metadata", "key=?", arrayOf(coverageKey(id)))
+            startCoverage(db, id)
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key LIKE ?", arrayOf("return-access/$id/%"))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
@@ -456,6 +468,7 @@ internal class CodingSessions(
                 arrayOf(System.currentTimeMillis(), id))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        coverageGaps.retire(id, oldGap)
     }
 
     /**
@@ -535,6 +548,7 @@ internal class CodingSessions(
         db.beginTransaction()
         try {
             insertSession(db, id, title, workspaceId, false)
+            startCoverage(db, id)
             writeUserPrompt(db, id, defaultPrompt)
             if (starterBrief == null) {
                 putMeta(db, "auto_title-$id", "eligible")
@@ -566,20 +580,23 @@ internal class CodingSessions(
     ): String = onDatabase { db ->
         require(title.isNotBlank())
         require(summary.toByteArray(Charsets.UTF_8).size <= MAX_SUMMARY_BYTES)
-        require(active.isEmpty() || AgentContext.validGroups(active))
+        val history = canonicalToolRows(events, recoverMissing = InterruptedTurnRecovery::pendingResult)
+        val projected = canonicalToolRows(active)
+        require(projected.isEmpty() || AgentContext.validGroups(projected))
         val id = UUID.randomUUID().toString()
         val cleanTitle = title.trim().take(80)
         db.beginTransaction()
         try {
             insertSession(db, id, cleanTitle, workspaceId, false)
-            events.forEachIndexed { index, message ->
-                recordPresentedFiles(db, id, events, index)
+            startCoverage(db, id, legacy = true)
+            history.forEachIndexed { index, message ->
+                recordPresentedFiles(db, id, history, index)
                 db.insertOrThrow("events", null, ContentValues().apply {
                     put("session_id", id)
                     put("payload", json.encodeToString(AgentMessage.serializer(), message))
                 })
             }
-            active.forEach { message ->
+            projected.forEach { message ->
                 db.insertOrThrow("active_events", null, ContentValues().apply {
                     put("session_id", id)
                     put("payload", json.encodeToString(AgentMessage.serializer(), message))
@@ -665,6 +682,7 @@ internal class CodingSessions(
         val newPrompt = try { UserPromptStore(context).choice.first() }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
+        val oldGap = runCatching { coverageGaps.marker(id) }.getOrNull()
         db.beginTransaction()
         try {
             AlarmStore.revoke(db, id)
@@ -672,6 +690,7 @@ internal class CodingSessions(
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
             db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
+            db.delete("metadata", "key=?", arrayOf(coverageKey(id)))
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key LIKE ?", arrayOf("return-access/$id/%"))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
@@ -687,12 +706,14 @@ internal class CodingSessions(
                 if (it.moveToFirst()) it.getString(0) else null
             } ?: UUID.randomUUID().toString().also {
                 insertSession(db, it, "New session", null, false)
+                startCoverage(db, it)
                 newPrompt?.let { choice -> writeUserPrompt(db, it, choice) }
                 putMeta(db, "auto_title-$it", "eligible")
             }
             if (activeId(db) == id) setActive(db, next)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        coverageGaps.retire(id, oldGap)
         val active = activeId(db)
         load(db, active, recover = active != liveSessionId)
     }
@@ -735,13 +756,14 @@ internal class CodingSessions(
                 .thenByDescending { it.at }.thenByDescending { it.sourceId })
         hits.map { hit ->
             val nearby = db.rawQuery(
-                "SELECT CAST(turn AS INTEGER),source,body FROM archive_fts WHERE session_id=? " +
+                "SELECT CAST(turn AS INTEGER),source,body,happened_at FROM archive_fts WHERE session_id=? " +
                     "AND source IN ('You','Rivet') AND CAST(turn AS INTEGER) BETWEEN ? AND ? " +
                     "ORDER BY CAST(turn AS INTEGER), CAST(source_id AS INTEGER) LIMIT 20",
                 arrayOf(id, (hit.turn - 2).toString(), minOf(hit.turn + 2, lastTurn).toString()),
             ).use { cursor -> buildList {
                 while (cursor.moveToNext()) {
-                    add("Turn ${cursor.getInt(0)}, ${cursor.getString(1)}: ${cursor.getString(2).take(260)}")
+                    add(ArchiveRecall.excerpt(cursor.getString(1), cursor.getInt(0),
+                        cursor.getLong(3), cursor.getString(2).take(260)))
                 }
             } }
             ArchiveWindow(hit.source, hit.turn, hit.at, ArchiveRecall.sentence(hit.text, queries), nearby)
@@ -804,12 +826,12 @@ internal class CodingSessions(
     suspend fun archiveTail(id: String): String = onDatabase { db ->
         db.rawQuery("SELECT excerpt FROM archive_pins WHERE session_id=? ORDER BY id DESC LIMIT 8", arrayOf(id))
             .use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
-            .asReversed().joinToString("\n")
+            .asReversed().joinToString("\n").let { if (it.isBlank()) "" else ArchiveRecall.historical(it) }
     }
 
     suspend fun pinArchive(id: String, windows: List<ArchiveWindow>) = onDatabase { db ->
         windows.forEach { window ->
-            val line = "Turn ${window.turn} (${window.source}): ${window.match}"
+            val line = ArchiveRecall.excerpt(window.source, window.turn, window.atMillis, window.match)
             if (window.match.isNotBlank()) db.execSQL(
                 "INSERT OR IGNORE INTO archive_pins(session_id,excerpt) VALUES(?,?)", arrayOf(id, line))
         }
@@ -1091,6 +1113,69 @@ internal class CodingSessions(
         }
     }
 
+    private fun coverageKey(id: String) = "cache-posts-$id"
+
+    private fun startCoverage(db: SQLiteDatabase, id: String, legacy: Boolean = false) {
+        val initial = SessionCacheCoverage(gaps = if (legacy) 1 else 0)
+        putMeta(db, coverageKey(id), initial.encode(id))
+    }
+
+    private fun coverage(db: SQLiteDatabase, id: String): SessionCacheCoverage? =
+        db.rawQuery("SELECT m.value FROM metadata m JOIN sessions s ON s.id=? WHERE m.key=?",
+            arrayOf(id, coverageKey(id))).use { cursor ->
+            if (cursor.moveToFirst()) SessionCacheCoverage.decode(id, cursor.getString(0)) else null
+        }
+
+    private suspend fun <T> changeCoverage(
+        id: String, change: (SessionCacheCoverage) -> Pair<SessionCacheCoverage, T>,
+    ): T? = onDatabase { db ->
+        db.beginTransaction()
+        try {
+            val current = coverage(db, id) ?: return@onDatabase null
+            val (next, result) = change(current)
+            if (next !== current) {
+                val values = ContentValues().apply { put("value", next.encode(id)) }
+                check(db.update("metadata", values, "key=?", arrayOf(coverageKey(id))) == 1)
+            }
+            db.setTransactionSuccessful()
+            result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private val coverageGaps = CacheGapMarkers(context)
+
+    internal suspend fun beginCacheAttempt(sessionId: String): CacheAttemptToken? = try {
+        changeCoverage(sessionId) { it.begin(sessionId) }
+    } catch (failure: Exception) {
+        coverageGaps.mark(sessionId)
+        if (failure is CancellationException) throw failure
+        null
+    }
+
+    internal suspend fun finishCacheAttempt(
+        token: CacheAttemptToken, posts: Int, status: Int?, observation: CacheObservation?,
+    ) {
+        try {
+            changeCoverage(token.sessionId) { it.finish(token, posts, status, observation) to Unit }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The pending attempt still blocks proof if completion didn't commit.
+        }
+    }
+
+    internal suspend fun cacheCoverage(sessionId: String): SessionCacheCoverage? = try {
+        onDatabase { db ->
+            if (coverageGaps.marker(sessionId) != null) null else coverage(db, sessionId)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
     private fun planUsage(db: SQLiteDatabase, id: String): PlanUsage? =
         meta(db, "plan-posts-$id")?.let { json.decodeFromString(PlanUsage.serializer(), it) }
 
@@ -1108,47 +1193,34 @@ internal class CodingSessions(
     }
 
     suspend fun usage(sessionId: String): SessionUsage = onDatabase { db ->
-        val totals = db.rawQuery("SELECT SUM(input_tokens),SUM(output_tokens)," +
-            "SUM(CASE WHEN source='reported' THEN 1 ELSE 0 END)," +
-            "SUM(CASE WHEN source='unknown' THEN 1 ELSE 0 END) FROM usage WHERE session_id=?",
-            arrayOf(sessionId)).use { cursor ->
-            cursor.moveToFirst()
-            listOf(if (cursor.isNull(0)) null else cursor.getLong(0),
-                if (cursor.isNull(1)) null else cursor.getLong(1), cursor.getLong(2), cursor.getLong(3))
-        }
-        fun usageFields(cursor: android.database.Cursor, offset: Int = 0) = AgentUsage(
-            inputTokens = if (cursor.isNull(offset)) null else cursor.getLong(offset),
-            outputTokens = if (cursor.isNull(offset + 1)) null else cursor.getLong(offset + 1),
-            cacheReadTokens = if (cursor.isNull(offset + 2)) null else cursor.getLong(offset + 2),
-            cacheCreationTokens = if (cursor.isNull(offset + 3)) null else cursor.getLong(offset + 3),
-            reasoningTokens = if (cursor.isNull(offset + 4)) null else cursor.getLong(offset + 4),
-            totalTokens = if (cursor.isNull(offset + 5)) null else cursor.getLong(offset + 5))
-        val extra = db.rawQuery("SELECT SUM(cache_read_tokens),SUM(cache_creation_tokens),SUM(reasoning_tokens)," +
-            "SUM(context_input_tokens),SUM(total_tokens) FROM usage WHERE session_id=?", arrayOf(sessionId)).use { cursor ->
-            cursor.moveToFirst()
-            (0..4).map { if (cursor.isNull(it)) null else cursor.getLong(it) }
-        }
-        val latest = db.rawQuery("SELECT input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens," +
-            "reasoning_tokens,total_tokens,source,turn_id FROM usage WHERE session_id=? " +
+        val sums = usageSums(db, sessionId)
+        val latest = db.rawQuery("SELECT $usageFields,source,turn_id FROM usage WHERE session_id=? " +
             "AND turn_id NOT LIKE 'worker-%' ORDER BY id DESC LIMIT 1",
             arrayOf(sessionId)).use { cursor ->
-            if (cursor.moveToFirst()) Triple(usageFields(cursor), cursor.getString(6), cursor.getString(7))
+            if (cursor.moveToFirst()) Triple(usageFrom { cursor.longOrNull(it) }, cursor.getString(6), cursor.getString(7))
             else Triple(null, null, null)
         }
-        val compaction = db.rawQuery("SELECT SUM(input_tokens),SUM(output_tokens),SUM(cache_read_tokens)," +
-            "SUM(cache_creation_tokens),SUM(reasoning_tokens),SUM(total_tokens),COUNT(*)," +
-            "SUM(CASE WHEN source='unknown' THEN 1 ELSE 0 END) FROM usage WHERE session_id=? AND turn_id LIKE 'compaction-%'",
-            arrayOf(sessionId)).use { cursor ->
-            cursor.moveToFirst()
-            Triple(usageFields(cursor), cursor.getInt(6), cursor.getInt(7))
-        }
-        val titles = db.rawQuery("SELECT COUNT(*) FROM usage WHERE session_id=? AND turn_id LIKE 'title-%'",
-            arrayOf(sessionId)).use { it.moveToFirst(); it.getInt(0) }
-        SessionUsage(totals[0], totals[1], requireNotNull(totals[2]).toInt(), requireNotNull(totals[3]).toInt(), latest.first?.inputTokens, latest.second,
-            extra[0], extra[1], extra[2], extra[3], extra[4], compaction.first, compaction.second, compaction.third,
-            latest.first, latest.third?.startsWith("compaction-") == true, titles,
-            latest.third?.startsWith("title-") == true,
-            runCatching { planUsage(db, sessionId) }.getOrNull())
+        SessionUsage(
+            reportedInputTokens = sums[0],
+            reportedOutputTokens = sums[1],
+            cacheReadTokens = sums[2],
+            cacheCreationTokens = sums[3],
+            reasoningTokens = sums[4],
+            totalTokens = sums[5],
+            contextInputTokens = sums[6],
+            reportedRequests = sums.countAt(7),
+            unknownRequests = sums.countAt(8),
+            titleRequests = sums.countAt(9),
+            compactionRequests = sums.countAt(10),
+            compactionUnknownRequests = sums.countAt(11),
+            compaction = usageFrom { sums[12 + it] },
+            latestUsage = latest.first,
+            latestInputTokens = latest.first?.inputTokens,
+            latestSource = latest.second,
+            latestIsCompaction = latest.third?.startsWith("compaction-") == true,
+            latestIsTitle = latest.third?.startsWith("title-") == true,
+            plan = runCatching { planUsage(db, sessionId) }.getOrNull(),
+        )
     }
 
     private suspend fun <T> onDatabase(block: suspend (SQLiteDatabase) -> T): T = withContext(Dispatchers.IO) {
@@ -1173,7 +1245,8 @@ internal class CodingSessions(
         try {
             if (meta(db, "legacy_migrated") == null) {
                 insertSession(db, id, "Previous conversation", workspaceId, legacy.interrupted)
-                legacy.messages.forEach { message ->
+                startCoverage(db, id, legacy = legacy.messages.isNotEmpty() || legacy.interrupted)
+                canonicalToolRows(legacy.messages, recoverMissing = InterruptedTurnRecovery::pendingResult).forEach { message ->
                     val payload = json.encodeToString(AgentMessage.serializer(), message)
                     db.insertOrThrow("events", null, ContentValues().apply {
                         put("session_id", id)
@@ -1215,18 +1288,14 @@ internal class CodingSessions(
             return active
         }
         val payload = json.encodeToString(AgentMessage.serializer(), result)
-        db.beginTransaction()
-        try {
-            db.insertOrThrow("events", null, ContentValues().apply {
-                put("session_id", id); put("payload", payload)
-            })
-            db.insertOrThrow("active_events", null, ContentValues().apply {
-                put("session_id", id); put("payload", payload)
-            })
-            db.execSQL("UPDATE sessions SET interrupted=1, active_generation=active_generation+1, updated_at=? WHERE id=?",
-                arrayOf(System.currentTimeMillis(), id))
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        db.insertOrThrow("events", null, ContentValues().apply {
+            put("session_id", id); put("payload", payload)
+        })
+        db.insertOrThrow("active_events", null, ContentValues().apply {
+            put("session_id", id); put("payload", payload)
+        })
+        db.execSQL("UPDATE sessions SET interrupted=1, active_generation=active_generation+1, updated_at=? WHERE id=?",
+            arrayOf(System.currentTimeMillis(), id))
         return active + result
     }
 
@@ -1446,8 +1515,9 @@ internal class CodingSessions(
                 }
             }.asReversed()
         }
-        val pending = recent.lastOrNull()?.takeIf { it.role == AgentRole.Assistant && it.toolCalls.isNotEmpty() }
-        val tail = recent.dropLast(if (pending == null) 0 else 1).toMutableList()
+        val clean = canonicalToolRows(recent, recoverMissing = InterruptedTurnRecovery::pendingResult)
+        val pending = clean.lastOrNull()?.takeIf { it.role == AgentRole.Assistant && it.toolCalls.isNotEmpty() }
+        val tail = clean.dropLast(if (pending == null) 0 else 1).toMutableList()
         fun dropFirstGroup() {
             if (tail.isEmpty()) return
             val paired = tail.first().role == AgentRole.Assistant && tail.first().toolCalls.isNotEmpty() &&
@@ -1463,29 +1533,32 @@ internal class CodingSessions(
         while (tail.isNotEmpty() && !AgentSessionCodec.fits(ProjectContext.projection(remembered,
                 tail + listOfNotNull(pending), ""))) dropFirstGroup()
         val recovered = ProjectContext.projection(remembered, tail + listOfNotNull(pending), "")
+        db.execSQL("UPDATE events SET summary_covered=0 WHERE session_id=? AND summary_covered=1", arrayOf(id))
+        replaceProjection(db, id, oldCount, recovered, "")
+    }
+
+    // A legacy duplicate can be below a compaction boundary. Correct the active
+    // projection, retaining the original event log and its paging cursors.
+    private fun replaceProjection(db: SQLiteDatabase, id: String, oldCount: Int,
+                                  recovered: List<AgentMessage>, summary: String) {
         val through = db.rawQuery("SELECT MAX(id) FROM events WHERE session_id=?", arrayOf(id)).use {
             it.moveToFirst(); if (it.isNull(0)) 0L else it.getLong(0)
         }
         val prefix = canonicalPrefixHash(db, id, through)
-        db.beginTransaction()
-        try {
-            db.execSQL("UPDATE events SET summary_covered=0 WHERE session_id=? AND summary_covered=1", arrayOf(id))
-            db.delete("active_events", "session_id=?", arrayOf(id))
-            recovered.forEach { message ->
-                db.insertOrThrow("active_events", null, ContentValues().apply {
-                    put("session_id", id); put("payload", json.encodeToString(AgentMessage.serializer(), message))
-                })
-            }
-            db.execSQL("UPDATE sessions SET summary='',active_generation=active_generation+1 WHERE id=?", arrayOf(id))
-            db.insertOrThrow("compactions", null, ContentValues().apply {
-                put("session_id", id); put("through_event_id", through); put("summary", "")
-                put("before_count", oldCount); put("after_count", recovered.size)
-                put("created_at", System.currentTimeMillis())
-                put("prefix_hash", prefix); put("active_hash", hashMessages(recovered))
-                put("summary_hash", hash(""))
+        db.delete("active_events", "session_id=?", arrayOf(id))
+        recovered.forEach { message ->
+            db.insertOrThrow("active_events", null, ContentValues().apply {
+                put("session_id", id); put("payload", json.encodeToString(AgentMessage.serializer(), message))
             })
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        }
+        db.execSQL("UPDATE sessions SET summary=?,active_generation=active_generation+1 WHERE id=?", arrayOf(summary, id))
+        db.insertOrThrow("compactions", null, ContentValues().apply {
+            put("session_id", id); put("through_event_id", through); put("summary", summary)
+            put("before_count", oldCount); put("after_count", recovered.size)
+            put("created_at", System.currentTimeMillis())
+            put("prefix_hash", prefix); put("active_hash", hashMessages(recovered))
+            put("summary_hash", hash(summary))
+        })
     }
 
     private fun canonicalProjectState(db: SQLiteDatabase, id: String): List<AgentMessage> {
@@ -1579,6 +1652,58 @@ internal class CodingSessions(
     }
 }
 
+private const val usageFields =
+    "input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens"
+private val allRequests = usageFields.split(',') +
+    listOf("context_input_tokens", "source='reported'", "source='unknown'", "turn_id LIKE 'title-%'")
+private val compactRequests = listOf("1", "source='unknown'") + usageFields.split(',')
+private const val compactFilter = "turn_id LIKE 'compaction-%'"
+
+private fun aggregateSql(fields: List<String>) =
+    "SELECT " + fields.joinToString { "SUM($it)" } + " FROM usage WHERE session_id=?"
+
+// Keep both one-row aggregates on one snapshot without testing the compaction pattern for each token column.
+private val usageAggregates = "SELECT * FROM (${aggregateSql(allRequests)}) " +
+    "CROSS JOIN (${aggregateSql(compactRequests)} AND $compactFilter)"
+
+private fun Cursor.longOrNull(column: Int) = if (isNull(column)) null else getLong(column)
+private fun List<Long?>.countAt(column: Int) = (this[column] ?: 0).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+private inline fun usageFrom(field: (Int) -> Long?) = AgentUsage(
+    inputTokens = field(0), outputTokens = field(1), cacheReadTokens = field(2),
+    cacheCreationTokens = field(3), reasoningTokens = field(4), totalTokens = field(5),
+)
+
+private fun usageSums(db: SQLiteDatabase, id: String): List<Long?> {
+    try {
+        return db.rawQuery(usageAggregates, arrayOf(id, id)).use { cursor ->
+            cursor.moveToFirst()
+            List(cursor.columnCount) { cursor.longOrNull(it) }
+        }
+    } catch (failure: SQLiteException) {
+        if (failure.message?.contains("integer overflow", ignoreCase = true) != true) throw failure
+    }
+    // SQLite aborts the entire SELECT on a single SUM overflow. Keep the other totals exact.
+    val fields = allRequests + compactRequests.map { "CASE WHEN $compactFilter THEN $it END" }
+    return db.rawQuery("SELECT ${fields.joinToString()} FROM usage WHERE session_id=?", arrayOf(id)).use { cursor ->
+        val sums = MutableList<Long?>(cursor.columnCount) { null }
+        val overflowed = BooleanArray(sums.size)
+        while (cursor.moveToNext()) {
+            for (column in sums.indices) {
+                if (overflowed[column]) continue
+                val next = cursor.longOrNull(column) ?: continue
+                sums[column] = try {
+                    Math.addExact(sums[column] ?: 0L, next)
+                } catch (_: ArithmeticException) {
+                    overflowed[column] = true
+                    null
+                }
+            }
+        }
+        sums
+    }
+}
+
 internal object InterruptedTurnRecovery {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -1633,7 +1758,7 @@ internal object InterruptedTurnRecovery {
             if (message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty()) {
                 val results = retained.getOrNull(index + 1)?.takeIf { it.role == AgentRole.Tool }?.toolResults
                     ?: return false
-                if (results.map { it.callId } != message.toolCalls.map { it.id }) return false
+                if (results.map { it.callId to it.name } != message.toolCalls.map { it.id to it.name }) return false
             }
             if (message.role == AgentRole.Tool) {
                 val calls = retained.getOrNull(index - 1)?.takeIf { it.role == AgentRole.Assistant }?.toolCalls

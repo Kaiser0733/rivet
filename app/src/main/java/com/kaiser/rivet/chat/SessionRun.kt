@@ -117,7 +117,6 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     @Volatile var stopGeneration = 0L
     var memoryMarkdown: String = ""
     var currentRun: RunRecord? = null
-    var runResumeContext: Boolean = false
     var activeSupervisor: SubagentSupervisor? = null
     var lastPruneSeen: Int = 0
     var currentCloud: Boolean = true

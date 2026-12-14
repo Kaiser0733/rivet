@@ -170,6 +170,9 @@ class AgentActivityProjection {
         val exit = value["exit_code"].primitiveContent()?.toIntOrNull()
         val error = value["error"].primitiveContent()
         val outcomeDetail = when {
+            call.name == "run_command" && exit != null && exit != 0 &&
+                value["runtime_observation"].primitiveContent() == RuntimeDiagnostics.SSL_LOADER ->
+                "Exit $exit · stderr reports Python _ssl load failure"
             (call.name == "run_command" || call.name == "termux_command") && exit != null -> "Exit $exit"
             outcome in setOf(ActivityOutcome.Failed, ActivityOutcome.Blocked) && error != null ->
                 value["reason"].primitiveContent() ?: value["required_action"].primitiveContent()
@@ -229,7 +232,8 @@ class AgentActivityProjection {
             "not_executed", "no_progress", "session_limit", "runaway_guard", "workspace_unavailable",
             "workspace_changed", "approval_changed", "approval_expired", "action_revoked",
             "journal_unavailable", "sync_required", "runtime_unavailable", "checkpoint_unavailable",
-            "unsafe_entry", "process_limit", "foreground_service_unavailable", "preview_unavailable" ->
+            "unsafe_entry", "process_limit", "foreground_service_unavailable", "preview_unavailable",
+            "battery_low", "thermal_blocked" ->
                 ActivityOutcome.Blocked
             else -> ActivityOutcome.Failed
         }

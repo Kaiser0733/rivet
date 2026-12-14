@@ -63,7 +63,8 @@ internal class AlarmStore(
             check(!db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1",
                 arrayOf(ticket.session)).use { it.moveToFirst() })
             write(db, row.copy(phase = AlarmPhase.Claimed, updated = now, process = process,
-                result = "Started. If interrupted, the request may have been billed. No automatic retry."))
+                result = if (ticket.probe) "Running the local check · 0 API calls."
+                    else "Started. If interrupted, the request may have been billed. No automatic retry."))
         }
     }
 
@@ -92,6 +93,17 @@ internal class AlarmStore(
     private fun pending(db: SQLiteDatabase) = slots(db).mapNotNull { it.pending }
 
     suspend fun pending() = sessions.withAlarmDatabase { pending(it) }
+
+    // A cold offline check should not scan every chat's alarm history. Never use
+    // the receiver path for a network wake, even if its token looks plausible.
+    suspend fun pendingWake(token: String, jobId: Int, fromTimer: Boolean) =
+        sessions.withAlarmDatabase { db ->
+            fun matches(t: AlarmTicket) = t.id == token && t.jobId == jobId
+            val probe = get(db, TRIAL)?.let { id -> runCatching { slot(db, id) }.getOrNull() }
+                ?.pending?.takeIf { it.probe && matches(it) }
+            if (probe != null || fromTimer) probe
+            else pending(db).singleOrNull { !it.probe && matches(it) }
+        }
 
     suspend fun arm(ticket: AlarmTicket): String? = sessions.withAlarmDatabase { db ->
         val row = slot(db, ticket.session)
@@ -146,7 +158,8 @@ internal class AlarmStore(
             for (row in slots(db)) {
                 if (row.phase == AlarmPhase.Claimed && row.process != process) {
                     write(db, row.copy(phase = AlarmPhase.Unknown, updated = System.currentTimeMillis(),
-                        result = "Rivet closed after starting. The request may have been billed. No retry."))
+                        result = if (row.ticket?.probe == true) AlarmTrial.INTERRUPTED
+                            else "Rivet closed after starting. The request may have been billed. No retry."))
                 }
                 val ticket = row.pending ?: continue
                 if (matches(db, ticket.permit)) scheduler.schedule(ticket, clockChanged)

@@ -112,15 +112,15 @@ internal object AgentContext {
                 call.name == "run_command" && !runCommandCanPrune(result)) call
             else call.copy(arguments = prunedArguments(call))
         }
-        val prunedResults = tool.toolResults.map { result ->
+        val prunedResults = assistant.toolCalls.zip(tool.toolResults).map { (call, result) ->
             if (!result.error && result.name == WORKER_RESULT_TOOL) {
                 val content = if (result.content.toByteArray(Charsets.UTF_8).size > ResultEnvelope.MAX_PUSH_BYTES)
-                    ResultEnvelope.compactAwaitResult(result.content) ?: prunedContent(result) else result.content
+                    ResultEnvelope.compactAwaitResult(result.content) ?: prunedContent(call, result) else result.content
                 result.copy(content = content)
             } else if (result.error || result.content.toByteArray(Charsets.UTF_8).size < 2048 ||
                 result.name == "run_command" && !runCommandCanPrune(result)) result
             else result.copy(
-                content = prunedContent(result),
+                content = prunedContent(call, result),
                 imagePath = null,
                 imageMime = null,
             )
@@ -135,6 +135,7 @@ internal object AgentContext {
         val old = parseObject(call.arguments)
         return buildJsonObject {
             put("arguments_pruned", true)
+            put("arguments_notice", "Original arguments withheld; metadata only, not a replayable call.")
             put("original_bytes", call.arguments.toByteArray(Charsets.UTF_8).size)
             for (key in listOf("path", "destination", "cwd", "expected_sha256", "create_parents",
                     "overwrite", "offset", "limit", "query", "glob",
@@ -145,16 +146,17 @@ internal object AgentContext {
         }.toString()
     }
 
-    private fun prunedContent(result: AgentToolResult): String {
+    private fun prunedContent(call: AgentToolCall, result: AgentToolResult): String {
         val old = try { Json.parseToJsonElement(result.content).jsonObject }
             catch (_: IllegalArgumentException) { null }
         return buildJsonObject {
             put("output_pruned", true)
+            ToolPayload.notice(call, old).forEach { (key, value) -> put(key, value) }
             put("original_bytes", result.content.toByteArray(Charsets.UTF_8).size)
             put("summary", clipped(result.summary, 180))
             for (key in listOf("path", "sha256", "size", "exit_code", "timed_out", "sync", "worktree_vcs", "sync_path",
                     "stdout_truncated", "stderr_truncated", "stderr_present", "total_lines",
-                    "returned_lines", "next_offset", "matched_lines", "output_id",
+                    "returned_lines", "next_offset", "matched_lines", "output_id", "fetch", "fetch_offset",
                     "limited", "files_scanned", "entries_visited",
                     "bytes_scanned", "eof", "truncated")) {
                 val value = old?.get(key) as? JsonPrimitive ?: continue
@@ -416,7 +418,10 @@ internal object AgentContext {
                 }
                 AgentRole.Tool -> message.toolResults.forEach { result ->
                     append("TOOL RESULT: ").append(clipped(SecretRedactor.redact(result.name, redactions), 160)).append(' ')
-                    if (result.name == "run_command") append(commandSummary(result, redactions))
+                    if (result.name == "run_command") {
+                        append(commandSummary(result, redactions))
+                        if (ToolPayload.prunedBody(result.content) != null) append(" [content withheld]")
+                    } else if (ToolPayload.prunedBody(result.content) != null) append("content withheld; receipt only")
                     else append(if (result.error) "error " else "ok ")
                         .append(clipped(result.summary, minOf(180, detailLimit)))
                     if (includeToolBody) {

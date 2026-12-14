@@ -220,10 +220,11 @@ object ResultEnvelope {
         val workers = parsed.getValue("workers").jsonArray.map(JsonElement::toString)
         fun ids(key: String) = parsed[key]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
         val bounded = assembleAwaitResult(workers, ids("timed_out"), ids("running"), ids("unknown_workers"),
-            MAX_PUSH_BYTES - 32)
+            MAX_PUSH_BYTES - 128)
         buildJsonObject {
             Json.parseToJsonElement(bounded).jsonObject.forEach { (key, value) -> put(key, value) }
             put("output_pruned", true)
+            put("payload_notice", "Partial worker receipts: some content withheld.")
         }.toString()
     }.getOrNull()
 

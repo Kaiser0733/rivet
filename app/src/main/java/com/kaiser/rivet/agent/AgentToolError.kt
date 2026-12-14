@@ -46,7 +46,7 @@ internal object AgentToolError {
         "process_limit" to "Rivet already has the maximum number of active project operations. Stop one in Tools and retry.",
         "output_unavailable" to "Cached command output expired or does not exist. Re-run the command with grep, tail, or max_lines.",
         "thermal_blocked" to "The phone is too hot. Wait for it to cool before retrying, and do not retry the same long command now.",
-        "battery_low" to "Battery is low — terminal paused for long jobs. Charge the phone or run a short command.",
+        "battery_low" to "Not started: low battery blocks background jobs and command timeouts over 60 s. Charge first.",
         "foreground_service_unavailable" to "Rivet couldn't keep the background process or local preview running. Try again while Rivet is open.",
         "preview_unavailable" to "Rivet couldn't start a local preview for this project. Check the selected files and try again.",
         "process_unavailable" to "That Rivet process is no longer active. List active processes before trying again.",

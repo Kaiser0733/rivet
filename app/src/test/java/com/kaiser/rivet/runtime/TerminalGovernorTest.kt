@@ -83,7 +83,7 @@ class TerminalGovernorTest {
             terminalStateLine(GateReadings(), 2, 0, null))
         assertEquals("Terminal: paused — phone is too hot",
             terminalStateLine(GateReadings(thermalStatus = THERMAL_SEVERE), 0, 0, null))
-        assertEquals("Terminal: paused — battery low",
+        assertEquals("Terminal: low battery — long commands cannot start",
             terminalStateLine(GateReadings(batteryPercent = 10), 0, 0, null))
         assertEquals("Terminal: paused — storage full",
             terminalStateLine(GateReadings(), 0, STORAGE_CAP_BYTES, null))
