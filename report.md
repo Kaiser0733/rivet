@@ -1,83 +1,75 @@
-# Build 46: four phone fixes
+# Transcript, device repairs and cache accounting
 
-**Ready to retest, not a phone pass.** Base `2fde324c33622163ea4e87dcaececc46538abdc3` has the same Android sources as `4e996f77`. Tested tree: `381699dacddd97d6487aeb819307bb614f3fcbd7`. Only these two reports follow it. [Previous E source checks](report-e-source.md).
+**For device testing, not a release.** Parent: `9238c77e8602ae77f9dafdb16b51956a02d43275` (signing-only follow-up to `bc0b625`). The branch leaves signing, workflows, app versions and release state alone. [Prior Build 46 evidence](https://github.com/Kaiser0733/rivet/blob/9238c77e8602ae77f9dafdb16b51956a02d43275/report.md).
 
-## Phone retest
+Tested source tree: `690f44a99c2ca5a8945eb5a4b0f2e2c10bfd5be8`. The report is the only subsequent change.
 
-1. **Chat.** Send in Q1, move to Q2 and send, return to Q1, send twice, reopen and send again. Rivet now reuses an unchanged grant. Each visit loads the current folder’s instructions without old prompts or alarm permission. For a return already blocked on Build 46, use **Open Projects → Move this chat → select the same folder** after the warning. That keeps the transcript, starts fresh and never resends a blocked prompt. Changed permissions during confirmation still block.
-2. **Shell.** Compare `$RIVET_WORKSPACE`, `$PWD` and `pwd -P` at root. All three should name the same physical folder. Run `rivet-session`, then `cd` into a subdirectory. Only the workspace stays at root. After `rivet-reset` all three should match again.
-3. **Alarm.** Use **AI alarm → Test in 1 minute**, once with Home and once with a swipe from Recents. Stay out until the alert or two minutes past the target. A matching timer can finish the local check if Android delays its job. Passing requires a saved reply in that window while hidden. A brief return before the target no longer spoils a later hidden interval. Real model work still requires the network job.
-4. **Browser.** Open a plain HTTPS path and a second site. Try a third tab (blocked). Switch while typing, then compare with closing a tab. A stale keyboard edit can’t erase the new address. Paused tabs offer only the site home; queries and fragments stay blank. Tap **Go** to request a page. Brief Home should keep a live visit. Severe pressure, idle shutdown or cold restart can still drop it. Signed-in agent access remains off.
+## Context and recovery
 
-## Evidence
+- The transcript holds the real user turns, assistant replies and paired tool results. A fresh send, even identical text, has a different local turn ID. That ID stays off the provider wire. Old persisted journals are display/recovery data only: neither model projection nor compaction promotes one into current state.
+- A paused project run must match the durable run, session, workspace, prompt and route-bound turn. Its bounded, redacted recovery note is for the first resumed model step. It is not a second user request or permission. A worker has its own verified route, transcript and receipts. Wake-ups cannot opt into a paused human run. Missing durable authority never authorizes an action.
+- Storage keeps one receipt per call in its assistant batch. A late duplicate cannot replace a committed outcome. Provider adapters consistently pair repeated IDs across independent batches without renaming earlier messages; an unpaired request stops before transport. Old archival events are not bulk rewritten.
+- The timestamped state is computed from scoped local facts. It appends only on a meaningful change. It reports the selected project, grants and Undo boundary, approval mode and worker availability. A local running job needs a matching result and live process record. A browser origin needs the current chat, a matching result, a ready app-owned page and agent control. No titles, URL paths or account guesses. Only local built-in browser observations qualify; no signed-in access was enabled.
+- No external runtime feed exists here. Remote job/version, queue age, GPU, start, step, ETA, cancellations, selected accounts, quotas, scores and artifacts remain **unknown** unless independently checked. An older checkpoint or archive is historical evidence, never a reason to restart work. No polling, cancellation or provider call was added to obtain these facts.
+- Validated project guidance is deduplicated by scope and revision, and exact copied rules need not be repeated in memory. Session time resists clock rollback; ordinary minute changes do not inject new context. This does not change the alarm scheduler's clock.
+- A withheld tool result is labeled as a receipt rather than evidence of an empty file. Empty browser reads are not successful inspection. The terminal distinguishes low-battery launch refusal, reported Python SSL loader errors and rejected timeouts; it reports the download tools it actually found.
 
-- **Host: 113/120 → 120/120.** Same 14 classes, Kotlin/JUnit replay on the parent Gradle runtime. `MovedChatCompactionJiTTest`: two blocked returns. `BuiltinShellJiTTest`: one logical vs physical root mismatch. Its corrected fixture aliases the app directory, not the protected mirror. `AlarmCheckWakeJiTTest`: two received timers left pending, a stale return flag and a false pass 125 seconds late.
-- **BrowserWindowTest: 6/12 → 12/12.** APIs 28 and 35 each failed on path parking, stale input and background trim. Inert debug and release each passed 129/129 (19 suites). Gecko API-only debug and release compiled, with activity, factory, engine and delegate classes checked.
-- **Inherited assertion:** The parent and first combined run both failed `TermuxVisibilityTest:28`. E already lists the companion and Termux. The old test expected Termux alone. Exact two-package equality now passes 2/2 vs 1/2. Missing either, extra and duplicate entries were rejected. No manifest change.
-- **First full attempt:** Stopped after 11 updater checks exhausted the 640 MiB test JVM. No complete app result. A Compose tap also timed out. The unchanged `ChatPackPickerTest` passed 4/4 twice in isolation.
-- **Full rerun:** 2,812/2,812 app checks (473 suites) and 2/2 terminal-emulator checks passed in 13m 47s. No failures, errors or skips. One 1,536 MiB worker recycled every 220 classes. Both merged manifests set `ALARM_TRIAL=true`. Python passed 138/138 scripts and 25/25 browser checks. Both native shell checks passed. Focused counts overlap the full suites.
-- First move and reopen held the same request estimates (7,796 and 7,961) and message bytes (1,301 and 1,407), no extra helper. Competing timer/job calls saved one reply per ticket in a separate three-ticket check.
+## Device follow-up
 
-**Not verified:** signed upgrade, phone picker and keyboard, Samsung wake timing, Android process death, live Gecko rendering or memory, provider traffic, cache or billing. No APK, signer change, version bump, merge or release.
+- **Companion opened from the launcher.** A visible Go no longer removes the app task when the engine shuts down. A failed visit leaves a disabled shell with an explanation and a way to turn it off. There is no automatic replay. A stale running-critical trim is ignored only during visible manual loading when a fresh memory check is healthy. Real or unknown pressure still shuts down. Neither opening route changes which browser the agent may use.
+- **Recents swipe.** Capture both clocks at callback entry, before startup work. The private, offline alarm check skips unrelated chat history and sidebar refreshes. Callback and saved reply still have to meet the same 120-second deadline while hidden. A known late callback, late reply and uncertain timing are distinct from success. A previous offline claim doesn't imply a paid request or authorize another attempt. Live alarm work still uses the normal job and permission gates.
+- **F: keep Kotlin.** No whole-operation result showed at least a 20% speedup on the weakest phone. The gate therefore admits no new native implementation. No CPU, battery or latency improvement is claimed.
 
-## Replay
+## G: cache accounting
 
-JDK 21, SDK 35, Gradle 8.13, Kotlin 2.1.10. For the parent replay, copy only the changed tests except `TermuxVisibilityTest` into a disposable base checkout. Then repeat on the repair branch. The browser tests use an inert engine.
+- **Evidence is separate from billing.** Each supported adapter validates decoded terminal usage on its actual route. Measured zero is distinct from a missing field. An interrupted stream, unsupported gateway, unknown cache coverage or conflicting counts cannot supply a complete pair. API counters cannot establish subscription quota use.
+- **Provider rules.** OpenAI input already includes reads. DeepSeek hits and misses must reconcile to input. Anthropic combines ordinary, read and creation input once. Gemini keeps tool input separate and does not claim whole-input read coverage when those additional tokens are unattributed. Cumulative stream reports are not summed. Duplicate JSON keys discarded by an upstream decoder cannot be reconstructed here.
+- **Storage.** Per-chat, single-use attempt IDs keep completion independent from saved answers and Plan diagnostics. An old completion cannot attach to a cleared or deleted chat. Pending attempts, lost evidence, unverified imports, damaged metadata and ambiguous exchanges block a whole-session read/input result. Input, reads and writes have separate coverage. A SQLite integer overflow hides the affected total without losing the other totals or crashing usage display. No percentage UI is included.
+- **Transport.** Count HTTP sends at request headers, not saved answers. A worker, retry, archive lookup, title or summary counts when it actually sends. A confirmed zero-send, a rejection, an interruption and an unclear outcome are distinct. Native Plan diagnostics are not counted a second time. No in-app local generation or synthetic alarm probe enters the ledger. An HTTP gateway, including a private-network endpoint, is not evidence of direct provider cache coverage.
+- **Native Plan occupancy.** A request-only projection stops counting unsigned, unredacted assistant reasoning that this route never serializes. The transcript, signed replay data, effort, tool identities and visible answer stay intact. Other routes keep their own budgets. The synthetic 90,000-character case serialized the same input with and without the trace; previously it requested one unnecessary summary. With a second short trace it instead dropped the older one. The fix avoids both, while large visible history still compacts.
+- **Wire boundaries.** Eight serializer routes exercise append, reopen, retry, compaction and memory replacement. A screenshot may retire when no longer current, and a replacement photo may remove an earlier image. The checks preserve the preceding text and paired receipts, not expired pixels. No cache key, retry, provider probe or extra message is added for measurement.
 
-```sh
-init=$(mktemp --suffix=.gradle)
-trap 'rm -f -- "$init"' EXIT
-cat >"$init" <<'GRADLE'
-allprojects {
-    tasks.withType(Test).configureEach {
-        maxHeapSize = '1536m'
-        maxParallelForks = 1
-        forkEvery = 220
-        jvmArgs '-XX:ActiveProcessorCount=3'
-    }
-}
-GRADLE
-./gradlew -I "$init" -PrivetAlarmTrial=true :app:processReleaseMainManifest :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest
-(cd rivet-browser && ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest)
-```
+## Evidence and limits
 
-## Follow-up: large manual `/compact` and duplicate Plan requests
+Matched parent checks below use synthetic data, local files, MockWebServer or fake provider clients. A failed assertion is called red; a compile or infrastructure error is not. Overlapping controls are not summed.
 
-Base `61460ad1e4caa978dd34a5be5b607a56e4c38d08`. Tested tree `3f6e8948c465fc71a933c7e149bdc2ff43f35335`. The report above describes the earlier four repairs. Its full-suite totals do not include this follow-up.
+| Area | Parent evidence | Candidate |
+| --- | --- | --- |
+| Scope, projected wire, saved-chat reopen and explicit resume | 0/7 | 7/7, plus a second new-topic UI walk and 4 observation controls |
+| Paired receipts and provider IDs | 2/15 Gradle; 1/15 direct replay when the opener race reproduced | 15/15 |
+| Archive authority and age | 0/7 | 7/7 |
+| Withheld and empty payloads | 1/7 | 7/7 |
+| Guidance and time | 0/5; 2 clock cases use a test-side old-admission adapter for the injected clock | 5/5 + 2 controls |
+| Runtime diagnostics | 1/6 | 6/6 + 4 controls |
+| Offline Recents trial against the pre-Recents app | 1/10 | 10/10; 58/58 including alarm controls |
+| Inert launcher, API 28 and 35 | 8/14 | 14/14; 143/143 debug and 143/143 release including controls |
+| Qualified engine with simulated lifecycle callbacks | 3/7 | 7/7 |
+| Provider read/input evidence, same synthetic fixtures | 2/12 via old usage projection | 12/12 via new observation; 30/30 with usage and parser controls |
+| SQLite usage overflows | 0/4 | 4/4; 78/78 including ledger, context delta and storage controls |
+| Count sent attempts instead of saved answers | 1/2 on paired witnesses (a 403 was lost) | 2/2; 145/145 with transport, provider and chat controls |
+| Ordered wire, media boundaries, memory after compaction | 3/3 controls | 3/3 |
+| Native Plan projected occupancy | 3/5 (extra summary, unintended pruning) | 5/5; 43/43 including the 3 wire checks and 35 controls |
 
-### Manual compaction
+**Context gate.** At tree `9ba1637d4295ae699f9d12f24dd2c2f9b5bfc3f0`, Gradle passed 576/576 in 47 nonempty classes with no skips. Context and alarm hosts used the app sources unmodified, with the terminal emulator's external NDK build disabled in a disposable JVM-only mirror. Parent checks used Gradle or direct Kotlin/JUnit replay against its classpath. A first host daemon exited after compilation; separate, lower-memory test phases completed. The inert companion checks use its own Gradle build. The qualified browser check uses the shipping engine source with simulated interfaces, not a running Gecko build.
 
-The planner kept half the reducible history. The checkpoint was already small. Large manual cuts now aim for 74,000 estimated input tokens, checking the whole request against 80,000 where feasible. Small-window and automatic sizing stay unchanged.
+**Wire control.** The two ordinary request bodies were 21,905 and 22,286 bytes on the context fixture; chat-only attachment 1,183. The five reviewed evidence-string changes add 90 UTF-8 bytes to each project body at the same clock. Raw minus normalized also includes 28 bytes of clock text. Reversing only those evidence strings, the earlier command-schema delta and the test clock reproduces the original full-body hashes. Unchanged earlier messages and the 54-tool menu remain stable. These are structural controls, not a prompt-cache measurement.
 
-For a deep manual cut, Rivet tries a local reduction, then at most one bounded helper pass. The preview marks omissions, masks decoded tool targets and keeps tool pairs together. A shortened digest cannot authorize deleting original events.
+**Repair gate.** Tree `14d28c62296e5b4c39db25ba29f8f0adc9992314` passed 375/375 in 34 nonempty app test classes, with no failures, errors or skips. This includes the Recents changes. The G comparisons used the repaired production paths: the early G base differs from this repair gate only in late-callback diagnostics. Direct Kotlin runs used unchanged dependencies from earlier compiled mirrors. The native Plan experiment used a fake summarizer, not a paid call. A direct-host module-name mismatch was fixed in the test launcher, not in app code.
 
-Composer → `/compact` → meter → SQLite reopen. Same 1,050,000-token window and scripted provider:
+**Final app gate.** The host verified all 1,008 app blobs against the tested Git tree. The selected Gradle suite covers every changed app test class, all provider, storage, alarm and subagent packages and targeted context, media, compaction, retry and spend controls. It is not a full product or physical device run.
 
-| Measure | Base | Repair |
-|---|---:|---:|
-| Estimated input before → after | 487,949 → 246,059 | 487,949 → 73,199 |
-| Encoded checkpoint, bytes | 6,512 | 6,512 |
-| Sequential helper calls | 4 | 1 |
-| Helper user-message bytes, summed | 296,946 | 98,266 |
+The first run passed 1,343/1,344. All 181 cases from 29 changed test classes passed. The only failure came after the spend footer assertions: the existing Compose fixture called `Dispatchers.resetMain()` while a child coroutine was still completing. The unchanged fixture passed 3/3 in isolation on both the repaired baseline and candidate. An unchanged full rerun of this selection passed **1,344/1,344** in 176 nonempty classes, with no failures, errors or skips. The per-class counts matched the first run. No assertion, test file or production source changed between runs. The teardown race may still recur.
 
-A pinned question or unfinished tool exchange can exceed 80k. A 260,008-character question survived intact (95,671 estimated tokens). A trailing memory update no longer lets the newest tool result be shortened.
+## On-device walk
 
-### Retry costs
+1. In a disposable project, start a read-only task. Pause after one tool. Send a different link without tapping Resume. Verify that no old task is offered as live, no old action restarts and the new answer addresses the link.
+2. Repeat, then close, reopen and tap Resume. The task should continue once. Interrupt a second time, send identical text as a fresh turn and compare. Switch chats or model and check that no old action or approval is reused. The first-step-only note is checked on the host, not by asking the model to reveal its prompt.
+3. Change a disposable project fact and compact twice. Ask for that fact, then ask for the old value and finally the live status. Past evidence should be described as history, not as a current measurement. Watch for false worker or downloader claims.
+4. Interrupt and retry a read-only tool sequence. Look for duplicate-result errors, repeated tool cards or the wrong action resuming. Forced call-ID collision and transport replay are host checks.
+5. Leave Rivet on **Built-in**. Open the companion directly from the launcher, enter a plain HTTPS URL and tap **Go**. Repeat after turning it off, then check the Settings route. A clean page load is the goal, not merely a visible error. Normal routes already worked on the parent host. The cause on the phone remains unconfirmed.
+6. Run **AI alarm → Test in 1 minute** with Home and with a Recents swipe. Remain out until the alert or the target plus two minutes. Record callback and reply delays separately. A reply after 120 seconds must not pass. The OS can still defer delivery; the fix neither extends the deadline nor guarantees scheduling.
+7. Recheck manual and automatic compaction with a large disposable fixture. Record the before and after context and elapsed time. The 60–80k target for large manual compaction and real phone speed remain unverified.
 
-Native Plan chat and workers stop if removing unusable tool markup leaves an empty reply. HTTP 429 with the exact structured `subscription_sharing_usage_limit_exceeded` code stops even under a generic throttle type. Similar codes, message text alone and per-minute throttles still allow retries.
+Use a cheap test model, never the owner's high-cost route. Do not probe cache or quota. Restore settings and remove the disposable fixtures; do not uninstall the apps.
 
-Both loopback chat cases went from 2 requests to 1. The malformed reply still recorded 30 input and 4 output tokens. Usage on rejection was unknown, not zero. The scripted Plan worker dropped from 6 usage receipts to 1; its non-Plan control stayed at 6.
-
-### Local evidence
-
-- **Compaction:** `chat.ManualCompactLargeJiTTest` and `chat.TaskCheckpointTest` passed 8/16 on the base and 16/16 on the first repair. The added trailing-memory case failed on both. All 17 passed on the final tree. The original failures covered sizing, helper count, archive pressure, pinned user/tool floors, masking, cancellation and multilingual history.
-- **Retries:** 82/85 → 85/85 over nine classes. The three parent failures were the two chat cases in `PlanCacheJiTTest` and the Plan worker in `SubagentEngineTest`.
-- **Together:** 247/247 across 32 classes: 122 compaction, 85 retry, 40 other controls. No failures, errors or skips. Offline `:app:testDebugUnitTest`, `rivetAlarmTrial=true`. Counts overlap. Eight standalone spend failures cleared when the full Gradle runtime restored the missing price table.
-
-### Deferred to G
-
-Build 46 and `61460ad1` had identical native tool arrays on reopen (41 tools, 14,029 bytes) and wake (14 tools, 5,908 bytes). A stored 90,000-character reasoning trace raised one estimate from 5,274 to 35,301 without changing the 14,065-byte outgoing body. That is an early-compaction risk, not extra billed input.
-
-Measure provider estimates, media, tool outputs and the first prefix change. Match cold/warm runs by model, effort, account route, workspace, task and quality. Count fresh/cached input, output, failures, workers, retries and helpers per success. Quota percentages from different models are not comparable.
-
-**Not verified:** real summary quality, phone latency, cache hits, quota or cost parity. No live provider, remote CI, APK, signing, merge or release here. After clearance, retest a long disposable chat: note time and meter, run `/compact`, reopen and ask a follow-up. Check the latest instructions, tool exchange and original transcript.
+**Not established by host tests:** OEM behavior, a physical Android process kill, a real website or remote job, production provider behavior, live cache hit rate, quota or cost. No cache/quota experiment was run. The owner tests those last. No APK, merge or release is part of this source change.
