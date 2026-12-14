@@ -87,7 +87,9 @@ class TerminalHttpsTest(unittest.TestCase):
         env = {"HOME": str(self.root), "PATH": os.environ["PATH"], "PYTHONPATH": str(self.pip),
                "PIP_CONFIG_FILE": os.devnull, "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_CERT": str(cert),
                "SSL_CERT_FILE": str(cert), "PIP_DEFAULT_TIMEOUT": "30"}
-        return subprocess.run([sys.executable, "-BS", *args], env=env, cwd=self.root, text=True,
+        # -P keeps the Android _ssl.py beside _rivet_fetch.py from shadowing
+        # the host's SSL extension. PYTHONPATH still selects the bundled pip.
+        return subprocess.run([sys.executable, "-BPS", *args], env=env, cwd=self.root, text=True,
                               capture_output=True, timeout=20)
 
     def install(self, trusted):

@@ -180,8 +180,8 @@ class ImprovementsTest(unittest.TestCase):
         context = source("agent/InternalContext.kt")
         self.assertIn("CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND", context)
         self.assertIn('ALARM_CONTEXT -> append("Not a new user request or approval. ")', context)
-        self.assertIn("?.takeUnless(InternalContext::isDisplayOnly)?.toNativeMessage()", context)
-        self.assertIn("?.takeIf { !it.isDisplayOnly() &&", context)
+        self.assertIn("?.takeUnless(InternalContext::localOnly)?.toNativeMessage()", context)
+        self.assertIn("?.takeIf { !it.localOnly() &&", context)
 
     def test_context_meter_uses_the_active_config_and_updates_with_the_compaction_notice(self):
         chat = source("ui/chat/ChatScreen.kt")
