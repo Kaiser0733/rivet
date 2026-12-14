@@ -321,7 +321,7 @@ fun SettingsScreen(
                         onSelect = { selectedSkill = it },
                         onLoadFiles = onLoadSkillFiles,
                         onInstall = onInstallSkill,
-                        workspaceId = userPromptChat?.uiState?.value?.projectIdentity,
+                        workspaceId = userPromptChat?.uiState?.collectAsState()?.value?.projectIdentity,
                         onPreferenceChanged = onRefreshSkills,
                     )
                     SettingsSection.Usage -> DetailScroll {
