@@ -63,7 +63,7 @@ jobs:
               return item['sha']
           sha=g['GITHUB_SHA']
           event=json.loads(Path(g['GITHUB_EVENT_PATH']).read_bytes())
-          assert event['before']=='8f3e960ea7f9f2d8cd1c4cf26d6ff0a784350021' and event['ref']=='refs/heads/fix/builtin-renderer-recovery'
+          assert event['before']=='9ff23c214b76add224952f2abe6c8effffb076f1' and event['ref']=='refs/heads/fix/builtin-renderer-recovery'
           assert __debug__ and event['after']==sha and not any(event[k] for k in ('forced','created','deleted'))
           m=api('')
           assert m['id']==1363811041 and m['owner']['id']==245542040 and m['private'] is False and m['fork'] is False
@@ -78,7 +78,8 @@ jobs:
               assert [p['sha'] for p in change['parents']]==[parent]
               changed=sorted((f['filename'],f['status']) for f in change['files'])
               assert changed==expected
-          check_change(event['before'],'29c5347896df4b23251a41dcbc24fc10af2c478a','fd72cb651451cb4f7169335fcd6d19cfc0a5e5e8',[
+          check_change(event['before'],'d4e495cac47c6719a8e29caffcc58be6d9839310','8f3e960ea7f9f2d8cd1c4cf26d6ff0a784350021',[(wf,'modified')])
+          check_change('8f3e960ea7f9f2d8cd1c4cf26d6ff0a784350021','29c5347896df4b23251a41dcbc24fc10af2c478a','fd72cb651451cb4f7169335fcd6d19cfc0a5e5e8',[
               ('app/src/main/java/com/kaiser/rivet/browser/BrowserNoticeCopy.kt','modified'),
               ('app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt','modified'),
               ('app/src/main/java/com/kaiser/rivet/browser/BrowserTools.kt','modified'),
@@ -126,7 +127,7 @@ jobs:
           assert original['sha']=='130423378244bd35517287a931ef9525af03bf2b' and original['tree']['sha']=='690f44a99c2ca5a8945eb5a4b0f2e2c10bfd5be8'
           assert [p['sha'] for p in original['parents']]==['9238c77e8602ae77f9dafdb16b51956a02d43275']
           tid=commit['commit']['tree']['sha']
-          tid=descend(api('/git/trees/'+tid),'.github','65bb75a1bfe3eabf96f0c9903e855b503f05e23529afbf4e44df52094a02b08b','040000')
+          tid=descend(api('/git/trees/'+tid),'.github','8a258cc2d7a8eb3ac0924b6c50f8bf913f0a7e02cc65dc375b9329e28903a889','040000')
           tid=descend(api('/git/trees/'+tid),'workflows','2ad360cc85b5148cbf049f60cc6ab16ac92286e7ec3e2d8a2fe85604a5fbcfed','040000')
           bid=descend(api('/git/trees/'+tid),'e-owner-sign.yml','098ab920df978c3b21b1a4f6d212865a5fd254696812a15d58868c684c0104aa','100644')
           assert commit['files'][0]['sha']==bid
@@ -203,6 +204,7 @@ jobs:
                       'workflow_sha256 engine_workflow_sha256 stage_workflow_sha256').split()
               required(set(s)==set(fields) and all(type(v) is str for v in s.values()))
               required(H(s['lab'].encode())==LAB)
+              required(s['stage_artifact_id']=='16793343920')
               # Commit to all independently reviewed data except the digest of this workflow itself.
               review={k:v for k,v in s.items() if k!='workflow_sha256'}
               required(H(json.dumps(review,sort_keys=True,separators=(',',':')).encode())=='5bcc000eb00776c05f9a3b2dba49e06d21526e186dcb76a5c452f23ff59bfb6f')
