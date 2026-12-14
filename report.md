@@ -1,3 +1,15 @@
+# Android CI follow-up · 14 December 2026
+
+[Android Build 49261312689](https://github.com/Kaiser0733/rivet/actions/runs/49261312689) on `bb543631` passed Python but failed **5 of 2,946 Android tests**. This follow-up covers all five in one batch. Current source tree: `afb141c2e3c112468965bc402bfcd03f756c9f74`. The earlier report below applies to the original batch, not this retest.
+
+- **Folder switching (1 failure, test only).** First access could put an empty legacy chat in folder A alongside the intended transcript. Matching timestamps then made the expected chat ambiguous. The fixture now migrates before selecting A and checks both chat IDs, workspace bindings and messages through A → B → A → B. No timeout increase. The unforced parent passed 40/40; forcing the tie reproduced the failure. The corrected fixture passed 10/10 forced runs and 20/20 targeted runs. The CI logs did not capture the database rows.
+- **Chess (2 failures, tests only).** After a cancellation, a one-shot request could choose a different localhost address from the mock listener. Both fixtures now bind and advertise the same loopback address. The dual-address reproduction went from 4/6 to 6/6. The suite passed 26/26, and a 13-test subset passed in each of three resolver configurations. No production chess, account selection, authorization or retry logic changed.
+- **Workspace text (2 failures, production fix).** A full read buffer no longer needs a second full-size copy. Writes check UTF-8 size before allocating one exact output buffer. The 16 MiB byte limit, strict text checks and cancellation remain in force. With the same 48 MiB heap and Serial GC, the expanded boundary tests went from 12/16 to 16/16. The workspace package passed 95/95.
+
+**Combined host retest.** After compilation, `testDebugUnitTest` passed **2,951/2,951 app tests** (493 XML files) and **2/2 terminal-emulator tests** (one XML file), with no failures, errors or skips. The toolchain module had no tests. The disposable host mirror omitted the native terminal build; Gradle ran one 800 MiB test worker at a time and recycled it every 90 classes. No workflow settings changed. Python: 138 discovered, 125 passed, 13 environment skips, no failures.
+
+The focused checks overlap the full run. These are local results, not a GitHub Actions pass or handset verdict. This is one test-build candidate, not a partial APK, merge or release.
+
 # Transcript, device repairs and cache accounting
 
 **For device testing, not a release.** Parent: `9238c77e8602ae77f9dafdb16b51956a02d43275` (signing-only follow-up to `bc0b625`). The branch leaves signing, workflows, app versions and release state alone. [Prior Build 46 evidence](https://github.com/Kaiser0733/rivet/blob/9238c77e8602ae77f9dafdb16b51956a02d43275/report.md).
