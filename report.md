@@ -105,3 +105,23 @@ Local JVM evidence (Temurin 17.0.21.1, Kotlin 2.1.10, Okio 3.6.0, JUnit 4.13.2).
 Tradeoff: materializing an accepted 16 MiB result can briefly hold about 32 MiB of payload instead of the prior exact-cap growth peak of about 24 MiB. The old near-cap path already copied the final bytes. At 40 MiB Serial GC the isolated exact-cap test regressed from 3/3 to 0/3 at flattening; at 40 MiB G1 both passed 3/3. At 48 MiB Serial both passed exact-cap and the separate 16 MiB minus one byte probe improved from OOM to pass. This is not a guarantee against arbitrary heap exhaustion. No test heap settings were changed. This lane measured the real JVM reader, not the Android provider or a phone.
 
 The next Android verification must run on the exact updated tip. The failing run never reached lint. The local JVM evidence above does not stand in for GitHub unit tests, lint, signing or a handset verdict. No APK was built or signed in this follow-up.
+
+## Built-in browser recovery (next test batch)
+
+Base: signed product source `fd72cb651451cb4f7169335fcd6d19cfc0a5e5e8`. This round does not change the Gecko companion, signing workflows, browser access settings or release rules.
+
+### Verified failure paths
+- The reported “The page stopped rendering. Close the browser to recover.” banner is from the paint watchdog exhausting its restart allowance. It is not by itself evidence of a Chromium process crash or Android memory kill.
+- A separate WebView renderer-gone callback retired the view and left a failure that could be consumed by the next read. A hidden session could also end at the three-minute idle deadline while its current model run still needed that page. Android's `UI_HIDDEN` signal could trigger the additional trim branch without being an actual low-memory notice.
+- A heavy or idle Kaggle page is the device report, not a reproduced handset root cause. Distinguish paint stall, real process death, app idle expiry, and real memory pressure in that test.
+
+### Scope
+- Restore from a committed matching page using a fresh WebView, the last known scroll position, and the same browser profile. A live same-page read/search may finish with one fresh attempt. No dispatched JS, clicks, submissions, or uploads are replayed. Auth, changed navigation/ownership, explicit end and cancellation fence stale work. Existing site cookies are left intact; ephemeral page state and site login persistence are not guaranteed.
+- Give a temporarily slow page time to paint, keep repeated crash recovery bounded, and restore hidden pages only as needed rather than keeping a dead or extra renderer around.
+- Keep only the relevant current browser task from being expired just because it is hidden. Restore ordinary expiry after the run; intentional end and actual memory limits still win. Do not purge or discard working content solely on Home's `UI_HIDDEN` signal.
+
+### Parent-red and candidate results
+- A matched focused host gate on real browser Kotlin classes and simulated Android WebView callbacks: signed parent `fd72cb65` **136/156**, integrated product tree `d8afa4dfbfcd39bfe6d00008e01eceff24dca56b` **156/156**. All 20 red cases on the parent were assertions, not compile skips. The gate used Kotlin 2.1.10, Android 35 classpath, and Robolectric 4.14.1 / API 28. No model or network was used by the fixture; unrelated companion, upload-source and app integrations were substituted in this focused harness.
+- Covered visible and hidden restore, blank paint delay and bounded manual Retry, second crash, crash during restore, last URL/scroll/profile cookies, fresh tool read/search, no replay of a dispatched action, explicit close/reopen, navigation/auth/takeover/run fencing, Home/foreground idle, cancellation and actual memory limits.
+- Still unverified on a physical device: the cause/frequency of the long-idle Kaggle problem, real Chromium process replacement, performance on a low-RAM handset, site login continuity, and scroll on dynamically loaded content. For the next batch, walk both normal idle and a current model read on a heavy page, a second failure, explicit close/reopen, and a fresh read after recovery. Use a disposable non-mutating test fixture for controlled failures; never replay live submissions or test the model on unauthorized signed-in content.
+- Source only. No companion change, APK, signing, merge or release in this round.

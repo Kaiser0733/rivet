@@ -117,8 +117,13 @@ class BrowserTools private constructor(
         AgentToolError.content("browser_backend_changed"), error = true, summary = "Browser changed")
 
     private suspend fun perform(call: AgentToolCall, prepared: PreparedAgentTool): AgentToolResult {
-        session.noteAgentTool(call.name)
-        val result = try { prepared.execute() } catch (e: BrowserFailure) {
+        val task = if (call.name in cardObservers || call.name == "browser_close") null
+            else session.beginBrowserTool(runId)
+        var success = false
+        val result = try {
+            // A handoff reply is deliberately not an error, but didn't do any page work.
+            prepared.execute().also { success = !it.error && it.summary != USER_DRIVING_SUMMARY }
+        } catch (e: BrowserFailure) {
             if (e.code == "browser_user_driving") userDriving(call, e.message)
             else failure(call, e.code, e.message)
         } catch (failure: ActionNoLongerAuthorized) {
@@ -129,6 +134,8 @@ class BrowserTools private constructor(
             throw cancelled
         } catch (_: Exception) {
             failure(call, "browser_error", "The browser action could not finish.")
+        } finally {
+            session.finishBrowserTool(task, success)
         }
         updateCard(result)
         return result
@@ -511,11 +518,11 @@ class BrowserTools private constructor(
         val offset = args.int("offset")
         val visibleOnly = args["visible_only"]?.jsonPrimitive?.booleanOrNull ?: true
         val result = try {
-            session.read(chunk, visibleOnly, offset)
+            session.read(chunk, visibleOnly, offset, runId)
         } catch (e: BrowserFailure) {
             if (e.code != "browser_needs_renderer") throw e
             session.escalateForRead()
-            session.read(chunk, visibleOnly, offset)
+            session.read(chunk, visibleOnly, offset, runId)
         }
         return value(call, buildJsonObject {
             put("url", result.url)
@@ -535,11 +542,11 @@ class BrowserTools private constructor(
         val query = args.string("text")
         if (query.isBlank()) throw BrowserFailure("invalid_arguments", "browser_find needs text.")
         val hits = try {
-            session.find(query)
+            session.find(query, runId)
         } catch (e: BrowserFailure) {
             if (e.code != "browser_needs_renderer") throw e
             session.escalateForRead()
-            session.find(query)
+            session.find(query, runId)
         }
         return value(call, buildJsonObject {
             put("query", query)
