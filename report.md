@@ -93,3 +93,15 @@ The first run passed 1,343/1,344. All 181 cases from 29 changed test classes pas
 Use a cheap test model, never the owner's high-cost route. Do not probe cache or quota. Restore settings and remove the disposable fixtures; do not uninstall the apps.
 
 **Not established by host tests:** OEM behavior, a physical Android process kill, a real website or remote job, production provider behavior, live cache hit rate, quota or cost. No cache/quota experiment was run. The owner tests those last. No APK, merge or release is part of this source change.
+
+## CI 49274863612: metadata-free workspace reads
+
+Parent f671265894cfa0e57dc43f6413aee2e1385322c0. Job 151602282320, verification artifact 16744782667: the only failure among 2,951 tests was a heap error in ByteArrayOutputStream.ensureCapacity at WorkspaceText.kt:36. SafWorkspaceTest.kt:55 was the failure helper. The actual read was line 544, after the binary assertion and fixture write.
+
+WorkspaceText.readBounded now collects Okio segments and materializes a byte array only on EOF. An oversize stream stops at limit + 1 without doubling a contiguous buffer. The SAF fixture extends its real disposable file to 16,777,217 bytes instead of building a same-sized throwaway array. It still requires absent metadata, BINARY on the small input and TOO_LARGE on the oversized input. No cap, grant, cancellation, UTF-8, decoding or binary policy changed.
+
+Local JVM evidence (Temurin 17.0.21.1, Kotlin 2.1.10, Okio 3.6.0, JUnit 4.13.2). The same new overflow test on parent and patch, three fresh processes per configuration: 28 MiB Serial GC 0/3 → 3/3; 32 MiB G1 0/3 → 3/3. The probe left the trailing byte unread. A separate real-file replay at 28 MiB Serial reproduced the parent growth error at line 36 and passed both rejection checks on the patch. All 18 WorkspaceText tests passed in each of three launches per configuration at 48 MiB Serial, 48 MiB G1 and 64 MiB G1. Additional disposable checks: 1,050 short/zero-read, limit and probe cases and 5 cancellation positions passed on both versions. Repeated launches are not extra unique tests.
+
+Tradeoff: materializing an accepted 16 MiB result can briefly hold about 32 MiB of payload instead of the prior exact-cap growth peak of about 24 MiB. The old near-cap path already copied the final bytes. At 40 MiB Serial GC the isolated exact-cap test regressed from 3/3 to 0/3 at flattening; at 40 MiB G1 both passed 3/3. At 48 MiB Serial both passed exact-cap and the separate 16 MiB minus one byte probe improved from OOM to pass. This is not a guarantee against arbitrary heap exhaustion. No test heap settings were changed. This lane measured the real JVM reader, not the Android provider or a phone.
+
+The next Android verification must run on the exact updated tip. The failing run never reached lint. The local JVM evidence above does not stand in for GitHub unit tests, lint, signing or a handset verdict. No APK was built or signed in this follow-up.
