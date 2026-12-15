@@ -86,3 +86,10 @@ paths separately from Android process death or a native crash, which need device
   passed including wrong resource IDs, redirected variants, duplicate members,
   modified vector data and a one-pixel change. This does not verify the eventual
   qualified, signed pair or claim a phone verdict.
+- Gradle confirmed **157/157** for debug and **157/157** for release-variant
+  unit tests on the inert app. The extra graphics probe passed in debug. The old
+  inert inventory rejected the new files; `verify-pair.py inert` now checks exactly
+  four additional file paths and SHA-256 hashes. Both real AGP resource inventories
+  and merged manifests passed. Python QA **27/27** including rejection of an
+  additional variant and a change to each asset. The debug linked XML graph and
+  decoded portrait match the independently compiled artwork.

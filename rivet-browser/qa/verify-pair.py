@@ -61,10 +61,19 @@ def verify_manifest(manifest, variant):
 
 
 def verify_resources(res):
-    expected = {"values/values.xml", "xml/backup_rules.xml",
+    artwork = {
+        "mipmap-anydpi-v26/browser_launcher.xml": "06e48819b530d66089e7a7993020648122c095a40a3cc830d5bc3a4c3f1ab07f",
+        "drawable/browser_badge.xml": "dcf92d8c6158e811df9540823540e9221011e76c5a429b27fcbba735a50aca81",
+        "drawable/browser_frame.xml": "8c7d9284d8495518078b4decbb8e8f3a0f0e7a2db3ea4aa49f67ba09f715f0d1",
+        "drawable-nodpi-v4/browser_portrait.png": "96866aad55438066b3bf8f9e7cfdc4277d1197820acdac3cfe65386380e53c3c",
+    }
+    expected = {*artwork, "values/values.xml", "xml/backup_rules.xml",
                 "xml/data_extraction_rules.xml", "xml/network_security_config.xml"}
     require({f.relative_to(res).as_posix() for f in res.rglob("*") if f.is_file()} == expected,
             "unreviewed resources or overrides")
+    for name, digest in artwork.items():
+        require(not (res / name).is_symlink(), "artwork redirect")
+        pinned(res / name, digest)
     values = ET.parse(res / "values/values.xml").getroot()
     bridge = [it for it in values if it.get("name") == "browser_bridge_enabled"]
     require(len(bridge) == 1 and bridge[0].tag == "bool" and bridge[0].text == "false",
