@@ -1,7 +1,7 @@
-name: E repair bc0b625 test APKs (not a Release)
+name: Rivet H b40beb08 test APKs (not a Release)
 on:
   push:
-    branches: ['fix/e-build46-device-verdict']
+    branches: ['fix/rivet-3-final-h']
     paths: ['.github/workflows/e-owner-sign.yml']
 permissions: {}
 concurrency:
@@ -15,7 +15,7 @@ jobs:
     if: >-
       github.repository == 'Kaiser0733/rivet' && github.repository_id == '1363811041' &&
       github.event.repository.private == false && github.event.repository.fork == false &&
-      github.ref == 'refs/heads/fix/e-build46-device-verdict' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/fix/rivet-3-final-h' && github.event_name == 'push' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false &&
       github.actor == 'Kaiser0733' && github.actor_id == '245542040' &&
       github.triggering_actor == github.actor && github.run_attempt == '1'
@@ -44,7 +44,7 @@ jobs:
           test "$GITHUB_ACTOR_ID" = 245542040
           test "$GITHUB_TRIGGERING_ACTOR" = Kaiser0733
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_WORKFLOW_REF" = "Kaiser0733/rivet/.github/workflows/e-owner-sign.yml@refs/heads/fix/e-build46-device-verdict"
+          test "$GITHUB_WORKFLOW_REF" = "Kaiser0733/rivet/.github/workflows/e-owner-sign.yml@refs/heads/fix/rivet-3-final-h"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           python3 -IB - <<'PY'
           import hashlib,json,os,re,subprocess
@@ -63,7 +63,7 @@ jobs:
               return item['sha']
           sha=g['GITHUB_SHA']
           event=json.loads(Path(g['GITHUB_EVENT_PATH']).read_bytes())
-          assert event['before']=='bc0b62588b104bf777debde42b801dd6ac3c033a' and event['ref']=='refs/heads/fix/e-build46-device-verdict'
+          assert event['before']=='b40beb08a93580653bf74128be1c19abde660a84' and event['ref']=='refs/heads/fix/rivet-3-final-h'
           assert __debug__ and event['after']==sha and not any(event[k] for k in ('forced','created','deleted'))
           m=api('')
           assert m['id']==1363811041 and m['owner']['id']==245542040 and m['private'] is False and m['fork'] is False
@@ -72,11 +72,250 @@ jobs:
           assert commit['sha']==sha and [p['sha'] for p in commit['parents']]==[event['before']]
           assert len(commit['files'])==1 and commit['files'][0]['filename']==wf and commit['files'][0]['status']=='modified'
           # Only one signer-only commit over the exact reviewed parent; no rebuild in this job.
-          base=api('/git/commits/'+event['before'])
-          assert base['sha']==event['before'] and base['tree']['sha']=='dda03ea2060b9226db337bb8b9179b0bf9abdb46'
-          assert [p['sha'] for p in base['parents']]==['20733163a8075ac5734ad660343721f67992ebd7']
+          def check_change(rev,tree,parent,expected):
+              change=api('/commits/'+rev)
+              assert change['sha']==rev and change['commit']['tree']['sha']==tree
+              assert [p['sha'] for p in change['parents']]==[parent]
+              changed=sorted((f['filename'],f['status']) for f in change['files'])
+              assert changed==expected
+          check_change('b40beb08a93580653bf74128be1c19abde660a84','17cd427da21408c2ca6f84929e830a01c4c30b1a','2418345b1a09134ffa97c66d3f428d40443a38a0',[
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/ProvidersViewModel.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/provider/ChatModelVisibilityJiTTest.kt','modified'),
+              ('report.md','modified'),
+          ])
+          check_change('2418345b1a09134ffa97c66d3f428d40443a38a0','65e9474ed4c1062ea08b6d34081849a22dbd0271','817a928dfe38354b85cae8d74ade7a2da0df3c83',[
+              ('app/src/main/java/com/kaiser/rivet/agent/AgentToolError.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/Alarm.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AlarmBudget.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AlarmReceipt.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AndroidAlarmScheduler.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/browser/ReaderService.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/browser/WakeBrowser.kt','added'),
+              ('app/src/main/java/com/kaiser/rivet/browser/WakeReader.kt','added'),
+              ('app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/runtime/TermuxBridge.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmDeliveryTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmOsBoundaryTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmPlanProjectTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmWakeEvidenceJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/browser/WakeBrowserTest.kt','added'),
+              ('docs/qa/h-alarm-tools.md','added'),
+              ('report.md','modified'),
+          ])
+          check_change('817a928dfe38354b85cae8d74ade7a2da0df3c83','6a26f68727691024f6918adf2c535c3322646b10','94b800c51d5b29eafb4d74ccd25d08f524550520',[
+              ('docs/qa/h-model-switch.md','added'),
+          ])
+          check_change('94b800c51d5b29eafb4d74ccd25d08f524550520','ae1d1b4882bcf7256e07f31e9ab9edcd93688c12','944cdf05bd86dfc48e0f05b302a4c1df518e84d3',[
+              ('app/src/main/java/com/kaiser/rivet/agent/ActionDataEpochStore.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chat/TaskResources.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/storage/CodingSessions.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chat/ModelSheet.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/MovedChatCompactionJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/PluginCoordinatorTest.kt','modified'),
+          ])
+          check_change('944cdf05bd86dfc48e0f05b302a4c1df518e84d3','baade0806b6f3a602f81c1fb5b5fa1824428e285','8f6e834a3ebbb05f4f18c1abb7b4c3b76ef13466',[
+              ('app/src/main/java/com/kaiser/rivet/provider/AnthropicClient.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/provider/ChatGptPlanClient.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/provider/GeminiClient.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/provider/Http.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/provider/OpenAiCompatibleClient.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/provider/ProviderError.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/provider/QuotaFailure.kt','added'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/ProvidersViewModel.kt','modified'),
+              ('app/src/main/res/values/strings.xml','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/PlanCacheJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/provider/QuotaFailureJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/ui/chat/QuotaDialogJiTTest.kt','added'),
+              ('docs/qa/h-quota.md','added'),
+              ('report.md','modified'),
+          ])
+          check_change('8f6e834a3ebbb05f4f18c1abb7b4c3b76ef13466','94aa84b535b94b47b88fca2b008018271d3ccc3c','1a191ed1f92bab761063f9a1fe8ad99a5178a946',[
+              ('app/src/test/java/com/kaiser/rivet/ui/chat/ChatAutonomyIndicatorTest.kt','modified'),
+          ])
+          check_change('1a191ed1f92bab761063f9a1fe8ad99a5178a946','f2460f5c060bdab3d24eba712d3ae9c58bc7b99f','fb021ba3b58f0d9c314242bae713d1ea3b2bbdc0',[
+              ('app/src/test/java/com/kaiser/rivet/ui/chat/ChatAutonomyIndicatorTest.kt','modified'),
+          ])
+          check_change('fb021ba3b58f0d9c314242bae713d1ea3b2bbdc0','cf306984068c1acd4e703c72516ddee35b776191','6d6222e459f664914d5ac975611d74dae9f4c1de',[
+              ('app/src/main/java/com/kaiser/rivet/alarm/AlarmReceipt.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AlarmStore.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/storage/CodingSessions.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmDeliveryTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmWakeEvidenceJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/runtime/TermuxVisibilityTest.kt','modified'),
+              ('docs/qa/h-alarm-chess.md','modified'),
+          ])
+          check_change('6d6222e459f664914d5ac975611d74dae9f4c1de','a0d37332db2fc9a891995b3736b9f81478a045d8','2a97ebed40e24db228361ff7a1946a49120e928c',[
+              ('app/src/test/java/com/kaiser/rivet/chat/MovedChatCompactionJiTTest.kt','modified'),
+          ])
+          check_change('2a97ebed40e24db228361ff7a1946a49120e928c','bf2a92a61436658b6d9258d356ee2434a53c94c2','1e4383200289ed4feb0c3010a99168494473d211',[
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/SettingsScreen.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/provider/ChatModelVisibilityJiTTest.kt','modified'),
+              ('scripts/test_soul_surfaces.py','modified'),
+          ])
+          check_change('1e4383200289ed4feb0c3010a99168494473d211','bbcfa0f2578bd6b50e4a455a692d3bea86aa81a9','6964d5c8dc46e8f904775265e7975bc66c6a6d40',[
+              ('scripts/test_improvements.py','modified'),
+          ])
+          check_change('6964d5c8dc46e8f904775265e7975bc66c6a6d40','0ba5f193cd818926ae629abfdf2bc2f7a3f5fc69','f2779154b42f8a114a616252f1dba47123d2e486',[
+              ('docs/qa/h-companion.md','modified'),
+              ('rivet-browser/qa/test_browser_art.py','added'),
+              ('rivet-browser/qa/verify-pair.py','modified'),
+          ])
+          check_change('f2779154b42f8a114a616252f1dba47123d2e486','13fc2c8331e09cb42b196a81d73e5baba7f0a241','9629cab36edd6d678f5a3ce1d74ff391f043a7ca',[
+              ('app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/provider/ChatChoices.kt','added'),
+              ('app/src/main/java/com/kaiser/rivet/provider/ProviderConfig.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/RivetApp.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/RivetDestination.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chat/ModelSheet.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chat/SkillCommandSheet.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/history/HistoryScreen.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/processes/ProcessesScreen.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/ChatModelChoices.kt','added'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/CredentialSettings.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/ProviderEditor.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/ProvidersViewModel.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/SettingsScreen.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/UserPromptSettings.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/workspace/ProjectsScreen.kt','modified'),
+              ('app/src/main/res/drawable/ic_chess.xml','added'),
+              ('app/src/main/res/values/build_id.xml','added'),
+              ('app/src/main/res/values/strings.xml','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/ChatViewModelTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/provider/ChatChoicesJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/ui/ChessEntryJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/RivetDestinationTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/chat/ChatAutonomyIndicatorTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/history/SidebarSettingsTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/processes/RunningToolsJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/provider/ChatModelVisibilityJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/ui/provider/CredentialSettingsTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/provider/UserPromptSettingsTest.kt','modified'),
+              ('docs/qa/h-main-ui.md','added'),
+              ('docs/qa/h-test-label.py','added'),
+              ('scripts/test_h_main_ui.py','added'),
+              ('scripts/test_redesign_navigation.py','modified'),
+          ])
+          check_change('9629cab36edd6d678f5a3ce1d74ff391f043a7ca','9d7376be52054934a723a59774181af61c271d95','dfaa84a1fda659e8ed42eebcdc4db1c7b09656f7',[
+              ('app/src/main/AndroidManifest.xml','modified'),
+              ('app/src/main/java/com/kaiser/rivet/agent/AgentActivityProjection.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/agent/ApprovalPolicy.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/Alarm.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AlarmBudget.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AlarmReceipt.kt','added'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AlarmStore.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AlarmTool.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/alarm/AndroidAlarmScheduler.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chess/ApiOpponent.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chess/BoardCommands.kt','added'),
+              ('app/src/main/java/com/kaiser/rivet/chess/Position.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chat/AlarmControl.kt','removed'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chess/ChessBoard.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chess/ChessScreen.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chess/ChessViewModel.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmDeliveryTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmIdleJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmOsBoundaryTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmPlanProjectTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmTimeTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/alarm/AlarmWakeEvidenceJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/chat/AlarmChatJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/MovedChatCompactionJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chess/ApiOpponentTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chess/PositionTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/chess/ChessScreenTest.kt','modified'),
+              ('docs/qa/h-alarm-chess.md','added'),
+              ('scripts/runtime_manifest.py','modified'),
+              ('scripts/test_runtime_manifest.py','modified'),
+          ])
+          check_change('dfaa84a1fda659e8ed42eebcdc4db1c7b09656f7','7fc500fbd0690fce0301060cb494fb63939c05be','5ebd63293935097dbd7ac85a4e603b3667545e47',[
+              ('docs/qa/h-companion.md','added'),
+              ('rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserActivity.kt','modified'),
+              ('rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserChrome.kt','modified'),
+              ('rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserProcess.kt','modified'),
+              ('rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/ManualBrowser.kt','modified'),
+              ('rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/UserCapture.kt','added'),
+              ('rivet-browser/app/src/main/res/drawable-nodpi/browser_portrait.png','added'),
+              ('rivet-browser/app/src/main/res/drawable/browser_badge.xml','added'),
+              ('rivet-browser/app/src/main/res/drawable/browser_frame.xml','added'),
+              ('rivet-browser/app/src/main/res/mipmap-anydpi-v26/browser_launcher.xml','added'),
+              ('rivet-browser/app/src/main/res/values/build_id.xml','added'),
+              ('rivet-browser/app/src/main/res/values/strings.xml','modified'),
+              ('rivet-browser/app/src/qualified/AndroidManifest.xml','modified'),
+              ('rivet-browser/app/src/test/java/com/kaiser/rivet/browser/companion/BrowserLauncherJiTTest.kt','modified'),
+              ('rivet-browser/app/src/test/java/com/kaiser/rivet/browser/companion/CompanionHJiTTest.kt','added'),
+          ])
+          check_change('5ebd63293935097dbd7ac85a4e603b3667545e47','c2c3501c2c578507045275e45824c673d4bfcfb4','7f8c5dc1ed09e596c79bc4e431ccd33a9b830353',[
+              ('app/src/main/java/com/kaiser/rivet/agent/AgentContext.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/agent/TaskCheckpoint.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chat/ContextPreparation.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/agent/CheckpointHygieneJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/chat/ManualCompactLargeJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/MovedChatCompactionJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/TaskCheckpointTest.kt','modified'),
+              ('docs/qa/h-compaction.md','added'),
+          ])
+          check_change('7f8c5dc1ed09e596c79bc4e431ccd33a9b830353','e5abe1fc7ef2df2425adcab89b18f0eebfe26904','2ce2bb162afc8763812e497f08c8c9ac38e0edc8',[
+              ('docs/qa/h-context-cache.md','modified'),
+          ])
+          check_change('2ce2bb162afc8763812e497f08c8c9ac38e0edc8','6fd2e64569435295bfb1e68ece1c7a5b857d07bf','38488f7c0e393b78dd5714fcb0b967ac88f80698',[
+              ('app/src/test/java/com/kaiser/rivet/chat/BatchBWireControlTest.kt','modified'),
+          ])
+          check_change('38488f7c0e393b78dd5714fcb0b967ac88f80698','aae66b324a6e4f8cd55819a403b3c196da1c4ead','f871ae877aaa6705239981f4da63fe7ffc11ec3c',[
+              ('app/src/main/java/com/kaiser/rivet/agent/RuntimeSnapshot.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/agent/HContextCardJiTTest.kt','modified'),
+          ])
+          check_change('f871ae877aaa6705239981f4da63fe7ffc11ec3c','1c4d8567b5d8289bad4c5c002c8268fb9a9053c5','eeb12b2e4aafa14cd07ba9707f03fe7fed3f3990',[
+              ('app/src/main/java/com/kaiser/rivet/agent/GuidanceProjection.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/agent/InternalContext.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/agent/RuntimeSnapshot.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/provider/ProviderError.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/storage/CodingSessions.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/chat/BatchBWireControlTest.kt','modified'),
+          ])
+          check_change('eeb12b2e4aafa14cd07ba9707f03fe7fed3f3990','220b3c9a71cda56bbba6fe6e1327b6dcd2fc3fa1','61699849ced1adc4b48635368f5addbd76cbbf47',[
+              ('app/src/test/java/com/kaiser/rivet/ui/chat/RunSpendFooterUiTest.kt','modified'),
+          ])
+          check_change('61699849ced1adc4b48635368f5addbd76cbbf47','cd0d025af2543864110a906bc0c69eccff81e3b5','33abcaff2bc65f78a3a025285cf7cd5e4d0c5ebb',[
+              ('app/src/test/java/com/kaiser/rivet/agent/HContextCardJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/chat/SessionAttemptScopeTest.kt','modified'),
+          ])
+          check_change('33abcaff2bc65f78a3a025285cf7cd5e4d0c5ebb','e7e2d3a1108d7225aa6ee2b5048a46337f872b10','cb79dd8a4dca10671e3a54b176b8307d5daaba6d',[
+              ('docs/qa/h-context-cache.md','added'),
+          ])
+          check_change('cb79dd8a4dca10671e3a54b176b8307d5daaba6d','ea05787a61988eca67dd4d94264c31e7f4e939ea','8f3e960ea7f9f2d8cd1c4cf26d6ff0a784350021',[
+              ('app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/browser/RendererRecovery.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/BrowserSettings.kt','added'),
+              ('app/src/main/java/com/kaiser/rivet/ui/provider/SettingsScreen.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/browser/BrowserRecoveryJiTTest.kt','modified'),
+              ('app/src/test/java/com/kaiser/rivet/ui/provider/BrowserSettingsJiTTest.kt','modified'),
+              ('docs/qa/h-builtin-browser.md','added'),
+          ])
+          check_change('8f3e960ea7f9f2d8cd1c4cf26d6ff0a784350021','29c5347896df4b23251a41dcbc24fc10af2c478a','fd72cb651451cb4f7169335fcd6d19cfc0a5e5e8',[
+              ('app/src/main/java/com/kaiser/rivet/browser/BrowserNoticeCopy.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/browser/BrowserSession.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/browser/BrowserTools.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/browser/PaintWatchdog.kt','modified'),
+              ('app/src/main/java/com/kaiser/rivet/browser/RendererRecovery.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/browser/BrowserAgentIdleJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/browser/BrowserRecoveryJiTTest.kt','added'),
+              ('app/src/test/java/com/kaiser/rivet/browser/PaintWatchdogTest.kt','modified'),
+              ('report.md','modified'),
+          ])
+          original_product_id='130423378244bd35517287a931ef9525af03bf2b'
+          original=api('/git/commits/'+original_product_id)
+          assert original['sha']=='130423378244bd35517287a931ef9525af03bf2b' and original['tree']['sha']=='690f44a99c2ca5a8945eb5a4b0f2e2c10bfd5be8'
+          assert [p['sha'] for p in original['parents']]==['9238c77e8602ae77f9dafdb16b51956a02d43275']
           tid=commit['commit']['tree']['sha']
-          tid=descend(api('/git/trees/'+tid),'.github','064c80a612cdd775c52be653510c08465020da16d1d9d9055a89aee750d9a825','040000')
+          tid=descend(api('/git/trees/'+tid),'.github','d38cee1f138da9d96987ec33e0bb79a06206c4bc3c2f621df20df7e55aee8106','040000')
           tid=descend(api('/git/trees/'+tid),'workflows','2ad360cc85b5148cbf049f60cc6ab16ac92286e7ec3e2d8a2fe85604a5fbcfed','040000')
           bid=descend(api('/git/trees/'+tid),'e-owner-sign.yml','098ab920df978c3b21b1a4f6d212865a5fd254696812a15d58868c684c0104aa','100644')
           assert commit['files'][0]['sha']==bid
@@ -96,7 +335,7 @@ jobs:
               print('name='+name,file=out)
               print('id='+eid,file=out)
               print('pin='+hashlib.sha256(raw).hexdigest(),file=out)
-          print("Owner push and exact E product tree verified.")
+          print("Owner push and exact H product tree verified.")
           PY
 
   repository:
@@ -139,13 +378,13 @@ jobs:
           def read(raw):
               required(0<len(raw)<65536)
               return json.loads(raw,object_pairs_hook=unique)
-          PRODUCT='20733163a8075ac5734ad660343721f67992ebd7'
-          REPORT='bc0b62588b104bf777debde42b801dd6ac3c033a'
+          PRODUCT='b40beb08a93580653bf74128be1c19abde660a84'
+          REPORT='b40beb08a93580653bf74128be1c19abde660a84'
           LAB='076c29db0f2b013b9cf8870738ca2cef7031e033ace359c04937d2b3069f1b5e'
           PIN={'engine':('c7fde0ed562f9dd53268e6170a2133cf94048f3153f9bbbf8c683e5d83d21cb9',
                          '4430d69b138374f87b7717400385438109577b5bc47d593c9dd467d8087c28c6','gv162-arm64-e','push'),
-               'stage':('d0ddf05a1e6660642651c912dc68f1457ddaaa68ead45387192a541870afff4a',
-                        'd9dcff7ff3e95833981fee1db41991f59412cd325bc320ca84d740ae1bfce6ef','e-owner-stage','workflow_dispatch')}
+               'stage':('0825c22d06e4e49d90218bf53777ab7fdbbc58748aef13f2f6ceac275bc040aa',
+                        'b735533f1a6c05e53fae880313bea132a87b18faba37b3062e6dfbef4258b143','e-owner-stage','workflow_dispatch')}
           ROLES={'rivet':'unsigned/rivet-46.apk','browser':'unsigned/rivet-browser-46.apk'}
           def validate(s):
               fields=('lab repository_id environment_id engine_run engine_commit engine_zip_sha256 engine_sha256 '
@@ -155,7 +394,7 @@ jobs:
               required(H(s['lab'].encode())==LAB)
               # Commit to all independently reviewed data except the digest of this workflow itself.
               review={k:v for k,v in s.items() if k!='workflow_sha256'}
-              required(H(json.dumps(review,sort_keys=True,separators=(',',':')).encode())=='73c38fdc0b516a8ce88be58bd9605f7ddfcae23436d5e1a7df733e839306b276')
+              required(H(json.dumps(review,sort_keys=True,separators=(',',':')).encode())=='e9b08ffa930d916c1538313a677052508bb88c342421a4359e00ae418c594fb2')
               for k,v in s.items():
                   if k=='lab' or (k=='environment_id' and v=='0'): continue
                   if k.endswith('sha256'):
@@ -435,7 +674,7 @@ jobs:
         if: success() && github.repository == 'Kaiser0733/rivet' && github.event.repository.private == false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rivet-e-46-repair-bc0b625-test-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rivet-e-46-h-b40beb08-test-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/owner/public/1-Rivet-E-46.apk
             ${{ runner.temp }}/owner/public/2-Rivet-Browser-E-46.apk
