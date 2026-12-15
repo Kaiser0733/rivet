@@ -111,7 +111,9 @@ class ImprovementsTest(unittest.TestCase):
         frame = session.split("fun chatPreviewFrame()", 1)[1].split("private suspend fun captureScreenshot(", 1)[0]
         self.assertLess(frame.index("!BrowserGovernor.canTakeScreenshot(state.tier)"), frame.index("view.draw(canvas)"))
         failed = session.split("private fun failRenderer(", 1)[1].split("private suspend fun awaitBrowserControl(", 1)[0]
-        self.assertIn("chatBrowserWorking = false", failed)
+        self.assertIn("if (recovering) null else browserNoticeCopy", failed)
+        self.assertIn("chatBrowserWorking = recovering && it.chatBrowserWorking", failed)
+        self.assertIn("errorRetry = !recovering", failed)
         self.assertIn("chatBrowserError = if (it.chatPage != null) message else null", failed)
         self.assertNotIn("chatPage = null", failed)
 
