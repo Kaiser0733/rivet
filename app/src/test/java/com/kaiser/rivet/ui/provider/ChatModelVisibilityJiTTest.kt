@@ -47,17 +47,23 @@ class ChatModelVisibilityJiTTest {
         "first", rememberedModels = mapOf("second" to ModelInfo("second", "Second model")))
     private val beta = alpha.copy(id = "b", name = "Beta", model = "third", rememberedModels = emptyMap())
 
-    private fun withProviders(content: (ProvidersViewModel) -> Unit) {
+    private fun withProviders(configured: Boolean = true, content: (ProvidersViewModel) -> Unit) {
         val app = RuntimeEnvironment.getApplication()
         val store = ProviderStore(app)
         runBlocking {
-            store.save(alpha)
-            store.save(beta)
-            store.setActive(alpha.id)
+            if (configured) {
+                store.save(alpha)
+                store.save(beta)
+                store.setActive(alpha.id)
+            } else {
+                // Robolectric can reuse this app's DataStore between test methods.
+                store.configSnapshot().forEach { store.delete(it.id) }
+                store.setActive(null)
+            }
         }
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         try {
-            compose.waitUntil(10_000) {
+            if (configured) compose.waitUntil(10_000) {
                 providers.listState.value.run { activeId == alpha.id && configs.size == 2 }
             }
             content(providers)
@@ -106,6 +112,24 @@ class ChatModelVisibilityJiTTest {
         compose.onNodeWithText("Second model").assertDoesNotExist()
         val stored = providers.listState.value.configs.first { it.id == alpha.id }
         assertEquals("second", stored.withChatModel("second")?.model)
+    }
+
+    @Test fun emptyProvidersOffersAnExplicitConnectAction() = withProviders(configured = false) { providers ->
+        var requested: ProviderType? = null
+        compose.setContent {
+            SettingsScreen(
+                viewModel = providers, versionName = "test", onClose = {}, onEditProvider = {},
+                onNewProvider = { requested = it },
+                themeMode = RivetThemeMode.System, themeSaving = false, onThemeChange = {},
+                appearanceError = null, autonomyMode = AutonomyMode.Ask, autonomySaving = false,
+                autonomyError = null, onAutonomyChange = {},
+            )
+        }
+        compose.onNodeWithText("Account & providers").performClick()
+        compose.onNodeWithText("OpenRouter").assertDoesNotExist()
+        compose.onNodeWithText("Connect a provider").assertIsDisplayed().performClick()
+        compose.onNodeWithText("OpenRouter").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(ProviderType.OpenRouter, requested) }
     }
 
     @Test fun providerActionsAndAddOptionsStartHidden() = withProviders { providers ->

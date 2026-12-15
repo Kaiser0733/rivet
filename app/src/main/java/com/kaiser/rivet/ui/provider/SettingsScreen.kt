@@ -824,7 +824,8 @@ private fun ProviderDetail(
             }
         }
         item(key = "provider-setup") {
-            UtilityFold(R.drawable.ic_settings, "Add a provider", contentStartPadding = 8.dp) {
+            val setupTitle = if (active == null) "Connect a provider" else "Add a provider"
+            UtilityFold(R.drawable.ic_settings, setupTitle, contentStartPadding = 8.dp) {
                 setup()
                 presets.forEach { type ->
                     UtilityRow(R.drawable.ic_profile, typeDisplayName(type), onClick = { onNewProvider(type) })
