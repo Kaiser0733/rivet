@@ -15,6 +15,8 @@ internal data class AlarmReceipt(
     val providerAt: Long? = null,
     val responseAt: Long? = null,
     val replyAt: Long? = null,
+    val claimEventId: Long? = null,
+    val replyEventId: Long? = null,
 ) {
     fun describe(due: Long): String = buildString {
         fun stamp(name: String, at: Long?) {

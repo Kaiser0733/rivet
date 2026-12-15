@@ -88,6 +88,45 @@ class AlarmWakeEvidenceJiTTest {
         assertFalse("private-" in line)
     }
 
+    @Test fun foregroundAnswerCannotCompleteAnOlderAlarmEvenWithProviderEvidence() = runBlocking<Unit> {
+        val ticket = pending().makeDue(db)
+        val wake = ticket.event(System.currentTimeMillis())
+        db.save(listOf(wake), true, ticket.session, alarm = ticket)
+        store.trace(ticket) { it.copy(responseAt = System.currentTimeMillis()) }
+        val unrelated = listOf(wake, AgentMessage.user("Another turn"), AgentMessage.assistant("Done"))
+        db.completeAlarmTurn(unrelated, ticket, wake)
+        assertTrue(store.finish(ticket, AlarmPhase.Unknown, "No saved reply confirmed."))
+        val row = checkNotNull(store.read(ticket.session))
+        assertEquals(AlarmPhase.Unknown, row.phase)
+        assertNull(row.receipt.replyAt)
+        assertNull(row.receipt.replyEventId)
+        assertEquals(unrelated, db.load(ticket.session).messages)
+    }
+
+    @Test fun twoIdenticalWakeObservationsAreStillDifferentEvents() = runBlocking<Unit> {
+        val ticket = pending().makeDue(db)
+        val wake = ticket.event(System.currentTimeMillis())
+        db.save(listOf(wake), true, ticket.session, alarm = ticket)
+        store.trace(ticket) { it.copy(responseAt = System.currentTimeMillis()) }
+        val duplicate = wake.copy()
+        db.completeAlarmTurn(listOf(wake, duplicate, AgentMessage.assistant("Done")), ticket, duplicate)
+        assertTrue(store.finish(ticket, AlarmPhase.Unknown, "No saved reply confirmed."))
+        assertNull(store.read(ticket.session)?.receipt?.replyEventId)
+    }
+
+    @Test fun olderClaimWithoutAnEventIdCannotPretendTheLastReplyIsItsOwn() = runBlocking<Unit> {
+        val ticket = pending().makeDue(db)
+        val wake = ticket.event(System.currentTimeMillis())
+        db.save(listOf(wake), true, ticket.session, alarm = ticket)
+        store.trace(ticket) { it.copy(responseAt = System.currentTimeMillis(), claimEventId = null) }
+        db.completeAlarmTurn(listOf(wake, AgentMessage.assistant("Possibly correct")), ticket, wake)
+        assertTrue(store.finish(ticket, AlarmPhase.Unknown, "No saved reply confirmed."))
+        val row = checkNotNull(store.read(ticket.session))
+        assertEquals(AlarmPhase.Unknown, row.phase)
+        assertNull(row.receipt.replyAt)
+        assertNull(row.receipt.replyEventId)
+    }
+
     @Test fun blockedIsNotVanishedAndCannotBeReadOnAnotherRoute() = runBlocking<Unit> {
         val ticket = pending().makeDue(db)
         assertTrue(store.finish(ticket, AlarmPhase.Blocked, "Project unavailable. No request sent.", pendingOnly = true))

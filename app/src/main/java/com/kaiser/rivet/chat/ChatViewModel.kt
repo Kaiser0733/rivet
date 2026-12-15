@@ -1291,20 +1291,18 @@ class ChatViewModel internal constructor(
                 if (owner.alarmId == ticket.id) owner.alarmId = null
                 val phase = alarms.read(id)?.takeIf { it.ticket == ticket }?.phase
                 if (phase == AlarmPhase.Claimed) {
-                    val done = owner.value.error == null && !owner.userCancelled && !owner.pauseRequested &&
+                    val done = ticket.probe && owner.value.error == null && !owner.userCancelled && !owner.pauseRequested &&
                         owner.activeMessages.lastOrNull()?.let {
                             it.role == AgentRole.Assistant && !it.interrupted && it.toolCalls.isEmpty() &&
                                 it.text.isNotBlank()
                         } == true
                     val outcome = when {
                         !done && ticket.probe -> AlarmTrial.INTERRUPTED
-                        !done -> "Interrupted. A request may have been billed. No automatic retry."
-                        ticket.probe -> AlarmTrial.result(getApplication(), ticket)
-                        else -> "Resumed and saved the reply."
+                        done -> AlarmTrial.result(getApplication(), ticket)
+                        else -> "No saved reply confirmed. A request may have been billed. No automatic retry."
                     }
-                    val saved = alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome,
-                        reply = owner.activeMessages.lastOrNull())
-                    if (saved && done && ticket.probe) AlarmCheckNotification.post(getApplication())
+                    val saved = alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome)
+                    if (saved && done) AlarmCheckNotification.post(getApplication())
                 } else if (phase == AlarmPhase.Pending && !osStopped && !alarmDeferred) {
                     block("Could not confirm access or save the wake. No request sent.")
                 }
@@ -3175,6 +3173,7 @@ class ChatViewModel internal constructor(
         pauseRequested = false
         pauseAction = { reason -> pauseRun(this, reason) }
         val runtime = TurnRunContext(value.currentSessionId, value.currentSessionWorkspaceId)
+        val boundAlarm = alarmId
         runtimeContext = runtime
         reserveTurn(true)
         job = runRegistry.scope.launch(runtime + com.kaiser.rivet.agent.CommandWorktreeBudget, start = CoroutineStart.LAZY) {
@@ -3196,6 +3195,7 @@ class ChatViewModel internal constructor(
             } finally {
                 runtime.finishEnd()
                 runtimeContext = null
+                if (boundAlarm != null && alarmId == boundAlarm) alarmId = null
                 runRegistry.finish(this@launchRun)
                 reserveTurn(false)
                 afterFinish()
@@ -4536,7 +4536,7 @@ class ChatViewModel internal constructor(
                         completedCoordinator = result.stopReason == AgentStopReason.Completed
                         if (runRegistry.isActive(owner)) {
                             owner.runtimeContext?.finishStart()
-                            finish(result, durable, snapshot.config, revision, localCheck = alarm?.probe == true)
+                            finish(result, durable, snapshot.config, revision, alarm, acceptedUser)
                             acceptedPersisted = true
                             if (!userCancelled && !starterOpening && titleEligible && result.stopReason == AgentStopReason.Completed &&
                                 owner.value.error == null) {
@@ -4806,8 +4806,9 @@ class ChatViewModel internal constructor(
 
     private suspend fun SessionRun.finish(
         result: AgentRunResult, durable: List<AgentMessage>, config: ProviderConfig, revision: Long,
-        localCheck: Boolean,
+        alarm: AlarmTicket?, wake: AgentMessage?,
     ) {
+        val localCheck = alarm?.probe == true
         val error = when (result.stopReason) {
             AgentStopReason.Completed -> null
             AgentStopReason.EmptyResponse -> ProviderError.EmptyResponse.text()
@@ -4827,7 +4828,9 @@ class ChatViewModel internal constructor(
             }
         }
         val transcriptSaved = turnSupport("final transcript save") {
-            persistTurn(durable, interrupted = false)
+            if (alarm != null && !localCheck && error == null && !userCancelled && !pauseRequested) {
+                checkNotNull(sessions).completeAlarmTurn(durable, alarm, checkNotNull(wake))
+            } else persistTurn(durable, interrupted = false)
             true
         } == true
         activeMessages = durable

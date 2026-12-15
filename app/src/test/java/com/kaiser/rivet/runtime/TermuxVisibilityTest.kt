@@ -43,7 +43,13 @@ class TermuxVisibilityTest {
         assertEquals(1, alarm.getElementsByTagName("intent-filter").length)
         val actions = alarm.getElementsByTagName("action")
         val names = (0 until actions.length).map { (actions.item(it) as Element).getAttribute("android:name") }
-        assertEquals(listOf("BOOT_COMPLETED", "MY_PACKAGE_REPLACED", "TIME_SET", "TIMEZONE_CHANGED")
-            .map { "android.intent.action.$it" }.sorted(), names.sorted())
+        val expected = listOf(
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+            "android.intent.action.BOOT_COMPLETED",
+            "android.intent.action.MY_PACKAGE_REPLACED",
+            "android.intent.action.TIME_SET",
+            "android.intent.action.TIMEZONE_CHANGED",
+        )
+        assertEquals(expected.sorted(), names.sorted())
     }
 }

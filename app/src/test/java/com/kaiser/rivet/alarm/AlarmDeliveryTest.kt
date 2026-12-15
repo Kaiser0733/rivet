@@ -25,6 +25,7 @@ import com.kaiser.rivet.storage.SessionGoalStore
 import com.kaiser.rivet.storage.SessionModelSelection
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -185,6 +186,43 @@ class AlarmDeliveryTest {
         assertEquals(3, calls.size)
         assertEquals("I woke once.", vm.uiState.value.messages.last().text)
         assertEquals(1, vm.uiState.value.messages.count { it.internalContext?.kind == ALARM_CONTEXT })
+    }
+
+    @Test fun savedAlarmReplyIsSettledBeforeAWaitingForegroundTurnCanTakeTheChat() = fixture {
+        ticket = ticket.makeDue(db)
+        val sending = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        reply = {
+            if (calls.size == 3) {
+                sending.complete(Unit)
+                release.await()
+                AgentResponse("Alarm reply.")
+            } else AgentResponse("Foreground reply.")
+        }
+        coroutineScope {
+            val request = async { run() }
+            sending.await()
+            val released = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                registry.activeRuns.first { it.isEmpty() }
+                AlarmStore.revision.value to registry.lastRun?.alarmId
+            }
+            release.complete(Unit)
+            val (receiptRevision, alarmOwner) = released.await()
+            assertTrue(vm.send("A different foreground question"))
+            assertFalse(request.await())
+            vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Foreground reply." }
+            assertEquals(AlarmStore.revision.value, receiptRevision)
+            assertNull(alarmOwner)
+        }
+        assertEquals(4, calls.size)
+        val record = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Completed, record.phase)
+        val claim = checkNotNull(record.receipt.claimEventId)
+        val reply = checkNotNull(record.receipt.replyEventId)
+        assertTrue(reply > claim)
+        val saved = db.load(ticket.session).messages
+        assertEquals(listOf("Alarm reply.", "A different foreground question", "Foreground reply."),
+            saved.takeLast(3).map { it.text })
     }
 
     @Test fun stopDuringAHeavyReplyRevokesTheClaimAndIgnoresLateCallbacks() = fixture {

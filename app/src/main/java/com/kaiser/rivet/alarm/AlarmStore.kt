@@ -60,15 +60,36 @@ internal class AlarmStore(
             }
 
         // Called inside the transaction that appends the typed observation, never after inference.
-        fun claim(db: SQLiteDatabase, ticket: AlarmTicket, now: Long) {
+        fun claim(db: SQLiteDatabase, ticket: AlarmTicket, now: Long, eventId: Long) {
             val row = checkNotNull(slot(db, ticket.session))
             check(ticket.due <= now && row.pending == ticket && matches(db, ticket.permit))
             check(!db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1",
                 arrayOf(ticket.session)).use { it.moveToFirst() })
             write(db, row.copy(phase = AlarmPhase.Claimed, updated = now, process = process,
-                receipt = row.receipt.copy(claimedAt = now, offline = false),
+                receipt = row.receipt.copy(claimedAt = now, offline = false, claimEventId = eventId),
                 result = if (ticket.probe) "Running the local check · 0 API calls."
                     else "Started. If interrupted, the request may have been billed. No automatic retry."))
+        }
+        // The owner still holds the run slot and the reply transaction.
+        fun completeReply(db: SQLiteDatabase, ticket: AlarmTicket, wake: AgentMessage, reply: AgentMessage?,
+                          distanceFromTail: Int) {
+            if (ticket.probe || reply == null || reply.role != AgentRole.Assistant || reply.interrupted ||
+                reply.text.isBlank() || reply.toolCalls.isNotEmpty()) return
+            val row = slot(db, ticket.session)
+            if (row?.ticket != ticket || row.phase != AlarmPhase.Claimed || row.receipt.responseAt == null ||
+                !matches(db, ticket.permit)) return
+            val claimId = row.receipt.claimEventId ?: return
+            val replyId = db.rawQuery(
+                "SELECT reply.id FROM events wake JOIN events reply ON reply.session_id=wake.session_id " +
+                    "WHERE wake.session_id=? AND wake.id=? AND wake.payload=? AND reply.id>wake.id " +
+                    "AND wake.id=(SELECT id FROM events WHERE session_id=wake.session_id ORDER BY id DESC LIMIT 1 OFFSET ?) " +
+                    "AND reply.id=(SELECT MAX(id) FROM events WHERE session_id=wake.session_id) AND reply.payload=?",
+                arrayOf(ticket.session, claimId.toString(), Json.encodeToString(AgentMessage.serializer(), wake),
+                    distanceFromTail.toString(), Json.encodeToString(AgentMessage.serializer(), reply)),
+            ).use { if (it.moveToFirst()) it.getLong(0) else return }
+            val now = System.currentTimeMillis()
+            write(db, row.copy(phase = AlarmPhase.Completed, result = "Resumed and saved the reply.", updated = now,
+                receipt = row.receipt.copy(replyAt = now, replyEventId = replyId)))
         }
     }
 
@@ -165,31 +186,17 @@ internal class AlarmStore(
 
     suspend fun finish(
         ticket: AlarmTicket, phase: AlarmPhase, result: String, pendingOnly: Boolean = false,
-        reply: AgentMessage? = null,
     ): Boolean = sessions.withAlarmDatabase { db ->
         val row = slot(db, ticket.session)
         if (row?.ticket != ticket || !row.live || pendingOnly && row.pending == null) return@withAlarmDatabase false
         val now = System.currentTimeMillis()
-        val verify = phase == AlarmPhase.Completed && !ticket.probe
-        val missing = verify && (row.phase != AlarmPhase.Claimed || row.receipt.responseAt == null ||
-            !replySaved(db, ticket, reply))
+        val missing = phase == AlarmPhase.Completed && !ticket.probe
         write(db, row.copy(
             phase = if (missing) AlarmPhase.Unknown else phase,
             result = if (missing) "No saved reply confirmed. No automatic retry." else result,
             updated = now,
-            receipt = if (verify && !missing) row.receipt.copy(replyAt = now) else row.receipt,
         ))
         true
-    }
-
-    private fun replySaved(db: SQLiteDatabase, ticket: AlarmTicket, reply: AgentMessage?): Boolean {
-        if (reply == null || reply.role != AgentRole.Assistant || reply.interrupted ||
-            reply.text.isBlank() || reply.toolCalls.isNotEmpty()) return false
-        return db.rawQuery(
-            "SELECT 1 FROM (SELECT payload FROM events JOIN sessions ON sessions.id=events.session_id " +
-                "WHERE session_id=? AND sessions.interrupted=0 ORDER BY events.id DESC LIMIT 1) WHERE payload=?",
-            arrayOf(ticket.session, Json.encodeToString(AgentMessage.serializer(), reply)),
-        ).use { it.moveToFirst() }
     }
 
     suspend fun running(ticket: AlarmTicket): Boolean = sessions.withAlarmDatabase { db ->

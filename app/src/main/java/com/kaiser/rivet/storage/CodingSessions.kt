@@ -1,5 +1,6 @@
 package com.kaiser.rivet.storage
 
+import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.CompactionNotice
@@ -322,15 +323,24 @@ internal class CodingSessions(
     suspend fun save(
         messages: List<AgentMessage>, interrupted: Boolean, expectedSessionId: String?,
         inboxItemId: Long? = null, alarm: AlarmTicket? = null,
-    ) =
-        onDatabase { db ->
+    ) = saveTurn(messages, interrupted, expectedSessionId, inboxItemId, alarm)
+
+    internal suspend fun completeAlarmTurn(messages: List<AgentMessage>, ticket: AlarmTicket, wake: AgentMessage) =
+        saveTurn(messages, false, ticket.session, completion = AlarmCompletion(ticket, wake))
+
+    private data class AlarmCompletion(val ticket: AlarmTicket, val wake: AgentMessage)
+
+    private suspend fun saveTurn(
+        messages: List<AgentMessage>, interrupted: Boolean, expectedSessionId: String?,
+        inboxItemId: Long? = null, alarm: AlarmTicket? = null,
+        completion: AlarmCompletion? = null,
+    ) = onDatabase { db ->
         val id = expectedSessionId ?: activeId(db)
         db.beginTransaction()
         try {
             if (alarm != null) {
                 check(id == alarm.session && userPrompt(db, id).revision() == alarm.permit.prompt)
-                check(messages.lastOrNull()?.validatedContext()?.kind == com.kaiser.rivet.alarm.ALARM_CONTEXT)
-                AlarmStore.claim(db, alarm, System.currentTimeMillis())
+                check(messages.lastOrNull()?.validatedContext()?.kind == ALARM_CONTEXT)
             }
             val count = db.rawQuery("SELECT COUNT(*) FROM active_events WHERE session_id=?", arrayOf(id)).use {
                 it.moveToFirst(); it.getInt(0)
@@ -351,11 +361,12 @@ internal class CodingSessions(
                 db.delete("active_events", "id=?", arrayOf(tail.first().first.toString()))
                 db.execSQL("DELETE FROM events WHERE id=(SELECT MAX(id) FROM events WHERE session_id=?)", arrayOf(id))
             }
+            var eventId = 0L
             for (index in count until rows.size) {
                 val message = rows[index]
                 recordPresentedFiles(db, id, rows, index)
                 val payload = json.encodeToString(AgentMessage.serializer(), message)
-                db.insertOrThrow("events", null, ContentValues().apply {
+                eventId = db.insertOrThrow("events", null, ContentValues().apply {
                     put("session_id", id)
                     put("payload", payload)
                     put("created_at", System.currentTimeMillis())
@@ -364,10 +375,17 @@ internal class CodingSessions(
                     put("session_id", id); put("payload", payload)
                 })
             }
+            if (alarm != null) AlarmStore.claim(db, alarm, System.currentTimeMillis(), eventId)
             trimCompactedHistory(db, id)
+            val unfinished = interrupted || hasPendingToolCall(rows.lastOrNull())
             db.execSQL("UPDATE sessions SET interrupted=?, updated_at=? WHERE id=?",
-                arrayOf(if (interrupted || hasPendingToolCall(rows.lastOrNull())) 1 else 0,
-                    System.currentTimeMillis(), id))
+                arrayOf(if (unfinished) 1 else 0, System.currentTimeMillis(), id))
+            if (!unfinished && completion != null) {
+                val wake = rows.indexOfLast { it.role == AgentRole.User || it.validatedContext()?.kind == ALARM_CONTEXT }
+                if (rows.getOrNull(wake) === completion.wake) {
+                    AlarmStore.completeReply(db, completion.ticket, completion.wake, rows.lastOrNull(), rows.lastIndex - wake)
+                }
+            }
             if (inboxItemId != null) {
                 check(db.delete("composer_inbox", "session_id=? AND id=?",
                     arrayOf(id, inboxItemId.toString())) == 1) { "Queued message changed" }

@@ -36,3 +36,13 @@ Parent 8f3e960e, focused K2/JUnit and Robolectric runs against host debug classe
 * Chess mock wire lacked fresh tactics; the Compose board had no Position inspector/confirmed command continuation.
 
 Candidate: 125/125 alarm/coordinator/approval/moved-chat checks across 19 suites (API 28 and 35, including expedited denial, offline fallback and pre-receipt slots), Python runtime manifest 39/39, five chess suites 26/26 including 360dp Compose and local mock endpoints. Actual handset timing, OS grant/revocation, force-stop behavior, wake under memory pressure, live account billing, visual quality on device and Elo remain unverified. No phone alarms, provider accounts or real API quota touched. No APK built here.
+
+## Receipt ordering follow-up
+
+The integration parent 2a97ebed released the run slot before settling the alarm receipt. The waiting foreground turn could therefore change the chat tail or ownership flags used to decide whether the previous alarm replied. The offline coordinator regression observed the alarm receipt revision advancing after the slot unlock (one expected failure out of 17 delivery tests on the parent).
+
+Now the alarm claim records the exact canonical wake ID, and a completed wake records the matching canonical assistant ID in the same transaction that saves the final transcript. The settlement happens before handing the chat back to the foreground. A later foreground reply, a second wake with identical text, or a legacy claim lacking event IDs cannot claim success for the old wake. Pending legacy tickets can still claim and reply normally. IDs remain local; list only exposes timings/status. No provider call, retry, scheduling or permission change.
+
+Manifest test correction: the Termux visibility test locks exactly two private receivers, no Termux intent filters, and a single alarm filter with the four original actions plus the exact Android alarm-grant action. This adjusts only the stale assertion; the production manifest and independent Python checks are unchanged.
+
+Focused verification on the follow-up: 75/76 on the debug host (all alarm checks green). The one failure is the pre-existing moved-chat timeout wording assertion; it also fails on the integration head before this change. Handset timing and real provider delivery were not tested.
