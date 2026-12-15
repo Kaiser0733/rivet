@@ -433,10 +433,12 @@ class MovedChatCompactionJiTTest {
         val state = vm.submit("Say OK.")
         assertEquals("Only a deliberate Retry should resend the request", 1, calls.size)
         assertEquals(ChatErrorAction.RetryTurn, state.errorAction)
-        assertTrue(state.error?.contains("didn't send") == true)
+        assertEquals("The provider didn't respond in time. The provider may have received this request. " +
+            "Rivet didn't resend it. Check progress first. Retry sends another request and you may be charged twice.",
+            state.error)
         assertFalse(state.streaming)
         assertEquals(1, store.load(id).messages.count { it.text == "Say OK." })
-        vm.retryFailedTurn()
+        vm.retryVisibleFailure(state)
         withTimeout(15_000) { vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "answered" } }
         assertEquals(2, calls.size)
         assertEquals(1, store.load(id).messages.count { it.text == "Say OK." })
