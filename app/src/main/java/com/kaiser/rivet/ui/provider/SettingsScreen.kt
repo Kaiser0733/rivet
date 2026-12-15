@@ -84,9 +84,7 @@ import com.kaiser.rivet.R
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
-import com.kaiser.rivet.browser.BrowserBackend
 import com.kaiser.rivet.browser.BrowserMemoryLimit
-import com.kaiser.rivet.ui.browser.findActivity
 import com.kaiser.rivet.browser.BrowserMemorySettings
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
@@ -425,55 +423,6 @@ private fun SectionList(
             }
         },
     )
-}
-
-@Composable
-internal fun BrowserDetail(chat: com.kaiser.rivet.chat.ChatViewModel?) {
-    if (chat == null) {
-        Text("Open Settings from a chat to choose your browser.")
-        return
-    }
-    val choice by chat.browserRouter.current.collectAsState()
-    val activity = LocalContext.current.findActivity()
-    val scope = rememberCoroutineScope()
-    var checking by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    fun action(block: suspend () -> String?) {
-        if (checking) return
-        checking = true
-        message = null
-        scope.launch {
-            try { message = block() }
-            finally { checking = false }
-        }
-    }
-    DetailScroll {
-        Text(when (choice.backend) {
-            BrowserBackend.BUILT_IN -> "Using the built-in browser"
-            BrowserBackend.COMPANION -> "Using Rivet Browser"
-            BrowserBackend.DISABLED -> "Browsing is off"
-        }, style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(12.dp))
-        Text("The built-in browser supports agent tools. Switching closes its live pages. Tabs and logins aren’t copied between apps.")
-        Spacer(Modifier.height(12.dp))
-        Text("Rivet Browser is a separate app for you to browse and sign in. The agent can’t see or control its pages. Rivet can only check app status.")
-        Spacer(Modifier.height(16.dp))
-        if (!choice.builtIn) {
-            RivetOutlinedButton(onClick = { action { chat.chooseBrowser(BrowserBackend.BUILT_IN) } },
-                enabled = !checking, modifier = Modifier.fillMaxWidth()) { Text("Use built-in browser") }
-        }
-        if (choice.backend != BrowserBackend.COMPANION) {
-            RivetOutlinedButton(onClick = { action { chat.chooseBrowser(BrowserBackend.COMPANION) } },
-                enabled = !checking, modifier = Modifier.fillMaxWidth()) { Text("Use Rivet Browser") }
-        } else {
-            RivetOutlinedButton(onClick = { action { chat.openCompanion(activity) } },
-                enabled = !checking, modifier = Modifier.fillMaxWidth()) { Text("Open Rivet Browser") }
-        }
-        TextButton(onClick = { action { chat.browserRouter.checkStatus() } }, enabled = !checking) {
-            Text("Check Rivet Browser")
-        }
-        if (checking) Text("Checking…") else message?.let { Text(it) }
-    }
 }
 
 @Composable

@@ -70,6 +70,10 @@ class BrowserSettingsJiTTest {
             compose.onNodeWithText("Settings").performSemanticsAction(SemanticsActions.OnClick)
             await("Browser memory")
             tap("Choose app")
+            compose.onNodeWithText("Switching closes open pages. Tabs and logins stay separate.")
+                .performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Agent tools work here.").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Only you can browse and sign in here.").performScrollTo().assertIsDisplayed()
             if (companionSelected) {
                 await("Using Rivet Browser")
                 tap("Open Rivet Browser")

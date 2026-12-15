@@ -33,6 +33,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowActivityManager
+import org.robolectric.shadows.ShadowLog
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -64,6 +65,7 @@ class BrowserRecoveryJiTTest {
         val loads = mutableListOf<String>()
         var readCount = 0
         var crashDuringRead = false
+        var hydrating = false
         var interruptedActions = 0
         var lastOffset = 0
         var location: String? = null
@@ -91,9 +93,10 @@ class BrowserRecoveryJiTTest {
                         gone()
                         return
                     }
+                    if (hydrating) return callback.onReceiveValue(JSONObject.quote("<body/>"))
                     callback.onReceiveValue(JSONObject.quote("<main><p>$content ${"log ".repeat(60)}</p></main>"))
                 }
-                "document.body.innerText" == script -> callback.onReceiveValue(JSONObject.quote(content))
+                "document.body.innerText" == script -> callback.onReceiveValue(JSONObject.quote(if (hydrating) "" else content))
                 "SIDE_EFFECT" in script -> {
                     interruptedActions++
                     gone()
@@ -110,8 +113,10 @@ class BrowserRecoveryJiTTest {
         }
     }
 
-    private fun attach(content: String, redirect: String? = null, dieLoading: Boolean = false) =
+    private fun attach(content: String, redirect: String? = null, dieLoading: Boolean = false,
+                       initialBlank: Boolean = false) =
         Page(content, redirect, dieLoading).apply {
+            hydrating = initialBlank
             layout(0, 0, 800, 1200)
             right = 800
             bottom = 1200
@@ -126,6 +131,188 @@ class BrowserRecoveryJiTTest {
         val result = tool("browser_open", """{"url":"$location","mode":"visual"}""")
         assertFalse(result.toString(), result.has("error"))
         return page
+    }
+
+    @Test fun successfulReclaimIsSilentBeforeAndAfterRelease() = runTest {
+        val old = open()
+        session.watch()
+        old.gone()
+        session.state.value.apply {
+            assertNull(error)
+            assertFalse(errorRetry)
+            assertNull(chatBrowserError)
+        }
+        session.onRendererReleased(old) { null }
+        assertNull(session.state.value.error)
+        val fresh = attach("FRESH")
+        testScheduler.advanceTimeBy(100)
+        assertEquals(listOf(url), fresh.loads)
+        assertNull(session.state.value.notice)
+        assertNull(session.state.value.error)
+        assertTrue(session.state.value.pageReady)
+    }
+
+    @Test fun deathWhileTheAppIsStoppedWaitsForForegroundNotAnotherTap() = runTest {
+        val old = open()
+        session.watch()
+        session.onAppBackground()
+        old.move(731)
+        old.gone()
+        session.onRendererReleased(old) { null }
+        assertFalse(session.state.value.rendererVisible)
+        testScheduler.advanceTimeBy(15_000)
+        assertNull(session.state.value.error)
+        session.onAppForeground()
+        session.onAppForeground()
+        assertTrue(session.state.value.rendererVisible)
+        val fresh = attach("FOREGROUND")
+        testScheduler.advanceTimeBy(100)
+        assertEquals(listOf(url), fresh.loads)
+        assertEquals(731, fresh.lastOffset)
+        assertTrue(tool("browser_read").optString("text").contains("FOREGROUND"))
+    }
+
+    @Test fun aHiddenCommittedPageLostBetweenToolsCanBeReadByTheSameChat() = runTest {
+        val old = open()
+        session.endAgentRun("run")
+        old.gone()
+        session.onRendererReleased(old) { null }
+        assertFalse(session.state.value.rendererVisible)
+        session.beginAgentRun("chat", "second")
+        tools = BrowserTools(session, app, null, null, "second")
+        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
+        val fresh = attach("BETWEEN_TURNS")
+        val result = read.await()
+        assertTrue(result.toString(), result.optString("text").contains("BETWEEN_TURNS"))
+        assertTrue("Restored model work still offers takeover", session.state.value.agentVisualActive)
+        assertEquals(listOf(url), fresh.loads)
+        assertFalse(session.state.value.visible)
+    }
+
+    @Test fun anIdleTabCanBeWatchedAfterTheRunEndsWithoutDroppingItsOffset() = runTest {
+        val old = open()
+        old.move(1440)
+        old.gone()
+        session.onRendererReleased(old) { null }
+        session.endAgentRun("run")
+        session.watch()
+        val fresh = attach("RETURNED")
+        testScheduler.advanceTimeBy(100)
+        assertEquals(listOf(url), fresh.loads)
+        assertEquals(1440, fresh.lastOffset)
+        assertTrue(session.state.value.pageReady)
+    }
+
+    @Test fun aDifferentChatCannotAdoptAnIdleRestart() = runTest {
+        val old = open()
+        session.endAgentRun("run")
+        old.gone()
+        session.onRendererReleased(old) { null }
+        session.beginAgentRun("different", "second")
+        tools = BrowserTools(session, app, null, null, "second")
+        assertTrue(tool("browser_read").has("error"))
+        assertFalse(session.state.value.rendererVisible)
+        assertEquals(listOf(url), old.loads)
+    }
+
+    @Test fun theFirstReadWaitsBrieflyForNewDomWithoutReloadingAgain() = runTest {
+        val old = open()
+        old.gone(crash = true)
+        session.onRendererReleased(old) { null }
+        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
+        val fresh = attach("HYDRATED", initialBlank = true)
+        testScheduler.advanceTimeBy(100)
+        assertEquals(1, fresh.readCount)
+        fresh.hydrating = false
+        testScheduler.advanceTimeBy(2_000)
+        val result = read.await()
+        assertTrue(result.toString(), result.optString("text").contains("HYDRATED"))
+        assertEquals(listOf(url), fresh.loads)
+        assertEquals(2, fresh.readCount)
+    }
+
+    @Test fun hidingABackgroundTabBeforeDetachDoesNotDiscardItsSafeLocation() = runTest {
+        val old = open()
+        session.watch()
+        session.endAgentRun("run")
+        session.onAppBackground()
+        old.gone()
+        session.close()
+        session.onRendererReleased(old) { null }
+        session.onAppForeground()
+        assertFalse(session.state.value.rendererVisible)
+        session.beginAgentRun("chat", "next")
+        tools = BrowserTools(session, app, null, null, "next")
+        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
+        val fresh = attach("RETURNED")
+        val result = read.await()
+        assertTrue(result.toString(), result.optString("text").contains("RETURNED"))
+        assertEquals(listOf(url), fresh.loads)
+        assertFalse(session.state.value.visible)
+    }
+
+    @Test fun lossDoesNotTerminateAnotherViewsProcess() = runTest {
+        val sibling = Any()
+        val process = Any()
+        var current = sibling
+        val terminated = mutableListOf<Any>()
+        session.rendererTerminateSupported = { true }
+        session.renderProcessHandleProvider = { current to { terminated.add(it) } }
+        val previous = attach("SIBLING")
+        current = process
+        val old = open()
+        old.gone()
+        session.onRendererReleased(old) { null }
+        assertTrue("Only the callback's dead view was due for cleanup", terminated.isEmpty())
+        previous.gone()
+        session.onRendererReleased(previous) { null }
+        assertTrue(terminated.isEmpty())
+    }
+
+    @Test fun takeoverDuringHydrationDoesNotReadAgainEvenAfterHandBack() = runTest {
+        val old = open()
+        old.gone()
+        session.onRendererReleased(old) { null }
+        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
+        val fresh = attach("NOT_MINE", initialBlank = true)
+        testScheduler.advanceTimeBy(100)
+        session.takeControl()
+        session.handBack()
+        fresh.hydrating = false
+        testScheduler.advanceTimeBy(2_000)
+        assertTrue(read.await().has("error"))
+        assertEquals(1, fresh.readCount)
+        assertEquals(listOf(url), fresh.loads)
+    }
+
+    @Test fun blankReplacementIsBoundedAndNeverMasqueradesAsSuccess() = runTest {
+        val old = open()
+        old.gone()
+        session.onRendererReleased(old) { null }
+        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
+        val fresh = attach("NOT_READY", initialBlank = true)
+        testScheduler.advanceTimeBy(2_000)
+        assertEquals("browser_empty", read.await().optString("error"))
+        assertEquals(2, fresh.readCount)
+        assertEquals(listOf(url), fresh.loads)
+    }
+
+    @Test fun repeatedLossLeavesEvidenceWithoutThePageAddress() = runTest {
+        var page = open()
+        session.watch()
+        ShadowLog.clear()
+        repeat(2) {
+            page.gone()
+            session.onRendererReleased(page) { null }
+            page = attach("ATTEMPT_$it")
+            testScheduler.advanceTimeBy(100)
+        }
+        page.gone(crash = true)
+        session.onRendererReleased(page) { null }
+        assertTrue(session.state.value.errorRetry)
+        val evidence = ShadowLog.getLogsForTag("BrowserHost").map { it.msg }.filter { "recovery=" in it }
+        assertTrue(evidence.toString(), evidence.any { "recovery=limit" in it && "cause=crash" in it })
+        assertTrue(evidence.none { "fixture.invalid" in it || "scriptVersion" in it })
     }
 
     @Test fun visibleKillRestoresPositionCookiesAndASecondCrashWithoutClosing() = runTest {

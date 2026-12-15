@@ -8,6 +8,7 @@ internal data class RecoveryPage(
     val window: String,
     val url: String,
     val run: Long?,
+    val chat: String?,
     val driving: BrowserDriving,
     val epoch: Long,
 )
@@ -17,6 +18,7 @@ internal class RendererRestart(
     val page: RecoveryPage,
     val scrollY: Int,
     val agentUse: Boolean,
+    val idle: Boolean,
 ) {
     var restoring = false
     val finished = CompletableDeferred<Boolean>()
