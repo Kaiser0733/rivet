@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.kaiser.rivet.ui.workspace.ProjectsScreen
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
@@ -138,23 +140,31 @@ class ChatAutonomyIndicatorTest {
             }
             compose.onNodeWithContentDescription("/storage/emulated/0/Bot").assertIsDisplayed()
             compose.onNodeWithText("/Bot").assertIsDisplayed()
+            val nestedFolder = compose.onNode(hasText("Clients/Bot") and
+                hasContentDescription("/storage/emulated/0/Clients/Bot"))
             compose.runOnIdle { chat.resumeSession(nestedId) }
-            compose.waitUntil(10_000) {
-                compose.onAllNodesWithText("Clients/Bot").fetchSemanticsNodes().isNotEmpty()
-            }
+            compose.waitUntil(10_000) { nestedFolder.isDisplayed() }
             assertEquals(nestedTree.toString(), chat.uiState.value.currentSessionWorkspaceId)
-            compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
-            compose.onNodeWithContentDescription("/storage/emulated/0/Clients/Bot").assertIsDisplayed()
             compose.runOnIdle { width.value = 320.dp }
-            compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
-            compose.onNodeWithContentDescription("/storage/emulated/0/Clients/Bot").assertIsDisplayed()
-            compose.onNodeWithText("Clients/Bot").performClick()
+            nestedFolder.assertIsDisplayed().performClick()
             compose.onNodeWithText("Clear working folder").performScrollTo().performClick()
-            compose.waitUntil(10_000) { !projects.value && chat.uiState.value.currentSessionWorkspaceId == null }
+            val unboundFolder = compose.onNodeWithContentDescription("Projects")
+            compose.waitUntil(10_000) { unboundFolder.isDisplayed() }
+            nestedFolder.assertDoesNotExist()
+            assertEquals(false, projects.value)
+            assertEquals(null, chat.uiState.value.currentSessionWorkspaceId)
             assertEquals(null, runBlocking { sessions.loadSelected(null).workspaceId })
+
             compose.runOnIdle { chat.resumeSession(nestedId) }
-            compose.waitUntil(10_000) { chat.uiState.value.projectIdentity == nestedTree.toString() }
-            compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
+            // A session binding becomes visible to direct ViewModel reads before
+            // collectAsState and the transitioning composer have displayed it.
+            compose.waitUntil(10_000) { nestedFolder.isDisplayed() }
+            assertEquals(nestedId, chat.uiState.value.currentSessionId)
+            assertEquals(nestedTree.toString(), chat.uiState.value.projectIdentity)
+            assertEquals(nestedTree.toString(), runBlocking { sessions.loadSelected(null).workspaceId })
+            val grants = app.contentResolver.persistedUriPermissions
+                .filter { it.isReadPermission && it.isWritePermission }.map { it.uri }.toSet()
+            assertEquals(setOf(parentTree, nestedTree), grants.intersect(setOf(parentTree, nestedTree)))
         } finally {
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
