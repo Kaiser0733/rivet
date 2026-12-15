@@ -30,15 +30,8 @@ import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import javax.crypto.spec.SecretKeySpec
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import org.junit.After
-import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -53,10 +46,6 @@ import org.robolectric.annotation.Config
 class ChatAutonomyIndicatorTest {
     @get:Rule val compose = createComposeRule()
 
-    @Before fun useTestDispatcher() = Dispatchers.setMain(Dispatchers.Unconfined)
-
-    @After fun restoreDispatcher() = Dispatchers.resetMain()
-
     private fun chatViewModel(app: Application, sessions: CodingSessions = CodingSessions(app)) =
         ChatViewModel(app, sessions, ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
             { _, _ -> error("This fixture does not send a turn") })
@@ -68,12 +57,13 @@ class ChatAutonomyIndicatorTest {
         val mode = mutableStateOf(AutonomyMode.Ask)
         val width = mutableStateOf(320.dp)
         try {
-            runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready } } }
             compose.setContent {
                 Box(Modifier.size(width.value, 540.dp)) {
                     ChatScreen(chat, providers, {}, {}, {}, autonomyMode = mode.value)
                 }
             }
+            val composerField = compose.onNode(hasSetTextAction())
+            compose.waitUntil(15_000) { composerField.isDisplayed() && chat.uiState.value.ready }
             for (laneWidth in listOf(320.dp, 720.dp)) {
                 compose.runOnIdle { width.value = laneWidth; mode.value = AutonomyMode.Ask }
                 // Warm the first layout in both indicator states so a delayed inset pass
@@ -130,16 +120,19 @@ class ChatAutonomyIndicatorTest {
         val width = mutableStateOf(720.dp)
         val projects = mutableStateOf(false)
         try {
-            val ready = runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading } } }
-            assertEquals(ready.error, parentTree.toString(), ready.currentSessionWorkspaceId)
             compose.setContent {
                 Box(Modifier.size(width.value, 540.dp)) {
                     if (projects.value) ProjectsScreen(chat) { projects.value = false }
                     else ChatScreen(chat, providers, {}, {}, { projects.value = true })
                 }
             }
-            compose.onNodeWithContentDescription("/storage/emulated/0/Bot").assertIsDisplayed()
-            compose.onNodeWithText("/Bot").assertIsDisplayed()
+            // Drive the real Android UI dispatcher instead of running ViewModel and
+            // Compose continuations on whichever IO thread finishes a query first.
+            val parentFolder = compose.onNode(hasText("/Bot") and
+                hasContentDescription("/storage/emulated/0/Bot"))
+            compose.waitUntil(15_000) { parentFolder.isDisplayed() }
+            val ready = chat.uiState.value
+            assertEquals(ready.error, parentTree.toString(), ready.currentSessionWorkspaceId)
             val nestedFolder = compose.onNode(hasText("Clients/Bot") and
                 hasContentDescription("/storage/emulated/0/Clients/Bot"))
             compose.runOnIdle { chat.resumeSession(nestedId) }
