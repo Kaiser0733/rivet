@@ -35,6 +35,20 @@ class HContextCardJiTTest {
         assertFalse("page text read" in card(rows() + rows(empty).drop(1)))
     }
 
+    @Test fun exhaustedQuotaDoesNotCancelEvidenceThatARunIsActive() {
+        val observed = rows("""{"url":"$url","text":"Space remaining: 0 h. Trial 42 running at step 31/50."}""")
+        val live = RuntimeSnapshot.live(facts, observed, emptyList(), page, "chat")
+        val projection = modelMessages(observed + RuntimeSnapshot.updates(observed, "tree", live),
+            "tree", true, freezeSentPrefix = true)
+        val receipt = projection.flatMap { it.toolResults }.single().content
+        assertEquals(observed.last().toolResults.single().content, receipt)
+        val current = projection.last().text
+        assertTrue(current, "Zero quota does not mean a job stopped" in current)
+        assertTrue(current, "quota: unknown" in current && "step: unknown" in current)
+        assertFalse("31/50" in current)
+        assertEquals(facts, RuntimeSnapshot.live(live, emptyList(), emptyList(), null, null))
+    }
+
     @Test fun aNewHumanTurnCannotRecycleThePreviousReadOrProcess() {
         val next = rows() + AgentMessage.user("New topic.")
         assertFalse("sample.invalid" in card(next))

@@ -57,6 +57,9 @@ internal object RuntimeSnapshot {
         append(" | account: unknown | quota: unknown")
         append("\nRun/version: unknown | queue age: unknown | step: unknown")
         append("\nGPU/start/ETA/cancellations/score/checkpoint/artifact: unknown.")
+        if (facts.browserEvidence == BrowserEvidence.Read) {
+            append("\nZero quota does not mean a job stopped. Verify status separately.")
+        }
         append("\nLocal jobs: ").append(facts.jobs.joinToString("; ").ifEmpty { "none verified" })
         if (facts.diagnostics.isNotBlank()) append('\n').append(facts.diagnostics)
     }
@@ -82,7 +85,8 @@ internal object RuntimeSnapshot {
     fun live(facts: Facts, currentTurn: List<AgentMessage>, active: List<ManagedProcessInfo>,
              browser: BrowserUiState?, session: String?): Facts {
         val start = currentTurn.indexOfLast { it.isHumanUserTurn }
-        if (session == null || start < 0) return facts
+        if (session == null || start < 0) return facts.copy(
+            browserOrigin = null, browserEvidence = BrowserEvidence.Unknown, jobs = emptyList())
         val results = (currentTurn.lastIndex downTo start + 1).asSequence()
             .filter { currentTurn[it].role == AgentRole.Assistant && currentTurn[it].toolCalls.isNotEmpty() }
             .flatMap { currentTurn.receiptsForCallsAt(it).values.toList().asReversed().asSequence() }
