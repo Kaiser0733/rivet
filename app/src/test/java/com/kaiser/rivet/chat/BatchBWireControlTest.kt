@@ -25,6 +25,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -41,10 +42,12 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28])
 class BatchBWireControlTest {
     @Test fun projectReadThenChatOnlyAttachmentUsesOnlyTheExistingWire() = checkOrdinaryRequests()
+    @Test fun eligibleCoordinatorAddsExactlyOneStableAlarmSuffixAndChatOnlyNeverDoes() =
+        checkOrdinaryRequests(cloudRoute = true)
 }
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-internal fun checkOrdinaryRequests(prepare: suspend (ChatViewModel) -> Unit = {}) = runBlocking {
+internal fun checkOrdinaryRequests(cloudRoute: Boolean = false, prepare: suspend (ChatViewModel) -> Unit = {}) = runBlocking {
     val app = RuntimeEnvironment.getApplication()
     val providerId = "com.kaiser.rivet.batch-b-wire"
     val tree = DocumentsContract.buildTreeDocumentUri(providerId, "root")
@@ -79,9 +82,11 @@ internal fun checkOrdinaryRequests(prepare: suspend (ChatViewModel) -> Unit = {}
         reply("""{"choices":[{"delta":{"content":"First done."},"finish_reason":"stop"}]}""")
         reply("""{"choices":[{"delta":{"content":"Second done."},"finish_reason":"stop"}]}""")
         Dispatchers.setMain(Dispatchers.Unconfined)
+        // Exercise cloud eligibility while the entire HTTP transport stays on the loopback fixture.
+        val route = if (cloudRoute) config.copy(baseUrl = "https://example.invalid/v1") else config
         val vm = ChatViewModel(app, sessions,
-            ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "fixture-only") },
-            { route, key -> OpenAiCompatibleClient(route, key) })
+            ProviderRuntimeSource { ProviderRuntimeResult.Ready(route, "fixture-only") },
+            { _, key -> OpenAiCompatibleClient(config, key) })
         try {
             suspend fun send(prompt: String, answer: String) {
                 assertTrue(vm.send(prompt))
@@ -99,7 +104,7 @@ internal fun checkOrdinaryRequests(prepare: suspend (ChatViewModel) -> Unit = {}
             }.getValue(id).single()
             send("Look only at my attachment.", "Second done.")
 
-            checkCapturedRequests(server, picked.name)
+            checkCapturedRequests(server, picked.name, cloudRoute)
         } finally {
             vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             vm.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
@@ -108,7 +113,7 @@ internal fun checkOrdinaryRequests(prepare: suspend (ChatViewModel) -> Unit = {}
     }
 }
 
-private fun checkCapturedRequests(server: MockWebServer, attachment: String) {
+private fun checkCapturedRequests(server: MockWebServer, attachment: String, cloudRoute: Boolean) {
     assertEquals(3, server.requestCount)
     val bodies = List(3) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8() }
     assertTrue("The tool result must reach the second request", "Pear tree" in bodies[1])
@@ -152,12 +157,26 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String) {
             assertFalse("Unused $marker appeared on request $i", body.contains(marker))
         }
         val timed = body.replace(clock, "Current time: fixture.")
-        val fixed = if (i == 2) timed else beforeSnapshot(timed)
-        val tools = requests[i].getValue("tools").jsonArray.size
+        val menu = requests[i].getValue("tools").jsonArray
+        val tools = menu.size
+        val alarms = cloudRoute && i != 2
+        assertEquals(if (alarms) 57 else if (i == 2) 1 else 54, tools)
+        // H changes the eligible tool prefix once. Verify every byte of the new suffix
+        // independently before comparing all previously pinned fields and tool order.
+        val originalMenu = if (!alarms) timed else {
+            val suffix = menu.takeLast(3)
+            assertEquals(listOf("set_alarm", "list_alarms", "cancel_alarm"),
+                suffix.map { it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content })
+            val bytes = suffix.joinToString(",")
+            assertEquals("26bd9b0e10a46b7af2d90cb4d064bad2e8cd9163a4c32deebfca39fab3b1e0a0",
+                WorkspaceText.sha256(bytes.encodeToByteArray()))
+            assertTrue(",$bytes]" in timed)
+            timed.replaceFirst(",$bytes]", "]")
+        }
+        val fixed = if (i == 2) originalMenu else beforeSnapshot(originalMenu)
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
         val bytes = fixed.encodeToByteArray().size
         println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
-        assertEquals(listOf(54, 54, 1)[i], tools)
         assertEquals(listOf(21787, 22168, 1183)[i], bytes)
         // Undo only Batch C's approved run_command delta; keep the previous full-body hashes.
         val prior = if (i == 2) fixed else fixed
