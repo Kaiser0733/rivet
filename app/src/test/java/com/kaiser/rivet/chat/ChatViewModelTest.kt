@@ -320,6 +320,15 @@ class ChatViewModelTest {
         viewModel.send("B")
         awaitProject(viewModel) { it.streaming }
 
+        viewModel.clearWorkingFolder(firstId)
+        assertEquals(b.currentSessionId, viewModel.uiState.value.currentSessionId)
+        viewModel.clearWorkingFolder(requireNotNull(b.currentSessionId))
+        val unbound = awaitProject(viewModel) { !it.projectLoading && it.currentSessionWorkspaceId == null }
+        assertNull(unbound.projectIdentity)
+        assertNull(unbound.projectName)
+        assertTrue(unbound.messages.isEmpty())
+        assertEquals(unbound.currentSessionId, CodingSessions(app).loadSelected(null).id)
+
         viewModel.resumeSession(firstId)
         val back = awaitProject(viewModel) { it.currentSessionId == firstId }
         assertTrue("viewing B must not stop A", back.streaming)

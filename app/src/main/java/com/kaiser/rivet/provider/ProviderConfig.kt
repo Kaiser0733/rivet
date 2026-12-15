@@ -150,6 +150,7 @@ data class ProviderConfig(
     val inputLearning: Map<String, Map<InputModality, VisionLearning>> = emptyMap(),
     /** Models that answered a replayed reasoning block with a request error. */
     val reasoningReplayBlocked: Set<String> = emptySet(),
+    val chatModelIds: Set<String>? = null,
 )
 
 fun parseTokenCount(raw: String): Int? {
@@ -434,6 +435,7 @@ fun ProviderConfig.withEndpoint(type: ProviderType, baseUrl: String): ProviderCo
     visionLearning = emptyMap(),
     imageCountLearning = emptyMap(),
     rememberedModels = emptyMap(),
+    chatModelIds = null,
     unavailableModels = emptySet(),
     inputLearning = emptyMap(),
     reasoningReplayBlocked = emptySet(),

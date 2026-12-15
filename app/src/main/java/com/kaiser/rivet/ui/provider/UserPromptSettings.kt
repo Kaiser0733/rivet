@@ -1,6 +1,13 @@
 package com.kaiser.rivet.ui.provider
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -34,6 +42,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun UserPromptSettings(
     sessionId: String?,
@@ -74,66 +83,84 @@ internal fun UserPromptSettings(
         catch (_: Exception) { null }
     }
 
+    val dirty = mode != saved?.mode || (mode == UserPromptMode.Custom && draft != saved?.text)
+    val valid = mode != null && (mode != UserPromptMode.Custom || draft.isNotEmpty())
     DetailScroll {
-        Text(stringResource(R.string.user_prompt_description))
-        Column(Modifier.selectableGroup()) {
-            for (choice in UserPromptMode.entries) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .selectable(mode == choice, enabled = !busy && !loading,
-                            role = Role.RadioButton, onClick = {
-                            mode = choice
-                            status = null
-                            error = null
-                        }),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    RadioButton(selected = mode == choice, onClick = null)
-                    Text(stringResource(choice.label()))
+        Text(stringResource(R.string.user_prompt_description), modifier = Modifier.padding(bottom = 12.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.selectableGroup().padding(8.dp)) {
+                for (choice in UserPromptMode.entries) {
+                    val selected = mode == choice
+                    val fill = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.surfaceContainer
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                            .background(fill).selectable(selected, enabled = !busy && !loading,
+                                role = Role.RadioButton, onClick = {
+                                    mode = choice
+                                    status = null
+                                    error = null
+                                }).padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RadioButton(selected = selected, onClick = null)
+                        Text(stringResource(choice.label()))
+                    }
                 }
             }
         }
         if (mode == UserPromptMode.Custom) {
+            Text("The model and workers on the same provider see this text. Keep keys out.",
+                modifier = Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(
                 value = draft, onValueChange = { draft = it; error = null; status = null },
                 modifier = Modifier.fillMaxWidth(), enabled = !busy, minLines = 3, maxLines = 7,
                 label = { Text(stringResource(R.string.user_prompt_editor)) },
             )
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        status?.let { Text(it) }
-        RivetOutlinedButton(enabled = mode != null && !busy && !loading, onClick = {
-            val next = try { UserPromptChoice.edited(requireNotNull(mode), draft) }
-            catch (_: IllegalArgumentException) { error = invalid; null }
-            if (next != null) {
-                busy = true
-                error = null
-                scope.launch {
-                    try {
-                        store.save(next)
-                        saved = next
-                        mode = next.mode
-                        draft = next.text
-                        status = savedLabel
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { error = failed }
-                    finally { busy = false }
+        error?.let { Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error) }
+        status?.let { Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.primary) }
+        FlowRow(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RivetOutlinedButton(enabled = dirty && valid && !busy && !loading, onClick = {
+                val next = try { UserPromptChoice.edited(requireNotNull(mode), draft) }
+                catch (_: IllegalArgumentException) { error = invalid; null }
+                if (next != null) {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        try {
+                            store.save(next)
+                            saved = next
+                            mode = next.mode
+                            draft = next.text
+                            status = savedLabel
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { error = failed }
+                        finally { busy = false }
+                    }
                 }
-            }
-        }) { Text(stringResource(R.string.user_prompt_save)) }
-        TextButton(enabled = saved != null && !busy, onClick = {
-            mode = saved?.mode
-            draft = saved?.text.orEmpty()
-            error = null
-            status = null
-        }) { Text(stringResource(R.string.provider_cancel)) }
+            }) { Text(stringResource(R.string.user_prompt_save)) }
+            TextButton(enabled = dirty && saved != null && !busy, onClick = {
+                mode = saved?.mode
+                draft = saved?.text.orEmpty()
+                error = null
+                status = null
+            }) { Text(stringResource(R.string.provider_cancel)) }
+        }
         if (sessionId != null) {
             val currentLabel = applied?.mode?.let { stringResource(it.label()) }
                 ?: stringResource(R.string.user_prompt_unknown)
-            Text(stringResource(R.string.user_prompt_current, currentLabel))
-            Text(stringResource(R.string.user_prompt_apply_hint), style = MaterialTheme.typography.bodySmall)
-            RivetOutlinedButton(enabled = canApply && !busy && saved != null && saved != applied,
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(stringResource(R.string.user_prompt_current, currentLabel), Modifier.padding(top = 16.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.titleSmall)
+            if (saved == null || saved == applied) return@DetailScroll
+            Text(if (dirty) "Save or cancel your edits first." else stringResource(R.string.user_prompt_apply_hint),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            RivetOutlinedButton(enabled = !dirty && canApply && !busy,
                 onClick = {
                     val confirmed = saved
                     if (confirmed != null) {

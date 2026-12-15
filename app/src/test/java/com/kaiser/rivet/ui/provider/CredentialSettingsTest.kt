@@ -49,7 +49,11 @@ class CredentialSettingsTest {
             }
             compose.onNodeWithText("Account & providers").assertIsDisplayed()
             compose.onNodeWithText("Credentials").performScrollTo().performClick()
-            compose.onNodeWithText("Credential card unavailable · isolation not verified").assertIsDisplayed()
+            compose.onNodeWithText("How to use").assertIsDisplayed()
+            compose.onNodeWithText("No keys or network requests.").assertDoesNotExist()
+            compose.onNodeWithText("How to use").performClick()
+            compose.onNodeWithText("No keys or network requests.").assertIsDisplayed()
+            compose.onNodeWithText("How to use").performClick()
             compose.onNodeWithText("demo-owner/sample-project").assertIsDisplayed()
             compose.onNode(hasSetTextAction()).assertDoesNotExist()
             compose.onNodeWithText("Use once").assertDoesNotExist()

@@ -26,7 +26,7 @@ class SidebarSettingsTest {
         var opened = 0
         try {
             compose.setContent {
-                RivetSidebar(chat, null, true, {}, {}, {}, {}, {}, { opened++ })
+                RivetSidebar(chat, null, true, {}, {}, {}, {}, {}, {}, { opened++ })
             }
             compose.onNodeWithText("Settings").assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(1, opened) }
@@ -37,7 +37,7 @@ class SidebarSettingsTest {
     @Test fun sidebarOffersAClickableCoffeeLink() {
         val chat = ChatViewModel(RuntimeEnvironment.getApplication())
         try {
-            compose.setContent { RivetSidebar(chat, null, true, {}, {}, {}, {}, {}, {}) }
+            compose.setContent { RivetSidebar(chat, null, true, {}, {}, {}, {}, {}, {}, {}) }
             compose.onNodeWithText("Buy Me a Coffee").assertIsDisplayed().assertHasClickAction()
         } finally {
             chat.viewModelScope.cancel()

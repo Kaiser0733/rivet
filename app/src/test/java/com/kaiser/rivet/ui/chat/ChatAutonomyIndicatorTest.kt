@@ -10,6 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import com.kaiser.rivet.ui.workspace.ProjectsScreen
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -123,11 +126,15 @@ class ChatAutonomyIndicatorTest {
         val chat = chatViewModel(app, sessions)
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         val width = mutableStateOf(720.dp)
+        val projects = mutableStateOf(false)
         try {
             val ready = runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading } } }
             assertEquals(ready.error, parentTree.toString(), ready.currentSessionWorkspaceId)
             compose.setContent {
-                Box(Modifier.size(width.value, 540.dp)) { ChatScreen(chat, providers, {}, {}, {}) }
+                Box(Modifier.size(width.value, 540.dp)) {
+                    if (projects.value) ProjectsScreen(chat) { projects.value = false }
+                    else ChatScreen(chat, providers, {}, {}, { projects.value = true })
+                }
             }
             compose.onNodeWithContentDescription("/storage/emulated/0/Bot").assertIsDisplayed()
             compose.onNodeWithText("/Bot").assertIsDisplayed()
@@ -141,6 +148,13 @@ class ChatAutonomyIndicatorTest {
             compose.runOnIdle { width.value = 320.dp }
             compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
             compose.onNodeWithContentDescription("/storage/emulated/0/Clients/Bot").assertIsDisplayed()
+            compose.onNodeWithText("Clients/Bot").performClick()
+            compose.onNodeWithText("Clear working folder").performScrollTo().performClick()
+            compose.waitUntil(10_000) { !projects.value && chat.uiState.value.currentSessionWorkspaceId == null }
+            assertEquals(null, runBlocking { sessions.loadSelected(null).workspaceId })
+            compose.runOnIdle { chat.resumeSession(nestedId) }
+            compose.waitUntil(10_000) { chat.uiState.value.projectIdentity == nestedTree.toString() }
+            compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
         } finally {
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()

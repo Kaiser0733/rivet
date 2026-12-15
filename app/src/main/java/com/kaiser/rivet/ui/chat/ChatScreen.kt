@@ -207,7 +207,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                onSendFeedback: () -> Unit = {}, onAutonomyChange: (AutonomyMode) -> Unit = {},
                autonomyMode: AutonomyMode = AutonomyMode.Ask,
                onOpenWorker: ((String) -> Unit)? = null,
-               onOpenTools: () -> Unit = {}, onOpenChess: () -> Unit = {}) {
+               onOpenChess: () -> Unit = {}) {
     val state by chatViewModel.uiState.collectAsState()
     val workers by chatViewModel.subagents.collectAsState()
     val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
@@ -355,8 +355,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     autonomyMode = autonomyMode,
                     canStartChat = canStartChat,
                     onOpenSidebar = onOpenSidebar,
-                    onOpenTools = onOpenTools,
-                    alarm = { AlarmControl(chatViewModel, state) },
                     onNewChat = chatViewModel::newSession,
                 )
 
@@ -559,7 +557,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
 
 @Composable
 private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: Boolean, onOpenSidebar: () -> Unit,
-                       onOpenTools: () -> Unit, alarm: @Composable () -> Unit, onNewChat: () -> Unit) {
+                       onNewChat: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onOpenSidebar) {
@@ -579,10 +577,6 @@ private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: 
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        IconButton(onClick = onOpenTools) {
-            Icon(painterResource(R.drawable.ic_tools), "Open tools")
-        }
-        alarm()
         IconButton(onClick = onNewChat, enabled = canStartChat) {
             Icon(painterResource(R.drawable.ic_new_chat), stringResource(R.string.new_conversation))
         }

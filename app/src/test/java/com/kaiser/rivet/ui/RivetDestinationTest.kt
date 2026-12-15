@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RivetDestinationTest {
+    @Test fun chessIsASiblingOfTools() {
+        assertEquals(RivetDestination.Chat, RivetDestination.Chess.backDestination())
+    }
+
     @Test fun terminalAndWorkerBackReturnToTools() {
         assertEquals(RivetDestination.Tools, RivetDestination.Terminal.backDestination())
         assertEquals(RivetDestination.Tools, RivetDestination.Workers.backDestination())

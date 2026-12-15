@@ -133,7 +133,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         // settings sheet are booleans, so a swipe-close or a Back-close cannot disagree
         // with a separate flag.
         var destination by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
-        var chessReturn by rememberSaveable { mutableStateOf(RivetDestination.Tools) }
+        var chessReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var workerBackDestination by rememberSaveable { mutableStateOf(RivetDestination.Tools) }
         var modelsReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var installReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
@@ -340,6 +340,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                                         else chatViewModel.browser.userOpen()
                                                     }
                                                 },
+                                                onOpenChess = { closeSidebarThen(openChess) },
                                                 onOpenModels = { closeSidebarThen(openModels) },
                                                 onOpenSettings = { closeSidebarThen(openSettings) },
                                                 onBuyMeCoffee = {
@@ -354,7 +355,6 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     ChatScreen(chatViewModel, providersViewModel,
                                         onOpenSettings = openSettings,
                                         onOpenSidebar = openHistory,
-                                        onOpenTools = openTools,
                                         onOpenChess = openChess,
                                         onSendFeedback = sendFeedback,
                                         onAutonomyChange = requestAutonomy,
@@ -376,7 +376,6 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     terminal = chatViewModel.terminalSession,
                                     onBack = { destination = RivetDestination.Chat },
                                     onOpenTerminal = { destination = RivetDestination.Terminal },
-                                    onOpenChess = openChess,
                                     onOpenWorkers = selected?.let { worker ->
                                         {
                                             workerBackDestination = RivetDestination.Tools

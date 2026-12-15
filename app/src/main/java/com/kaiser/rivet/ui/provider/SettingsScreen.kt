@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -138,6 +137,8 @@ fun SettingsScreen(
     userPromptChat: com.kaiser.rivet.chat.ChatViewModel? = null,
 ) {
     val state by viewModel.listState.collectAsState()
+    val testBuild = stringResource(R.string.test_build_id)
+    val buildLabel = if (testBuild.isBlank()) versionName else "$versionName · $testBuild"
     val subagentState by viewModel.subagentPoolState.collectAsState()
     val subagentError by viewModel.subagentPoolError.collectAsState()
     val gitHubState by viewModel.gitHubState.collectAsState()
@@ -212,7 +213,7 @@ fun SettingsScreen(
                             skillSummary = skillCountSummary(skillCatalog),
                             memorySummary = if (hasProject) "${memoryLines.size} saved" else "No project",
                             browserMemorySummary = browserLimit.label,
-                            versionSummary = versionName,
+                            versionSummary = buildLabel,
                             onSelect = {
                                 agentFromMemory = false
                                 section = it
@@ -327,7 +328,7 @@ fun SettingsScreen(
                     }
                     SettingsSection.Updates -> DetailScroll { UpdatesSection(versionName) }
                     SettingsSection.About -> AboutDetail(
-                        versionName = versionName,
+                        versionName = buildLabel,
                         onShowUsage = { section = SettingsSection.Usage },
                         onOpenUpdates = { section = SettingsSection.Updates },
                     )
@@ -773,7 +774,6 @@ private fun ProviderDetail(
     setup: @Composable () -> Unit,
     onOpenGitHub: () -> Unit,
 ) {
-    val headingColor = MaterialTheme.colorScheme.onSurfaceVariant
     val presets = listOf(
         ProviderType.OpenAiCompatible,
         ProviderType.OpenAi,
@@ -799,36 +799,39 @@ private fun ProviderDetail(
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(vertical = 8.dp)) }
         }
-        item {
-            UtilityLead(R.drawable.ic_profile, active?.name ?: "Connect a provider",
-                active?.model?.takeIf { it.isNotBlank() }) {
-                if (active?.type == ProviderType.Local) {
+        if (active != null) item(key = "active") {
+            UtilityFold(R.drawable.ic_profile, displaySafeText(active.name),
+                "Active · " + displaySafeText(active.model), contentStartPadding = 8.dp) {
+                if (active.type == ProviderType.Local) {
                     Text("Managed in Models", style = MaterialTheme.typography.bodySmall)
-                } else if (active != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onEdit(active.id) }) { Text("Edit connection") }
-                        TextButton(onClick = { onDelete(active) }) { Text("Remove provider") }
+                } else {
+                    RivetOutlinedButton(onClick = { onEdit(active.id) },
+                        modifier = Modifier.fillMaxWidth()) { Text("Change model or connection") }
+                    TextButton(onClick = { onDelete(active) }) {
+                        Text("Remove provider", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
         }
-        item(key = "provider-setup") { setup() }
-        item { SectionListItem(R.drawable.ic_files, "GitHub", "", onOpenGitHub, true) }
-        if (saved.isNotEmpty()) {
-            item { SectionHeading("Other saved providers", Modifier.padding(top = 16.dp, bottom = 4.dp), color = headingColor) }
-            items(saved, key = { it.id }) { provider ->
-                ProviderRow(provider, isActive = false,
-                    onSelect = { onSelect(provider) },
-                    onEdit = { onEdit(provider.id) },
-                    onDelete = { onDelete(provider) })
+        if (saved.isNotEmpty()) item(key = "saved") {
+            UtilityFold(R.drawable.ic_models, "Other providers", saved.size.toString(), contentStartPadding = 4.dp) {
+                saved.forEach { provider ->
+                    ProviderRow(provider, isActive = false,
+                        onSelect = { onSelect(provider) },
+                        onEdit = { onEdit(provider.id) },
+                        onDelete = { onDelete(provider) })
+                }
             }
         }
-        item {
-            SectionHeading("Add a provider", Modifier.padding(top = 24.dp, bottom = 8.dp), color = headingColor)
+        item(key = "provider-setup") {
+            UtilityFold(R.drawable.ic_settings, "Add a provider", contentStartPadding = 8.dp) {
+                setup()
+                presets.forEach { type ->
+                    UtilityRow(R.drawable.ic_profile, typeDisplayName(type), onClick = { onNewProvider(type) })
+                }
+            }
         }
-        items(presets, key = { it.name }) { type ->
-            UtilityRow(R.drawable.ic_profile, typeDisplayName(type), onClick = { onNewProvider(type) })
-        }
+        item { SectionListItem(R.drawable.ic_files, "GitHub", "", onOpenGitHub, false) }
     }
 }
 
@@ -1013,14 +1016,14 @@ private fun ProviderRow(
         ) {
             RadioButton(selected = isActive, onClick = if (isActive) null else onSelect)
             Column(Modifier.weight(1f).padding(start = 4.dp, end = 4.dp)) {
-                Text(provider.name, style = MaterialTheme.typography.titleSmall,
+                Text(displaySafeText(provider.name), style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface)
                 val providerDetail = if (provider.type == ProviderType.Local) {
                     "${typeDisplayName(provider.type)} · installed model"
                 } else {
                     "${typeDisplayName(provider.type)} · ${provider.model}"
                 }
-                Text(providerDetail, style = MaterialTheme.typography.bodySmall,
+                Text(displaySafeText(providerDetail), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (provider.type == ProviderType.Local) {
                     Text("Managed in Models", style = MaterialTheme.typography.labelSmall,

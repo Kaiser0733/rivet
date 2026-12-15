@@ -34,6 +34,7 @@ import com.kaiser.rivet.credential.MockGitHubReply
 import com.kaiser.rivet.credential.MockReceipt
 import com.kaiser.rivet.ui.RivetOutlinedButton
 import com.kaiser.rivet.ui.UtilityLead
+import com.kaiser.rivet.ui.UtilityFold
 
 @Composable
 internal fun CredentialSettings() {
@@ -54,13 +55,15 @@ internal fun CredentialSettings() {
     }
     DetailScroll {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Credential card unavailable · isolation not verified", style = MaterialTheme.typography.titleSmall)
-            Text("Rivet can’t yet keep a live key separate from its terminal.",
-                style = MaterialTheme.typography.bodyMedium)
             UtilityLead(R.drawable.ic_profile, "GitHub · offline demo", card.repository) {
-                Text("This demo uses no key and makes no network or AI calls.")
+                Text("Live credentials are off. Rivet can’t isolate keys from the terminal.",
+                    style = MaterialTheme.typography.bodyMedium)
             }
-            Text("Simulate a metadata check", style = MaterialTheme.typography.titleSmall)
+            UtilityFold(R.drawable.ic_info, "How to use", contentStartPadding = 12.dp) {
+                Text("Pick a response, then review the simulated check. Choose Use once to see the result.")
+                Text("No keys or network requests.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("Simulated response", style = MaterialTheme.typography.titleSmall)
             Column(Modifier.selectableGroup()) {
                 for (option in MockGitHubReply.entries) {
                     Row(

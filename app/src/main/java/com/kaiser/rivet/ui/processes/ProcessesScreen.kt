@@ -88,7 +88,6 @@ internal fun ToolsScreen(
     terminal: InteractiveTerminalSession,
     onBack: () -> Unit,
     onOpenTerminal: () -> Unit,
-    onOpenChess: () -> Unit,
     onOpenWorkers: (() -> Unit)?,
     checkpoints: List<RunCheckpointInfo>,
     onRestoreCheckpoint: (String, Boolean) -> Unit,
@@ -108,10 +107,7 @@ internal fun ToolsScreen(
     }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.statusBarsPadding().navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { RivetPageHeader("Tools", onBack) }
-                RivetOutlinedButton(onClick = onOpenChess) { Text("Chess") }
-            }
+            RivetPageHeader("Tools", onBack)
             val actions: LazyListScope.() -> Unit = {
                 item {
                     UtilityLead(R.drawable.ic_processes, "Terminal",

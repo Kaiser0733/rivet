@@ -2,6 +2,7 @@ package com.kaiser.rivet.ui.provider
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasSetTextAction
@@ -70,6 +71,7 @@ class UserPromptSettingsTest {
             compose.onNodeWithText("Settings").performClick()
             compose.onNodeWithText("System prompt").performClick()
             awaitChoice("Defaults")
+            compose.onNodeWithText("Save for new chats").assertIsNotEnabled()
             compose.onNodeWithText("Blank").performClick()
             compose.onNodeWithText("Save for new chats").performScrollTo().performClick()
             compose.waitUntil(5_000) {

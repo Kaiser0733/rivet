@@ -5367,6 +5367,19 @@ class ChatViewModel internal constructor(
         }
     }
 
+    internal fun clearWorkingFolder(sessionId: String) {
+        val owner = selectedState
+        val state = owner.value
+        if (!state.ready || state.currentSessionId != sessionId || state.currentSessionWorkspaceId == null ||
+            state.projectLoading || state.undoing || state.recoveringProjectChanges || sessions == null) return
+
+        // A fresh session unsets the folder without moving or cancelling a live conversation.
+        owner.update { it.copy(projectLoading = true, projectError = null) }
+        changeSession() { store -> store.create(workspaceId = null) }?.invokeOnCompletion {
+            owner.update { it.copy(projectLoading = false) }
+        }
+    }
+
     fun newSession() {
         val binding = selectedState.value.currentSessionWorkspaceId
         changeSession { store ->

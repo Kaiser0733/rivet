@@ -27,7 +27,7 @@ class RunningToolsJiTTest {
     private fun openTools(processes: ManagedProcesses) {
         compose.setContent {
             val terminal = InteractiveTerminalSession(rememberCoroutineScope(), { error("Unexpected terminal") })
-            ToolsScreen(processes, terminal, {}, {}, {}, null, emptyList(), { _, _ -> }, null)
+            ToolsScreen(processes, terminal, {}, {}, null, emptyList(), { _, _ -> }, null)
         }
     }
 
