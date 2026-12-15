@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ComposerProjectScope
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
@@ -19,6 +20,10 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.http
 import com.kaiser.rivet.provider.providerClient
+import com.kaiser.rivet.runtime.CommandOutput
+import com.kaiser.rivet.runtime.CommandProcess
+import com.kaiser.rivet.runtime.RuntimeController
+import com.kaiser.rivet.storage.AutonomyStore
 import com.kaiser.rivet.storage.ProviderStore
 import com.kaiser.rivet.storage.SecretStore
 import com.kaiser.rivet.storage.SessionModelSelection
@@ -236,13 +241,39 @@ class AlarmPlanProjectTest {
         }
     }
 
-    private enum class Scenario { Read, Expired, WrongAccount, NoScope, LostGrant }
+    private enum class Scenario { Read, Shell, RoutineShell, Expired, WrongAccount, NoScope, LostGrant }
 
     @Test fun wakeReadsNewNotebookContentsOnlyFromTheGrantedProject() = checkWake(Scenario.Read)
+    @Test fun coldShellCanInspectTheProjectButDoesNotSilentlyApproveCommands() = checkWake(Scenario.Shell)
+    @Test fun coldBasicModeLaunchesAnAllowedCommandOnlyOnce() {
+        val settings = AutonomyStore(app)
+        val previous = runBlocking { settings.mode.first() }
+        try {
+            runBlocking { settings.setMode(AutonomyMode.BasicYolo) }
+            checkWake(Scenario.RoutineShell)
+        } finally {
+            runBlocking { settings.setMode(previous) }
+        }
+    }
+
     @Test fun expiredAccessDoesNotRefreshOrSend() = checkWake(Scenario.Expired)
     @Test fun aDifferentAccountCannotTakeOverTheWake() = checkWake(Scenario.WrongAccount)
     @Test fun withdrawnPlanScopeCannotBeReplacedWithAnApiKey() = checkWake(Scenario.NoScope)
     @Test fun lostProjectPermissionBlocksTheFirstWakePost() = checkWake(Scenario.LostGrant)
+
+    private fun observeCommands(vm: ChatViewModel, launches: MutableList<String>) {
+        val runtime = ChatViewModel::class.java.getDeclaredField("runtimeController")
+            .apply { isAccessible = true }.get(vm) as RuntimeController
+        runtime.commandProcess = object : CommandProcess() {
+            override suspend fun run(command: String, cwd: String, environment: Array<String>, timeoutMs: Long?,
+                                     onOutput: ((String, String) -> Unit)?, memoryCapBytes: Long?,
+                                     onChunk: ((Boolean, ByteArray, Int) -> Unit)?, onStarted: () -> Unit): CommandOutput {
+                launches.add(cwd)
+                onStarted()
+                return CommandOutput(0, "command-ok", "", false, false, false)
+            }
+        }
+    }
 
     private fun checkWake(case: Scenario) = runBlocking<Unit> {
         val store = ProviderStore(app, secrets, PreferenceDataStoreFactory.create(scope = disk) {
@@ -293,23 +324,46 @@ class AlarmPlanProjectTest {
         try {
             note.writeText("NEW_STATUS_482")
             when (case) {
-                Scenario.Read -> Unit
+                Scenario.Read, Scenario.Shell, Scenario.RoutineShell -> Unit
                 Scenario.Expired -> register(grant.copy(expiresInSec = 0))
                 Scenario.WrongAccount -> register(grant.copy(sub = "account-2"))
                 Scenario.NoScope -> register(grant.copy(scopes = listOf("openid")))
                 Scenario.LostGrant -> app.contentResolver.releasePersistableUriPermission(tree, access)
             }
             val ticket = armed.makeDue(cold.sessions)
-            response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"read","name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}""")
+            val launches = mutableListOf<String>()
+            val checkingShell = case == Scenario.Shell || case == Scenario.RoutineShell
+            if (checkingShell) {
+                response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"inspect","name":"list_processes","arguments":"{}"}}""")
+                response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"shell","name":"run_command","arguments":"{\"command\":\"pwd\"}"}}""")
+            } else response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"read","name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}""")
             response("""{"type":"response.output_text.delta","delta":"Read complete"}""")
             withTimeout(15_000) {
                 repeat(2) {
                     assertFalse(runAlarm(app, ticket.id, ticket.jobId, cold, { true }) {
                         ChatViewModel(app, cold.sessions, source, ::providerClient, runRegistry = cold, alarmRunner = true)
+                            .also { if (checkingShell) observeCommands(it, launches) }
                     })
                 }
             }
             val receipt = checkNotNull(AlarmStore(app, cold.sessions).read(id))
+            if (checkingShell) {
+                assertEquals(5, host.requestCount)
+                assertEquals(AlarmPhase.Completed, receipt.phase)
+                val results = cold.sessions.load(id).messages.flatMap { it.toolResults }.associateBy { it.callId }
+                val inspect = results.getValue("inspect")
+                assertTrue(inspect.content, !inspect.error && "processes" in inspect.content)
+                val shell = results.getValue("shell")
+                if (case == Scenario.Shell) {
+                    assertTrue(shell.content, shell.error && "alarm_review_required" in shell.content)
+                    assertTrue(launches.isEmpty())
+                } else {
+                    assertTrue(shell.content, !shell.error && "command-ok" in shell.content)
+                    assertEquals(1, launches.size)
+                }
+                assertNull(cold.approvals.pending.value)
+                return@runBlocking
+            }
             if (case != Scenario.Read) {
                 assertEquals(2, host.requestCount)
                 assertEquals(AlarmPhase.Blocked, receipt.phase)
@@ -326,6 +380,12 @@ class AlarmPlanProjectTest {
                 it["model"]?.jsonPrimitive?.content == plan.model })
             val tools = bodies[2].getValue("tools").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content }
             assertTrue("read_file" in tools && "set_alarm" !in tools)
+            val commands = setOf("run_command", "termux_command", "list_processes", "process_output")
+            fun shell(body: JsonObject) = body.getValue("tools").jsonArray.filter {
+                it.jsonObject.getValue("name").jsonPrimitive.content in commands
+            }
+            assertEquals(commands.size, shell(bodies.first()).size)
+            assertEquals(shell(bodies.first()), shell(bodies[2]))
             assertTrue("Not a new user request or approval" in bodies[2].toString())
             assertTrue(bodies.take(3).none { "NEW_STATUS_482" in it.toString() })
             assertTrue("NEW_STATUS_482" in bodies[3].toString())

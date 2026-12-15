@@ -68,7 +68,8 @@ class AlarmOsBoundaryTest {
                     val note = request.messages.single { it.provenance == MessageProvenance.Observation &&
                         "Read notebook Q7" in it.text }
                     assertTrue("late" in note.text)
-                    assertFalse(request.tools.any { it.name in setOf("set_alarm", "termux_command", "spawn_process") })
+                    assertTrue(request.tools.any { it.name == "termux_command" })
+                    assertFalse(request.tools.any { it.name in setOf("set_alarm", "phone_shot", "spawn_process") })
                     AgentResponse("Reply from background")
                 }
                 else -> error("unexpected extra request")

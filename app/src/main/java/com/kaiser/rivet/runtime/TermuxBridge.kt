@@ -61,6 +61,13 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         call: AgentToolCall,
         project: SafWorkspace?,
         resolveGrant: suspend (String) -> SafWorkspace,
+    ) = prepare(call, project, fromAlarm = false, resolveGrant)
+
+    internal fun prepare(
+        call: AgentToolCall,
+        project: SafWorkspace?,
+        fromAlarm: Boolean,
+        resolveGrant: suspend (String) -> SafWorkspace,
     ): PreparedAgentTool {
         val objectArgs = runCatching { Json.parseToJsonElement(call.arguments).jsonObject }.getOrNull()
         val args = runCatching {
@@ -78,7 +85,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         return PreparedAgentTool(call, AgentApprovalRequest(call, "Run in Termux?",
             args.command + (if (args.cwd.isEmpty()) "" else "\nIn folder: ${args.cwd}") +
                 "\nThis runs with full Termux-user powers, outside Rivet's sandbox. For a cloud folder, Rivet copies the selected cwd into Termux.",
-            dangerous = true)) {
+            dangerous = true), requiresNativeConsent = fromAlarm) {
             var target: Location? = null
             val result = try {
                 if (!installed()) TermuxRunResult(error = "termux_missing")

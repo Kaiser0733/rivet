@@ -49,7 +49,10 @@ internal data class AlarmTicket(
 
     fun event(at: Long): AgentMessage {
         val delay = ((at - due) / 1000).coerceAtLeast(0)
-        val text = "AI alarm · $timeLabel · ${delay}s late\nModel's own note: ${JsonPrimitive(message)}"
+        val text = "AI alarm · $timeLabel · ${delay}s late\n" +
+            "If browser tools are available, only public HTTPS text works here. " +
+            "No existing tabs or cookies. Report any action needing foreground review.\n" +
+            "Model's own note: ${JsonPrimitive(message)}"
         return InternalContext(kind = ALARM_CONTEXT, workspaceId = permit.workspace,
             content = text, digest = InternalContext.digest(text)).event()
     }

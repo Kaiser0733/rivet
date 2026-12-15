@@ -5,8 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.ApprovalDecision
+import com.kaiser.rivet.agent.ApprovalPolicy
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ComposerRoutePin
+import com.kaiser.rivet.runtime.TermuxBridge
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
 import java.time.ZoneId
@@ -29,6 +32,15 @@ class AlarmWakeEvidenceJiTTest {
     private val db by lazy { CodingSessions(app) }
     private val store by lazy { AlarmStore(app, db) }
     private val jobs get() = app.getSystemService(JobScheduler::class.java).allPendingJobs
+
+    @Test fun anAlarmCannotUseYoloToBypassReviewForTheExternalTerminal() {
+        val bridge = TermuxBridge(app)
+        val call = AgentToolCall("term", "termux_command", """{"command":"pwd"}""")
+        val wake = bridge.prepare(call, null, fromAlarm = true) { error("No grant") }
+        val direct = bridge.prepare(call, null) { error("No grant") }
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Yolo, wake))
+        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Yolo, direct))
+    }
 
     private suspend fun pending(): AlarmTicket {
         val session = checkNotNull(db.create(null).id)

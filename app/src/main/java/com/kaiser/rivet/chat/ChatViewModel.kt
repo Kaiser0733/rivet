@@ -3,6 +3,7 @@ package com.kaiser.rivet.chat
 import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmBudget
 import com.kaiser.rivet.alarm.AlarmCheckNotification
+import com.kaiser.rivet.alarm.AlarmJobStop
 import com.kaiser.rivet.alarm.AlarmPermit
 import com.kaiser.rivet.alarm.AlarmPhase
 import com.kaiser.rivet.alarm.AlarmStore
@@ -95,6 +96,7 @@ import com.kaiser.rivet.browser.BrowserBookmarkPath
 import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserTools
+import com.kaiser.rivet.browser.WakeBrowser
 import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.agent.SlashCommands
@@ -1294,8 +1296,16 @@ class ChatViewModel internal constructor(
         owner.alarmId = ticket.id
         owner.startTurnNow("AI alarm", retryingInterrupted = false, acceptedUser = event, alarm = ticket)
         val task = owner.job
+        var stop: String? = null
         try {
             task?.join()
+        } catch (e: CancellationException) {
+            stop = when (e) {
+                is AlarmJobStop -> e.reason
+                is kotlinx.coroutines.TimeoutCancellationException -> "timeout"
+                else -> "cancelled"
+            }
+            throw e
         } finally {
             val osStopped = !currentCoroutineContext().isActive
             withContext(NonCancellable) {
@@ -1308,6 +1318,7 @@ class ChatViewModel internal constructor(
                 if (owner.alarmId == ticket.id) owner.alarmId = null
                 val phase = alarms.read(id)?.takeIf { it.ticket == ticket }?.phase
                 if (phase == AlarmPhase.Claimed) {
+                    if (!ticket.probe && stop != null) alarms.trace(ticket) { it.copy(stop = stop) }
                     val done = ticket.probe && owner.value.error == null && !owner.userCancelled && !owner.pauseRequested &&
                         owner.activeMessages.lastOrNull()?.let {
                             it.role == AgentRole.Assistant && !it.interrupted && it.toolCalls.isEmpty() &&
@@ -3508,6 +3519,7 @@ class ChatViewModel internal constructor(
                     val browserProject = workspaceId ?: projectId.takeUnless { lostProject }
                     browserFor(browserProject).also { it.bindProject(browserProject ?: "unbound") }
                 }
+                val wakeBrowser = if (builtIn && !chatOnly && alarm?.probe == false) WakeBrowser(browserRouter) else null
                 fun browserWithFiles(inbox: File?) = runBrowser?.let {
                     BrowserTools(it, getApplication<Application>(), workspace, inbox, externalTurnId)
                 }
@@ -3697,8 +3709,7 @@ class ChatViewModel internal constructor(
                     .inActionScope(actionAuthority)
                 val metered = if (alarm == null) scoped else AlarmBudget(scoped) { answered ->
                     if (!alarm.probe) modelAlarms?.trace(alarm) {
-                        if (answered) it.copy(responseAt = System.currentTimeMillis())
-                        else it.copy(providerAt = System.currentTimeMillis())
+                        it.provider(answered, System.currentTimeMillis())
                     }
                 }
                 val grantPaths = folderGrants.filter { it.read }.map { it.toolPath }.sorted()
@@ -3706,9 +3717,10 @@ class ChatViewModel internal constructor(
                     val expected = capturedGrants[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
                     return grantedFolders.resolve(id, write, expected.grant.treeUri, expected.revision)
                 }
-                val prepareTermux = phone?.let {
-                    { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
-                }
+                val wakeTermux = alarm?.probe == false && !chatOnly && snapshot.config.type != ProviderType.Local
+                val prepareTermux = if (phone != null || wakeTermux) {
+                    { call: AgentToolCall -> termuxBridge.prepare(call, workspace, wakeTermux) { id -> liveGrant(id, write = true) } }
+                } else null
                 val capture = if (!builtIn || phone == null) null else turnSupport("phone capture") {
                     (getApplication<Application>() as? RivetApplication)?.phoneCapture
                 }
@@ -3911,8 +3923,12 @@ class ChatViewModel internal constructor(
                     else AgentToolExecutor.definitions.filter { it.name == "read_file" }
                 } else turnFileTools(workspace != null)
                 val tools = if (localToolBlock != null) emptyList() else
-                    (if (browserTools == null || chatOnly) emptyList() else BrowserTools.definitions) + workspaceTools +
-                    (if (phone == null) emptyList() else phoneTools(builtIn)) +
+                    (if (browserTools != null || wakeBrowser != null) BrowserTools.definitions else emptyList()) +
+                    workspaceTools + (when {
+                        phone != null -> phoneTools(builtIn)
+                        wakeTermux -> phoneTools(builtIn).filter { it.name == "termux_command" }
+                        else -> emptyList()
+                    }) +
                     (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
                     (if (!restrictedHistory && sessions != null) listOf(ArchiveRecall.definition) else emptyList()) +
                     (if (!restrictedHistory && sessionId != null) listOf(GoalTool.definition) else emptyList())
@@ -3952,7 +3968,7 @@ class ChatViewModel internal constructor(
                     } else null
                     val selectedTools = when {
                         alarm?.probe == true -> emptyList()
-                        alarm != null -> tools.filter { it.name in unattendedTools }
+                        alarm != null -> tools.filter { it.name in unattendedTools || it.name in BrowserTools.NAMES }
                         else -> tools + listOfNotNull(
                             PluginRegistry.definition.takeIf { pick?.tool == true && executor != null },
                         ) + if (alarmTool == null) emptyList() else AlarmTool.definitions
@@ -4323,6 +4339,7 @@ class ChatViewModel internal constructor(
                                         summary = "Searched the conversation archive")
                                 }
                             } else subagentTools?.prepare(call)
+                                ?: wakeBrowser?.prepare(call)
                                 ?: browserTools?.prepare(
                                     call = call,
                                     owner = RunCheckpointGate.COORDINATOR,
@@ -4357,6 +4374,10 @@ class ChatViewModel internal constructor(
                             }
                         },
                         requestApproval = { request ->
+                            if (alarm != null && ((getApplication<Application>() as? RivetApplication)?.phoneCapture?.rivetResumed != true ||
+                                    runRegistry.viewedOwner(alarm.session) !== owner)) {
+                                throw com.kaiser.rivet.agent.ApprovalUnavailable("alarm_review_required")
+                            }
                             val projectName = current.projectName?.takeIf { request.call.name == "remember" }
                             val title = listOfNotNull(owner.sessionDisplayName, projectName).joinToString(" · ")
                             approvals.await(request.copy(sessionId = sessionId, sessionTitle = title), owner)
@@ -4388,11 +4409,11 @@ class ChatViewModel internal constructor(
                             }
                         },
                         beforeMutation = { call ->
-                            if (externalMutation(call) || phone != null && call.name == "termux_command") null
+                            if (externalMutation(call) || prepareTermux != null && call.name == "termux_command") null
                             else checkpoints?.beforeMutation(RunCheckpointGate.COORDINATOR, call)
                         },
                         afterMutation = { call, result ->
-                            if (!externalMutation(call) && !(phone != null && call.name == "termux_command"))
+                            if (!externalMutation(call) && !(prepareTermux != null && call.name == "termux_command"))
                                 checkpoints?.afterMutation(RunCheckpointGate.COORDINATOR, call, result)
                         },
                         canUndoProjectDelete = { path -> checkpoints?.canUndoDelete(path) == true },
@@ -5613,7 +5634,7 @@ class ChatViewModel internal constructor(
         private val unattendedTools = setOf(
             "git_status", "git_diff", "list_directory", "read_file", "search_files", "read_tool_output",
             "write_file", "apply_patch", "create_file", "create_directory", "run_command", "present",
-            "download_file", GoalTool.NAME,
+            "download_file", "termux_command", "list_processes", "process_output", GoalTool.NAME,
         )
 
         internal fun forAlarm(app: Application, registry: SessionRunRegistry, ticket: AlarmTicket): ChatViewModel {

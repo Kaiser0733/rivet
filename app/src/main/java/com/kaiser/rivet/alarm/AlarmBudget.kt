@@ -18,7 +18,7 @@ internal class AlarmBudget(
     override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                      onDelta: (String) -> Unit): AgentResponse {
         check(request.purpose == RequestPurpose.Conversation && ++requests <= MAX_WAKE_REQUESTS)
-        if (requests == 1) progress(false)
+        progress(false)
         val response = withContext(SingleReply(MAX_SSE_RESPONSE_BYTES)) {
             downstream.streamAgent(request, onReasoning, onDelta)
         }

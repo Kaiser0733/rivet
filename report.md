@@ -1,8 +1,20 @@
+# H alarm tools · 15 December 2026
+
+The wake path removed browser and Termux tools, filtered out process inspection, and could wait for review in a hidden chat. It now offers a separate cookie-free public text reader for the built-in browser, keeps project commands and process reads under the chat's existing authority, and returns a review-needed result when the owner is offscreen. Alarm receipts count model requests and responses separately from a saved answer and record a delivered stop reason.
+
+**JiT:** Against `1a191ed1`, cold browser status and Termux were unavailable, project process inspection was missing, Ask hit the fixture deadline, and a cancelled second provider request left no follow-up count. The separate Basic mode case also failed on the parent with an unknown process tool. All 94 focused Kotlin/JUnit and Robolectric checks passed on the local overlay, including a single command launch with the native process stubbed, interruption, backend changes and blocked redirects. See [the walk](docs/qa/h-alarm-tools.md).
+
+No full build or phone test. The 17:45 terminal error code was not supplied. Neither earlier missed reply can be diagnosed retroactively. No live website, account, Termux app, handset timer, force-stop wake or delivery time was verified. Interactive sites, authenticated tabs and external commands needing review cannot run unattended. No automatic retries, new permissions or alarm rescheduling.
+
 # H · provider quota refusal · 15 December 2026
 
 Recognized provider limits end the turn without an automatic retry. The plan dialog and chat show a 5-hour or weekly window and local reset only when supported by the response. The failed stream receipt survives a second error frame. [Behaviour, controls and reproduction](docs/qa/h-quota.md).
 
 On parent `1a191ed1`, 9/31 checks failed, including the reported parse warning and a duplicate POST. Candidate: 31/31 focused checks, 140/140 provider controls on the host. No live quota, phone, full build, APK, merge or release. The original phone payload wasn't captured.
+
+# H · model switching · 15 December 2026
+
+An explicit model change continues the existing chat; old retries and alarm runs are not retargeted. [Behaviour and parent-red evidence](docs/qa/h-model-switch.md).
 
 # Skills settings lint fix · 14 December 2026
 

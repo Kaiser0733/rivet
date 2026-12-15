@@ -162,6 +162,8 @@ internal fun Context.networkReady(): Boolean = runCatching {
         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }.getOrDefault(false)
 
+internal class AlarmJobStop(val reason: String) : CancellationException(reason)
+
 class ModelAlarmJob : JobService() {
     companion object {
         private val active = ConcurrentHashMap.newKeySet<Int>()
@@ -195,13 +197,17 @@ class ModelAlarmJob : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        running.remove(params.jobId)?.let { active.remove(params.jobId); it.cancel() }
+        running.remove(params.jobId)?.let {
+            active.remove(params.jobId)
+            val reason = if (Build.VERSION.SDK_INT >= 31) "android-${params.stopReason}" else "android"
+            it.cancel(AlarmJobStop(reason))
+        }
         return true
     }
 
     override fun onDestroy() {
         active.removeAll(running.keys)
-        scope.cancel()
+        scope.cancel(AlarmJobStop("service-destroyed"))
         super.onDestroy()
     }
 }

@@ -165,9 +165,81 @@ class AlarmDeliveryTest {
             assertEquals(1, wake.messages.count { it.isHumanUserTurn })
             assertEquals(1, wake.messages.count { it.provenance == MessageProvenance.Observation &&
                 it.text.contains("AI alarm") && it.text.contains("Check the notebook") })
-            assertTrue(wake.tools.none { it.name == AlarmTool.NAME || it.name == "termux_command" ||
-                it.name == "spawn_subagent" || it.name.startsWith("browser_") })
+            assertTrue(wake.tools.none { it.name == AlarmTool.NAME || it.name == "phone_shot" ||
+                it.name == "spawn_subagent" || it.name == "open_app" })
         } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+    }
+
+    @Test fun coldWakeUsesAnEmptyPrivateReaderInsteadOfTakingTheForegroundTab() = fixture {
+        ticket = ticket.makeDue(db, late = 4_000)
+        val cold = SessionRunRegistry(app)
+        try {
+            reply = {
+                if (calls.size == 3) AgentResponse(toolCalls = listOf(
+                    AgentToolCall("status", "browser_status", "{}"),
+                    AgentToolCall("read", "browser_read", "{}"),
+                    AgentToolCall("tap", "browser_click", """{"text":"Post"}"""),
+                    AgentToolCall("auth", "browser_open", """{"url":"https://example.org/login"}"""),
+                )) else AgentResponse("No public page open.")
+            }
+            assertFalse(run(runs = cold))
+            val wake = calls[2].tools
+            assertEquals(calls.first().tools.filter { it.name.startsWith("browser_") },
+                wake.filter { it.name.startsWith("browser_") })
+            assertFalse(wake.any { it.name == "run_command" })
+            val results = calls.last().messages.flatMap { it.toolResults }.associateBy { it.callId }
+            val status = results.getValue("status")
+            assertTrue(status.content, !status.error && "reader" in status.content && "page_ready" in status.content)
+            assertTrue("browser_not_open" in results.getValue("read").content)
+            for (key in listOf("tap", "auth")) {
+                val blocked = results.getValue(key)
+                assertTrue(blocked.content, blocked.error && "browser_foreground_required" in blocked.content)
+            }
+            assertEquals(4, calls.size)
+        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+    }
+
+    @Test fun coldTermuxRequestNeedsVisibleApprovalAndDoesNotHangTheWake() = fixture {
+        ticket = ticket.makeDue(db)
+        val cold = SessionRunRegistry(app)
+        try {
+            reply = {
+                if (calls.size == 3) AgentResponse(toolCalls = listOf(
+                    AgentToolCall("terminal", "termux_command", """{"command":"pwd"}"""),
+                )) else AgentResponse("Check from the open chat.")
+            }
+            assertFalse(run(runs = cold))
+            assertNull(cold.approvals.pending.value)
+            val result = calls.last().messages.flatMap { it.toolResults }.single { it.callId == "terminal" }
+            assertTrue(result.content, result.error && "alarm_review_required" in result.content)
+            assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+            assertFalse(run(runs = cold))
+            assertEquals(4, calls.size)
+        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+    }
+
+    @Test fun interruptedFollowUpDistinguishesAToolResponseFromASavedAnswer() = fixture {
+        ticket = ticket.makeDue(db)
+        val entered = CompletableDeferred<Unit>()
+        reply = {
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(AgentToolCall("file", "list_directory", "{}")))
+            else { entered.complete(Unit); awaitCancellation() }
+        }
+        coroutineScope {
+            val work = async { run() }
+            entered.await()
+            work.cancelAndJoin()
+        }
+        val fresh = SessionRunRegistry(app)
+        try {
+            val reopened = checkNotNull(AlarmStore(app, fresh.sessions).read(ticket.session))
+            assertEquals(AlarmPhase.Unknown, reopened.phase)
+            val line = reopened.receipt.describe(ticket.due)
+            assertTrue(line, "calls=2" in line && "returned=1" in line && "stop=" in line)
+            assertFalse("reply+" in line)
+            assertFalse(run(runs = fresh))
+            assertEquals(4, calls.size)
+        } finally { fresh.scope.coroutineContext[Job]?.cancelAndJoin() }
     }
 
     @Test fun visibleOwnerGetsTheReplyAndASecondJobCannotRaceTheSameRequest() = fixture {

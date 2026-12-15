@@ -18,6 +18,8 @@ internal object AgentToolError {
         it.name.lowercase() to it.message
     }
     private val actions = workspaceActions + mapOf(
+        "browser_foreground_required" to "Only public HTTPS text is available on an alarm. Return to Rivet to check the page. Do not repeat the action.",
+        "alarm_review_required" to "Not run. This tool needs your approval with the chat open. Do not retry in this wake.",
         "browser_manual_only" to "Only the user may open Rivet Browser. Do not retry or use another tool to reach the page.",
         "browser_backend_changed" to "The selected browser changed. This action was not sent. Do not retry.",
         "project_timeout" to "This operation timed out. Check the files or process before retrying.",
