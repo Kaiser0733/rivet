@@ -3,6 +3,7 @@ package com.kaiser.rivet.ui.chat
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentResponse
@@ -11,6 +12,8 @@ import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.provider.AgentRequest
+import com.kaiser.rivet.provider.CacheObservation
+import com.kaiser.rivet.provider.CacheOutcome
 import com.kaiser.rivet.provider.ModelInfo
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
@@ -79,6 +82,62 @@ class RunSpendFooterUiTest {
             compose.setContent { ChatScreen(chat, providers, {}, {}, {}) }
             compose.onNodeWithText(expected).assertIsDisplayed()
             if (expected.startsWith("Known subtotal")) compose.onNodeWithText("Estimated run cost $0.0017").assertDoesNotExist()
+        } finally {
+            chat.viewModelScope.cancel()
+            chat.runRegistry.scope.cancel()
+            providers.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun cachePercentFollowsOnlyThisChatsCompleteReceiptsWithoutCallingAProvider() {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
+        val store = CodingSessions(app)
+        val chat = ChatViewModel(app, store, ProviderRuntimeSource {
+            ProviderRuntimeResult.Ready(paid, "fixture")
+        }, { _, _ -> error("The cache footer must never request a provider") })
+        fun expect(text: String, present: Boolean = true) {
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() == present
+            }
+            if (present) compose.onNodeWithText(text).assertIsDisplayed()
+        }
+        fun receipt(id: String, input: Long, read: Long) = runBlocking {
+            store.finishCacheAttempt(checkNotNull(store.beginCacheAttempt(id)), 1, 200,
+                CacheObservation(CacheOutcome.Complete, input, read))
+        }
+        try {
+            val id = runBlocking { withTimeout(10_000) {
+                checkNotNull(chat.uiState.first { it.ready && !it.projectLoading }.currentSessionId)
+            } }
+            compose.setContent { ChatScreen(chat, providers, {}, {}, {}) }
+            expect("Cache 0%", false)
+            receipt(id, 40_000, 0)
+            expect("Cache 0%")
+            receipt(id, 960_000, 960_000)
+            expect("Cache 96%")
+            val other = runBlocking { withTimeout(10_000) {
+                chat.newSession()
+                checkNotNull(chat.uiState.first { it.currentSessionId != id && !it.projectLoading }.currentSessionId)
+            } }
+            expect("Cache 96%", false)
+            receipt(other, Long.MAX_VALUE, Long.MAX_VALUE - 1)
+            expect("Cache 99%")
+            runBlocking { withTimeout(10_000) {
+                chat.resumeSession(id)
+                chat.uiState.first { it.currentSessionId == id && !it.projectLoading }
+            } }
+            expect("Cache 96%")
+            val pending = runBlocking { checkNotNull(store.beginCacheAttempt(id)) }
+            expect("Cache 96%", false)
+            runBlocking { store.finishCacheAttempt(pending, 1, 200, CacheObservation(CacheOutcome.Missing)) }
+            receipt(id, 100, 96)
+            expect("Cache 96%", false)
+            runBlocking { store.clear(id) }
+            receipt(id, 100, 100)
+            expect("Cache 100%")
+            runBlocking { store.clear(id) }
+            expect("Cache 100%", false)
         } finally {
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
