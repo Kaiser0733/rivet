@@ -152,6 +152,13 @@ internal class ManualBrowser(
         changed()
     }
 
+    fun discardForMemory() {
+        if (!foreground || chrome.owner != Owner.USER || live == null) return
+        // Invalidate the current load before disposal, including late progress callbacks.
+        forgetView()
+        show(if (tabs.release()) Notice.PRESSURE else Notice.HELD)
+    }
+
     fun rendererLost(visit: TabVisit) {
         if (visit !== tabs.live) return
         forgetView()

@@ -1,0 +1,16 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@android:color/black" />
+    <item>
+        <inset
+            android:insetLeft="15%"
+            android:insetRight="15%"
+            android:insetTop="19%"
+            android:insetBottom="11%">
+            <bitmap
+                android:src="@drawable/browser_portrait"
+                android:filter="true"
+                android:gravity="fill" />
+        </inset>
+    </item>
+    <item android:drawable="@drawable/browser_frame" />
+</layer-list>

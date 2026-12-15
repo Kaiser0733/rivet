@@ -43,6 +43,16 @@ internal class BrowserActivity : Activity() {
         BrowserProcess.visible(chrome, true)
     }
 
+    override fun onResume() {
+        super.onResume()
+        chrome.resumed(true)
+    }
+
+    override fun onPause() {
+        chrome.resumed(false)
+        super.onPause()
+    }
+
     override fun onStop() {
         BrowserProcess.visible(chrome, false)
         super.onStop()

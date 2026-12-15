@@ -164,12 +164,39 @@ class BrowserLauncherJiTTest {
         assertNull(port.active)
     }
 
-    @Test fun actualLowMemoryStillShutsTheEngineDownOnce() = launch {
+    @Test fun actualBackgroundLowMemoryStillShutsTheEngineDownOnce() = launch {
         go()
+        state.visible(false)
         memory(low = true)
         port.barriers.single().invoke()
         assertEquals(1, shutdowns)
         assertNull(port.active)
         assertEquals(1, port.requests.size)
+    }
+
+    @Test fun onlyCommittedNonAccountDocumentsCanLeavePersonalCaptureProtection() = launch {
+        fun guarded() = (context as BrowserActivity).window.attributes.flags and
+            android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
+        for ((url, capture) in listOf(
+            "https://docs.python.org/3/library/json.html" to true,
+            "https://www.rfc-editor.org/rfc/rfc9110.html" to true,
+            "https://example.com.evil.example/" to false,
+            "https://example.org:8443/" to false,
+            "https://docs.python.org/3/library/json.html?account=1" to false,
+            "https://www.google.com/" to false,
+            "https://accounts.google.com/signin" to false
+        )) {
+            browser.go(url)
+            assertTrue(guarded())
+            browser.personal(port.load, BrowserAddressPolicy.web(url), emptySet())
+            assertEquals(url, !capture, guarded())
+            permissions.addView(TextView(context))
+            assertTrue(guarded())
+            permissions.removeAllViews()
+            assertEquals(url, !capture, guarded())
+            resumed(false)
+            assertTrue(guarded())
+            resumed(true)
+        }
     }
 }

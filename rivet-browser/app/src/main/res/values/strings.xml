@@ -3,6 +3,9 @@
     <string name="app_name" translatable="false">Rivet Browser</string>
     <bool name="browser_bridge_enabled">false</bool>
     <string name="address">Address or search</string>
+    <string name="more">More</string>
+    <string name="more_symbol" translatable="false">⋯</string>
+    <string name="google" translatable="false">Google</string>
     <string name="go">Go</string>
     <string name="first_tab">Tab 1</string>
     <string name="second_tab">Tab 2</string>
@@ -11,28 +14,28 @@
     <string name="back">Back</string>
     <string name="forward">Forward</string>
     <string name="reload">Reload</string>
-    <string name="take">Take control</string>
-    <string name="hand_back">Hand browser to Rivet</string>
+    <string name="take">Take over</string>
+    <string name="hand_back">Hand back</string>
     <string name="stop_work">Stop work</string>
     <string name="held">Couldn\'t close the current tab. No other tab opened.</string>
     <string name="closing">Waiting for the browser to close</string>
-    <string name="pressure">Low memory · Browser paused</string>
+    <string name="pressure">Low memory. Page closed. Enter an address to continue.</string>
     <string name="off">Browser off</string>
     <string name="revoking">Taking control…</string>
     <string name="handing_back">Giving control back…</string>
     <string name="uncertain">Check the site before trying again. The last action may have gone through.</string>
     <string name="watch">Rivet is browsing · Watch only</string>
-    <string name="private_page">Private page · Rivet can\'t see this page</string>
+    <string name="private_page">Only you can see this page</string>
     <string name="full">Two tabs open. Close one first.</string>
     <string name="invalid">Enter an HTTPS address or search words.</string>
     <string name="failed">Page unavailable. Nothing was retried.</string>
     <string name="loading">Loading…</string>
-    <string name="restore">Tab content unavailable. Enter an address to continue.</string>
+    <string name="restore">You’re in control</string>
     <string name="unavailable">Browser engine unavailable. Browsing is off.</string>
-    <string name="restart">Browser engine unavailable. Tap Turn off, then reopen Rivet Browser.</string>
+    <string name="restart">Browser engine unavailable. Choose More → Turn off, then reopen Rivet Browser.</string>
     <string name="stopped">Stopped</string>
     <string name="paused">You have control · Rivet paused</string>
-    <string name="ready">You control this browser · Rivet cannot see your pages</string>
+    <string name="ready">You’re in control</string>
     <string name="parked">Tab paused. Tap Go to load the home page again.</string>
     <string name="blocked">Request blocked. Only secure websites can open here.</string>
     <string name="popup">New window blocked. Open a tab yourself.</string>

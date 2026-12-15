@@ -90,18 +90,28 @@ internal object BrowserProcess {
         override fun onConfigurationChanged(newConfig: Configuration) {}
 
         @Deprecated("Legacy Android memory signal")
-        override fun onLowMemory() = browser.off(pressure = true)
+        override fun onLowMemory() = pressure()
 
         override fun onTrimMemory(level: Int) {
             // Android can send BACKGROUND on Home. A live document can't be rebuilt without a request.
             val runningCritical = level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL until
                 ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-            // Cold startup can hold the main thread until a transient trim is already stale.
-            if (runningCritical && chrome != null && browser.foreground && browser.manual &&
-                browser.loading && memoryRecovered()) return
             val critical = runningCritical || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
             val disposable = chrome == null && browser.address == null
             if (critical || disposable && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                // A startup trim can arrive after the load, or before the user even hits Go.
+                if (chrome != null && browser.foreground && browser.manual && memoryRecovered()) return
+                pressure()
+            }
+        }
+
+        private fun pressure() {
+            if (stopped) return
+            if (chrome != null && browser.foreground && browser.chrome.owner == Owner.USER) {
+                // Full shutdown exits this process. Discard only the expensive page while
+                // visible; an explicit Turn off remains available if the engine cannot restart.
+                browser.discardForMemory()
+            } else {
                 browser.off(pressure = true)
             }
         }

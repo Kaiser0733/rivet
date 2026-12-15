@@ -12,6 +12,8 @@
     </queries>
 
     <application
+        android:icon="@mipmap/browser_launcher"
+        android:roundIcon="@mipmap/browser_launcher"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
