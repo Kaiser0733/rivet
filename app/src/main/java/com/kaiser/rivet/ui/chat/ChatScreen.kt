@@ -408,7 +408,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                 onDiscardProjectChanges = { confirmDiscard = state.projectIdentity },
                                 onRetryInterruptedTurn = chatViewModel::retryInterruptedTurn,
                                 onDismissInterruptedTurn = chatViewModel::dismissInterruptedTurn,
-                                onRetryTurn = chatViewModel::retryFailedTurn,
+                                onRetryTurn = { chatViewModel.retryVisibleFailure(visibleState) },
                                 onChooseReasoning = chatViewModel::chooseReasoningLevel,
                                 onOpenPreview = preview::open,
                                 onLoadOlder = chatViewModel::loadOlderMessages,
@@ -442,10 +442,21 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
                 if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
                     modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
-                (SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate)?.let {
-                    Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                key(chatViewModel, state.currentSessionId) {
+                    val cache = remember { chatViewModel.cacheHitPercent(state.currentSessionId) }
+                    val percent by cache.collectAsState(initial = null)
+                    val spend = SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate
+                    if (spend != null || percent != null) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (spend != null) Text(spend, Modifier.weight(1f, fill = false),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            percent?.let { Text("Cache $it%", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        }
+                    }
                 }
                 val runningWorkers = workers.count { it.state == RunPhase.Running }
                 if (runningWorkers > SubagentScheduler.RECOMMENDED_RUNNING ||

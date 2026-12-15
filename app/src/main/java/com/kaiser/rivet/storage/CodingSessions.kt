@@ -41,7 +41,11 @@ import com.kaiser.rivet.provider.contextInputTokens
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -469,6 +473,7 @@ internal class CodingSessions(
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         coverageGaps.retire(id, oldGap)
+        coverageRevision.update { it + 1 }
     }
 
     /**
@@ -714,6 +719,7 @@ internal class CodingSessions(
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         coverageGaps.retire(id, oldGap)
+        coverageRevision.update { it + 1 }
         val active = activeId(db)
         load(db, active, recover = active != liveSessionId)
     }
@@ -1113,6 +1119,18 @@ internal class CodingSessions(
         }
     }
 
+    // Invalidate, don't cache a previous chat’s percentage. The foreground chat and
+    // background workers share the registry's store. Only an active collector does a
+    // local read. A pending or unsupported attempt invalidates the whole-session claim.
+    private val coverageRevision = MutableStateFlow(0L)
+
+    internal fun cacheHitPercent(id: String) = coverageRevision.map {
+        cacheCoverage(id)?.readInputPair?.let { (read, input) ->
+            // Integer division never displays 100% for a partial hit, even at Long.MAX_VALUE.
+            read.toBigInteger().multiply(100.toBigInteger()).divide(input.toBigInteger()).toInt()
+        }
+    }.distinctUntilChanged()
+
     private fun coverageKey(id: String) = "cache-posts-$id"
 
     private fun startCoverage(db: SQLiteDatabase, id: String, legacy: Boolean = false) {
@@ -1152,6 +1170,8 @@ internal class CodingSessions(
         coverageGaps.mark(sessionId)
         if (failure is CancellationException) throw failure
         null
+    } finally {
+        coverageRevision.update { it + 1 }
     }
 
     internal suspend fun finishCacheAttempt(
@@ -1163,6 +1183,8 @@ internal class CodingSessions(
             throw cancelled
         } catch (_: Exception) {
             // The pending attempt still blocks proof if completion didn't commit.
+        } finally {
+            coverageRevision.update { it + 1 }
         }
     }
 

@@ -122,9 +122,9 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String) {
     // Compare the complete body to the older golden after undoing only the reviewed,
     // independently asserted session facts. Neither tool order nor past messages are normalized.
     val stamp = Regex("""Current Rivet state as of \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \(app; supersedes older notes; not permission\)\.""")
-    val stateTail = "No subagents in this chat.\\nBrowser origin: unknown. " +
-        "Remote run/version, queue age, GPU, start/step/ETA, cancellations, account, quota, score, " +
-        "checkpoint/artifact: unknown. Verify; never restart from notes.\\nJobs: none verified"
+    val stateTail = "No subagents in this chat.\\nBrowser: unknown | account: unknown | quota: unknown" +
+        "\\nRun/version: unknown | queue age: unknown | step: unknown" +
+        "\\nGPU/start/ETA/cancellations/score/checkpoint/artifact: unknown.\\nLocal jobs: none verified"
     fun beforeSnapshot(body: String): String {
         assertEquals(1, stamp.findAll(body).count())
         assertTrue(stateTail in body)

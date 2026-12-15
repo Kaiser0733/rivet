@@ -8,7 +8,7 @@ package com.kaiser.rivet.agent
 internal object GuidanceProjection {
     private data class Revision(val digest: String, val order: Int)
 
-    fun once(input: List<AgentMessage>): List<AgentMessage> {
+    fun once(input: List<AgentMessage>, workspaceFilter: String?, enforceWorkspace: Boolean): List<AgentMessage> {
         val seen = mutableMapOf<String, MutableMap<String, Revision>>()
         var copy: MutableList<AgentMessage>? = null
         input.forEachIndexed { index, message ->
@@ -16,6 +16,7 @@ internal object GuidanceProjection {
             val record = if (kind == "project" || kind == "project_snapshot" || kind == MovedProjectHistory.FENCE)
                 message.validatedContext() else null
             val workspace = record?.workspaceId
+            var projected = message
             val keep = when {
                 record == null || workspace == null -> true
                 record.kind == MovedProjectHistory.FENCE -> { seen.clear(); true }
@@ -32,12 +33,20 @@ internal object GuidanceProjection {
                         true // Keep revocations, even if the prior scope was outside this slice.
                     } else {
                         val revision = Revision(record.digest, record.order)
-                        current.put(record.scope, revision) != revision
+                        val changed = current[record.scope] != revision
+                        if (changed && (!enforceWorkspace || workspace == workspaceFilter) &&
+                            current.values.any { it.digest == record.digest }) {
+                            // This is a native evidence row, so apply the same workspace check as
+                            // modelMessages before conversion. Never store references in the log.
+                            projected = attributedMessage(record.modelText(reference = true), MessageProvenance.Evidence)
+                        }
+                        current[record.scope] = revision
+                        changed
                     }
                 }
             }
-            if (keep) copy?.add(message)
-            else if (copy == null) copy = input.take(index).toMutableList()
+            if ((!keep || projected !== message) && copy == null) copy = input.take(index).toMutableList()
+            if (keep) copy?.add(projected)
         }
         return copy ?: input
     }

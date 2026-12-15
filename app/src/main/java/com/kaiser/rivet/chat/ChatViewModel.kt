@@ -249,6 +249,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -442,6 +443,9 @@ class ChatViewModel internal constructor(
     private val projectDownloader = ProjectDownloader(app.cacheDir)
     private val skillDiscovery = SkillDiscovery(globalSkillsRoot(app.filesDir))
     private val sessions get() = sessionStore as? CodingSessions
+
+    internal fun cacheHitPercent(id: String?) =
+        id?.let { sessions?.cacheHitPercent(it) } ?: flowOf<Int?>(null)
 
     private val subagentPoolStore = SubagentPoolStore(app)
     private val _subagentPool = MutableStateFlow(SubagentPoolState())
@@ -3078,12 +3082,22 @@ class ChatViewModel internal constructor(
         return true
     }
 
+    // A rendered row can outlive the failure or even the chat that owns it.
+    internal fun retryVisibleFailure(shown: ChatUiState) {
+        val current = selectedState.value
+        if (shown.currentSessionId != current.currentSessionId || shown.error != current.error ||
+            shown.acceptedMessageCount != current.acceptedMessageCount || shown.turnStartedAt != current.turnStartedAt ||
+            current.errorAction != ChatErrorAction.RetryTurn) return
+        retryFailedTurn()
+    }
+
     // Re-runs the last prompt after a failed turn. The failed request already left its
     // user message in the transcript, so the turn reuses that tail instead of adding a
     // second copy.
     fun retryFailedTurn() {
         val state = selectedState.value
-        if (!state.ready || state.recoveringProjectChanges || state.undoing) return
+        if (state.error == null || state.streaming || state.projectLoading || !state.ready ||
+            state.recoveringProjectChanges || state.undoing) return
         val lastUser = activeMessages.retryPrompt()?.text?.trim().orEmpty()
         if (lastUser.isEmpty()) {
             openPendingStarter(allowRestored = true)

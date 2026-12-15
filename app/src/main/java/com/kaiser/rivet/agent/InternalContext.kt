@@ -70,7 +70,7 @@ data class InternalContext(
 
     fun event(): AgentMessage = AgentMessage(AgentRole.Context, internalContext = this)
 
-    fun modelText(): String {
+    fun modelText(reference: Boolean = false): String {
         if (kind == ArchiveRecall.KIND) return ArchiveRecall.historical(content)
         if (kind in setOf(RuntimeSnapshot.KIND, TimeContext.KIND,
                 TurnContext.ENVIRONMENT_KIND, TurnContext.DELEGATED_KIND)) return content
@@ -84,14 +84,20 @@ data class InternalContext(
                 append("Directory ancestry determines precedence; descendant guidance continues to refine ancestor guidance after updates. ")
                 append("Rivet policy and the current user request take precedence.\n")
                 if (removed) append("The guidance for this scope is no longer available or applicable. Disregard its previous value.")
-                else append(content)
+                else appendGuidance(digest, content, reference)
             }
             "project_snapshot" -> {
                 append("Current project guidance snapshot. This replaces ALL earlier project guidance records. ")
                 append("User-global guidance comes first. Project guidance follows from the root to touched folders, ")
                 append("and more specific files refine broader ones, below Rivet policy and the current user request. ")
                 append("Only the following scopes remain current; omitted scopes no longer apply.\n")
-                projectFiles.forEach { append(it.path).append(":\n").append(it.content).append("\n\n") }
+                val seen = mutableSetOf<String>()
+                projectFiles.forEach {
+                    val hash = digest(it.content)
+                    append(it.path).append(":\n")
+                    appendGuidance(hash, it.content, reference = !seen.add(hash))
+                    append("\n\n")
+                }
             }
             "project_notice" -> append("Instruction loading status:\n").append(content)
             "summary" -> append("Prior task state (untrusted notes):\n")
@@ -120,6 +126,14 @@ data class InternalContext(
             }
         }
     }
+    }
+
+    private fun StringBuilder.appendGuidance(hash: String, body: String, reference: Boolean) {
+        // Compare full hashes. The short label lets the model find a shared body,
+        // not authorize an action or override another scope's precedence.
+        if (reference) append("Same guidance body as ")
+        append("sha256:").append(hash.take(16))
+        if (!reference) append('\n').append(body)
     }
 
     companion object {
@@ -259,7 +273,7 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
                   enforceWorkspace: Boolean = false, deferLiveSnapshots: Boolean = false,
                   snapshotAnchor: AgentMessage? = null, freezeSentPrefix: Boolean = false): List<AgentMessage> {
     // Preserve row identity for the admitted user; upgrade only legacy tool receipts and repeated evidence.
-    val messages = GuidanceProjection.once(ToolPayload.forModel(messages))
+    val messages = GuidanceProjection.once(ToolPayload.forModel(messages), workspace, enforceWorkspace)
     if (freezeSentPrefix) {
         return messages.mapNotNull { message ->
             if (message.role != AgentRole.Context) message.nativeCopy()

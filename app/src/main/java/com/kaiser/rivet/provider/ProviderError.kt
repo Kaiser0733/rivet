@@ -68,13 +68,13 @@ sealed class ProviderError(message: String) : Exception(message) {
         is UnsupportedConfiguration -> "This model's output limit is too small for manual thinking. Select a model with a larger output limit or set reasoning to Provider default."
         is MalformedUrl -> "The base URL is not a valid URL."
         is Network -> when (reason) {
-            "dns" -> "Couldn't resolve the provider host. This can be temporary. Check your connection and try again. If it keeps happening, check the base URL."
-            "connect" -> "Could not connect to the provider."
-            "tls" -> "The TLS connection to the provider failed."
+            "dns" -> "Request not sent: couldn't resolve the provider host. This can be temporary. Check your connection and try again. If it keeps happening, check the base URL."
+            "connect" -> "Request not sent: couldn't connect to the provider. Check your connection and retry."
+            "tls" -> "The secure connection failed. $UNCERTAIN_DELIVERY"
             "permission" -> "Android blocked network access for Rivet."
-            else -> "Connection lost. The provider may have received the request. Rivet didn't send it again."
+            else -> "Connection lost. $UNCERTAIN_DELIVERY"
         }
-        is Timeout -> "The provider didn't respond in time. Rivet stopped waiting and didn't send the request again."
+        is Timeout -> "The provider didn't respond in time. $UNCERTAIN_DELIVERY"
         is InvalidResponse -> userText ?: "The provider returned a response Rivet could not parse."
         is IncompleteGeneration -> "The model stopped before finishing its response. Try again or choose another model."
         is ResponseTooLarge -> "This reply hit Rivet's 16 MB response limit. Ask the model to write or edit the file in smaller parts."
@@ -84,6 +84,9 @@ sealed class ProviderError(message: String) : Exception(message) {
         is ProviderMessage -> "The model provider couldn't complete this request. Try again or check its settings."
     }
 }
+
+private const val UNCERTAIN_DELIVERY = "The provider may have received this request. Rivet didn't resend it. " +
+    "Check progress first. Retry sends another request and you may be charged twice."
 
 // One shape for quoting the provider's own words, so every banner reads the same way.
 private fun said(detail: String?): String =

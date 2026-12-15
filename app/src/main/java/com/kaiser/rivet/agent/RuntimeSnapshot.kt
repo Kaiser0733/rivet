@@ -7,6 +7,7 @@ import com.kaiser.rivet.runtime.ManagedProcessInfo
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -15,8 +16,8 @@ internal object RuntimeSnapshot {
     const val KIND = "runtime_snapshot"
     const val INTRO = "Current Rivet state"
     const val REPLACES = "supersedes older notes"
-    private const val UNKNOWN = "Remote run/version, queue age, GPU, start/step/ETA, cancellations, " +
-        "account, quota, score, checkpoint/artifact: unknown. Verify; never restart from notes."
+    // Evidence class only, never page text, a guessed identity or an inferred remote job.
+    enum class BrowserEvidence { Unknown, Page, Read }
 
     data class Facts(
         val project: String?,
@@ -27,6 +28,7 @@ internal object RuntimeSnapshot {
         val browserOrigin: String? = null,
         val jobs: List<String> = emptyList(),
         val diagnostics: String = "",
+        val browserEvidence: BrowserEvidence = BrowserEvidence.Unknown,
     )
 
     private fun label(value: String) =
@@ -46,9 +48,16 @@ internal object RuntimeSnapshot {
         append(approval(facts.autonomy)).append('\n')
         append(filePolicy(facts.project != null)).append('\n')
         append(if (facts.subagents) "Subagents are available in this chat." else "No subagents in this chat.")
-        append("\nBrowser origin: ").append(facts.browserOrigin ?: "unknown").append(". ")
-        append(UNKNOWN)
-        append("\nJobs: ").append(facts.jobs.joinToString("; ").ifEmpty { "none verified" })
+        append("\nBrowser: ").append(facts.browserOrigin ?: "unknown")
+        when (facts.browserEvidence) {
+            BrowserEvidence.Read -> append(" (page text read; not a live job check)")
+            BrowserEvidence.Page -> append(" (page ready; text unverified)")
+            BrowserEvidence.Unknown -> Unit
+        }
+        append(" | account: unknown | quota: unknown")
+        append("\nRun/version: unknown | queue age: unknown | step: unknown")
+        append("\nGPU/start/ETA/cancellations/score/checkpoint/artifact: unknown.")
+        append("\nLocal jobs: ").append(facts.jobs.joinToString("; ").ifEmpty { "none verified" })
         if (facts.diagnostics.isNotBlank()) append('\n').append(facts.diagnostics)
     }
 
@@ -72,17 +81,32 @@ internal object RuntimeSnapshot {
     // or expose process labels, browser paths, titles or account names.
     fun live(facts: Facts, currentTurn: List<AgentMessage>, active: List<ManagedProcessInfo>,
              browser: BrowserUiState?, session: String?): Facts {
-        if (session == null || currentTurn.isEmpty()) return facts
-        val results = currentTurn.indices.reversed().asSequence()
+        val start = currentTurn.indexOfLast { it.isHumanUserTurn }
+        if (session == null || start < 0) return facts
+        val results = (currentTurn.lastIndex downTo start + 1).asSequence()
             .filter { currentTurn[it].role == AgentRole.Assistant && currentTurn[it].toolCalls.isNotEmpty() }
             .flatMap { currentTurn.receiptsForCallsAt(it).values.toList().asReversed().asSequence() }
         fun AgentToolResult.field(key: String): String? = if (error || content.length > 65536) null else
             runCatching { Json.parseToJsonElement(content).jsonObject[key]?.jsonPrimitive?.content }.getOrNull()
-        val origin = browser?.takeIf { state ->
+        val page = browser?.takeIf { state ->
             state.agentRunActive && state.watchSessionId == session && state.pageReady && !state.teardownRequested &&
-                state.driving == BrowserDriving.Agent && state.error == null && state.chatPage?.url == state.url &&
-                results.firstOrNull { it.name.startsWith("browser_") }?.field("url") == state.url
+                state.driving == BrowserDriving.Agent && state.error == null && state.chatBrowserError == null &&
+                state.modal == null && state.chatPage?.url == state.url
+        }
+        val receipt = if (page == null) null else results.firstOrNull { it.name.startsWith("browser_") }
+        val data = receipt?.takeIf { !it.error && it.content.length <= 65536 }
+            ?.let { runCatching { Json.parseToJsonElement(it.content).jsonObject }.getOrNull() }
+        val origin = page?.takeIf {
+            data != null && data["url"] == JsonPrimitive(it.url) && data["output_pruned"] == null &&
+                data["payload_notice"] == null && data["state"] != JsonPrimitive("browser_user_driving")
         }?.let { BrowserEvalPolicy.originOf(it.url)?.takeIf { origin -> origin.length <= 96 } }
+        val text = data?.get("text") as? JsonPrimitive
+        val evidence = when {
+            origin == null -> BrowserEvidence.Unknown
+            receipt?.name == "browser_read" && text?.isString == true && text.content.isNotBlank() ->
+                BrowserEvidence.Read
+            else -> BrowserEvidence.Page
+        }
         val owned = if (active.isEmpty()) emptySet() else results.filter {
             it.name == "spawn_process" || it.name == "run_command" || it.name == "start_preview"
         }.mapNotNull { it.field("process_id") }.toSet()
@@ -90,7 +114,7 @@ internal object RuntimeSnapshot {
             val start = Instant.ofEpochMilli(it.startedAtMillis).truncatedTo(ChronoUnit.SECONDS)
             "${it.kind} ${it.status} since $start"
         }
-        return facts.copy(browserOrigin = origin, jobs = jobs)
+        return facts.copy(browserOrigin = origin, jobs = jobs, browserEvidence = evidence)
     }
 
     private fun approval(mode: AutonomyMode): String = when (mode) {
