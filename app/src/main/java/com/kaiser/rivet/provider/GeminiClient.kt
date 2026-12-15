@@ -302,6 +302,7 @@ internal class GeminiAgentStream(
     fun accept(payload: String) {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
         facts?.accept(root)
+        if (root["error"] != null) root.quotaFailure()?.let { throw it }
         root["error"]?.obj()?.get("message")?.str()?.let {
             throw providerMessage(it, root["error"]?.obj()?.get("status")?.str())
         }

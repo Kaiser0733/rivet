@@ -344,6 +344,47 @@ class PlanCacheJiTTest {
         assertEquals(0L, usage.input.reported)
     }
 
+    @Test fun fiveHourUsageLimitIsNotAShortThrottle() = runBlocking<Unit> {
+        open()
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0.01")
+            .setBody("""{"error":{"type":"usage_limit_reached","limit_window_minutes":300,"resets_in_seconds":2400,"message":"private fixture"}}"""))
+        server.enqueue(answer("Unwanted retry"))
+        val state = send("One reply")
+        assertEquals(1, server.requestCount)
+        val warning = state.error.orEmpty()
+        assertTrue(warning, "5-hour" in warning && "Resets" in warning)
+        assertFalse(warning, "private fixture" in warning)
+        assertEquals(0L, store.usage(id).plan?.retries)
+    }
+
+    @Test fun failedPlanLimitSurvivesTrailingStreamEvents() = runBlocking<Unit> {
+        open()
+        server.enqueue(event(
+            """{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","limit_window_minutes":10080,"resets_in_seconds":4200},"usage":{"input_tokens":27,"output_tokens":3}}}""",
+            """{"type":"error","message":"private fixture"}""",
+        ))
+        server.enqueue(answer("Unwanted retry"))
+        val state = send("One reply")
+        assertEquals(1, server.requestCount)
+        val warning = state.error.orEmpty()
+        assertTrue(warning, "weekly" in warning && "Resets" in warning)
+        val usage = requireNotNull(store.usage(id).plan)
+        assertEquals(1L, usage.failed)
+        assertEquals(27L, usage.input.sum)
+        assertEquals(0L, usage.retries)
+    }
+
+    @Test fun jsonLimitInsteadOfAStreamNeedsNoHumanMessage() = runBlocking<Unit> {
+        open()
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
+            .setBody("""{"error":{"code":"usage_limit_reached","limit_window_minutes":10080}}"""))
+        server.enqueue(answer("Unwanted retry"))
+        val warning = send("First").error.orEmpty()
+        assertEquals(1, server.requestCount)
+        assertTrue(warning, "weekly" in warning)
+        assertFalse(warning, "Resets" in warning)
+    }
+
     @Test fun similarThrottleCodesAndUntrustedMessageTextStillRetry() = runBlocking<Unit> {
         open()
         server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0.01")

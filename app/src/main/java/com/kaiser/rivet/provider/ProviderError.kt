@@ -2,6 +2,7 @@ package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentUsage
+import java.time.Instant
 import kotlin.random.Random
 
 sealed class ProviderError(message: String) : Exception(message) {
@@ -17,7 +18,14 @@ sealed class ProviderError(message: String) : Exception(message) {
     class Forbidden(val detail: String? = null) : ProviderError("forbidden")
     class RateLimited(val retryAfterMs: Long? = null) : ProviderError("rate limited")
     class ResourceExhausted(val retryAfterMs: Long? = null) : ProviderError("resource exhausted")
-    class UsageLimit : ProviderError("provider usage limit")
+    class UsageLimit(
+        internal val windowMinutes: Long? = null,
+        internal val resetAt: Instant? = null,
+    ) : ProviderError("provider usage limit") {
+        companion object {
+            internal const val TITLE = "Usage limit reached"
+        }
+    }
     class ContextOverflow(
         val reportedLimitTokens: Int? = null,
         val attemptedTokens: Long? = null,
@@ -58,7 +66,7 @@ sealed class ProviderError(message: String) : Exception(message) {
         is Forbidden -> "The provider rejected access for this key." + said(detail)
         is RateLimited -> "Rate limited by the provider. Wait a moment and try again."
         is ResourceExhausted -> "The provider's request capacity is exhausted. Wait before trying again or choose another model."
-        is UsageLimit -> "The provider account has reached its usage limit. Check its billing or usage settings."
+        is UsageLimit -> description()
         is ContextOverflow -> "The model's context is full. Rivet could not reduce this request enough to continue."
         is OutputLimitExceeded -> if (canClamp)
             "The model's output limit is lower than Rivet requested. Rivet will use the smaller limit next time."

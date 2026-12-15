@@ -101,7 +101,6 @@
     <string name="chatgpt_signin_timeout">ChatGPT sign-in timed out. Try again.</string>
     <string name="chatgpt_signin_server_error">ChatGPT sign-in didn\'t complete (error: %1$s). Try again.</string>
     <string name="chatgpt_usage_limit_title">ChatGPT plan limit reached</string>
-    <string name="chatgpt_usage_limit_body">Your ChatGPT plan limit for Rivet is reached. Manage your usage in ChatGPT settings.</string>
     <string name="chatgpt_models_busy">ChatGPT is busy right now. Try again in a bit.</string>
     <string name="chatgpt_models_unreachable">Rivet couldn\'t reach ChatGPT. Check your connection and try again.</string>
     <string name="chatgpt_models_none">ChatGPT didn\'t return any models right now. Try again in a bit.</string>

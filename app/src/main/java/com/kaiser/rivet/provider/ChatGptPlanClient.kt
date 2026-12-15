@@ -138,7 +138,7 @@ internal class ChatGptPlanClient(
         try {
             return attempts.attempt(config, request, exchanges) { transport, facts ->
                 stream.facts = facts
-                transport.responsesSse(httpRequest, onEvent = stream::accept)
+                transport.responsesSse(httpRequest, onEvent = stream::acceptEvent)
                 val result = stream.response()
                 if (config.nativePlan && result.text.isBlank() && result.toolCalls.isEmpty()) {
                     throw ProviderError.InvalidResponse("empty completed response", ProviderError.EmptyResponse.text())
@@ -290,11 +290,26 @@ internal class ResponsesAgentStream(
 
     internal var facts: AttemptFacts? = null
 
+    fun acceptEvent(payload: String) {
+        accept(payload)
+        // A trailing error frame or disconnect must not replace a known quota refusal.
+        (terminalError as? ProviderError.UsageLimit)?.let { throw it }
+    }
+
     fun accept(payload: String) {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
         facts?.accept(root)
-        if (terminal != null) throw ProviderError.InvalidResponse("event after terminal response")
         val type = root["type"]?.str()
+        if (type == "response.failed" || type == "error" || root["error"]?.obj() != null) {
+            root.quotaFailure()?.let { quota ->
+                if (terminal == null) finish(PlanTerminal.Failed, root)
+                if (terminal == PlanTerminal.Failed) {
+                    terminalError = quota
+                    return
+                }
+            }
+        }
+        if (terminal != null) throw ProviderError.InvalidResponse("event after terminal response")
         when (type) {
             "response.output_text.delta", "response.refusal.delta" -> {
                 root["delta"]?.str()?.takeIf { it.isNotEmpty() }?.let { value ->
@@ -313,10 +328,7 @@ internal class ResponsesAgentStream(
                 val error = root["response"]?.obj()?.get("error")?.obj()
                 val code = error?.get("code")?.str()
                 val message = error?.get("message")?.str()
-                terminalError = when (code) {
-                    PLAN_USAGE_LIMIT_CODE -> ProviderError.UsageLimit()
-                    else -> providerMessage(message ?: "request failed", code)
-                }
+                terminalError = providerMessage(message ?: "request failed", code)
             }
             "error" -> {
                 finish(PlanTerminal.Failed, root)
@@ -326,10 +338,7 @@ internal class ResponsesAgentStream(
                     ?: root["code"]?.str()
                 val message = error?.get("message")?.str()
                     ?: root["message"]?.str()
-                terminalError = when (code) {
-                    PLAN_USAGE_LIMIT_CODE -> ProviderError.UsageLimit()
-                    else -> providerMessage(message ?: "stream error", code)
-                }
+                terminalError = providerMessage(message ?: "stream error", code)
             }
             "response.incomplete" -> {
                 finish(PlanTerminal.Incomplete, root)

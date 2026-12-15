@@ -1,3 +1,9 @@
+# H · provider quota refusal · 15 December 2026
+
+Recognized provider limits end the turn without an automatic retry. The plan dialog and chat show a 5-hour or weekly window and local reset only when supported by the response. The failed stream receipt survives a second error frame. [Behaviour, controls and reproduction](docs/qa/h-quota.md).
+
+On parent `1a191ed1`, 9/31 checks failed, including the reported parse warning and a duplicate POST. Candidate: 31/31 focused checks, 140/140 provider controls on the host. No live quota, phone, full build, APK, merge or release. The original phone payload wasn't captured.
+
 # Skills settings lint fix · 14 December 2026
 
 [Android Build 49267642172](https://github.com/Kaiser0733/rivet/actions/runs/49267642172) on `405a55a654ce16fb023003b12ec22a5f7b2c31b3` passed unit tests, then failed lint at `SettingsScreen.kt:324`. The Skills page read `StateFlow.value` during composition, so a workspace change could go unnoticed.

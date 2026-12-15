@@ -610,9 +610,9 @@ class ProvidersViewModel private constructor(
             throw e
         } catch (e: Exception) {
             val message = when (e) {
+                is ProviderError.UsageLimit -> e.text()
                 is ProviderError.RateLimited,
                 is ProviderError.ResourceExhausted,
-                is ProviderError.UsageLimit,
                 is ProviderError.Server -> "ChatGPT is busy right now. Try again in a bit."
                 is ProviderError.Network,
                 is ProviderError.Timeout -> "Rivet couldn't reach ChatGPT. Check your connection and try again."
@@ -659,9 +659,9 @@ class ProvidersViewModel private constructor(
             throw e
         } catch (e: Exception) {
             val message = when (e) {
+                is ProviderError.UsageLimit -> e.text()
                 is ProviderError.RateLimited,
                 is ProviderError.ResourceExhausted,
-                is ProviderError.UsageLimit,
                 is ProviderError.Server -> res.getString(R.string.free_models_busy)
                 is ProviderError.Network,
                 is ProviderError.Timeout -> res.getString(R.string.free_models_unreachable)

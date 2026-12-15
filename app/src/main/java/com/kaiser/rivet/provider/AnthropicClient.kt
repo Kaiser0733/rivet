@@ -342,6 +342,7 @@ internal class AnthropicAgentStream(
                 }
             }
             "error" -> {
+                root.quotaFailure()?.let { throw it }
                 val message = root["error"]?.obj()?.get("message")?.str()
                     ?: throw ProviderError.InvalidResponse("stream error")
                 throw providerMessage(message, root["error"]?.obj()?.get("type")?.str())

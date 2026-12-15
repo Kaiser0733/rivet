@@ -326,6 +326,7 @@ internal class OpenAiAgentStream(
         facts?.accept(root)
         openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
         root["error"]?.let { error ->
+            root.quotaFailure()?.let { throw it }
             val message = error.obj()?.get("message")?.str()
                 ?: throw ProviderError.InvalidResponse("invalid stream error")
             throw providerMessage(message, error.obj()?.get("code")?.str())

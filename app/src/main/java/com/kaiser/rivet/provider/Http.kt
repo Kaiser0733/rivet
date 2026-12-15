@@ -128,6 +128,10 @@ fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderErr
     val detail = errorBodyText(body)
     val providerCode = errorBodyCode(body, code)
     val evidence = ModelLimitEvidence.parse(code, body, providerCode)
+    val quota = when (code) {
+        200, 400, 402, 429 -> body?.let(::parseJsonObject)?.quotaFailure()
+        else -> null
+    }
     return when {
         // The body says what the key is missing (an unpaid plan, a disabled API, a region
         // block); the fixed sentence alone sent users to re-check a working key.
@@ -140,12 +144,15 @@ fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderErr
             )
         code in setOf(400, 413, 422) && isContextOverflow(body.orEmpty()) ->
             ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens, evidence?.limitKind ?: LimitKind.Unknown)
-        code == 429 && providerCode == PLAN_USAGE_LIMIT_CODE -> ProviderError.UsageLimit()
+        quota != null -> quota
         // Resource exhaustion is the per-minute capacity signal, so it must be read before
         // the billing words: Google says "Quota exceeded … per minute" for a limit that
         // clears on its own, and "check your billing" is the wrong advice for it.
         code == 429 && isResourceExhausted(providerCode.orEmpty() + " " + detail.orEmpty()) ->
             ProviderError.ResourceExhausted(retryAfterMs)
+        code == 429 && (providerCode == "rate_limit_exceeded" ||
+            detail.orEmpty().contains("per minute", ignoreCase = true)) ->
+            ProviderError.RateLimited(retryAfterMs)
         code == 429 && isUsageLimit(providerCode.orEmpty() + " " + detail.orEmpty()) -> ProviderError.UsageLimit()
         code == 429 -> ProviderError.RateLimited(retryAfterMs)
         code in 500..599 -> ProviderError.Server(code, detail, retryAfterMs)
@@ -332,9 +339,9 @@ internal fun requireEventStream(response: okhttp3.Response) {
     if (type == null || type.toString().contains("event-stream", ignoreCase = true)) return
     val body = try { response.peekBody(MAX_ERROR_BODY_BYTES.toLong()).string() }
         catch (_: Exception) { "" }
-    val detail = errorBodyText(body)
-    throw if (detail != null) httpError(response.code, body, response.header("Retry-After"))
-    else ProviderError.InvalidResponse("not a stream", NOT_A_STREAM)
+    val failure = httpError(response.code, body, response.header("Retry-After"))
+    if (failure is ProviderError.UsageLimit || errorBodyText(body) != null) throw failure
+    throw ProviderError.InvalidResponse("not a stream", NOT_A_STREAM)
 }
 
 // Reads an SSE body, invoking onEvent for each non-empty data payload.

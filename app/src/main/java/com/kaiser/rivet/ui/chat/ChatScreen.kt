@@ -223,8 +223,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     }
     var modelSheetVisible by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    var usageLimitDialogVisible by remember { mutableStateOf(false) }
-    var usageLimitShownFor by remember { mutableStateOf<String?>(null) }
     var confirmUndo by remember { mutableStateOf(false) }
     var confirmExternalUndo by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf<String?>(null) }
@@ -266,19 +264,14 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
         if (activeProvider != null) chatViewModel.refreshContextMeter(activeProvider)
     }
     val isChatGptPlanActive = activeProvider?.type == ProviderType.ChatGptPlan
-    LaunchedEffect(state.error, activeProvider?.id) {
-        val isUsageLimit = state.error == ProviderError.UsageLimit().text()
-        if (isUsageLimit && isChatGptPlanActive && usageLimitShownFor != state.error) {
-            usageLimitShownFor = state.error
-            usageLimitDialogVisible = true
-        }
-    }
-    if (usageLimitDialogVisible) {
+    val warning = state.error.orEmpty()
+    var usageLimitDialogVisible by remember(state.currentSessionId, activeProvider?.id, warning) { mutableStateOf(true) }
+    if (usageLimitDialogVisible && isChatGptPlanActive && warning.startsWith(ProviderError.UsageLimit.TITLE)) {
         AlertDialog(
             onDismissRequest = { usageLimitDialogVisible = false },
             title = { Text(stringResource(R.string.chatgpt_usage_limit_title),
                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)) },
-            text = { Text(stringResource(R.string.chatgpt_usage_limit_body),
+            text = { Text(warning,
                 style = MaterialTheme.typography.bodyMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)) },
             confirmButton = {
                 RivetOutlinedButton(onClick = {
