@@ -24,6 +24,8 @@ DEBUG_ALARM = """    E: service
           A: android:name(0x01010003)="android.intent.action.TIME_SET"
         E: action
           A: android:name(0x01010003)="android.intent.action.TIMEZONE_CHANGED"
+        E: action
+          A: android:name(0x01010003)="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
 """
 
 DEBUG_TREE = """
@@ -62,6 +64,7 @@ RELEASE_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/re
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <application>
         <service android:name=".alarm.ModelAlarmJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
@@ -71,6 +74,7 @@ RELEASE_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/re
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
         <activity android:name=".MainActivity" android:exported="true" />
@@ -477,6 +481,14 @@ class RuntimeManifestTest(unittest.TestCase):
 
 
 class AlarmManifestJiTTest(unittest.TestCase):
+    def test_alarm_time_uses_os_special_access_only(self):
+        exact = "android.permission.SCHEDULE_EXACT_ALARM"
+        self.assertIn(exact, ALLOWED_PERMISSIONS)
+        with self.assertRaises(AssertionError):
+            verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS - {exact})
+        with self.assertRaises(AssertionError):
+            verify_release_runtime_manifest(RELEASE_MANIFEST.replace(exact, "android.permission.USE_EXACT_ALARM"))
+
     def test_the_paired_alarm_components_pass_in_debug(self):
         verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS | {"android.permission.RECEIVE_BOOT_COMPLETED"})
 
@@ -488,6 +500,7 @@ class AlarmManifestJiTTest(unittest.TestCase):
             ("android.permission.BIND_JOB_SERVICE", "android.permission.INTERNET"),
             ("android.permission.BIND_JOB_SERVICE", ""),
             ("TIME_SET", "TIMEZONE_CHANGED"),
+            ("SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED", "MANAGE_EXACT_ALARMS"),
             ("MY_PACKAGE_REPLACED", "PACKAGE_REPLACED"),
             ("BOOT_COMPLETED", "LOCKED_BOOT_COMPLETED"),
             ("ModelAlarmReceiver", "OtherReceiver"),

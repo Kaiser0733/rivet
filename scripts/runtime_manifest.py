@@ -23,6 +23,7 @@ ALARM_ACTIONS = {
     "android.intent.action.MY_PACKAGE_REPLACED",
     "android.intent.action.TIME_SET",
     "android.intent.action.TIMEZONE_CHANGED",
+    "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
 }
 ALLOWED_PERMISSIONS = {
     BRIDGE_PERMISSION,
@@ -34,6 +35,7 @@ ALLOWED_PERMISSIONS = {
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
     "com.kaiser.rivet.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
     "com.termux.permission.RUN_COMMAND",
 }
@@ -46,6 +48,7 @@ REQUIRED_PERMISSIONS = {
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.SCHEDULE_EXACT_ALARM",
 }
 FORBIDDEN_PERMISSIONS = {
     "android.permission.MANAGE_EXTERNAL_STORAGE",
@@ -282,6 +285,9 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
         manifest = ElementTree.fromstring(manifest_xml)
     except ElementTree.ParseError as error:
         raise AssertionError("invalid release merged manifest") from error
+    exact = [node for node in manifest if node.get(ANDROID + "name") == "android.permission.SCHEDULE_EXACT_ALARM"]
+    assert len(exact) == 1 and exact[0].tag == "uses-permission" and len(exact[0].attrib) == 1, (
+        "expected one special-access alarm declaration")
     permissions = {node.get(ANDROID + "name") for node in manifest
                    if node.tag in ("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")}
     assert REQUIRED_PERMISSIONS <= permissions, "release merged manifest lacks foreground service permissions"

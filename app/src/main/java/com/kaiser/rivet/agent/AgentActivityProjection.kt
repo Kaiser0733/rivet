@@ -1,5 +1,6 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.alarm.AlarmTool
 import com.kaiser.rivet.subagent.WorkerRecord
 import java.util.IdentityHashMap
 import kotlinx.serialization.SerializationException
@@ -64,7 +65,8 @@ class AgentActivityProjection {
 
     private inner class Row(message: AgentMessage) {
         val batch = if (message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty())
-            CallBatch(message.toolCalls) else null
+            message.toolCalls.filterNot { AlarmTool.handles(it.name) }.takeIf { it.isNotEmpty() }?.let(::CallBatch)
+        else null
         val item = when (message.role) {
             AgentRole.User -> AgentConversationItem.Message(message)
             AgentRole.Assistant -> if (message.text.isNotBlank() || message.reasoning != null || message.interrupted)
@@ -73,8 +75,6 @@ class AgentActivityProjection {
             AgentRole.Tool -> null
             AgentRole.Context -> message.validatedContext()?.let { context ->
                 when {
-                    context.kind == com.kaiser.rivet.alarm.ALARM_CONTEXT ->
-                        AgentConversationItem.SystemNotice(context.content)
                     context.kind == MemoryProposalDeclined.KIND ->
                         AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE)
                     CompactionNotice.isNotice(context.kind) ->

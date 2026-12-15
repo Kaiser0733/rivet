@@ -73,6 +73,26 @@ class ChessScreenTest {
         }
     }
 
+    @Test fun localBoardCommandsAndModelRequestNeverTriggerAnUnconfirmedPost() = withGame { f, model ->
+        tap("Position")
+        label("FEN:").performScrollTo().assertIsDisplayed()
+        label("Legal:").performScrollTo().assertIsDisplayed()
+        label("Captures:").performScrollTo().assertIsDisplayed()
+        label("Threats:").performScrollTo().assertIsDisplayed()
+        assertEquals(0, f.server.requestCount)
+        f.server.enqueue(moveResponse("?threats"))
+        tap("Ask for one move")
+        awaitUi { !model.state.value.busy && model.state.value.board.attempts == 1 }
+        assertEquals(1, f.server.requestCount)
+        assertEquals(1, model.state.value.board.game.moves.size)
+        f.server.enqueue(moveResponse())
+        tap("Send threats")
+        awaitUi { model.state.value.board.game.moves.size == 2 }
+        assertEquals(2, f.server.requestCount)
+        assertTrue(f.server.takeRequest().body.readUtf8().contains("Threats:"))
+        assertTrue(f.server.takeRequest().body.readUtf8().contains("?threats:"))
+    }
+
     @Test fun onlyAnExplicitApiMovePostsAndReopeningPreservesTheBoard() = withGame { f, model ->
         f.server.enqueue(moveResponse())
         tap("Ask for one move")

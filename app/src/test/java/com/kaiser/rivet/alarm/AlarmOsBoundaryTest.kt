@@ -85,14 +85,11 @@ class AlarmOsBoundaryTest {
         try {
             withTimeout(10_000) {
                 vm.uiState.first { it.currentSessionId == id && it.ready && !it.projectLoading }
-                assertTrue(vm.enableModelAlarm(id))
                 assertTrue(vm.send("Schedule the notebook check."))
-                val approval = vm.uiState.first { it.pendingApproval != null || it.error != null }
-                val card = requireNotNull(approval.pendingApproval) { approval.error ?: "No review" }
-                assertEquals(id, card.sessionId)
-                assertEquals("set_alarm", card.call.name)
-                vm.approve(card.approvalToken)
-                vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Waiting" }
+                val state = vm.uiState.first { it.pendingApproval != null || it.error != null ||
+                    !it.streaming && it.messages.lastOrNull()?.text == "Waiting" }
+                assertNull(state.pendingApproval)
+                assertNull(state.error)
                 while (registry.hasActiveRuns()) delay(5)
             }
             assertEquals(2, client.calls.get())

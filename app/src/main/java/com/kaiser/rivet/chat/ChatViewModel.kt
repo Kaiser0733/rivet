@@ -1173,43 +1173,6 @@ class ChatViewModel internal constructor(
 
     internal val modelAlarms by lazy { sessions?.let { AlarmStore(getApplication(), it) } }
 
-    internal suspend fun alarmAccessCurrent(permit: AlarmPermit): Boolean {
-        val state = selectedState.value
-        if (state.currentSessionId != permit.session || state.currentSessionWorkspaceId != permit.workspace ||
-            state.modelSelection?.let { it != SessionModelSelection(permit.route.providerId, permit.route.modelId) } == true ||
-            readAutonomyMode() != permit.mode || sessions?.userPrompt(permit.session)?.revision() != permit.prompt ||
-            permit.workspace != null && accessibleProject(permit.workspace) == null) return false
-        val selection = SessionModelSelection(permit.route.providerId, permit.route.modelId)
-        val ready = providerSource.loadForAlarm(selection) as? ProviderRuntimeResult.Ready ?: return false
-        return ready.apiKey.isNotBlank() && providerSource.composerRoutePin(ready.config) == permit.route &&
-            providerSource.alarmAuthorizationCurrent(ready.config, ready.apiKey)
-    }
-
-    internal suspend fun enableModelAlarm(id: String): Boolean {
-        val store = sessions ?: return false
-        val owner = selectedState
-        val state = owner.value
-        if (state.currentSessionId != id || !state.ready || state.streaming || state.projectLoading ||
-            state.interruptedTurn || state.undoing || state.recoveringProjectChanges) return false
-        val route = providerSource.captureComposerRoute(state.modelSelection) ?: return false
-        val model = providerSource.attachmentConfig(state.modelSelection) ?: return false
-        if (model.type == ProviderType.Local || SpendStore.isLocal(model.baseUrl) ||
-            model.type == ProviderType.ChatGptPlan && !model.nativePlan ||
-            route != providerSource.composerRoutePin(model)) return false
-        val permit = AlarmPermit(id, route, state.currentSessionWorkspaceId, store.userPrompt(id).revision(),
-            readAutonomyMode())
-        if (!alarmAccessCurrent(permit)) return false
-        if (owner !== selectedState || owner.value.modelSelection != state.modelSelection ||
-            owner.value.currentSessionWorkspaceId != permit.workspace || owner.value.streaming) return false
-        if (state.modelSelection == null) {
-            val selection = SessionModelSelection(route.providerId, route.modelId)
-            store.setModelSelection(id, selection)
-            if (owner.value.modelSelection != null) return false
-            owner.update { it.copy(modelSelection = selection) }
-        }
-        return modelAlarms?.enable(permit) == true
-    }
-
     internal fun disableModelAlarm(id: String) {
         val active = runRegistry.liveOwner(id)
         if (active?.alarmId != null) stopRun(active)
@@ -1220,10 +1183,6 @@ class ChatViewModel internal constructor(
         if (id == null) return
         val prior = runCatching { sessions?.revokeAlarmNow(id) }.getOrNull() ?: return
         runRegistry.scope.launch(Dispatchers.IO) { AndroidAlarmScheduler(getApplication()).cancel(prior) }
-    }
-
-    internal suspend fun runAlarmTrial(): String? {
-        return AlarmTrial.start(getApplication(), checkNotNull(sessions), checkNotNull(modelAlarms))
     }
 
     internal fun closeAlarmRunner() {
@@ -1343,7 +1302,8 @@ class ChatViewModel internal constructor(
                         ticket.probe -> AlarmTrial.result(getApplication(), ticket)
                         else -> "Resumed and saved the reply."
                     }
-                    val saved = alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome)
+                    val saved = alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome,
+                        reply = owner.activeMessages.lastOrNull())
                     if (saved && done && ticket.probe) AlarmCheckNotification.post(getApplication())
                 } else if (phase == AlarmPhase.Pending && !osStopped && !alarmDeferred) {
                     block("Could not confirm access or save the wake. No request sent.")
@@ -3713,7 +3673,12 @@ class ChatViewModel internal constructor(
                     })
                 val scoped = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
                     .inActionScope(actionAuthority)
-                val metered = if (alarm == null) scoped else AlarmBudget(scoped)
+                val metered = if (alarm == null) scoped else AlarmBudget(scoped) { answered ->
+                    if (!alarm.probe) modelAlarms?.trace(alarm) {
+                        if (answered) it.copy(responseAt = System.currentTimeMillis())
+                        else it.copy(providerAt = System.currentTimeMillis())
+                    }
+                }
                 val grantPaths = folderGrants.filter { it.read }.map { it.toolPath }.sorted()
                 suspend fun liveGrant(id: String, write: Boolean = false): SafWorkspace {
                     val expected = capturedGrants[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
@@ -3934,23 +3899,33 @@ class ChatViewModel internal constructor(
                 val executeCoordinator: suspend () -> Unit = execute@{
                     val alarmStore = modelAlarms
                     val alarmTool = if (alarm == null && alarmStore != null && sessionId != null && alarmScope &&
-                        !retryingInterrupted && !starterOpening && liveScope != null && currentCloud && snapshot.config.type != ProviderType.Local) {
-                        val permit = turnSupport("alarm settings") { alarmStore.read(sessionId)?.permit }
+                        !chatOnly && !retryingInterrupted && !starterOpening && liveScope != null && currentCloud &&
+                        snapshot.config.type != ProviderType.Local && snapshot.apiKey.isNotBlank() &&
+                        (snapshot.config.type != ProviderType.ChatGptPlan || snapshot.config.nativePlan) &&
+                        providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey)) {
+                        val selection = SessionModelSelection(admittedProvider.providerId, admittedProvider.modelId)
+                        val permit = AlarmPermit(sessionId, admittedProvider, workspaceId, choice.revision(), turnAutonomy)
                         // The tool menu precedes commitGoalRound. Count this reserved round now,
-                        // then require that exact count again before approving or dispatching a wake.
+                        // then require that exact count again before dispatching a wake.
                         val goal = owner.value.goal.ownedBy(sessionId)?.let { saved ->
                             goalChain?.round?.let { saved.copy(roundsStarted = it.number) } ?: saved
                         }
-                        if (permit == null || permit.route != admittedProvider || permit.workspace != workspaceId ||
-                            permit.prompt != choice.revision() || permit.mode != turnAutonomy || goal != null &&
+                        if (selectedAtStart != null && selectedAtStart != selection || goal != null &&
                             (goal.id == null || goal.state != GoalState.Active || goal.roundsStarted >= goal.maxRounds)) null
                         else AlarmTool(permit, liveScope.stamp, goal?.alarmStamp(), goal?.roundsStarted?.plus(1),
-                            alarmStore, promptSecrets) {
+                            alarmStore, promptSecrets, onArmed = {
+                                owner.update { state ->
+                                    if (state.currentSessionId == sessionId && state.modelSelection == null)
+                                        state.copy(modelSelection = selection) else state
+                                }
+                            }) {
                             val live = owner.value.goal.ownedBy(sessionId)
                             ownsLiveRun() && owner.value.currentSessionWorkspaceId == workspaceId &&
+                                owner.value.modelSelection.let { it == selectedAtStart || it == selection } &&
                                 owner.goalCommandRevision == revision && owner.pendingGoalChanges == 0 &&
                                 live?.alarmStamp() == goal?.alarmStamp() && live?.roundsStarted == goal?.roundsStarted &&
-                                readAutonomyMode() == permit.mode && alarmStore.read(sessionId)?.permit == permit
+                                readAutonomyMode() == permit.mode && sessions?.userPrompt(sessionId)?.revision() == permit.prompt &&
+                                providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey)
                         }
                     } else null
                     val selectedTools = when {
@@ -4307,7 +4282,7 @@ class ChatViewModel internal constructor(
                             val prepared = if (!permitted) PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
                                 AgentToolResult(call.id, call.name,
                                     "Chat only cannot access project files. Select Use project on the next turn to use them.", error = true)
-                            } else if (alarmTool != null && AlarmTool.definitions.any { it.name == call.name }) {
+                            } else if (alarmTool != null && AlarmTool.handles(call.name)) {
                                 alarmTool.prepare(call)
                             } else if (call.name == GoalTool.NAME && !restrictedHistory && sessionId != null && localToolBlock == null) {
                                 GoalTool.prepare(call) { state, reason ->

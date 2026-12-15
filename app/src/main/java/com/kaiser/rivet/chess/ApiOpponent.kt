@@ -31,7 +31,7 @@ internal data class Opponent(
     val rate: String,
 )
 
-internal data class MoveReply(val move: Move?, val notice: String)
+internal data class MoveReply(val move: Move?, val notice: String, val query: BoardCommand? = null)
 
 private val modelSegment = Regex("[A-Za-z0-9_][A-Za-z0-9_:@.+-]*")
 
@@ -52,13 +52,17 @@ private fun ProviderConfig.rate(): String {
     return "Est. $${price.inputPerMillionUsd} in / $${price.outputPerMillionUsd} out per 1M tokens"
 }
 
-internal fun ChessGame.request(config: ProviderConfig): AgentRequest {
+internal fun ChessGame.request(config: ProviderConfig) = request(config, null)
+
+internal fun ChessGame.request(config: ProviderConfig, query: BoardCommand?): AgentRequest {
     check(!position.white && result == null)
-    val input = "FEN: ${position.fen}\nLegal: " + position.legal.joinToString(" ") { it.uci }
-    check(input.length <= 1600)
+    val input = BoardCommands(position).input(query)
     val cap = minOf(REPLY_CAP, config.requestOutputLimit() ?: REPLY_CAP, config.resolvedMaxOutputTokens() ?: REPLY_CAP)
     return AgentRequest(config.model, listOf(AgentMessage.user(input)),
-        "Play chess as Black. Reply with exactly one move from Legal in UCI notation. No other text.",
+        "Play Black. Threats = your attacked squares with a piece, including attacks by pinned pieces. " +
+            "Check for mate, captures and replies. Return one Legal UCI move only. " +
+            "If needed, request one detail instead: ?fen (pieces), ?legal (checks), ?captures (recaptures), " +
+            "?threats (moves from attacked squares). After a detail, move only.",
         ReasoningLevel.Default, tools = emptyList(), outputLimitOverride = cap, replayReasoning = false)
 }
 
@@ -84,7 +88,7 @@ internal class ApiOpponent(
         return Opponent(route, typed, account.label, config.rate())
     }
 
-    suspend fun ask(opponent: Opponent, game: ChessGame, live: () -> Boolean): MoveReply {
+    suspend fun ask(opponent: Opponent, game: ChessGame, query: BoardCommand? = null, live: () -> Boolean): MoveReply {
         val changed = MoveReply(null, "API or rate changed. Choose an opponent again.")
         val (route, typed, label, rate) = opponent
         fun current(config: ProviderConfig) = config.apiLabel(route) == label && config.rate() == rate
@@ -93,18 +97,21 @@ internal class ApiOpponent(
         val ready = source.loadPinnedApi(route, typed) ?: return changed
         val config = ready.config
         if (!current(config) || !authority.isLive()) return changed
-        val request = game.request(config)
+        val request = game.request(config, query)
         val response = withContext(SingleReply(STREAM_CAP)) {
             client(config, ready.apiKey).inActionScope(authority).streamAgent(request, onDelta = {})
         }
         if (!authority.isLive()) return changed
-        val move = game.reply(response.text)?.takeIf { response.toolCalls.isEmpty() }
-            ?: return MoveReply(null, "No legal move received.")
+        if (response.toolCalls.isNotEmpty()) return MoveReply(null, "No legal move received.")
+        val move = game.reply(response.text)
+        val detail = if (query == null) BoardCommand.parse(response.text) else null
+        if (move == null && detail == null) return MoveReply(null, "No legal move received.")
         val cost = response.usage?.let {
             it.reportedCostUsd?.takeIf { EndpointCatalog.scope(config) == "openrouter" }
                 ?: SpendAccounting.cost(it, EndpointCatalog.lookup(config)?.pricing, config.type)
         }?.takeIf { it.isFinite() && it > 0 }
         val receipt = SpendAccounting.liveLabel(cost)?.let { "Est. $it" } ?: "Cost not confirmed"
-        return MoveReply(move, "Black played ${move.uci} · $receipt")
+        if (detail != null) return MoveReply(null, "Black asked for ${detail.label.lowercase()} · $receipt", detail)
+        return MoveReply(move, "Black played ${checkNotNull(move).uci} · $receipt")
     }
 }

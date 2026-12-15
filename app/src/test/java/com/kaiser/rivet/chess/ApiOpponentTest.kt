@@ -32,6 +32,20 @@ import java.util.concurrent.TimeUnit
 class ApiOpponentTest {
     private val black = ChessGame().play(Move(12, 28))
 
+    @Test fun tacticalFactsAreFreshInOnePostAndThePrefixDoesNotChange() = runBlocking {
+        ChessFixture().use { f ->
+            f.save()
+            val game = black.play(Move(51, 35)).play(Move(6, 21))
+            f.server.enqueue(moveResponse("d5e4"))
+            assertEquals("d5e4", f.api.ask(f.select(), game) { true }.move?.uci)
+            assertEquals(1, f.server.requestCount)
+            val wire = f.server.takeRequest().body.readUtf8()
+            assertTrue(wire.contains("Captures: d5e4"))
+            assertTrue(wire.contains("Threats: d5"))
+            assertEquals(black.request(f.config).system, game.request(f.config).system)
+        }
+    }
+
     @Test fun eachKeyedAdapterPostsOnlyTheBoardToItsOwnRouteOnce() = runBlocking {
         ChessFixture().use { fixture ->
             val (api, server) = fixture.api to fixture.server

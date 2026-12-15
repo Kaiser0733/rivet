@@ -2,6 +2,8 @@ package com.kaiser.rivet.alarm
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.storage.CodingSessions
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +12,7 @@ import kotlinx.serialization.json.Json
 
 internal interface AlarmScheduler {
     fun schedule(ticket: AlarmTicket, replace: Boolean = false): Boolean
+    fun register(ticket: AlarmTicket): AlarmSignal? = if (schedule(ticket)) AlarmSignal.JobOnly else null
     fun cancel(ticket: AlarmTicket, includeJob: Boolean = true)
 }
 
@@ -63,6 +66,7 @@ internal class AlarmStore(
             check(!db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1",
                 arrayOf(ticket.session)).use { it.moveToFirst() })
             write(db, row.copy(phase = AlarmPhase.Claimed, updated = now, process = process,
+                receipt = row.receipt.copy(claimedAt = now, offline = false),
                 result = if (ticket.probe) "Running the local check · 0 API calls."
                     else "Started. If interrupted, the request may have been billed. No automatic retry."))
         }
@@ -105,20 +109,30 @@ internal class AlarmStore(
             else pending(db).singleOrNull { !it.probe && matches(it) }
         }
 
-    suspend fun arm(ticket: AlarmTicket): String? = sessions.withAlarmDatabase { db ->
+    suspend fun arm(ticket: AlarmTicket) = arm(ticket, null, fromTurn = false)
+
+    suspend fun armFromTurn(ticket: AlarmTicket, prior: AlarmSlot?) = arm(ticket, prior, fromTurn = true)
+
+    private suspend fun arm(
+        ticket: AlarmTicket, prior: AlarmSlot?, fromTurn: Boolean,
+    ): String? = sessions.withAlarmDatabase { db ->
         val row = slot(db, ticket.session)
-        if (row == null || row.permit != ticket.permit || !matches(db, ticket.permit)) {
-            return@withAlarmDatabase "This chat or its connection changed."
-        }
-        if (row.pending == ticket) return@withAlarmDatabase null
-        if (row.live) return@withAlarmDatabase "An alarm is already active."
+        val permit = ticket.permit
+        val canPin = fromTurn && db.rawQuery(
+            "SELECT workspace_id FROM sessions WHERE id=? AND provider_id IS NULL AND model_id IS NULL",
+            arrayOf(ticket.session),
+        ).use { it.moveToFirst() && it.getString(0) == permit.workspace }
+        val changed = if (fromTurn) row != prior else row?.permit != permit
+        if (changed || !canPin && !matches(db, permit)) return@withAlarmDatabase "This chat or its connection changed."
+        if (row?.pending == ticket) return@withAlarmDatabase null
+        if (row?.live == true) return@withAlarmDatabase "An alarm is already active."
         val now = System.currentTimeMillis()
         if (ticket.due !in (now + 1)..(now + 30 * DAY)) return@withAlarmDatabase "Choose a future time."
         val active = pending(db)
         if (!ticket.probe && active.count { !it.probe } >= 8 || active.any { it.jobId == ticket.jobId }) {
             return@withAlarmDatabase "Too many pending AI alarms."
         }
-        // Survives cancellation, chat deletion and switching the feature off and on.
+        // Survives cancellation and chat deletion.
         val recent = get(db, THROTTLE).orEmpty().split(',').filter {
             it.substringBefore(':').toLongOrNull()?.let { at -> now - at < DAY } == true
         }
@@ -126,9 +140,13 @@ internal class AlarmStore(
         if (!ticket.probe && (recent.size >= 16 || recent.count { it.substringAfter(':') == scope } >= 4)) {
             return@withAlarmDatabase "24-hour alarm limit reached (4 per chat, 16 total)."
         }
-        if (!scheduler.schedule(ticket)) return@withAlarmDatabase "Android didn't accept this alarm."
+        val signal = scheduler.register(ticket) ?: return@withAlarmDatabase "Android didn't accept this alarm."
         if (!ticket.probe) put(db, THROTTLE, (recent + "$now:$scope").joinToString(","))
-        write(db, row.copy(ticket = ticket, phase = AlarmPhase.Pending, updated = now, result = "Waiting"))
+        // Only an accepted alarm pins a default route. A normal chat keeps following the default.
+        if (canPin) db.execSQL("UPDATE sessions SET provider_id=?,model_id=? WHERE id=?",
+            arrayOf(permit.route.providerId, permit.route.modelId, ticket.session))
+        write(db, AlarmSlot(permit, ticket = ticket, phase = AlarmPhase.Pending, updated = now,
+            result = "Waiting", receipt = AlarmReceipt(signal)))
         null
     }
 
@@ -138,15 +156,41 @@ internal class AlarmStore(
         return cancelled
     }
 
-    suspend fun finish(ticket: AlarmTicket, phase: AlarmPhase, result: String, pendingOnly: Boolean = false): Boolean =
+    suspend fun trace(ticket: AlarmTicket, change: (AlarmReceipt) -> AlarmReceipt) {
         sessions.withAlarmDatabase { db ->
-            val row = slot(db, ticket.session) ?: return@withAlarmDatabase false
-            if (row.ticket != ticket || !row.live || pendingOnly && row.pending == null) false
-            else {
-                write(db, row.copy(phase = phase, result = result, updated = System.currentTimeMillis()))
-                true
-            }
+            val row = slot(db, ticket.session) ?: return@withAlarmDatabase
+            if (row.ticket == ticket && row.live) write(db, row.copy(receipt = change(row.receipt)))
         }
+    }
+
+    suspend fun finish(
+        ticket: AlarmTicket, phase: AlarmPhase, result: String, pendingOnly: Boolean = false,
+        reply: AgentMessage? = null,
+    ): Boolean = sessions.withAlarmDatabase { db ->
+        val row = slot(db, ticket.session)
+        if (row?.ticket != ticket || !row.live || pendingOnly && row.pending == null) return@withAlarmDatabase false
+        val now = System.currentTimeMillis()
+        val verify = phase == AlarmPhase.Completed && !ticket.probe
+        val missing = verify && (row.phase != AlarmPhase.Claimed || row.receipt.responseAt == null ||
+            !replySaved(db, ticket, reply))
+        write(db, row.copy(
+            phase = if (missing) AlarmPhase.Unknown else phase,
+            result = if (missing) "No saved reply confirmed. No automatic retry." else result,
+            updated = now,
+            receipt = if (verify && !missing) row.receipt.copy(replyAt = now) else row.receipt,
+        ))
+        true
+    }
+
+    private fun replySaved(db: SQLiteDatabase, ticket: AlarmTicket, reply: AgentMessage?): Boolean {
+        if (reply == null || reply.role != AgentRole.Assistant || reply.interrupted ||
+            reply.text.isBlank() || reply.toolCalls.isNotEmpty()) return false
+        return db.rawQuery(
+            "SELECT 1 FROM (SELECT payload FROM events JOIN sessions ON sessions.id=events.session_id " +
+                "WHERE session_id=? AND sessions.interrupted=0 ORDER BY events.id DESC LIMIT 1) WHERE payload=?",
+            arrayOf(ticket.session, Json.encodeToString(AgentMessage.serializer(), reply)),
+        ).use { it.moveToFirst() }
+    }
 
     suspend fun running(ticket: AlarmTicket): Boolean = sessions.withAlarmDatabase { db ->
         val row = slot(db, ticket.session)

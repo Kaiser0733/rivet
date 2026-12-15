@@ -32,6 +32,9 @@ internal class Position(
     val ply: Int = 0,
 ) {
     val check by lazy { inCheck(white) }
+    val threatened by lazy {
+        squares.indices.filter { squares[it].belongsTo(white) && attacked(it, !white) }
+    }
     val legal by lazy {
         buildList {
             for (from in squares.indices) {

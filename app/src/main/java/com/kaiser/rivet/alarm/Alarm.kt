@@ -65,6 +65,7 @@ internal data class AlarmSlot(
     val updated: Long = 0,
     val result: String = "",
     val process: String? = null,
+    val receipt: AlarmReceipt = AlarmReceipt(),
 ) {
     val pending get() = ticket?.takeIf { phase == AlarmPhase.Pending }
     val live get() = phase == AlarmPhase.Pending || phase == AlarmPhase.Claimed

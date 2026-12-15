@@ -1,6 +1,10 @@
 package com.kaiser.rivet.alarm
 
+import com.kaiser.rivet.agent.AgentActivityProjection
+import com.kaiser.rivet.agent.AgentConversationItem
+import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
+import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.MessageProvenance
@@ -15,6 +19,20 @@ import org.junit.Test
 class AlarmTimeTest {
     private val kolkata = ZoneId.of("Asia/Kolkata")
     private val start = Instant.parse("2026-12-12T08:00:00Z").toEpochMilli()
+
+    @Test fun alarmBookkeepingStaysOffTheTimelineEvenBesideAnotherTool() {
+        val permit = AlarmPermit("owner", ComposerRoutePin("cloud", "fixture", "test"), null, "default", AutonomyMode.Ask)
+        val calls = listOf("set_alarm", "list_alarms", "cancel_alarm").map { AgentToolCall(it, it, "{}") }
+        val rows = AgentActivityProjection.conversation(listOf(
+            AgentMessage.assistant("", calls),
+            AlarmTicket(permit, start, kolkata.id, "private note", "stamp", null, null).event(start),
+            AgentMessage.assistant("", calls + AgentToolCall("read", "read_file", "{}")),
+            AgentMessage.assistant("Answer"),
+        ))
+        assertEquals(2, rows.size)
+        assertEquals("read_file", (rows.first() as AgentConversationItem.Activity).group.operations.single().toolName)
+        assertEquals("Answer", (rows.last() as AgentConversationItem.Message).message.text)
+    }
 
     @Test fun durationAndTwelveHourClockUseTheOwnersZone() {
         assertEquals(start + 36_000_000, AlarmTime.parse("10hr", start, kolkata))

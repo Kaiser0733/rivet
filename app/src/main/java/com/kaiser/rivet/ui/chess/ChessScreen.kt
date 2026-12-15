@@ -1,6 +1,9 @@
 package com.kaiser.rivet.ui.chess
 
 import android.app.Application
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.createSavedStateHandle
@@ -41,6 +46,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kaiser.rivet.R
 import com.kaiser.rivet.chat.StoredProviderRuntimeSource
 import com.kaiser.rivet.chess.ApiOpponent
+import com.kaiser.rivet.chess.BoardCommand
+import com.kaiser.rivet.chess.BoardCommands
+import com.kaiser.rivet.chess.Position
 import com.kaiser.rivet.chess.ChessAccount
 import com.kaiser.rivet.chess.MAX_API_MOVES
 import com.kaiser.rivet.chess.Opponent
@@ -108,7 +116,7 @@ private fun OpponentPicker(state: ChessState, model: ChessViewModel) {
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Choose an opponent", style = MaterialTheme.typography.titleLarge) }
-        item { Text("You play White. Only the board and legal moves go to the API. Nothing is sent until you ask.",
+        item { Text("You play White. Your opponent sees only this position and its moves. You choose when to send.",
             style = MaterialTheme.typography.bodyMedium) }
         state.notice?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
         if (state.busy) item { Text("Loading saved APIs…") }
@@ -155,16 +163,28 @@ private fun GamePanel(state: ChessState, opponent: Opponent, model: ChessViewMod
             position.check -> "Black is in check"
             else -> "Black to move"
         }
-        Text(status, style = MaterialTheme.typography.titleLarge)
-        ChessBoard(state, model::tap)
-        state.notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-        Text(opponent.route.modelId, style = MaterialTheme.typography.titleSmall)
-        Text(displaySafeText(opponent.label), style = MaterialTheme.typography.bodySmall)
-        Text("${opponent.rate} · ${board.requests}/$MAX_API_MOVES requests",
-            style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(status, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text("Move ${position.ply / 2 + 1}", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Box(Modifier.padding(4.dp)) { ChessBoard(state, model::tap) }
+        }
+        state.notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(opponent.route.modelId, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${board.requests}/$MAX_API_MOVES requests", style = MaterialTheme.typography.labelMedium)
+        }
+        Text("${displaySafeText(opponent.label)} · ${opponent.rate}", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (state.canAsk || state.asking || board.attempts != 0) {
-            Text("One API call requests up to $REPLY_CAP output tokens. Data and API fees may apply, even if stopped. " +
-                "This can share your chat quota.", style = MaterialTheme.typography.bodySmall)
+            Text("1 API call · up to $REPLY_CAP output tokens. Fees and shared quota can apply even if stopped.",
+                style = MaterialTheme.typography.bodySmall)
         }
         when {
             state.asking -> RivetOutlinedButton(onClick = model::stop, modifier = Modifier.fillMaxWidth()) {
@@ -173,19 +193,21 @@ private fun GamePanel(state: ChessState, opponent: Opponent, model: ChessViewMod
             state.canAsk -> Button(onClick = ask, enabled = !approval, modifier = Modifier.fillMaxWidth()) {
                 Text(when {
                     approval -> "Task approval pending"
+                    state.query != null -> "Send ${state.query.query.drop(1)} · New API call"
                     board.attempts > 0 -> "Retry once · New API call"
                     else -> "Ask for one move"
                 })
             }
         }
+        var inspect by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = { inspect = !inspect }) { Text(if (inspect) "Hide position" else "Position") }
             TextButton(onClick = model::changeOpponent, enabled = !state.busy && board.end == null) {
                 Text("Switch API")
             }
             TextButton(onClick = { reset = true }, enabled = !state.busy) { Text("New game") }
         }
-        Text("Automatic draws: threefold repetition or 50 moves without a capture or pawn move.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        AnimatedVisibility(visible = inspect) { PositionDetails(position) }
     }
     if (state.promotion.isNotEmpty()) AlertDialog(
         onDismissRequest = { model.promote(null) },
@@ -206,4 +228,24 @@ private fun GamePanel(state: ChessState, opponent: Opponent, model: ChessViewMod
         confirmButton = { TextButton(onClick = { reset = false; model.newGame() }) { Text("Start over") } },
         dismissButton = { TextButton(onClick = { reset = false }) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun PositionDetails(position: Position) {
+    val commands = remember(position) { BoardCommands(position) }
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        SelectionContainer {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (command in BoardCommand.entries) {
+                    Text("${command.label}: ${commands.read(command)}", fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Text("Threats are attacked pieces of the side to move, not forced losses.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Draws: threefold repetition or 50 moves without a capture or pawn move.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
 }

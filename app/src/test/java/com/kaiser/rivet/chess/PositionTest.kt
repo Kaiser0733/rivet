@@ -21,6 +21,24 @@ class PositionTest {
     private fun count(position: Position, depth: Int): Int =
         if (depth == 1) position.legal.size else position.legal.sumOf { count(position.play(it), depth - 1) }
 
+    @Test fun compactCommandsUseOnlyTheCurrentPosition() {
+        val start = game("e2e4", "a7a6", "e4e5", "d7d5")
+        val commands = BoardCommands(start.position)
+        assertTrue("e5d6" in commands.read(BoardCommand.Captures))
+        assertEquals(start.position.fen, commands.read(BoardCommand.Fen))
+        assertEquals(start.position.legal.map { it.uci }, commands.read(BoardCommand.Legal).split(" "))
+        assertFalse("e5d6" in BoardCommands(game("g1f3", "g8f6", start = start.position).position)
+            .read(BoardCommand.Captures))
+        for (command in BoardCommand.entries) {
+            assertEquals(command, BoardCommand.parse(command.query))
+            assertTrue(commands.input(command).startsWith(commands.input(null) + "\n" + command.query + ": "))
+            assertTrue(commands.input(command).length < 1000)
+        }
+        for (unexpected in listOf("?threats e7e5", "?legal\n?fen", "please ?fen", "?board", "?legal extra")) {
+            assertNull(BoardCommand.parse(unexpected))
+        }
+    }
+
     @Test fun initialMoveTreesAndBlackReplyUseTheSameBoard() {
         val start = Position()
         assertEquals(listOf(20, 400, 8902, 197281), (1..4).map { count(start, it) })

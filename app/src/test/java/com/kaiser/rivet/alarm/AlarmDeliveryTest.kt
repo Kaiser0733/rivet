@@ -89,7 +89,6 @@ class AlarmDeliveryTest {
             }
             vm = ChatViewModel(app, db, source, { _, _ -> this }, runRegistry = registry)
             vm.uiState.first { it.ready && it.currentSessionId == id && !it.projectLoading }
-            check(vm.enableModelAlarm(id))
             val task = "Check the notebook in ten hours."
             check(vm.send(if (newGoalRounds == null) task else "/goal --rounds $newGoalRounds $task"))
             val review = vm.uiState.first {
@@ -102,7 +101,8 @@ class AlarmDeliveryTest {
                 registry.activeRuns.first { it.isEmpty() }
                 return
             }
-            vm.approve(checkNotNull(review.pendingApproval) { review.error.orEmpty() }.approvalToken)
+            assertNull(review.pendingApproval)
+            assertNull(review.error)
             vm.uiState.first { !it.streaming && it.messages.any { row -> row.text == "Waiting for my alarm." } }
             registry.activeRuns.first { it.isEmpty() }
             ticket = checkNotNull(alarms.read(id)?.pending) { db.load(id).messages.flatMap { it.toolResults }.toString() }
@@ -145,7 +145,13 @@ class AlarmDeliveryTest {
             assertFalse(run(runs = cold))
             assertFalse(run(runs = cold))
             assertEquals(alarms.read(ticket.session).toString(), 3, calls.size)
-            assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+            val outcome = checkNotNull(alarms.read(ticket.session))
+            assertEquals(AlarmPhase.Completed, outcome.phase)
+            val receipt = outcome.receipt.describe(ticket.due)
+            for (stage in listOf("job+", "claim+", "provider+", "response+", "reply+")) {
+                assertTrue(receipt, stage in receipt)
+            }
+            assertFalse("Notebook" in receipt || "test-key" in receipt)
             val saved = db.load(ticket.session).messages
             assertEquals(previous, saved.take(previous.size))
             assertEquals(1, saved.count { it.isHumanUserTurn })
@@ -201,7 +207,11 @@ class AlarmDeliveryTest {
         ticket = ticket.makeDue(db)
         reply = { throw ProviderError.Server(503, retryAfterMs = 0) }
         assertFalse(run())
-        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+        val outcome = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Unknown, outcome.phase)
+        assertNotNull(outcome.receipt.providerAt)
+        assertNull(outcome.receipt.responseAt)
+        assertNull(outcome.receipt.replyAt)
         assertEquals(3, calls.size)
         vm.retryFailedTurn()
         assertFalse(run())

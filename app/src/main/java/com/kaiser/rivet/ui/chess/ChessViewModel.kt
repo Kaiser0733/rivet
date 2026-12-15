@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chess.ApiOpponent
+import com.kaiser.rivet.chess.BoardCommand
 import com.kaiser.rivet.chess.ChessAccount
 import com.kaiser.rivet.chess.ChessGame
 import com.kaiser.rivet.chess.MAX_API_MOVES
@@ -60,6 +61,7 @@ internal data class ChessState(
     val promotion: List<Move> = emptyList(),
     val busy: Boolean = false,
     val notice: String? = null,
+    val query: BoardCommand? = null,
 ) {
     val playing get() = opponent != null && board.end == null
     val asking get() = busy && opponent != null && !board.game.position.white
@@ -112,7 +114,7 @@ internal class ChessViewModel internal constructor(
 
     fun changeOpponent() {
         if (current.value.busy) return
-        current.value = current.value.copy(opponent = null, selected = null, promotion = emptyList(), notice = null)
+        current.value = current.value.copy(opponent = null, selected = null, promotion = emptyList(), notice = null, query = null)
         open()
     }
 
@@ -153,13 +155,14 @@ internal class ChessViewModel internal constructor(
         if (current.value !== confirmed || !confirmed.canAsk || !allowed()) return
         val board = confirmed.board
         val reserved = confirmed.copy(board = board.copy(requests = board.requests + 1, attempts = board.attempts + 1),
-            notice = null)
+            notice = null, query = null)
         work(reserved, sending = true) { live ->
             val reply = withTimeoutOrNull(timeout) {
-                api.ask(opponent, board.game) { live() && allowed() }
+                api.ask(opponent, board.game, confirmed.query) { live() && allowed() }
             } ?: MoveReply(null, "The request timed out.")
             when {
                 !allowed() -> reserved.copy(notice = "Move stopped.")
+                reply.query != null && reserved.board.end == null -> reserved.copy(notice = reply.notice, query = reply.query)
                 reply.move == null -> reserved.copy(notice = reply.notice)
                 else -> reserved.copy(board = reserved.board.copy(game = board.game.play(reply.move), attempts = 0),
                     notice = reply.notice)

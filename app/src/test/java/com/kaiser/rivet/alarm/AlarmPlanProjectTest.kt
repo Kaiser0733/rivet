@@ -107,7 +107,7 @@ class AlarmPlanProjectTest {
     }
 
     @Test fun riverModelSeesOnlyCurrentProjectAfterAnOutAndBackMove() = river(moved = true)
-    @Test fun riverModelCanListAndCancelOnlyAfterOptIn() = river(moved = false)
+    @Test fun riverModelCanSetListAndCancelWithoutAChatPanel() = river(moved = false)
 
     private fun river(moved: Boolean) = runBlocking<Unit> {
         val config = ProviderConfig("river", ProviderType.OpenAiCompatible, "River",
@@ -164,13 +164,10 @@ class AlarmPlanProjectTest {
         val alarms = AlarmStore(app, db)
         val definitions = setOf("set_alarm", "list_alarms", "cancel_alarm")
         suspend fun waitReply(value: String) {
-            val state = ui.uiState.first { it.error != null || !it.streaming && it.messages.lastOrNull()?.text == value }
+            val state = ui.uiState.first { it.pendingApproval != null || it.error != null || !it.streaming && it.messages.lastOrNull()?.text == value }
+            assertNull(state.pendingApproval)
             assertNull(state.error)
             registry.activeRuns.first { it.isEmpty() }
-        }
-        suspend fun approve() {
-            val state = ui.uiState.first { it.pendingApproval != null || it.error != null }
-            ui.approve(checkNotNull(state.pendingApproval) { state.error.orEmpty() }.approvalToken)
         }
         try {
             withTimeout(25_000) {
@@ -179,16 +176,14 @@ class AlarmPlanProjectTest {
                 assertTrue(ui.send("Inspect this project."))
                 waitReply("Ready")
                 val before = post()
-                assertTrue(tools(before).none { it in definitions })
-                assertTrue(ui.enableModelAlarm(id))
+                assertTrue(tools(before).containsAll(definitions))
                 tool("set_alarm", """{"time":"10hr","message":"Check the notebook"}""")
                 answer("Waiting")
                 assertTrue(ui.send("Use set_alarm for 10hr."))
                 val allowed = tools(post())
                 assertTrue("Missing set_alarm on the River wire: $allowed", "set_alarm" in allowed)
                 assertTrue("Missing list/cancel tools: $allowed", allowed.containsAll(definitions))
-                assertEquals(tools(before), allowed.filterNot { it in definitions })
-                approve()
+                assertEquals(tools(before), allowed)
                 waitReply("Waiting")
                 post()
                 val armed = checkNotNull(alarms.read(id)?.pending)
@@ -202,7 +197,6 @@ class AlarmPlanProjectTest {
                     tool("cancel_alarm", """{"id":"${armed.id}"}""")
                     answer("Canceled")
                     assertTrue(ui.send("Cancel it."))
-                    approve()
                     waitReply("Canceled")
                     post()
                     post()
@@ -229,9 +223,9 @@ class AlarmPlanProjectTest {
                 ui.disableModelAlarm(id)
                 assertNull(alarms.read(id))
                 if (!moved) {
-                    answer("Off")
+                    answer("Checked")
                     assertTrue(ui.send("Check again."))
-                    waitReply("Off")
+                    waitReply("Checked")
                     assertEquals(before["tools"], post()["tools"])
                 }
                 assertEquals(if (moved) 4 else 8, host.requestCount)
@@ -282,11 +276,11 @@ class AlarmPlanProjectTest {
         val armed = try {
             withTimeout(15_000) {
                 ui.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id }
-                assertTrue(ui.enableModelAlarm(id))
                 assertTrue(ui.send("Schedule a notebook check."))
-                val state = ui.uiState.first { it.pendingApproval != null || it.error != null }
-                ui.approve(checkNotNull(state.pendingApproval) { state.error.orEmpty() }.approvalToken)
-                ui.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Armed" }
+                val state = ui.uiState.first { it.pendingApproval != null || it.error != null ||
+                    !it.streaming && it.messages.lastOrNull()?.text == "Armed" }
+                assertNull(state.pendingApproval)
+                assertNull(state.error)
                 first.activeRuns.first { it.isEmpty() }
                 checkNotNull(AlarmStore(app, db).read(id)?.pending)
             }

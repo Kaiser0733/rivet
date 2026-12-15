@@ -1,5 +1,6 @@
 package com.kaiser.rivet.ui.chess
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -9,7 +10,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -74,7 +75,7 @@ internal fun ChessBoard(state: ChessState, onSquare: (Int) -> Unit) {
     val last = state.board.game.moves.lastOrNull()
     val targets = board.legal.filter { it.from == state.selected }.map { it.to }
     val enabled = state.playing && !state.busy && board.white
-    Column(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium)) {
+    Column(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
         for (rank in 7 downTo 0) Row(Modifier.fillMaxWidth().weight(1f)) {
             for (file in 0..7) {
                 val index = rank * 8 + file
@@ -82,18 +83,23 @@ internal fun ChessBoard(state: ChessState, onSquare: (Int) -> Unit) {
                 val color = if (piece == '.') "" else if (piece.isUpperCase()) "White " else "Black "
                 val target = index in targets
                 val dark = (file + rank) % 2 == 0
-                val tile = when {
+                val tile = animateColorAsState(when {
                     index == state.selected -> Color(0xfff9ca62)
                     board.check && piece == (if (board.white) 'K' else 'k') -> Color(0xffef9384)
-                    index == last?.from || index == last?.to -> if (dark) Color(0xffb1b97f) else Color(0xffe8e9a7)
-                    dark -> Color(0xff76968c)
-                    else -> Color(0xffe2e9df)
-                }
-                Box(Modifier.weight(1f).fillMaxHeight().background(tile)
+                    index == last?.from || index == last?.to -> if (dark) Color(0xff91c1ee) else Color(0xffc0e1ff)
+                    dark -> Color(0xff8098ae)
+                    else -> Color(0xffe1eaf2)
+                }, label = "Square")
+                Box(Modifier.weight(1f).fillMaxHeight().background(tile.value)
                     .semantics {
                         contentDescription = "${squareName(index)} · $color${pieceName(piece)}"
                         selected = index == state.selected
-                        if (target) stateDescription = "Legal destination"
+                        when {
+                            target -> stateDescription = "Legal destination"
+                            board.check && piece == (if (board.white) 'K' else 'k') -> stateDescription = "In check"
+                            index == last?.to -> stateDescription = "Last move to ${squareName(index)}"
+                            index == last?.from -> stateDescription = "Last move from ${squareName(index)}"
+                        }
                     }
                     .clickable(enabled = enabled, role = Role.Button) { onSquare(index) }
                     .drawBehind {

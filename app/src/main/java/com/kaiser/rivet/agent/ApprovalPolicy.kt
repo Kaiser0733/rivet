@@ -13,7 +13,10 @@ object ApprovalPolicy {
         if (tool.requiresNativeConsent || tool.memoryFact != null) return if (tool.approval == null) {
             ApprovalDecision.Blocked("approval_unavailable")
         } else ApprovalDecision.AskUser
-        if (tool.effect == AgentToolEffect.ReadOnly) return ApprovalDecision.AutoAuthorize
+        if (tool.effect == AgentToolEffect.ReadOnly || tool.effect == AgentToolEffect.AlarmChange &&
+            tool.approval == null && tool.call.name in setOf("set_alarm", "cancel_alarm")) {
+            return ApprovalDecision.AutoAuthorize
+        }
         val ask = when (mode) {
             AutonomyMode.Ask -> true
             AutonomyMode.BasicYolo -> tool.modelRequestsApproval ||

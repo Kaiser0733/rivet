@@ -6,6 +6,8 @@ import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.alarm.AlarmPermit
+import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
@@ -196,8 +198,11 @@ class MovedChatCompactionJiTTest {
 
     private suspend fun firstMove(first: Uri): ChatViewModel {
         startChat(first)
+        store.setModelSelection(id, SessionModelSelection(config.id, config.model))
         val vm = open(store)
-        assertTrue(vm.enableModelAlarm(id))
+        val old = AlarmPermit(id, checkNotNull(runtime.composerRoutePin(config)), first.toString(),
+            store.userPrompt(id).revision(), AutonomyMode.Ask)
+        assertTrue(checkNotNull(vm.modelAlarms).enable(old))
         assertNull(vm.submit("first-question").error)
         assertTrue("q1-guide" in replies.single().toString())
         vm.move(folder("q2"))
@@ -226,7 +231,8 @@ class MovedChatCompactionJiTTest {
             val sent = request.toString()
             assertTrue("q1-guide" in sent)
             assertFalse("q2-guide" in sent || "second-question" in sent || "first-question" in sent)
-            assertFalse(request.tools.any { it.name == "set_alarm" })
+            assertTrue(request.tools.any { it.name == "set_alarm" })
+            assertNull(vm.modelAlarms?.read(id))
         }
         assertTrue(store.recent(id).any { it.text == "second-question" })
     }
@@ -275,7 +281,8 @@ class MovedChatCompactionJiTTest {
             val sent = request.toString()
             assertTrue("q1-guide" in sent && "fresh-start" in sent)
             assertFalse("unsent-" in sent || "q2-guide" in sent || "second-question" in sent || "first-question" in sent)
-            assertFalse(request.tools.any { it.name == "set_alarm" })
+            assertTrue(request.tools.any { it.name == "set_alarm" })
+            assertNull(vm.modelAlarms?.read(id))
         }
         val transcript = store.recent(id)
         assertTrue(transcript.any { it.text == "first-question" })
