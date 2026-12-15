@@ -2,6 +2,7 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.agent.ActionDataEpochStore
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.ComposerRoutePin
@@ -10,8 +11,10 @@ import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.SKILL_INVOCATION_KIND
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
+import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.agent.renderForModel
 import com.kaiser.rivet.agent.requireCurrentAction
+import com.kaiser.rivet.agent.resourceDigest
 import com.kaiser.rivet.agent.revision
 import com.kaiser.rivet.agent.skillToolResult
 import com.kaiser.rivet.plugin.PackChoice
@@ -26,7 +29,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
 
 // The worker may have a smaller window than its coordinator. Never crop a guide mid-sentence.
 internal fun ProviderConfig.skillBudgetBytes(): Int = when (resolvedContextWindowTokens()) {
@@ -35,17 +37,31 @@ internal fun ProviderConfig.skillBudgetBytes(): Int = when (resolvedContextWindo
     else -> 8192
 }
 
+// A provider switch carries the conversation, not another model's signatures or reasoning.
+internal fun List<AgentMessage>.replayFor(route: ComposerRoutePin): List<AgentMessage> {
+    var foreign = false
+    var projection: MutableList<AgentMessage>? = null
+    forEachIndexed { index, row ->
+        row.composerRoute?.let { foreign = it != route }
+        if (foreign && row.role == AgentRole.Assistant && (row.transportState != null || row.reasoning != null)) {
+            val copy = projection ?: toMutableList().also { projection = it }
+            copy[index] = row.copy(transportState = null, reasoning = null)
+        }
+    }
+    return projection ?: this
+}
+
 /** A pin can disqualify a later dispatch. It can never grant a read. */
 internal class TaskResources(
     private val epochs: ActionDataEpochStore?,
     private val scope: String,
-    route: ComposerRoutePin,
+    private val route: ComposerRoutePin,
     private val lookup: suspend (String) -> Skill?,
     private val packs: PluginPackStore,
     private val project: PluginProject?,
     private val budget: Int,
 ) {
-    private val recipient = InternalContext.digest(Json.encodeToString(ComposerRoutePin.serializer(), route))
+    private val recipient = route.resourceDigest()
     private val pins = ConcurrentHashMap.newKeySet<EpochResource>()
 
     private suspend fun checked(block: suspend () -> Boolean): Boolean = try {
@@ -56,11 +72,22 @@ internal class TaskResources(
         false
     }
 
-    suspend fun restore(): Boolean = checked {
-        if (epochs == null) return@checked true
-        val prior = epochs.resources(scope, recipient) ?: return@checked false
-        pins.addAll(prior)
-        current()
+    suspend fun restore(
+        history: List<AgentMessage> = emptyList(),
+        maySwitch: suspend (ComposerRoutePin) -> Boolean = { false },
+    ): Boolean = checked {
+        val store = epochs ?: return@checked true
+        val epoch = store.snapshot(scope)
+        val saved = epoch.resources ?: return@checked true
+        pins.addAll(saved.resources)
+        if (!current()) return@checked false
+        if (saved.route == recipient) return@checked true
+        // A failed send can follow the original prompt. Match the digest, not the last row.
+        val previous = history.asReversed().asSequence()
+            .filter { it.isHumanUserTurn }.mapNotNull { it.composerRoute }.distinct()
+            .firstOrNull { it.resourceDigest() == saved.route }
+            ?: store.lastRecipient(scope, saved.route) ?: return@checked false
+        maySwitch(previous) && store.moveRecipient(scope, epoch, route)
     }
 
     suspend fun current(): Boolean = checked {
@@ -139,6 +166,6 @@ internal class TaskResources(
     }
 
     companion object {
-        const val RESELECT = "A skill, plugin or model changed. Open a new chat and choose it again. Your history is still here."
+        const val RESELECT = "Check the selected provider and any skills or plugins used in this chat. Nothing was sent."
     }
 }

@@ -167,6 +167,11 @@ fun ModelSheet(
                                 textStyle = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
                         }
+                        if (groups.any { it.first.id != activeId }) {
+                            Text("Sending or compacting shares chat history with the selected provider.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                        }
                         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 300.dp)) {
                             if (groups.isEmpty()) item {
                                 Text(if (query.isBlank()) "No chat models selected."

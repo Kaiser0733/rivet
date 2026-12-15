@@ -482,6 +482,7 @@ class ChatViewModel internal constructor(
     internal val composerAttachments = _composerAttachments.asStateFlow()
 
     private val promptWrites = mutableSetOf<SessionRun>()
+    private var modelWrite: Job? = null
     private val inboxWrites = mutableMapOf<SessionRun, Job>()
     private val inboxDrains = mutableMapOf<SessionRun, Job>()
     private val inboxWakeRequests = mutableSetOf<SessionRun>()
@@ -910,6 +911,22 @@ class ChatViewModel internal constructor(
     ): TaskResources {
         return TaskResources(id?.let(::dataEpochs), accessKey, route,
             { name -> namedSkill(workspace, name) }, packs, project, config.skillBudgetBytes())
+    }
+
+    private suspend fun SessionRun.maySwitchModel(
+        id: String, selection: SessionModelSelection?, previous: ComposerRoutePin, next: ComposerRoutePin,
+    ): Boolean {
+        val sql = sessions ?: return false
+        if (selection != SessionModelSelection(next.providerId, next.modelId)) return false
+        modelWrite?.join()
+        if (value.currentSessionId != id || value.modelSelection != selection) return false
+        val selected = if (previous.providerId == next.providerId) {
+            previous.transportFingerprint == next.transportFingerprint && sql.modelSelection(id) == selection
+        } else {
+            // Restoring a default is not permission to forward history to another provider.
+            sql.pickedRecipient(id, next)
+        }
+        return selected && providerSource.routeIsCurrent(next) && value.modelSelection == selection
     }
 
     private fun List<AgentMessage>.lastOtherProject(workspaceId: String?): Int =
@@ -2304,11 +2321,8 @@ class ChatViewModel internal constructor(
                 val selection = state.modelSelection
                 val previous = priorPrompt?.composerRoute
                 if (previous != null && previous != route) {
-                    // The picker changes the model, not consent to send to a new recipient.
-                    if (route == null || previous.copy(modelId = route.modelId) != route ||
-                        selection != SessionModelSelection(route.providerId, route.modelId) ||
-                        sql.modelSelection(sessionId) != selection) {
-                        owner.failBeforeStart("Choose the original provider and account to compact this chat. Nothing was sent.")
+                    if (route == null || !owner.maySwitchModel(sessionId, selection, previous, route)) {
+                        owner.failBeforeStart("Check the provider and account before compacting. Nothing was sent.")
                         return@launchRun
                     }
                 }
@@ -2331,7 +2345,10 @@ class ChatViewModel internal constructor(
                     }
                 } else null
                 val resources = taskResources(sessionId, workspace, route, plugin, snapshot.config, access)
-                if (!resources.restore()) {
+                val restored = resources.restore(owner.activeMessages) { origin ->
+                    owner.maySwitchModel(sessionId, selection, origin, route)
+                }
+                if (!restored) {
                     owner.failBeforeStart(TaskResources.RESELECT)
                     return@launchRun
                 }
@@ -3634,7 +3651,12 @@ class ChatViewModel internal constructor(
                 }
                 val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
                     admittedProvider, plugin, snapshot.config, access)
-                if (!resources.restore()) {
+                val restored = resources.restore(activeMessages) { origin ->
+                    sessionId != null && alarm == null && !retryingInterrupted && goalChain == null &&
+                        !starterOpening && acceptedUser?.isHumanUserTurn == true &&
+                        owner.maySwitchModel(sessionId, selectedAtStart, origin, admittedProvider)
+                }
+                if (!restored) {
                     sessionId?.let(commandShells::forget)
                     failBeforeStart(TaskResources.RESELECT, wasInterrupted)
                     return@admit
@@ -4052,7 +4074,7 @@ class ChatViewModel internal constructor(
                         val note = resumeNote?.takeIf { RunContext.anchor(visible.retryPrompt()) == anchor }
                         val recall = recalledEvidence?.takeIf { event -> visible.none { it.internalContext == event.internalContext } }
                         val input = if (note == null && recall == null) visible else visible + listOfNotNull(recall, note)
-                        coordinatorRequest(snapshot.config, workspaceId, input, composed)
+                        coordinatorRequest(snapshot.config, workspaceId, input.replayFor(admittedProvider), composed)
                     }
                     // A retry always re-runs the transcript that is already there. The failed
                     // request left its user message in it, and a failure after partial output also
@@ -5401,9 +5423,12 @@ class ChatViewModel internal constructor(
             selectedState.update { it.copy(modelSelection = selection, attachmentRefusal = null) }
         }
         if (id == null) return
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        val prior = modelWrite
+        modelWrite = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                sessions?.setModelSelection(id, selection)
+                val picked = providerSource.captureComposerRoute(selection)
+                prior?.join()
+                sessions?.setModelSelection(id, selection, picked)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

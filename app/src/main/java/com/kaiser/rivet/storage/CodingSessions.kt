@@ -4,6 +4,8 @@ import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.CompactionNotice
+import com.kaiser.rivet.agent.ComposerRoutePin
+import com.kaiser.rivet.agent.resourceDigest
 import com.kaiser.rivet.agent.canonicalAppend
 import com.kaiser.rivet.agent.canonicalToolRows
 import com.kaiser.rivet.agent.recordedPresentationsAt
@@ -259,7 +261,10 @@ internal class CodingSessions(
         db.beginTransaction()
         try {
             val old = header(db, id).workspaceId
-            if (old != workspaceId) AlarmStore.revoke(db, id)
+            if (old != workspaceId) {
+                AlarmStore.revoke(db, id)
+                db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
+            }
             val values = ContentValues().apply { put("workspace_id", workspaceId) }
             check(db.update("sessions", values, "id=?", arrayOf(id)) == 1) { "Unknown conversation" }
             // A future checkpoint for the new folder cannot justify trimming the old folder.
@@ -311,8 +316,23 @@ internal class CodingSessions(
         } finally { db.endTransaction() }
     }
 
-    suspend fun setModelSelection(id: String, selection: SessionModelSelection) = withAlarmDatabase { db ->
+    suspend fun pickedRecipient(id: String, route: ComposerRoutePin): Boolean = onDatabase { db ->
+        modelSelection(db, id) == SessionModelSelection(route.providerId, route.modelId) &&
+            meta(db, "picker-route/$id") == route.resourceDigest()
+    }
+
+    suspend fun setModelSelection(id: String, selection: SessionModelSelection) =
+        setModelSelection(id, selection, null)
+
+    suspend fun setModelSelection(
+        id: String, selection: SessionModelSelection, picked: ComposerRoutePin?,
+    ) = withAlarmDatabase { db ->
         if (modelSelection(db, id) != selection) AlarmStore.revoke(db, id)
+        if (picked == null) db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
+        else {
+            require(selection == SessionModelSelection(picked.providerId, picked.modelId))
+            putMeta(db, "picker-route/$id", picked.resourceDigest())
+        }
         val values = ContentValues().apply {
             put("provider_id", selection.providerId)
             put("model_id", selection.modelId)
@@ -483,6 +503,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf(coverageKey(id)))
             startCoverage(db, id)
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
+            db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("return-access/$id/%"))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
@@ -715,6 +736,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
             db.delete("metadata", "key=?", arrayOf(coverageKey(id)))
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
+            db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("return-access/$id/%"))
             db.delete("metadata", "key=?", arrayOf("transcript-anchor-$id"))
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))

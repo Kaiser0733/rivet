@@ -39,9 +39,12 @@ internal enum class ActionDataEpochAdmission { Live, Changed, Unproven, Unavaila
 internal data class EpochResource(val name: String, val digest: String, val pack: PackRef? = null)
 
 @Serializable
-private data class ResourcePin(val route: String, val resources: List<EpochResource>)
+internal data class ResourcePin(val route: String, val resources: List<EpochResource>)
 
-private data class EpochPin(val stamp: String, val resources: ResourcePin? = null)
+internal fun ComposerRoutePin.resourceDigest(): String =
+    InternalContext.digest(Json.encodeToString(ComposerRoutePin.serializer(), this))
+
+internal data class EpochPin(val stamp: String, val resources: ResourcePin? = null)
 
 internal class ActionDataEpochStore(private val root: File) {
     private val writer = DirectoryRunStorage(root)
@@ -75,8 +78,38 @@ internal class ActionDataEpochStore(private val root: File) {
     // Only call when the underlying transcript is deleted or cleared.
     suspend fun delete(sessionId: String) {
         require(sessionId.isNotBlank())
-        lock.withLock { writer.delete(key(sessionId)) }
+        lock.withLock {
+            writer.delete(key(sessionId))
+            writer.delete(key(sessionId) + ".recipient")
+        }
     }
+
+    suspend fun snapshot(scope: String): EpochPin = withContext(Dispatchers.IO) {
+        lock.withLock { checkNotNull(readPin(key(scope))) }
+    }
+
+    // A /compact switch may not leave a human row to recover the route from.
+    // This hint never substitutes for the protected digest or its revision list.
+    suspend fun lastRecipient(scope: String, digest: String): ComposerRoutePin? = withContext(Dispatchers.IO) {
+        val file = File(root, key(scope) + ".recipient")
+        val text = Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use {
+            com.kaiser.rivet.workspace.WorkspaceText.readBounded(it, MAX_BYTES).decodeToString()
+        }
+        Json.decodeFromString(ComposerRoutePin.serializer(), text).takeIf { it.resourceDigest() == digest }
+    }
+
+    suspend fun moveRecipient(scope: String, expected: EpochPin, to: ComposerRoutePin): Boolean =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                val name = key(scope)
+                val prior = expected.resources ?: return@withLock false
+                if (readPin(name) != expected) return@withLock false
+                val route = Json.encodeToString(ComposerRoutePin.serializer(), to)
+                if (route.toByteArray().size > MAX_BYTES) return@withLock false
+                writer.write("$name.recipient", route)
+                writeResources(name, expected.stamp, prior.copy(route = to.resourceDigest()))
+            }
+        }
 
     // Store the route and revisions in the same atomic record as the folder scope.
     // Otherwise a missing optional file could make protected history look unrestricted.
@@ -91,12 +124,16 @@ internal class ActionDataEpochStore(private val root: File) {
                 if (add == null || add in prior) return@withLock prior
                 if (prior.size >= 64) return@withLock null
                 val next = ResourcePin(route, prior + add)
-                val text = protectedFormat + pin.stamp + "\n" + Json.encodeToString(ResourcePin.serializer(), next)
-                if (text.toByteArray().size > MAX_BYTES) return@withLock null
-                writer.write(name, text)
-                next.resources
+                next.resources.takeIf { writeResources(name, pin.stamp, next) }
             }
         }
+
+    private suspend fun writeResources(name: String, stamp: String, next: ResourcePin): Boolean {
+        val text = protectedFormat + stamp + "\n" + Json.encodeToString(ResourcePin.serializer(), next)
+        if (text.toByteArray().size > MAX_BYTES) return false
+        writer.write(name, text)
+        return true
+    }
 
     private fun readPin(name: String): EpochPin? = try {
         Files.newInputStream(File(root, name).toPath(), LinkOption.NOFOLLOW_LINKS).buffered().use { input ->

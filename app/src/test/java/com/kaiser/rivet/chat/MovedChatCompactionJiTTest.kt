@@ -300,6 +300,60 @@ class MovedChatCompactionJiTTest {
         assertEquals(2, replies.size)
     }
 
+    @Test fun unboundManualReadCanContinueOnAnotherModelWithoutReplay() = runBlocking {
+        config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Fixture", endpoint, "first")
+        id = requireNotNull(store.create(null).id)
+        store.rename(id, "No folder")
+        val vm = open(store)
+        val manual = AgentToolCall("read-guide", "skill", """{"name":"rivet-manual"}""")
+        scripted.add(AgentResponse(toolCalls = listOf(manual)))
+        assertNull(vm.submit("Check the Rivet manual").error)
+        assertFalse(replies.last().messages.flatMap { it.toolResults }.single().error)
+        config = config.copy(model = "second")
+        vm.setSessionModel(id, SessionModelSelection(config.id, config.model))
+        assertNull(vm.submit("Continue on another model").error)
+        assertEquals(3, replies.size)
+        assertEquals("second", replies.last().model)
+        assertTrue(replies.last().messages.any { it.text == "Check the Rivet manual" })
+        assertEquals(1, replies.last().messages.flatMap { it.toolResults }.size)
+        assertTrue(replies.last().tools.any { it.name == "skill" })
+        assertNull(open(CodingSessions(app)).submit("After reopening").error)
+        assertEquals(4, replies.size)
+    }
+
+    @Test fun pickerAllowsCompactingPinnedSkillHistoryBeforeTheNextMessage() = runBlocking {
+        startChat(folder("guide"))
+        val vm = open(store)
+        scripted.add(AgentResponse(toolCalls = listOf(
+            AgentToolCall("read-guide", "skill", """{"name":"rivet-manual"}"""))))
+        assertNull(vm.submit("Check the Rivet manual").error)
+        assertFalse(replies.last().messages.flatMap { it.toolResults }.single().error)
+        assertNull(vm.submit("green-question").error)
+        config = config.copy(id = "second-provider", model = "second", baseUrl = "https://other.example.invalid")
+        vm.setSessionModel(id, SessionModelSelection(config.id, config.model))
+        assertNull(vm.submit("/compact").error)
+        assertEquals("second", summaries.single().model)
+        // No human prompt on the intermediate route. Switch again without losing the pin.
+        config = config.copy(model = "third")
+        vm.setSessionModel(id, SessionModelSelection(config.id, config.model))
+        assertNull(vm.submit("Continue after compaction.").error)
+        assertEquals("third", replies.last().model)
+    }
+
+    @Test fun changingProvidersDoesNotSendTheFirstProvidersPrivateReplay() = runBlocking {
+        startChat(folder("replay"))
+        val vm = open(store)
+        val opaque = """{"provider":"gemini","text_signature":"original-only"}"""
+        scripted.add(AgentResponse(text = "Visible answer", transportState = opaque))
+        assertNull(vm.submit("First question").error)
+        config = config.copy(id = "another", baseUrl = "https://another.example.invalid")
+        vm.setSessionModel(id, SessionModelSelection(config.id, config.model))
+        assertNull(vm.submit("Second question").error)
+        val visible = replies.last().messages.single { it.text == "Visible answer" }
+        assertNull(visible.transportState)
+        assertEquals(opaque, store.load(id).messages.single { it.text == "Visible answer" }.transportState)
+    }
+
     @Test fun slashAfterExplicitModelSelectionDoesNotMistakeModelForAccount() = runBlocking {
         startChat(folder("model"))
         val vm = open(store)

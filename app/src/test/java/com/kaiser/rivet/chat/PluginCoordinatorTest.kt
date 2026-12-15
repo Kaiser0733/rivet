@@ -25,6 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -54,7 +55,7 @@ class PluginCoordinatorTest {
     private val arrived = CompletableDeferred<Unit>()
     private val release = CompletableDeferred<Unit>()
     private val requestRead = AgentToolCall("overview", "plugin_read", "{}")
-    private val config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Fixture",
+    private var config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Fixture",
         "https://example.invalid/v1", "fixture-model", manualContextWindowTokens = 64_000)
     private val route = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "fixture") }
     private val provider = object : ProviderClient {
@@ -135,6 +136,74 @@ class PluginCoordinatorTest {
         }
         assertNull(end.error)
         withTimeout(10_000) { chat.runRegistry.activeRuns.first { id !in it } }
+    }
+
+    private suspend fun choose(next: ProviderConfig) {
+        config = next
+        val selection = SessionModelSelection(next.id, next.model)
+        chat.setSessionModel(id, selection)
+        val sessions = CodingSessions(app)
+        withTimeout(5_000) { while (sessions.modelSelection(id) != selection) delay(10) }
+    }
+
+    @Test fun pickerCarriesHistoryButNotOneTurnPermissionsAcrossProvidersAndBack() = runBlocking<Unit> {
+        startSelected()
+        release.complete(Unit)
+        done("Done 2.")
+        val first = config
+        choose(config.copy(id = "other", model = "next", type = ProviderType.Anthropic,
+            baseUrl = "https://other.example.invalid"))
+        assertEquals("Choosing is not sending", 2, requests.size)
+        shut()
+        open()
+        assertTrue(chat.send("What was the answer?"))
+        done("Done 3.")
+        assertEquals(id, chat.uiState.value.currentSessionId)
+        val sent = requests.last()
+        assertEquals("next", sent.model)
+        assertEquals(1, sent.messages.count { it.text == "Summarize." })
+        assertEquals(1, sent.messages.count { it.text == "Done 2." })
+        assertEquals(1, sent.messages.flatMap { it.toolCalls }.count { it.id == "overview" })
+        assertEquals(1, sent.messages.flatMap { it.toolResults }.count { it.name == "plugin_read" })
+        assertFalse(sent.tools.any { it.name == "plugin_read" })
+        assertTrue(sent.tools.any { it.name == "read_file" })
+        choose(first)
+        assertTrue(chat.send("And now?"))
+        done("Done 4.")
+        assertEquals(first.model, requests.last().model)
+        assertEquals(4, requests.size)
+        assertTrue(requests.last().messages.any { it.text == "Done 3." })
+        store.disable(store.installed().single(), scope)
+        choose(first.copy(model = "third"))
+        assertTrue(chat.send("Must not disclose."))
+        withTimeout(12_000) { chat.uiState.first { !it.streaming && it.error != null } }
+        assertEquals(4, requests.size)
+    }
+
+    @Test fun aSavedDefaultCannotTransferPluginHistoryWithoutAPickerGesture() = runBlocking<Unit> {
+        startSelected()
+        release.complete(Unit)
+        done("Done 2.")
+        shut()
+        config = config.copy(id = "fallback", baseUrl = "https://other.example.invalid")
+        CodingSessions(app).setModelSelection(id, SessionModelSelection(config.id, config.model))
+        open()
+        assertTrue(chat.send("Do not transfer yet."))
+        withTimeout(12_000) { chat.uiState.first { !it.streaming } }
+        assertEquals(2, requests.size)
+        assertNotNull(chat.uiState.value.error)
+    }
+
+    @Test fun pickerDoesNotPermitChangingTheChosenEndpointAfterwards() = runBlocking<Unit> {
+        startSelected()
+        release.complete(Unit)
+        done("Done 2.")
+        choose(config.copy(id = "other", model = "next", baseUrl = "https://other.example.invalid"))
+        config = config.copy(baseUrl = "https://changed.example.invalid")
+        assertTrue(chat.send("Do not redirect."))
+        withTimeout(12_000) { chat.uiState.first { !it.streaming } }
+        assertEquals(2, requests.size)
+        assertNotNull(chat.uiState.value.error)
     }
 
     @Test fun projectReadIsForOneTaskAndRevocationSurvivesReopening() = runBlocking<Unit> {
