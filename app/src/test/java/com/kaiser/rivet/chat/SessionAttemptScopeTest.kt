@@ -85,6 +85,45 @@ data: [DONE]
 
 """)
 
+    @Test fun aDroppedPostExplainsTheRiskAndOnlyManualRetryCanSendAgain() = runBlocking<Unit> {
+        val id = open()
+        store.rename(id, "Manual")
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(reply())
+        val failed = send()
+        assertEquals(1, server.requestCount)
+        assertEquals(ChatErrorAction.RetryTurn, failed.errorAction)
+        assertTrue(failed.error.orEmpty(), failed.error.orEmpty().contains("may have received"))
+        assertTrue(failed.error.orEmpty(), failed.error.orEmpty().contains("charged"))
+        assertTrue(failed.error.orEmpty(), failed.error.orEmpty().contains("Retry"))
+        chat.retryFailedTurn()
+        withTimeout(15_000) { chat.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Hello" } }
+        assertEquals(2, server.requestCount)
+        assertEquals(1, store.load(id).messages.count { it.text == "Ping" })
+    }
+
+    @Test fun aRetryThatOutlivesItsErrorDoesNotResendTheLastUserTurn() = runBlocking<Unit> {
+        val id = open()
+        store.rename(id, "Manual")
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(reply())
+        assertNotNull(send().error)
+        chat.clearError()
+        chat.retryFailedTurn()
+        assertFalse(chat.uiState.value.streaming)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun beforeConnectionIsNotAnAmbiguousDelivery() {
+        for (reason in listOf("dns", "connect")) {
+            val text = ProviderError.Network(reason).text()
+            assertTrue(text, "not sent" in text)
+            assertFalse(text, "charged" in text)
+        }
+        val timeout = ProviderError.Timeout().text()
+        assertTrue(timeout, "may have received" in timeout && "charged" in timeout)
+    }
+
     @Test fun rejectedChatPostIsNotAnUnsentTurn() = runBlocking<Unit> {
         val id = open()
         store.rename(id, "Manual")
