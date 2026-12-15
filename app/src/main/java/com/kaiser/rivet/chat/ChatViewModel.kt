@@ -2343,11 +2343,22 @@ class ChatViewModel internal constructor(
                 val folderBindings = grantedFolders.snapshotForRun().filter { it.grant.read }
                 val priorPrompt = owner.activeMessages.lastOrNull { it.isHumanUserTurn }
                 val route = providerSource.composerRoutePin(snapshot.config)
+                val selection = state.modelSelection
+                val previous = priorPrompt?.composerRoute
+                if (previous != null && previous != route) {
+                    // The picker changes the model, not consent to send to a new recipient.
+                    if (route == null || previous.copy(modelId = route.modelId) != route ||
+                        selection != SessionModelSelection(route.providerId, route.modelId) ||
+                        sql.modelSelection(sessionId) != selection) {
+                        owner.failBeforeStart("Choose the original provider and account to compact this chat. Nothing was sent.")
+                        return@launchRun
+                    }
+                }
                 val access = accessKey(sessionId, workspace, moved != null)
                 if ((workspaceId != null && (workspace == null || admittedProject == null)) ||
                     (workspaceId != null && priorPrompt?.composerProjectScope == ComposerProjectScope.ChatOnly) ||
-                    route == null || priorPrompt?.composerRoute?.let { it != route } == true ||
-                    (moved != null && priorPrompt?.composerRoute == null) ||
+                    route == null || owner.value.modelSelection != selection ||
+                    (moved != null && previous == null) ||
                     (workspaceId == null && owner.activeMessages.lastOtherProject(null) >= 0) ||
                     dataEpochs(sessionId).admit(access, dataScope(admittedProject, folderBindings),
                         safeToPin = access == scopeKey(workspace) && owner.canAdoptLegacyDataScope(folderBindings))
@@ -2368,7 +2379,7 @@ class ChatViewModel internal constructor(
                 }
                 val authority = ActionAuthority(
                     ownerIsLive = { runRegistry.isActive(owner) && owner.stopGeneration == admissionGeneration &&
-                        owner.value.currentSessionId == sessionId },
+                        owner.value.currentSessionId == sessionId && owner.value.modelSelection == selection },
                     scopeIsLive = { projectGrantMatches(admittedProject, workspace) &&
                         grantedFolders.isCurrent(folderBindings) && providerSource.routeIsCurrent(route) && resources.current() },
                 )
@@ -2392,6 +2403,7 @@ class ChatViewModel internal constructor(
                     useRequestEstimate = true, redactions = secrets.sensitiveValues().toList(), movedHistory = moved) { messages, _ ->
                     owner.idleContextRequest(snapshot.config, workspaceId, messages, choice, moved != null)
                 }
+                context.beforeCommit = { check(authority.isLive()) }
                 val compacted = context.prepare(owner.activeMessages, force = true, reason = "manual")
                 if (!runRegistry.isActive(owner)) return@launchRun
                 if (compacted == owner.activeMessages) {

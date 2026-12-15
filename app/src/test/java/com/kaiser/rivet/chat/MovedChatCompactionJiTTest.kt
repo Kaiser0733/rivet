@@ -32,6 +32,9 @@ import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.provider.openAiMessages
 import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.storage.SessionModelSelection
+import com.kaiser.rivet.provider.withManualContextWindow
+import com.kaiser.rivet.provider.withManualMaxOutputTokens
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import kotlinx.coroutines.Dispatchers
@@ -288,6 +291,55 @@ class MovedChatCompactionJiTTest {
         vm.move(first)
         assertTrue(vm.submit("still blocked").error.orEmpty().contains("folder access changed"))
         assertEquals(2, replies.size)
+    }
+
+    @Test fun slashAfterExplicitModelSelectionDoesNotMistakeModelForAccount() = runBlocking {
+        startChat(folder("model"))
+        val vm = open(store)
+        assertNull(vm.submit("green-question").error)
+        config = config.copy(model = "second")
+        vm.setSessionModel(id, SessionModelSelection(config.id, config.model))
+        val result = vm.submit("/compact")
+        assertNull(result.error)
+        assertEquals("second", summaries.single().model)
+        assertTrue(CodingSessions(app).load(id).summary.contains("green-checkpoint"))
+        assertTrue(result.messages.any { it.validatedContext()?.kind == CompactionNotice.KIND })
+    }
+
+    @Test fun slashAfterEndpointChangeSendsNothingEvenIfANewModelWasSelected() = runBlocking {
+        startChat(folder("recipient"))
+        val vm = open(store)
+        assertNull(vm.submit("green-question").error)
+        val saved = store.load(id).messages
+        config = config.copy(model = "second", baseUrl = "https://another.example.invalid/v1")
+        vm.setSessionModel(id, SessionModelSelection(config.id, config.model))
+        val result = vm.submit("/compact")
+        assertTrue(result.error.orEmpty().contains("Nothing was sent"))
+        assertTrue(summaries.isEmpty())
+        assertEquals(saved, store.load(id).messages)
+    }
+
+    @Test fun smallManualWindowAdmitsARealProjectThenCompactsBeforeAnotherTurn() = runBlocking {
+        startChat(folder("small"))
+        config = config.copy(modelContextLimit = null).withManualContextWindow(16_384)
+            .withManualMaxOutputTokens(16_384)
+        val vm = open(store)
+        answerSize = 2048
+        assertNull(vm.submit("green-question").error)
+        val first = replies.single()
+        val cap = requireNotNull(first.outputLimitOverride)
+        assertTrue(cap > 0 && ContextBudget.estimateRequestTokens(first) + cap <= 16_384)
+        assertTrue(summaries.isEmpty())
+        config = config.withManualContextWindow(32_768).withManualMaxOutputTokens(8192)
+        answerSize = 22_000
+        repeat(2) { assertNull(vm.submit("green-question").error) }
+        assertTrue(summaries.isEmpty())
+        val result = vm.submit("continue")
+        assertNull(result.error)
+        assertTrue(result.messages.any { it.validatedContext()?.kind == CompactionNotice.KIND })
+        assertEquals(1, summaries.size)
+        assertEquals(4, replies.size)
+        assertEquals("continue", replies.last().messages.last().text)
     }
 
     @Test fun slashCompactsTheNewFolderOnlyAndReopensWithoutReactivatingTheOldArchive() = runBlocking {

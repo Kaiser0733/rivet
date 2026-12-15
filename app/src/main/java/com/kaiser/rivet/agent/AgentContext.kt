@@ -58,6 +58,71 @@ internal object AgentContext {
         return result.takeIf { serializedBytes(it) < original }
     }
 
+    // Keep the ordinary wire append-only. A compaction is already a new cache
+    // prefix, so expire old log pages here, even in the otherwise protected tail.
+    fun archiveObservations(messages: List<AgentMessage>): List<AgentMessage> {
+        val completed = messages.indexOfLast {
+            it.isHumanUserTurn || it.role == AgentRole.Assistant && it.toolCalls.isEmpty() && !it.interrupted
+        }
+        var changed: MutableList<AgentMessage>? = null
+        val redundant = mutableSetOf<Int>()
+        for (i in 1 until completed) {
+            val row = messages[i]
+            if (row.role != AgentRole.Tool) continue
+            if (i + 2 < completed && identicalPoll(messages, i)) {
+                redundant += i - 1
+                redundant += i
+                continue
+            }
+            val calls = messages[i - 1].toolCalls
+            val results = row.toolResults.mapIndexed { index, result ->
+                val call = calls.getOrNull(index)
+                if (call == null || !isRunLog(call, result)) result else {
+                    val receipt = prunedContent(call, result)
+                    if (receipt.toByteArray().size < result.content.toByteArray().size)
+                        result.copy(content = receipt) else result
+                }
+            }
+            if (results != row.toolResults) {
+                if (changed == null) changed = messages.toMutableList()
+                changed[i] = row.copy(toolResults = results)
+            }
+        }
+        val result = changed ?: messages
+        return if (redundant.isEmpty()) result else result.filterIndexed { i, _ -> i !in redundant }
+    }
+
+    // Only adjacent identical read-only polls. Do not touch signed, parallel,
+    // failed, interrupted, or text-bearing exchanges; always keep the last pair.
+    private fun identicalPoll(rows: List<AgentMessage>, i: Int): Boolean {
+        val call = rows[i - 1].toolCalls.singleOrNull() ?: return false
+        if (call.name != "process_output" && call.name != "browser_read") return false
+        val receipt = rows[i].toolResults.singleOrNull() ?: return false
+        if (receipt.error || receipt.callId != call.id || receipt.name != call.name ||
+            rows[i - 1] != AgentMessage.assistant("", listOf(call)) ||
+            rows[i] != AgentMessage.tools(listOf(receipt))) return false
+        val next = rows[i + 1].toolCalls.singleOrNull() ?: return false
+        return call.copy(id = next.id) == next &&
+            rows[i + 1] == AgentMessage.assistant("", listOf(next)) &&
+            rows[i + 2] == AgentMessage.tools(listOf(receipt.copy(callId = next.id)))
+    }
+
+    private val logView = Regex("""(?:cat|tail|head)\s+(?:-[\w-]+\s+|\d+\s+)*(?:[\w./-]*/)?RUNLOG\.md""",
+        RegexOption.IGNORE_CASE)
+
+    private fun isRunLog(call: AgentToolCall, result: AgentToolResult): Boolean {
+        if (result.error || call.id != result.callId || call.name != result.name ||
+            !call.arguments.contains("RUNLOG", ignoreCase = true)) return false
+        val args = parseObject(call.arguments) ?: return false
+        return when (call.name) {
+            "read_file" -> (args["path"] as? JsonPrimitive)?.content?.substringAfterLast('/')
+                .equals("RUNLOG.md", ignoreCase = true)
+            "run_command" -> (args["command"] as? JsonPrimitive)?.content?.trim()?.matches(logView) == true &&
+                runCommandCanPrune(result)
+            else -> false
+        }
+    }
+
     fun pruneOldResults(
         messages: List<AgentMessage>,
         protectedTailBytes: Int,
@@ -418,6 +483,11 @@ internal object AgentContext {
                 }
                 AgentRole.Tool -> message.toolResults.forEach { result ->
                     append("TOOL RESULT: ").append(clipped(SecretRedactor.redact(result.name, redactions), 160)).append(' ')
+                    val call = group.first().toolCalls.firstOrNull { it.id == result.callId }
+                    if (call != null && isRunLog(call, result)) {
+                        append("Historical log withheld; read the file again if needed.\n")
+                        return@forEach
+                    }
                     if (result.name == "run_command") {
                         append(commandSummary(result, redactions))
                         if (ToolPayload.prunedBody(result.content) != null) append(" [content withheld]")

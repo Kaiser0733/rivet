@@ -65,6 +65,8 @@ class ManualCompactLargeJiTTest {
         history: List<AgentMessage> = history(),
         invalid: Boolean = false,
         trimPressure: Boolean = false,
+        archivedToolText: String? = null,
+        digest: String = """{"STATE":["reviewed"]}""",
         check: (before: Long, after: Long, active: List<AgentMessage>, summary: String) -> Unit,
     ) = runBlocking {
         val app: Application = RuntimeEnvironment.getApplication()
@@ -84,7 +86,9 @@ class ManualCompactLargeJiTTest {
                 override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                                  onDelta: (String) -> Unit): AgentResponse {
                     calls += request
-                    return AgentResponse(text = if (invalid) "invalid" else """{"STATE":["reviewed"]}""")
+                    val text = if (invalid) "invalid" else digest
+                    text.chunked(256).forEach(onDelta)
+                    return AgentResponse(text = text)
                 }
             }
             val vm = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "fixture") },
@@ -110,6 +114,10 @@ class ManualCompactLargeJiTTest {
                 assertTrue(calls.all { it.purpose == RequestPurpose.Compaction && it.tools.isEmpty() })
                 assertTrue(AgentContext.validGroups(session.messages))
                 assertTrue(reopened.recent(id, 500).take(history.size) == history)
+                if (archivedToolText != null) {
+                    val hits = reopened.searchArchive(id, listOf(archivedToolText))
+                    assertTrue(hits.any { it.source == "Tool" && archivedToolText in it.match })
+                }
                 check(meter.usedTokens, after, session.messages, session.summary)
             }
         } finally {
@@ -139,6 +147,53 @@ class ManualCompactLargeJiTTest {
         compact(trimPressure = true) { _, _, _, summary ->
             assertTrue(TaskCheckpoint.previous(summary).omitted)
         }
+
+    @Test fun slash385kFitsOneOverlongValidReplyWithoutBillingTwiceOrDroppingArchive() {
+        val polling = (1..120).map { "poll $it " + "x".repeat(79) }
+        val digest = TaskCheckpoint(state = polling + "latest status", openThreads = listOf("Verify the fix"),
+            decisions = listOf("Keep the branch because it is the tested one")).encode()
+        compact(history(190), trimPressure = true, digest = digest) { before, after, active, summary ->
+            assertTrue("fixture was $before", before in 375_000..395_000)
+            assertTrue("after was $after", after in 60_000..80_000)
+            assertEquals(1, calls.size)
+            assertTrue(summary.toByteArray().size <= 8192)
+            assertTrue(summary.contains("latest status") && summary.contains("Verify the fix"))
+            assertTrue(summary.contains("because") && summary.contains(rule))
+            assertTrue(active.takeLast(4) == history(0))
+        }
+    }
+
+    @Test fun manualArchivesEvenARecentRunlogAndShowsTheHelperThatWorkWasClosed() {
+        val pair = listOf(
+            AgentMessage.assistant("", listOf(AgentToolCall("log", "read_file", """{"path":"x/RUNLOG.md","offset":0}"""))),
+            AgentMessage.tools(listOf(AgentToolResult("log", "read_file", "stalejob " + "z".repeat(58_336)))),
+            AgentMessage.assistant("Job cancelled. Do not restart."),
+        )
+        val rows = history(190).dropLast(4) + pair + history(0)
+        compact(rows, trimPressure = true, archivedToolText = "stalejob") { _, after, active, _ ->
+            assertTrue(after in 60_000..80_000)
+            val receipt = active.flatMap { it.toolResults }.single { it.callId == "log" }
+            assertTrue("withheld" in receipt.content && "offset" in receipt.content)
+            val digest = calls.single().messages.single().text
+            assertTrue("Job cancelled. Do not restart." in digest)
+            assertTrue("stalejob" !in digest)
+            assertTrue(active.takeLast(4) == history(0))
+        }
+    }
+
+    @Test fun onlyIdenticalConsecutiveCompletedPollsCollapseAtTheCut() {
+        fun poll(id: String, status: String, error: Boolean = false) = listOf(
+            AgentMessage.assistant("", listOf(AgentToolCall(id, "process_output", """{"process_id":"test"}"""))),
+            AgentMessage.tools(listOf(AgentToolResult(id, "process_output", status, error = error))),
+        )
+        val rows = history(190).dropLast(4) + poll("old", "step 5") + poll("middle", "step 5") +
+            poll("last", "step 5") + poll("progress", "step 6") + poll("failure", "paused", true) +
+            AgentMessage.assistant("Paused.") + history(0)
+        compact(rows, trimPressure = true) { _, _, active, _ ->
+            val ids = active.flatMap { it.toolResults }.map { it.callId }
+            assertEquals(listOf("last", "progress", "failure", "read"), ids)
+        }
+    }
 
     @Test fun manualNeverCutsTheIrreducibleUserRequest() {
         val rows = history(60, "current-" + "z".repeat(260_000))

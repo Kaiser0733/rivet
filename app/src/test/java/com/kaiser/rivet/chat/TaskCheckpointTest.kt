@@ -69,14 +69,14 @@ class TaskCheckpointTest {
         assertFalse(recalled.contains(wrong.match))
     }
 
-    @Test fun compactionProducesTheSameSixSectionsForCloudAndLocal() = runBlocking {
+    @Test fun compactionUsesTheSameSchemaButOmitsEmptySectionsForCloudAndLocal() = runBlocking {
         val headings = listOf("GOAL", "DECISIONS + WHY", "CONSTRAINTS & PREFERENCES",
             "STATE", "OPEN THREADS", "EXACT VALUES")
         for (type in listOf(ProviderType.Gemini, ProviderType.Local)) {
             val provider = SummaryProvider("""{"OPEN THREADS":["Verify"]}""")
             val summary = checkpoint(preparation(provider, type).prepare(history("Fix the crash")))
             for (heading in headings) {
-                assertTrue(summary.contains("\n$heading\n"))
+                assertEquals(heading == "GOAL" || heading == "OPEN THREADS", summary.contains("\n$heading\n"))
                 assertTrue(provider.requests.single().system.contains("\"$heading\""))
             }
         }
@@ -94,7 +94,7 @@ class TaskCheckpointTest {
         assertFalse(second.contains("Different paraphrase"))
     }
 
-    @Test fun secondCompactionKeepsPriorDecisionsAndMarksSupersededOnes() = runBlocking {
+    @Test fun secondCompactionKeepsPriorDecisionsAndArchivesSupersededOnes() = runBlocking {
         val provider = SummaryProvider(
             """{"DECISIONS + WHY":["Use SQLite because it is local","Use A because it is simpler"],"CONSTRAINTS & PREFERENCES":["Keep paths exact"]}""",
             """{"DECISIONS + WHY":["SUPERSEDED: Use A because it is simpler","Use B because A failed"]}""",
@@ -102,7 +102,7 @@ class TaskCheckpointTest {
         val (_, lastSummary) = twoCompactions(provider, "Fix the crash")
 
         assertTrue(lastSummary.contains("Use SQLite because it is local"))
-        assertTrue(lastSummary.contains("SUPERSEDED: Use A because it is simpler"))
+        assertFalse(lastSummary.contains("Use A because it is simpler"))
         assertTrue(lastSummary.contains("Use B because A failed"))
         assertTrue(lastSummary.contains("Keep paths exact"))
         val secondInput = provider.requests[1].messages.single().text
