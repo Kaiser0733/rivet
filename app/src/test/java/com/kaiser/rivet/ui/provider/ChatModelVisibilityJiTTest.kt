@@ -1,5 +1,6 @@
 package com.kaiser.rivet.ui.provider
 
+import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -7,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.provider.ModelInfo
@@ -14,78 +16,113 @@ import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.withChatModel
 import com.kaiser.rivet.storage.ProviderStore
+import com.kaiser.rivet.storage.SecretStore
 import com.kaiser.rivet.storage.SessionModelSelection
 import com.kaiser.rivet.ui.chat.ModelSheet
 import com.kaiser.rivet.ui.RivetThemeMode
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.withTimeout
-import org.junit.After
-import org.junit.Before
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], qualifiers = "w360dp-h720dp")
+@LooperMode(LooperMode.Mode.PAUSED)
 class ChatModelVisibilityJiTTest {
     @get:Rule val compose = createComposeRule()
 
-    @Before fun setUp() = Dispatchers.setMain(Dispatchers.Unconfined)
-    @After fun tearDown() = Dispatchers.resetMain()
+    @get:Rule val files = TemporaryFolder()
 
     private val alpha = ProviderConfig("a", ProviderType.OpenAiCompatible, "Alpha", "https://example.invalid/v1",
         "first", rememberedModels = mapOf("second" to ModelInfo("second", "Second model")))
     private val beta = alpha.copy(id = "b", name = "Beta", model = "third", rememberedModels = emptyMap())
 
+    private fun awaitUi(ready: () -> Boolean) = compose.waitUntil(10_000) {
+        // The Compose clock does not drain ViewModel continuations posted by DataStore.
+        shadowOf(Looper.getMainLooper()).idle()
+        ready()
+    }
+
     private fun withProviders(configured: Boolean = true, content: (ProvidersViewModel) -> Unit) {
         val app = RuntimeEnvironment.getApplication()
-        val store = ProviderStore(app)
-        runBlocking {
-            if (configured) {
-                store.save(alpha)
-                store.save(beta)
-                store.setActive(alpha.id)
-            } else {
-                // Robolectric can reuse this app's DataStore between test methods.
-                store.configSnapshot().forEach { store.delete(it.id) }
-                store.setActive(null)
-            }
+        val key = SecretKeySpec(ByteArray(32), "AES")
+        val storage = SupervisorJob()
+        val directory = files.newFolder()
+        val data = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + storage)) {
+            directory.resolve("fixture.preferences_pb")
         }
-        val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
+        val store = ProviderStore(app, SecretStore(app, key), data)
         try {
-            if (configured) compose.waitUntil(10_000) {
-                providers.listState.value.run { activeId == alpha.id && configs.size == 2 }
+            runBlocking {
+                if (configured) {
+                    store.save(alpha)
+                    store.save(beta)
+                    store.setActive(alpha.id)
+                }
             }
-            content(providers)
+            val providers = compose.runOnUiThread { ProvidersViewModel(app, key, store) }
+            providers.clientFactory = { _, _ -> error("Provider UIs must work from saved models here") }
+            try {
+                if (configured) {
+                    awaitUi {
+                        providers.listState.value.run {
+                            loadError != null || activeId == alpha.id && configs == listOf(alpha, beta)
+                        }
+                    }
+                    assertNull(providers.listState.value.loadError)
+                }
+                content(providers)
+            } finally {
+                compose.runOnUiThread { providers.viewModelScope.cancel() }
+                awaitUi { providers.viewModelScope.coroutineContext[Job]?.isCompleted == true }
+            }
         } finally {
-            runBlocking { withTimeout(10_000) { providers.viewModelScope.coroutineContext[Job]?.cancelAndJoin() } }
+            runBlocking { storage.cancelAndJoin() }
         }
     }
 
-    @Test fun pickerListsSavedModelsAcrossProvidersWithoutKeysOrCatalogAccess() = withProviders { providers ->
+    @Test fun pickerListsSavedModelsAcrossProvidersWithoutKeysOrCatalogAccess() {
+        val app = RuntimeEnvironment.getApplication()
+        val prior = alpha.copy(id = "previous-test", name = "Other fixture", model = "unrelated")
+        val shared = ProviderStore(app)
+        runBlocking { shared.save(prior) }
+        try {
+            withProviders { providers -> exerciseSavedPicker(providers) }
+        } finally {
+            runBlocking { shared.delete(prior.id) }
+        }
+    }
+
+    private fun exerciseSavedPicker(providers: ProvidersViewModel) {
         var selected: SessionModelSelection? = null
         compose.setContent {
             ModelSheet(providers, alpha.id, alpha.model, { selected = it }, {}, {})
         }
         compose.onNodeWithText("Model").performClick()
         compose.onNodeWithText("Fetch models").assertDoesNotExist()
+        compose.onNodeWithText("Other fixture").assertDoesNotExist()
         compose.onNodeWithText("Second model").assertIsDisplayed()
         compose.onNodeWithText("third").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(SessionModelSelection("b", "third"), selected) }
     }
 
     @Test fun modelEditorHasAClosedConnectionAndOffersSavedExtrasOffline() = withProviders { providers ->
-        providers.startEdit(alpha.id)
+        compose.runOnUiThread { providers.startEdit(alpha.id) }
         compose.setContent { ProviderEditor(providers) {} }
         compose.onNodeWithText("Test connection").assertDoesNotExist()
         compose.onNodeWithText("Connection").assertIsDisplayed().performClick()
@@ -97,8 +134,10 @@ class ChatModelVisibilityJiTTest {
 
     @Test fun hidingAnExtraChangesThePickerButKeepsTheOldChatBinding() = withProviders { providers ->
         val editing = mutableStateOf(true)
-        providers.startEdit(alpha.id)
-        providers.setContextWindowInput("65536")
+        compose.runOnUiThread {
+            providers.startEdit(alpha.id)
+            providers.setContextWindowInput("65536")
+        }
         compose.setContent {
             if (editing.value) ProviderEditor(providers) { editing.value = false }
             else ModelSheet(providers, alpha.id, alpha.model, {}, {}, {})
@@ -106,7 +145,10 @@ class ChatModelVisibilityJiTTest {
         compose.onNodeWithText("Chat models").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Show second in chat").performScrollTo().performClick()
         compose.onNodeWithText("Save").performClick()
-        compose.waitUntil(10_000) { !editing.value && providers.listState.value.configs.first() != alpha }
+        awaitUi {
+            !editing.value && providers.listState.value.configs.singleOrNull { it.id == alpha.id }
+                ?.chatModelIds?.contains("second") == false
+        }
         compose.onNodeWithText("Model").performClick()
         compose.onNodeWithText("first").assertIsDisplayed()
         compose.onNodeWithText("Second model").assertDoesNotExist()

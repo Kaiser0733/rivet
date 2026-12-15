@@ -143,3 +143,11 @@ Base: signed product source `fd72cb651451cb4f7169335fcd6d19cfc0a5e5e8`. This rou
 - Covered visible and hidden restore, blank paint delay and bounded manual Retry, second crash, crash during restore, last URL/scroll/profile cookies, fresh tool read/search, no replay of a dispatched action, explicit close/reopen, navigation/auth/takeover/run fencing, Home/foreground idle, cancellation and actual memory limits.
 - Still unverified on a physical device: the cause/frequency of the long-idle Kaggle problem, real Chromium process replacement, performance on a low-RAM handset, site login continuity, and scroll on dynamically loaded content. For the next batch, walk both normal idle and a current model read on a heavy page, a second failure, explicit close/reopen, and a fresh read after recovery. Use a disposable non-mutating test fixture for controlled failures; never replay live submissions or test the model on unauthorized signed-in content.
 - Source only. No companion change, APK, signing, merge or release in this round.
+
+## H picker CI follow-up
+
+On CI run 49582289462, three picker cases timed out before rendering, waiting for exactly two providers in the app-wide preferences file. A prior provider in that file reproduces the line 66 timeout on `2418345b` (4 configured cases fail, empty case passes; 45.125s). CI did not record the provider rows, so this reproduces the failure without claiming to identify the specific stale entry.
+
+Each case now uses its own real preferences file and normal Android UI dispatcher. The wait drains the paused Android looper as DataStore posts updates. Existing UI assertions stay in place; Save now waits for the exact model-visibility change. The picker regression leaves a deliberate foreign provider in the app-wide file and verifies it stays out of its fixture. No timeout increase or runtime picker change.
+
+Exact parent classes plus changed Kotlin sources, JUnit/Robolectric offline: 21/21 focused cases (10.154s); 88/88 mixed cases, including 60 picker cases across 12 repeats in one JVM (27.378s). This is not a GitHub CI rerun or device test.

@@ -80,6 +80,7 @@ class ProvidersViewModel private constructor(
     app: Application,
     private val secrets: SecretStore,
     subagentStoreOverride: SubagentPoolStore? = null,
+    providerStoreOverride: ProviderStore? = null,
 ) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, SecretStore(app))
 
@@ -92,7 +93,10 @@ class ProvidersViewModel private constructor(
         subagentStore: SubagentPoolStore,
     ) : this(app, SecretStore(app, testKey), subagentStore)
 
-    private val store = ProviderStore(app, secrets)
+    internal constructor(app: Application, testKey: javax.crypto.SecretKey, providerStore: ProviderStore) :
+        this(app, SecretStore(app, testKey), providerStoreOverride = providerStore)
+
+    private val store = providerStoreOverride ?: ProviderStore(app, secrets)
     private val subagentStore = subagentStoreOverride ?: SubagentPoolStore(app, store)
     private val gitHub = GitHubTokenStore(app)
     private val toolchain = Toolchain(app)
