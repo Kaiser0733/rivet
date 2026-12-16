@@ -102,14 +102,19 @@ class RedesignNavigationTest(unittest.TestCase):
         self.assertIn("maxLines = 1", header)
         self.assertIn("TextOverflow.Ellipsis", header)
 
-    def test_browser_uses_two_chrome_rows_and_opens_tab_actions_from_there(self):
+    def test_browser_keeps_tab_actions_and_shows_the_toolbar_for_loaded_pages(self):
         browser = (UI / "browser/BrowserScreen.kt").read_text()
         self.assertIn("onNewTab = session::newWindow", browser)
         self.assertIn("onClose(window.id)", browser)
         self.assertIn("window.favicon", browser)
-        toolbar = browser.split("private fun BrowserToolbar(", 1)[1].split("@Composable", 1)[0]
-        for value in ('"Page back"', '"Page forward"', '"Reload page"', '"Browser menu"', '"Share link"'):
-            self.assertIn(value, toolbar)
+        self.assertIn("if (!newTab) BrowserToolbar(", browser)
+        toolbar = browser.split("private fun BrowserToolbar(", 1)[1].split("\n}\n", 1)[0]
+        for control in ('onClick = onBack', 'onClick = onForward', 'onClick = onReload',
+                        '"Page back"', '"Page forward"', '"Reload page"', '"Browser menu"',
+                        '"Share link"', '"Close tab"', '"Page options"'):
+            self.assertIn(control, toolbar)
+        start = browser.split("private fun BrowserStartPage(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("addressField(Modifier.fillMaxWidth())", start)
         self.assertNotIn("BrowserWindowCard(", browser)
         self.assertNotIn("AlertDialog(", browser)
 
