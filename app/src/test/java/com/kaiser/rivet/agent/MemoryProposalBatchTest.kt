@@ -1,71 +1,54 @@
 package com.kaiser.rivet.agent
 
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class MemoryProposalBatchTest {
-    private val facts = listOf("Codeword: papaya-17", "Number: 7777")
-
-    @Test fun twoSequentialProposalsGetOneApprovalAndOneWrite() = runTest {
-        assertBatch(approved = true)
-    }
-
-    @Test fun decliningTheBatchWritesNothing() = runTest {
-        assertBatch(approved = false)
-    }
-
-    private suspend fun assertBatch(approved: Boolean) {
-        val cards = mutableListOf<AgentApprovalRequest>()
-        val writes = mutableListOf<List<String>>()
-        val proposals = linkedMapOf<String, AgentToolResult>()
-        val appended = mutableListOf<AgentMessage>()
-        var responses = 0
-        val loop = AgentLoop(
-            requestModel = { history, _, _ ->
-                history.flatMap { it.toolResults }.forEach { proposals[it.callId] = it }
-                val next = responses++
-                if (next < facts.size) AgentResponse(toolCalls = listOf(
-                    AgentToolCall("remember-$next", "remember", """{"fact":"${facts[next]}"}"""),
-                )) else AgentResponse(text = "I proposed both facts.")
-            },
-            prepareTool = { call ->
-                val fact = facts[call.id.substringAfterLast('-').toInt()]
-                PreparedAgentTool(call, AgentApprovalRequest(call, "Update project memory", fact),
-                    effect = AgentToolEffect.WorkspaceMutation, memoryFact = fact) {
-                    writes += listOf(fact)
-                    AgentToolResult(call.id, call.name, "{}")
-                }
-            },
-            requestApproval = { request -> cards += request; approved },
-            writeMemoryBatch = { call, batch ->
-                writes += batch
-                AgentToolResult(call.id, call.name, "{}")
-            },
-        )
-
-        val result = loop.run(listOf(AgentMessage.user("Remember these facts")), emptyList(),
-            onMessage = { appended += it })
-
-        assertEquals(AgentStopReason.Completed, result.stopReason)
-        assertEquals(1, cards.size)
-        assertTrue(facts.all(cards.single().detail::contains))
-        assertEquals(if (approved) listOf(facts) else emptyList<List<String>>(), writes)
-        assertEquals(if (approved) 1 else 0, result.mutationsCompleted)
-        val timeline = AgentActivityProjection.conversation(appended)
-        val notices = timeline.filterIsInstance<AgentConversationItem.SystemNotice>()
-        if (approved) {
-            assertTrue(notices.isEmpty())
-        } else {
-            assertEquals(AgentConversationItem.SystemNotice("Memory not updated — proposal declined"), timeline.last())
-            assertEquals("I proposed both facts.", (timeline[timeline.lastIndex - 1] as AgentConversationItem.Message).message.text)
-            assertTrue(modelMessages(appended).none { it.text == "Memory not updated — proposal declined" })
+    @Test fun askAndBasicQueueImmediatelyAndFinishWithoutGenericReview() = runTest {
+        for (mode in listOf(AutonomyMode.Ask, AutonomyMode.BasicYolo)) {
+            val facts = listOf("Use papaya", "Use two spaces")
+            val queued = mutableListOf<String>()
+            var requests = 0
+            val run = AgentLoop(
+                requestModel = { history, _, _ ->
+                    val next = requests++
+                    assertEquals(facts.take(next), queued)
+                    assertEquals(next, history.flatMap { it.toolResults }.size)
+                    if (next < facts.size) AgentResponse(toolCalls = listOf(
+                        AgentToolCall("remember-$next", "remember", """{"fact":"${facts[next]}"}"""),
+                    )) else AgentResponse(text = "Notes awaiting review.")
+                },
+                prepareTool = { call -> PreparedAgentTool(call, AgentApprovalRequest(call, "Remember", "Fixture"),
+                    effect = AgentToolEffect.WorkspaceMutation, memoryFact = facts[requests - 1]) {
+                    error("A draft is not a write")
+                } },
+                requestApproval = { error("Must not use the timed approval gate") },
+                queueMemoryReview = { call, fact ->
+                    queued.add(fact)
+                    AgentToolResult(call.id, call.name, """{"status":"waiting_for_review"}""")
+                },
+            ).run(listOf(AgentMessage.user("Remember facts")), emptyList(), currentAutonomyMode = { mode })
+            assertEquals(facts, queued)
+            assertEquals(AgentStopReason.Completed, run.stopReason)
+            assertEquals(0, run.mutationsCompleted)
+            assertTrue(run.messages.flatMap { it.toolResults }.all { "approval_expired" !in it.content })
         }
-        assertEquals(facts.size, proposals.size)
-        assertTrue(proposals.values.all {
-            it.content.contains("The user decides whether to save it.") &&
-                it.content.contains("Nothing is saved if the user declines.")
-        })
+    }
+
+    @Test fun aKnownProviderSecretDoesNotGetIntoADraft() = runTest {
+        val value = "fixtureKnownSecret"
+        val call = AgentToolCall("memory", "remember", """{"fact":"Use $value"}""")
+        var requests = 0
+        val run = AgentLoop(
+            requestModel = { _, _, _ -> if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Done.") },
+            prepareTool = { PreparedAgentTool(call, AgentApprovalRequest(call, "Remember", "Fixture"),
+                effect = AgentToolEffect.WorkspaceMutation, memoryFact = "Use $value") { error("No write") } },
+            requestApproval = { error("No timed review") },
+            queueMemoryReview = { _, _ -> error("Secret must not be queued") },
+            secretValues = listOf(value),
+        ).run(listOf(AgentMessage.user("Remember a thing")), emptyList())
+        assertTrue("secret" in run.messages.flatMap { it.toolResults }.single().content)
     }
 }

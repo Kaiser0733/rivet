@@ -319,6 +319,7 @@ class AgentToolExecutor(
                     }
                 }
                 "remember" -> {
+                    if (worker) return invalid(call, "unknown_tool")
                     val args = json.decodeFromString<RememberArgs>(call.arguments)
                     val fact = args.fact.replace(Regex("\\s+"), " ").trim()
                     require(fact.isNotEmpty() && fact.length <= MemoryFormat.MAX_FACT_CHARS)
@@ -331,7 +332,7 @@ class AgentToolExecutor(
                             is MemoryFormat.Append.Saved -> success(call, buildJsonObject {
                                 put("lines", result.lines)
                                 put("garden", result.garden)
-                            }, "Memory updated")
+                            }, "Project memory saved")
                             is MemoryFormat.Append.Refused -> failure(call, result.code)
                         }
                     }
@@ -812,7 +813,6 @@ class AgentToolExecutor(
                 else BasicAutonomyRisk.Elevated,
             modelRequestsApproval = modelRequestsApproval,
             memoryFact = memoryFact,
-            requiresNativeConsent = memoryFact != null,
             validateTarget = {
                 (memoryFact == null || memoryTargetIsCurrent()) && (!external || externalTargetsAreCurrent(call))
             },

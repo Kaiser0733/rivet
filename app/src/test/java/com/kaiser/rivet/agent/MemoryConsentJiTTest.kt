@@ -1,28 +1,38 @@
 package com.kaiser.rivet.agent
 
-import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class MemoryConsentJiTTest {
-    @Test fun basicYoloWaitsForTheNativeDecision() = batch(AutonomyMode.BasicYolo, allow = false)
-    @Test fun yoloWaitsForTheNativeDecision() = batch(AutonomyMode.Yolo, allow = false)
-    @Test fun askReviewsTheExactBatchOnce() = batch(AutonomyMode.Ask, allow = true)
-    @Test fun yoloReviewsTheExactBatchOnce() = batch(AutonomyMode.Yolo, allow = true)
-    @Test fun deniedAskWritesNothing() = batch(AutonomyMode.Ask, allow = false)
-    @Test fun lossOfGrantDuringTheReceiptWriteStillBlocksTheBatch() =
-        batch(AutonomyMode.Ask, allow = true, withdraw = true)
+    @Test fun yoloCanAuthorizeThePreparedRememberTool() = runTest {
+        val tool = executor().prepare(remember())
+        // Same fixture and API on the parent: this used to return AskUser.
+        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Yolo, tool))
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Ask, tool))
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.BasicYolo, tool))
+    }
 
-    @Test fun oneFactWithoutABatchWriterNeedsConsentToo() = runTest {
-        val tool = executor().prepare(remember(0, "Two spaces"))
-        for (mode in AutonomyMode.entries) {
-            assertEquals("A direct memory write still needs a review in $mode", ApprovalDecision.AskUser,
-                ApprovalPolicy.decide(mode, tool))
-        }
+    @Test fun yoloSavesBeforeReturningToTheModelAndProducesNoReview() = runTest {
+        val facts = mutableListOf<String>()
+        var requests = 0
+        val result = AgentLoop(
+            requestModel = { history, _, _ ->
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(remember()))
+                else {
+                    assertEquals(listOf("Two spaces"), facts)
+                    assertEquals("Project memory saved", history.flatMap { it.toolResults }.single().summary)
+                    AgentResponse(text = "Done.")
+                }
+            },
+            prepareTool = executor { facts += it; MemoryFormat.Append.Saved("", 1, false) }::prepare,
+            requestApproval = { error("There must be no generic review") },
+            queueMemoryReview = { _, _ -> error("There must be no memory draft") },
+        ).run(listOf(AgentMessage.user("Remember that")), AgentToolExecutor.definitions,
+            currentAutonomyMode = { AutonomyMode.Yolo })
+        assertEquals(1, result.mutationsCompleted)
+        assertTrue(result.messages.any { it.internalContext?.content == "Project memory\nSaved." })
+        assertTrue(modelMessages(result.messages).none { "Project memory\nSaved." in it.text })
     }
 
     @Test fun readingMemoryDoesNotAsk() = runTest {
@@ -33,61 +43,9 @@ class MemoryConsentJiTTest {
         }
     }
 
-    private fun executor() = AgentToolExecutor(AgentToolExecutorTest.FakeWorkspace(text = "# Project memory\n"),
-        rememberMemory = { error("Deferred facts must not use the direct writer") })
+    private fun executor(write: suspend (String) -> MemoryFormat.Append = { error("Unexpected write") }) =
+        AgentToolExecutor(AgentToolExecutorTest.FakeWorkspace(text = "# Project memory\n"),
+            rememberMemory = write)
 
-    private fun remember(index: Int, fact: String) =
-        AgentToolCall("memo-$index", "remember", """{"fact":"$fact"}""")
-
-    private fun batch(mode: AutonomyMode, allow: Boolean, withdraw: Boolean = false) = runTest {
-        val proposals = listOf("Two spaces", "Use blue", "Two spaces")
-        val expected = proposals.distinct()
-        val cards = mutableListOf<AgentApprovalRequest>()
-        val writes = mutableListOf<List<String>>()
-        val receipts = mutableListOf<RunToolReceipt>()
-        val gate = AgentApprovalGate()
-        var live = true
-        var replies = 0
-        val result = AgentLoop(
-            actionAuthority = ActionAuthority({ true }, { live }),
-            requestModel = { _, _, _ ->
-                if (replies++ == 0) AgentResponse(toolCalls = proposals.mapIndexed(::remember))
-                else AgentResponse(text = "Proposed.")
-            },
-            prepareTool = executor()::prepare,
-            requestApproval = { request ->
-                val waiting = async { gate.await(request) }
-                val card = requireNotNull(gate.pending.first { it != null })
-                cards += card
-                assertTrue(writes.isEmpty() && receipts.isEmpty())
-                if (allow) assertTrue(gate.grant(card.approvalToken))
-                else assertTrue(gate.resolve(card.approvalToken, false))
-                assertFalse("The same token cannot be reused", gate.grant(card.approvalToken))
-                waiting.await()
-            },
-            journalTool = { _, receipt ->
-                receipts += receipt
-                if (withdraw && receipt.failed == null) live = false
-            },
-            writeMemoryBatch = { call, facts ->
-                writes += facts
-                AgentToolResult(call.id, call.name, "{}")
-            },
-        ).run(listOf(AgentMessage.user("Propose two project facts")),
-            AgentToolExecutor.definitions.filter { it.name == "remember" }, currentAutonomyMode = { mode })
-        val commit = allow && !withdraw
-        assertEquals("Unreviewed or withdrawn memory must remain untouched", if (commit) listOf(expected) else emptyList(), writes)
-        assertEquals("Each batch needs a single native card", 1, cards.size)
-        assertEquals(if (commit) 1 else 0, result.mutationsCompleted)
-        if (!allow) assertTrue(receipts.isEmpty())
-        if (withdraw) assertTrue(receipts.last().notDispatched)
-        if (commit) {
-            assertEquals(listOf(null, false), receipts.map { it.failed })
-            val detail = cards.single().detail
-            expected.forEach {
-                assertEquals("Each committed fact must be displayed exactly once", 1, detail.split(it).size - 1)
-            }
-            assertTrue("Name the actual durable destination", MemoryFormat.PATH in detail)
-        }
-    }
+    private fun remember() = AgentToolCall("memo", "remember", """{"fact":"Two spaces"}""")
 }

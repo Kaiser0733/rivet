@@ -68,7 +68,8 @@ class AgentLoop(
     private val onOutputLimitObserved: suspend (ProviderError.OutputLimitExceeded) -> Unit = { },
     private val applyOutputLimit: suspend (Int) -> Unit = { },
     private val onRequestRetry: () -> Unit = {},
-    private val writeMemoryBatch: (suspend (AgentToolCall, List<String>) -> AgentToolResult)? = null,
+    private val queueMemoryReview: (suspend (AgentToolCall, String) -> AgentToolResult)? = null,
+    private val recordMemoryFailure: (suspend (String) -> Unit)? = null,
     private val resumeReceipts: Map<String, RunToolReceipt> = emptyMap(),
     private val journalTool: suspend (String, RunToolReceipt) -> Unit = { _, _ -> },
     private val canPersistOptionalContext: (suspend (List<AgentMessage>) -> Boolean)? = null,
@@ -79,11 +80,6 @@ class AgentLoop(
     private val allowRequestRetry: Boolean = true,
     private val retryEmptyResponse: Boolean = true,
 ) {
-    private data class MemoryProposal(
-        val tool: PreparedAgentTool,
-        val fact: String,
-    )
-
     suspend fun run(
         initial: List<AgentMessage>,
         tools: List<AgentToolDefinition>,
@@ -121,7 +117,6 @@ class AgentLoop(
         private var toolCalls = 0
         private var mutationsAttempted = 0
         private var mutationsCompleted = 0
-        private val memoryProposals = mutableListOf<MemoryProposal>()
         private val toolDefinitions = tools.associateBy { it.name }
         private val blockedFailures = mutableSetOf<Pair<String, String>>()
         private var lastFailure: Pair<String, String>? = null
@@ -285,7 +280,7 @@ class AgentLoop(
                 reasoning = response.reasoning ?: reasoningNow(),
             )
             append(assistant)
-            if (calls.isEmpty()) return result(finishMemoryProposals())
+            if (calls.isEmpty()) return result(AgentStopReason.Completed)
             return ToolBatch(calls, invalid).execute()
         }
 
@@ -390,105 +385,6 @@ class AgentLoop(
             unresolvedAttempts.remove(key)
         }
 
-        private suspend fun finishMemoryProposals(): AgentStopReason {
-            val write = writeMemoryBatch ?: return AgentStopReason.Completed
-            val first = memoryProposals.firstOrNull()?.tool ?: return AgentStopReason.Completed
-            val facts = memoryProposals.map { it.fact }.distinct()
-            val key = operationKey(first.call.copy(arguments = JsonArray(facts.map(::JsonPrimitive)).toString()))
-            fun stage(value: AgentToolLifecycleStage) {
-                memoryProposals.forEach { lifecycle(it.tool.call, value) }
-            }
-            if (key in priorAttempts || key in unresolvedAttempts) {
-                stage(AgentToolLifecycleStage.Blocked)
-                return AgentStopReason.Completed
-            }
-            val review = ActionReview()
-            if (actionAuthority?.canDispatchEffects == false) {
-                stage(AgentToolLifecycleStage.Blocked)
-                append(InternalContext.commandReply("Project memory",
-                    AgentToolError.action("outcome_unknown").orEmpty(), workspace = null))
-                return AgentStopReason.Completed
-            }
-            val tools = memoryProposals.map { it.tool }
-            val boundary = dispatch(tools, review, asks = true)
-            try {
-                stage(AgentToolLifecycleStage.AwaitingApproval)
-                val approval = requireNotNull(first.approval).copy(
-                    detail = memoryReview(facts),
-                    actionReview = review,
-                    reviewAtGrant = {
-                        workspaceIsCurrent() && tools.all { it.validateTarget() && it.approval?.reviewAtGrant?.invoke() != false }
-                    },
-                )
-                val approved = try { requestApproval(approval) }
-                catch (e: ApprovalUnavailable) {
-                    stage(AgentToolLifecycleStage.Blocked)
-                    append(InternalContext.commandReply("Project memory",
-                        AgentToolError.action(e.code).orEmpty(), workspace = null))
-                    return AgentStopReason.Completed
-                }
-                if (!approved) {
-                    stage(AgentToolLifecycleStage.Denied)
-                    append(MemoryProposalDeclined.event())
-                    return AgentStopReason.Completed
-                }
-                currentCoroutineContext().ensureActive()
-                if (!workspaceIsCurrent()) {
-                    stage(AgentToolLifecycleStage.Blocked)
-                    return AgentStopReason.WorkspaceChanged
-                }
-                // Undo is best-effort. A checkpoint that cannot be prepared leaves
-                // the write without an undo row; it does not turn a durable memory
-                // fact into a failed turn.
-                val acquiredCheckpoint = beforeMutation(first.call) == null
-                mutationsAttempted++
-                var result: AgentToolResult? = null
-                try {
-                    try { saveStart(key, first.call.name) }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) {
-                        stage(AgentToolLifecycleStage.Blocked)
-                        return AgentStopReason.CheckpointUnavailable
-                    }
-                    result = withContext(boundary) {
-                        requireCurrentAction()
-                        stage(AgentToolLifecycleStage.Started)
-                        write(first.call, facts)
-                    }.also { if (!it.error) mutationsCompleted++ }
-                } catch (e: ActionNoLongerAuthorized) {
-                    if (!boundary.mayHaveActed) withContext(NonCancellable) {
-                        try { saveResult(key, RunToolReceipt(first.call.name, notDispatched = true)) }
-                        catch (_: Exception) { /* Leave the start marker for recovery. */ }
-                    }
-                    stage(if (boundary.mayHaveActed) AgentToolLifecycleStage.Failed else AgentToolLifecycleStage.Blocked)
-                    if (!boundary.mayHaveActed && e.code == "workspace_changed") return AgentStopReason.WorkspaceChanged
-                    val code = if (boundary.mayHaveActed) "outcome_unknown" else e.code
-                    append(InternalContext.commandReply("Project memory",
-                        AgentToolError.action(code).orEmpty(), workspace = null))
-                    return AgentStopReason.Completed
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    result = failed(first.call)
-                } finally {
-                    withContext(NonCancellable) {
-                        try {
-                            result?.let { saveResult(key, RunToolReceipt(first.call.name, it.error)) }
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { /* The start marker is still durable. */ }
-                    }
-                    if (acquiredCheckpoint) afterMutation(first.call, result)
-                }
-                stage(if (result?.error == false) AgentToolLifecycleStage.Completed else AgentToolLifecycleStage.Failed)
-                return AgentStopReason.Completed
-            } catch (e: CancellationException) {
-                stage(AgentToolLifecycleStage.Cancelled)
-                throw e
-            } finally {
-                boundary.close()
-            }
-        }
-
         private inner class ToolBatch(
             private val calls: List<AgentToolCall>,
             private val invalid: Map<String, String>,
@@ -515,6 +411,10 @@ class AgentLoop(
                 // A SAF mutation can finish inside its non-cancellable commit section.
                 // Persist its correlated result even if cancellation arrived at that boundary.
                 append(toolMessage)
+                if (toolMessage.toolResults.any { !it.error && it.name == "remember" &&
+                        it.summary == "Project memory saved" }) {
+                    append(InternalContext.commandReply("Project memory", "Saved.", workspace = null))
+                }
                 if (repeatReminders.isNotEmpty()) {
                     repeatReminders.forEach { append(it) }
                     repeatReminders.clear()
@@ -652,12 +552,26 @@ class AgentLoop(
                 }
                 val asking = decision == ApprovalDecision.AskUser
                 val memoryFact = prepared.memoryFact
-                if (writeMemoryBatch != null && memoryFact != null) {
-                    val queued = AgentToolResult(call.id, call.name,
-                        """{"status":"proposed","note":"This memory write is proposed. The user decides whether to save it. Nothing is saved if the user declines."}""",
-                        summary = "Memory proposed")
-                    memoryProposals += MemoryProposal(prepared, memoryFact)
+                if (memoryFact != null && SecretRedactor.redact(memoryFact, secretValues) != memoryFact) {
+                    results += stopped(call, "secret")
+                    lifecycle(call, AgentToolLifecycleStage.Blocked)
+                    return null
+                }
+                if (memoryFact != null && asking) {
+                    // This is a local draft, not a granted effect and not a suspended provider turn.
+                    // Leave generic, expiring tool approvals completely unchanged.
+                    val queued = try {
+                        when {
+                            queueMemoryReview == null -> stopped(call, "memory_review_unavailable")
+                            !workspaceIsCurrent() || actionAuthority?.isLive() == false ||
+                                !prepared.validateTarget() -> stopped(call, "workspace_changed")
+                            else -> queueMemoryReview.invoke(call, memoryFact)
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { stopped(call, "memory_review_unavailable") }
                     results += queued
+                    lifecycle(call, if (queued.error) AgentToolLifecycleStage.Blocked
+                        else AgentToolLifecycleStage.AwaitingApproval)
                     return null
                 }
                 val review = ActionReview()
@@ -724,9 +638,9 @@ class AgentLoop(
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { "checkpoint_unavailable" }
                 } else null
-                val mutationBlocker = checkpointBlocker
-                val acquiredMutation = prepared.effect.requiresCheckpoint &&
-                    checkpointBlocker == null
+                val mutationBlocker = checkpointBlocker.takeUnless { prepared.memoryFact != null }
+                // Memory append retains its existing best-effort checkpoint policy.
+                val acquiredMutation = prepared.effect.requiresCheckpoint && checkpointBlocker == null
                 val executedResult = AtomicReference<AgentToolResult?>()
                 var checkpointRecorded = false
                 val result = if (mutationBlocker != null) {
@@ -857,6 +771,11 @@ class AgentLoop(
                 val redacted = SecretRedactor.redact(reported, secretValues)
                 val bounded = boundResult(call, redacted, prepared.resultContentLimitBytes)
                 results += bounded
+                if (bounded.error && prepared.memoryFact != null && recordMemoryFailure != null) {
+                    try { recordMemoryFailure.invoke(prepared.memoryFact) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* The tool result still records that the fact was not saved. */ }
+                }
                 if (!bounded.error) recordProvenance(
                     call, redacted, createdPaths, createdDirectories, movedExistingPaths,
                 )

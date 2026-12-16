@@ -19,15 +19,37 @@ class ProjectStateFiles(private val workspace: SafWorkspace) {
         write(MemoryFormat.PATH, if (markdown.isBlank()) "" else markdown)
     }
 
-    suspend fun appendMemory(facts: List<String>): MemoryFormat.Append {
+    internal suspend fun memorySnapshot(): TextSnapshot? = snapshot(WorkspacePath.parse(MemoryFormat.PATH))
+
+    suspend fun appendMemory(facts: List<String>): MemoryFormat.Append =
+        appendMemory(facts, expected = null, requireRevision = false)
+
+    internal suspend fun appendMemory(
+        facts: List<String>, expected: String?, requireRevision: Boolean = true,
+    ): MemoryFormat.Append {
         val path = WorkspacePath.parse(MemoryFormat.PATH)
         val existing = snapshot(path)
-        val result = MemoryFormat.append(existing?.text.orEmpty(), facts)
+        if (requireRevision && existing?.sha256 != expected) {
+            throw WorkspaceFailure(WorkspaceFailure.Reason.CONFLICT)
+        }
+        val known = MemoryFormat.facts(existing?.text.orEmpty()).toSet()
+        val fresh = facts.map { it.replace(Regex("\\s+"), " ").trim() }.filterNot { it in known }.distinct()
+        if (fresh.isEmpty() && facts.isNotEmpty() && existing != null) {
+            return MemoryFormat.Append.Saved(existing.text, known.size, MemoryFormat.needsGardening(existing.text))
+        }
+        val previous = existing?.text.orEmpty()
+        val validated = MemoryFormat.append(previous, fresh)
+        val result = if (validated is MemoryFormat.Append.Saved && previous.isNotBlank()) {
+            // Append rather than rebuild: an independent editor's prose, order and old notes are theirs.
+            val updated = previous + (if (previous.endsWith("\n")) "" else "\n") +
+                fresh.joinToString("") { "- $it\n" }
+            MemoryFormat.Append.Saved(updated, MemoryFormat.lineCount(updated), MemoryFormat.needsGardening(updated))
+        } else validated
         if (result is MemoryFormat.Append.Saved) {
             requireCurrentAction()
             markActionDispatched()
-            ensureParents(path.parent())
-            write(path, result.markdown, existing)
+            ensureParents(path.parent(), memoryWrite = true)
+            write(path, result.markdown, existing, memoryWrite = true)
         }
         return result
     }
@@ -53,17 +75,21 @@ class ProjectStateFiles(private val workspace: SafWorkspace) {
         if (error.reason == WorkspaceFailure.Reason.MISSING) null else throw error
     }
 
-    private suspend fun write(path: WorkspacePath, text: String, existing: TextSnapshot?) {
+    private suspend fun write(path: WorkspacePath, text: String, existing: TextSnapshot?, memoryWrite: Boolean = false) {
         if (existing == null) {
+            if (memoryWrite) requireCurrentAction()
             val created = workspace.createFile(path)
             // A provider may normalize the name; never write through an unexpected path.
             if (created.path != path) {
                 throw WorkspaceFailure(WorkspaceFailure.Reason.CONFLICT)
             }
             val empty = workspace.readTextFile(created.path)
-            workspace.writeTextFile(created.path, text, empty.sha256)
+            if (memoryWrite && empty.text.isNotEmpty()) throw WorkspaceFailure(WorkspaceFailure.Reason.CONFLICT)
+            workspace.writeTextFile(created.path, text, empty.sha256,
+                beforeReplace = { if (memoryWrite) requireCurrentAction() })
         } else {
-            workspace.writeTextFile(path, text, existing.sha256)
+            workspace.writeTextFile(path, text, existing.sha256,
+                beforeReplace = { if (memoryWrite) requireCurrentAction() })
         }
     }
 
@@ -93,7 +119,7 @@ class ProjectStateFiles(private val workspace: SafWorkspace) {
         ensureParents(WorkspacePath.parse(relative))
     }
 
-    private suspend fun ensureParents(path: WorkspacePath) {
+    private suspend fun ensureParents(path: WorkspacePath, memoryWrite: Boolean = false) {
         var current = WorkspacePath.ROOT
         for (segment in path.segments) {
             current = current.child(segment)
@@ -102,6 +128,7 @@ class ProjectStateFiles(private val workspace: SafWorkspace) {
                 if (!entry.directory) throw WorkspaceFailure(WorkspaceFailure.Reason.NOT_DIRECTORY)
             } catch (error: WorkspaceFailure) {
                 if (error.reason != WorkspaceFailure.Reason.MISSING) throw error
+                if (memoryWrite) requireCurrentAction()
                 workspace.createDirectory(current)
             }
         }

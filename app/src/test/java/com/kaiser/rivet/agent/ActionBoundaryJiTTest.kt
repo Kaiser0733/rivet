@@ -52,7 +52,7 @@ class ActionBoundaryJiTTest {
         }
     }
 
-    @Test fun reviewedMemoryBatchDoesNotWriteAfterGrantWithdrawal() = runTest {
+    @Test fun yoloMemoryDoesNotWriteAfterGrantWithdrawal() = runTest {
         val call = AgentToolCall("memo", "remember", """{"fact":"Fixture fact"}""")
         var current = true
         var requests = 0
@@ -63,18 +63,16 @@ class ActionBoundaryJiTTest {
             prepareTool = { requested ->
                 PreparedAgentTool(requested, AgentApprovalRequest(requested, "Update memory", "Fixture fact"),
                     effect = AgentToolEffect.WorkspaceMutation, memoryFact = "Fixture fact") {
-                    error("Deferred memory must use the reviewed batch")
+                    writes++
+                    AgentToolResult(requested.id, requested.name, "{}")
                 }
             },
-            requestApproval = { true },
+            requestApproval = { error("YOLO memory must not ask") },
             workspaceIsCurrent = { current },
             journalTool = { _, receipt -> if (receipt.failed == null) current = false },
-            writeMemoryBatch = { requested, _ ->
-                writes++
-                AgentToolResult(requested.id, requested.name, "{}")
-            },
         )
-        val result = loop.run(listOf(AgentMessage.user("Remember one harmless fact")), emptyList())
+        val result = loop.run(listOf(AgentMessage.user("Remember one harmless fact")), emptyList(),
+            currentAutonomyMode = { AutonomyMode.Yolo })
         assertEquals("A pending review is not a durable write permission", 0, writes)
         assertEquals(AgentStopReason.WorkspaceChanged, result.stopReason)
     }

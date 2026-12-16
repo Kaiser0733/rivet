@@ -40,6 +40,8 @@ internal object AgentToolError {
         "secret" to "Secrets never go into project memory. Remove the credential and record only a durable, committable fact.",
         "empty" to "The memory fact was empty. Write one durable sentence.",
         "too_long" to "The memory fact is too long. Keep one fact under 500 characters.",
+        "memory_already_waiting" to "That project memory note is already waiting for the user. It was not saved.",
+        "memory_review_unavailable" to "Project memory was not saved. Rivet couldn't queue the review.",
         "reserved_memory" to "Project memory belongs to the user. Use the remember tool; file tools cannot edit .rivet/memory.md directly.",
         "approval_unavailable" to "Rivet could not safely request confirmation for this operation, so it stopped.",
         "approval_expired" to "The review expired. Nothing was sent. Request a fresh review if still needed.",

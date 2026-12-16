@@ -126,6 +126,7 @@ internal class CodingSessions(
     private val mutableStorageAdvisory = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     internal val storageAdvisory = mutableStorageAdvisory.asStateFlow()
     private val lock = Mutex()
+    private val memoryReviewChanges = MutableStateFlow(0L)
     private val json = Json { ignoreUnknownKeys = true }
     private var initialized = false
 
@@ -305,6 +306,7 @@ internal class CodingSessions(
         try {
             val old = header(db, id).workspaceId
             if (old != workspaceId) {
+                putMeta(db, memoryBindingKey(id), UUID.randomUUID().toString())
                 AlarmStore.revoke(db, id)
                 db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
             }
@@ -479,6 +481,74 @@ internal class CodingSessions(
         }
     }
 
+    private fun memoryReviewKey(id: String) = "project-memory-review/$id"
+    private fun memoryBindingKey(id: String) = "project-memory-binding/$id"
+    private val memoryReviewSerializer = ListSerializer(ProjectMemoryReview.serializer())
+
+    private fun memoryReviews(db: SQLiteDatabase, id: String): List<ProjectMemoryReview> =
+        meta(db, memoryReviewKey(id))?.let { json.decodeFromString(memoryReviewSerializer, it) }.orEmpty()
+
+    private fun writeMemoryReviews(db: SQLiteDatabase, id: String, rows: List<ProjectMemoryReview>) {
+        val key = memoryReviewKey(id)
+        if (rows.isEmpty()) db.delete("metadata", "key=?", arrayOf(key))
+        else putMeta(db, key, json.encodeToString(memoryReviewSerializer, rows))
+    }
+
+    internal fun observeMemoryReviews(id: String) =
+        memoryReviewChanges.map { pendingMemoryReviews(id) }.distinctUntilChanged()
+
+    internal suspend fun pendingMemoryReviews(id: String) = onDatabase { db -> memoryReviews(db, id) }
+
+    private fun memoryBinding(db: SQLiteDatabase, id: String, project: String): String? =
+        if (header(db, id).workspaceId != project) null else
+            meta(db, memoryBindingKey(id)) ?: project
+
+    internal suspend fun memoryBinding(id: String, project: String) = onDatabase { db ->
+        memoryBinding(db, id, project)
+    }
+
+    internal suspend fun queueMemoryReview(id: String, row: ProjectMemoryReview): Boolean = onDatabase { db ->
+        db.beginTransaction()
+        try {
+            if (memoryBinding(db, id, row.project) != row.binding) return@onDatabase false
+            val rows = memoryReviews(db, id)
+            // Re-emitting the same fact does not replace the owner's pending decision.
+            if (rows.none { it.binding == row.binding && it.project == row.project &&
+                    it.grantTime == row.grantTime && it.fact == row.fact }) {
+                writeMemoryReviews(db, id, rows + row)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        memoryReviewChanges.update { it + 1 }
+        true
+    }
+
+    /** Compare the exact displayed head; a stale tap cannot act on the next review. */
+    internal suspend fun changeMemoryReview(
+        id: String, expected: ProjectMemoryReview, next: ProjectMemoryReview?,
+        history: AgentMessage? = null, nextRevision: String? = null, applied: Boolean = false,
+    ): Boolean = onDatabase { db ->
+        db.beginTransaction()
+        try {
+            val rows = memoryReviews(db, id)
+            if (rows.firstOrNull() != expected) return@onDatabase false
+            val later = rows.drop(1).map {
+                // Our own successful append advances later reviews of that same revision.
+                if (applied && it.revision == expected.revision && it.binding == expected.binding &&
+                    it.project == expected.project && it.grantTime == expected.grantTime &&
+                    it.status == MemoryReviewStatus.Waiting) it.copy(revision = nextRevision) else it
+            }
+            writeMemoryReviews(db, id, listOfNotNull(next) + later)
+            history?.let {
+                require(it.validatedContext()?.kind == CompactionNotice.COMMAND_KIND)
+                insertTranscriptNotice(db, id, it)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        memoryReviewChanges.update { it + 1 }
+        true
+    }
+
     internal suspend fun appendCommandReply(id: String, message: AgentMessage) = onDatabase { db ->
         require(message.validatedContext()?.kind == CompactionNotice.COMMAND_KIND)
         insertTranscriptNotice(db, id, message)
@@ -533,6 +603,8 @@ internal class CodingSessions(
         val oldGap = runCatching { coverageGaps.marker(id) }.getOrNull()
         db.beginTransaction()
         try {
+            db.delete("metadata", "key=?", arrayOf(memoryReviewKey(id)))
+            putMeta(db, memoryBindingKey(id), UUID.randomUUID().toString())
             AlarmStore.revoke(db, id)
             db.delete("events", "session_id=?", arrayOf(id))
             db.delete("active_events", "session_id=?", arrayOf(id))
@@ -554,6 +626,7 @@ internal class CodingSessions(
                 arrayOf(System.currentTimeMillis(), id))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        memoryReviewChanges.update { it + 1 }
         coverageGaps.retire(id, oldGap)
         coverageRevision.update { it + 1 }
     }
@@ -769,6 +842,7 @@ internal class CodingSessions(
         val oldGap = runCatching { coverageGaps.marker(id) }.getOrNull()
         db.beginTransaction()
         try {
+            db.delete("metadata", "key IN (?, ?)", arrayOf(memoryReviewKey(id), memoryBindingKey(id)))
             AlarmStore.revoke(db, id)
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
@@ -800,6 +874,7 @@ internal class CodingSessions(
             if (activeId(db) == id) setActive(db, next)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        memoryReviewChanges.update { it + 1 }
         coverageGaps.retire(id, oldGap)
         coverageRevision.update { it + 1 }
         val active = activeId(db)

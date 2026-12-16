@@ -253,8 +253,12 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         }
     }
 
-    suspend fun writeTextFile(path: WorkspacePath, content: String, expectedHash: String): TextSnapshot = io {
-        mutations.withLock { write(path, content, expectedHash) }
+    suspend fun writeTextFile(path: WorkspacePath, content: String, expectedHash: String): TextSnapshot =
+        writeTextFile(path, content, expectedHash, beforeReplace = {})
+
+    internal suspend fun writeTextFile(path: WorkspacePath, content: String, expectedHash: String,
+                                       beforeReplace: suspend () -> Unit): TextSnapshot = io {
+        mutations.withLock { write(path, content, expectedHash, beforeReplace) }
     }
     suspend fun applyTextPatch(path: WorkspacePath, expectedHash: String, edits: List<TextEdit>): TextSnapshot = io {
         mutations.withLock {
@@ -266,12 +270,14 @@ class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
         }
     }
 
-    private suspend fun write(path: WorkspacePath, content: String, expectedHash: String): TextSnapshot {
+    private suspend fun write(path: WorkspacePath, content: String, expectedHash: String,
+                              beforeReplace: suspend () -> Unit = {}): TextSnapshot {
         val bytes = WorkspaceText.encode(content)
         val entry = resolve(path)
         if (entry.directory || !entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
         val original = read(entry, WorkspaceText.MAX_BYTES)
         WorkspaceText.requireHash(original, expectedHash)
+        beforeReplace()
         currentCoroutineContext().ensureActive()
         // SAF has no portable compare-and-swap or atomic replace. Opening "rwt"
         // truncates, so keep the previous bytes to put back if the write fails.

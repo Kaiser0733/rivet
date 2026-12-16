@@ -250,6 +250,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
+import com.kaiser.rivet.storage.MemoryReviewStatus
+import com.kaiser.rivet.storage.ProjectMemoryReview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -2582,41 +2584,84 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private suspend fun saveRememberedFacts(workspace: SafWorkspace, facts: List<String>): MemoryFormat.Append {
-        val files = ProjectStateFiles(workspace)
-        val result = files.appendMemory(facts)
-        if (result is MemoryFormat.Append.Saved && selectedState.value.projectIdentity == workspace.tree.toString()) {
-            projectState = files
-            memoryMarkdown = result.markdown
-            selectedState.update {
-                it.copy(memoryMarkdown = result.markdown, memoryLines = MemoryFormat.facts(result.markdown),
-                    notice = if (result.garden) "Memory updated. Review older facts when you have time."
-                    else "Memory updated.")
+    internal fun projectMemoryReviews(sessionId: String?) =
+        sessionId?.let { sessions?.observeMemoryReviews(it) } ?: flowOf(emptyList())
+
+    internal fun decideMemoryReview(
+        sessionId: String, row: ProjectMemoryReview, decision: MemoryReviewDecision,
+    ) {
+        val owner = selectedState.takeIf { it.value.currentSessionId == sessionId } ?: return
+        val store = sessions ?: return
+        viewModelScope.launch {
+            try {
+                val uri = Uri.parse(row.project)
+                val workspace = workspaceSelection.openTree(uri).takeIf { it.tree == uri }
+                suspend fun current(): Boolean =
+                    owner === selectedState && owner.value.currentSessionId == sessionId &&
+                    !owner.value.streaming && !owner.value.compacting && !owner.value.projectLoading &&
+                    sameWorkspaceTree(owner.value.currentSessionWorkspaceId, row.project) &&
+                    store.memoryBinding(sessionId, row.project) == row.binding &&
+                    projectGrant(workspace)?.let { it.isWritePermission && it.persistedTime == row.grantTime } == true &&
+                    owner === selectedState && !owner.value.streaming && !owner.value.compacting &&
+                    owner.value.currentSessionId == sessionId
+                ProjectMemoryReviewActions.decide(store, sessionId, row, decision,
+                    workspace?.let(::ProjectStateFiles), ::current) { event, saved ->
+                    if (saved != null && owner.value.projectIdentity == row.project) owner.memoryMarkdown = saved
+                    owner.update { state ->
+                        if (state.currentSessionId != sessionId) state else state.appendTranscript(event).let {
+                            if (saved == null || it.projectIdentity != row.project) it
+                            else it.copy(memoryMarkdown = saved, memoryLines = MemoryFormat.facts(saved))
+                        }
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                owner.update { it.copy(notice = "Project memory not saved: ${row.fact}. Try again.") }
             }
         }
-        return result
     }
 
-    private suspend fun writeMemoryProposals(
-        workspace: SafWorkspace,
-        call: AgentToolCall,
-        facts: List<String>,
-    ): AgentToolResult {
-        val result = try {
-            saveRememberedFacts(workspace, facts)
-        } catch (failure: WorkspaceFailure) {
-            MemoryFormat.Append.Refused(failure.reason.name.lowercase())
+    private suspend fun saveRememberedFacts(
+        workspace: SafWorkspace, sessionId: String?, fact: String,
+    ): MemoryFormat.Append = ProjectMemoryReviewActions.writes.withLock {
+        val address = workspace.tree.toString()
+        if (sessionId != null && sessions?.pendingMemoryReviews(sessionId)?.any {
+                it.project == address && it.fact == fact
+            } == true) return@withLock MemoryFormat.Append.Refused("memory_already_waiting")
+        val files = ProjectStateFiles(workspace)
+        val result = files.appendMemory(listOf(fact))
+        if (result is MemoryFormat.Append.Saved && selectedState.value.projectIdentity == address) {
+            projectState = files
+            memoryMarkdown = result.markdown
+            selectedState.update { it.copy(memoryMarkdown = result.markdown, memoryLines = MemoryFormat.facts(result.markdown)) }
         }
-        if (result is MemoryFormat.Append.Saved) {
-            return AgentToolResult(call.id, call.name, """{"lines":${result.lines},"garden":${result.garden}}""",
-                summary = "Memory updated")
-        }
-        val code = (result as MemoryFormat.Append.Refused).code
-        selectedState.update { it.copy(notice = when (code) {
-            "secret" -> "Rivet skipped the memory update because it contains a secret."
-            else -> "Rivet couldn't save the proposed memory entries."
-        }) }
-        return AgentToolResult(call.id, call.name, AgentToolError.content(code), error = true)
+        result
+    }
+
+    private suspend fun proposeMemory(
+        workspace: SafWorkspace, sessionId: String?, projectLabel: String?, grantTime: Long?,
+        fact: String, failed: Boolean, stillCurrent: suspend () -> Boolean,
+    ): Boolean {
+        val store = sessions ?: return false
+        val id = sessionId ?: return false
+        val time = grantTime ?: return false
+        val project = workspace.tree.toString()
+        val binding = store.memoryBinding(id, project) ?: return false
+        var unreadable = false
+        val snapshot = try { ProjectStateFiles(workspace).memorySnapshot() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { unreadable = true; null }
+        if (!stillCurrent()) return false
+        return store.queueMemoryReview(id, ProjectMemoryReview(
+            UUID.randomUUID().toString(), project, projectLabel.orEmpty().take(96).ifBlank { "this project" },
+            time, binding, snapshot?.sha256, fact,
+            if (failed || unreadable) MemoryReviewStatus.Failed else MemoryReviewStatus.Waiting,
+            when {
+                unreadable -> ProjectMemoryReviewActions.NOTEBOOK_CHANGED
+                failed -> "Rivet couldn't confirm that the note was saved."
+                else -> null
+            },
+        ))
     }
 
     private suspend fun SessionRun.goalMemoryUpdates(candidate: List<AgentMessage>, workspaceId: String,
@@ -3976,7 +4021,7 @@ class ChatViewModel internal constructor(
                             projectVideoRead(selectedWorkspace, File(getApplication<Application>().cacheDir, "video-input"),
                                 snapshot.config, path, inputs, images = visionSupport() == VisionSupport.Supported)
                         } else null,
-                        rememberMemory = { fact -> saveRememberedFacts(selectedWorkspace, listOf(fact)) },
+                        rememberMemory = { fact -> saveRememberedFacts(selectedWorkspace, sessionId, fact) },
                         memoryTargetIsCurrent = {
                             owner.value.currentSessionWorkspaceId == projectId && owner.value.projectIdentity == workspaceId &&
                                 projectGrantIsCurrent(write = true)
@@ -4544,8 +4589,26 @@ class ChatViewModel internal constructor(
                                 owner.persistToolReceipt(key, receipt)
                             } else checkNotNull(localReceipts).write(key, receipt)
                         },
-                        writeMemoryBatch = workspace?.let { selected ->
-                            { call, facts -> writeMemoryProposals(selected, call, facts) }
+                        queueMemoryReview = workspace?.let { selected ->
+                            { call, fact ->
+                                val queued = proposeMemory(selected, sessionId, owner.value.projectName,
+                                    admittedProject?.persistedTime, fact, failed = false) {
+                                    ownsLiveRun() && projectGrantIsCurrent(write = true) &&
+                                        dataScopeIsCurrent() && owner.value.currentSessionWorkspaceId == projectId
+                                }
+                                if (queued) AgentToolResult(call.id, call.name,
+                                    """{"status":"waiting_for_review","note":"Not saved yet. The user can review it later."}""",
+                                    summary = "Project memory waiting for review")
+                                else AgentToolResult(call.id, call.name,
+                                    AgentToolError.content("memory_review_unavailable"), error = true)
+                            }
+                        },
+                        recordMemoryFailure = workspace?.let { selected ->
+                            { fact -> proposeMemory(selected, sessionId, owner.value.projectName,
+                                admittedProject?.persistedTime, fact, failed = true) {
+                                ownsLiveRun() && projectGrantIsCurrent(write = true) &&
+                                    dataScopeIsCurrent() && owner.value.currentSessionWorkspaceId == projectId
+                            } }
                         },
                         describeDestructive = { request -> executor?.describeDestructive(request) ?: request },
                         // The run holds its live SAF handle; changing the visible screen is not a stop.
