@@ -1,0 +1,147 @@
+package com.kaiser.rivet.browser.companion
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
+import com.kaiser.rivet.browser.companion.control.BrowserControl
+import com.kaiser.rivet.browser.companion.control.BrowserControl.Owner
+import com.kaiser.rivet.browser.companion.engine.BrowserProfileStore
+import com.kaiser.rivet.browser.companion.engine.ManualBrowserPort
+
+internal interface BrowserSurface : ManualBrowserPort {
+    fun bind(browser: ManualBrowser) {}
+    fun attach(activity: Activity, chrome: BrowserChrome) {}
+    fun detach() {}
+    fun visible(value: Boolean) {}
+    fun result(code: Int, data: Intent?) {}
+    fun shutdown() {}
+}
+
+// The service can answer status without starting a runtime or constructing an Activity.
+internal object BrowserProcess {
+    val control = BrowserControl(statusOnly = true)
+    val bridgeEnabled get() = BROWSER_BRIDGE
+
+    private var state: State? = null
+
+    fun open(activity: BrowserActivity): BrowserChrome {
+        val context = activity.applicationContext
+        val current = state ?: State(context, control, createBrowser(context)).also {
+            state = it
+            context.registerComponentCallbacks(it)
+        }
+        return current.attach(activity)
+    }
+
+    fun visible(chrome: BrowserChrome, value: Boolean) = bound(chrome)?.visible(value)
+    fun result(chrome: BrowserChrome, code: Int, data: Intent?) = bound(chrome)?.surface?.result(code, data)
+    fun detach(chrome: BrowserChrome) = bound(chrome)?.detach()
+    private fun bound(chrome: BrowserChrome) = state?.takeIf { it.chrome === chrome }
+
+    internal class State(
+        context: Context,
+        control: BrowserControl,
+        val surface: BrowserSurface
+    ) : ComponentCallbacks2 {
+        private val memory = context.getSystemService(ActivityManager::class.java)
+        private val store = BrowserProfileStore(context.noBackupFilesDir)
+        private var layout = store.read()
+        private val handler = Handler(Looper.getMainLooper())
+        val browser = ManualBrowser(control, surface, layout)
+        private val clock = Runnable { browser.checkIdle() }
+        var chrome: BrowserChrome? = null
+        private var stopped = false
+
+        init {
+            surface.bind(browser)
+            browser.changed = ::refresh
+        }
+
+        fun attach(activity: Activity): BrowserChrome {
+            if (chrome != null) detach()
+            val view = BrowserChrome(activity, browser)
+            chrome = view
+            browser.changed = ::refresh
+            surface.attach(activity, view)
+            refresh()
+            return view
+        }
+
+        fun visible(value: Boolean) {
+            if (stopped) return
+            // Handler delays use uptime; check elapsed time as well after a sleeping device wakes.
+            if (value && browser.remaining() == 0L) return browser.off()
+            surface.visible(value)
+            browser.activity(value)
+        }
+
+        fun detach() {
+            chrome?.detach()
+            surface.detach()
+            chrome = null
+            visible(false)
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) {}
+
+        @Deprecated("Legacy Android memory signal")
+        override fun onLowMemory() = pressure()
+
+        override fun onTrimMemory(level: Int) {
+            // Android can send BACKGROUND on Home. A live document can't be rebuilt without a request.
+            val runningCritical = level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL until
+                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            val critical = runningCritical || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            val disposable = chrome == null && browser.address == null
+            if (critical || disposable && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                // A startup trim can arrive after the load, or before the user even hits Go.
+                if (chrome != null && browser.foreground && browser.manual && memoryRecovered()) return
+                pressure()
+            }
+        }
+
+        private fun pressure() {
+            if (stopped) return
+            if (chrome != null && browser.foreground && browser.chrome.owner == Owner.USER) {
+                // Full shutdown exits this process. Discard only the expensive page while
+                // visible; an explicit Turn off remains available if the engine cannot restart.
+                browser.discardForMemory()
+            } else {
+                browser.off(pressure = true)
+            }
+        }
+
+        private fun memoryRecovered(): Boolean {
+            val info = ActivityManager.MemoryInfo()
+            return try {
+                memory?.getMemoryInfo(info)
+                !info.lowMemory && info.threshold > 0 && info.availMem > info.threshold
+            } catch (_: RuntimeException) {
+                false
+            }
+        }
+
+        private fun refresh() {
+            handler.removeCallbacks(clock)
+            val next = browser.layout()
+            if (next.selected != layout?.selected || next.count != layout?.count) {
+                val saved = store.save(next)
+                if (saved) layout = next
+                chrome?.warnLayout(!saved)
+            }
+            chrome?.render()
+            if (stopped) return
+            if (browser.chrome.owner == Owner.OFF) {
+                stopped = true
+                surface.shutdown()
+                return
+            }
+            browser.remaining()?.let { handler.postDelayed(clock, it) }
+        }
+    }
+}

@@ -1,0 +1,163 @@
+{
+  "scope": "Exact test sources; counts are methods, not unique product fixes. No device or paid provider.",
+  "parent": "3312bd51189efd2b1a7b2ce6b139c76661db26f9",
+  "parentMainTree": "625e316a6126de8c2131893c08dcc1420ba120da",
+  "candidate": "f15206611ed59a337ae789cafcf1a02ac8038a4f",
+  "localCandidateCommitForProvenanceOnly": "9664637229729562b2c19190cf8c01c5cf15fadd",
+  "candidateMainTree": "6efa052a573d5f571f556d1df0e922a9d255e9d8",
+  "candidateTestsTree": "7dc84e268eddf1dd54e832444353415015f2de25",
+  "sha256": {
+    "app/src/test/java/com/kaiser/rivet/agent/SkillDiscoveryTest.kt": "bfa82994c147549a825c45a43e9e258659a7b8fe00275fa9571976470c1ff182",
+    "app/src/test/java/com/kaiser/rivet/chat/BatchBWireControlTest.kt": "1787433386306618c57a1a0156255c9aa698c291b469fca9a1cd1cfe52c16ba1",
+    "app/src/test/java/com/kaiser/rivet/chat/SelectedSkillJiTTest.kt": "561e8d51465c33f5086fa7ea9fcb9ce2b9ecdd54b7efa67e8de2306cde5652b4",
+    "app/src/test/java/com/kaiser/rivet/subagent/WorkerRouteJiTTest.kt": "85f1a26b3b01981fb7fa500b0b0ab6c7e9a1b12c36708484c4fda988d94a6749",
+    "app/src/test/java/com/kaiser/rivet/subagent/WorkerStopBoundaryJiTTest.kt": "78e79753fd332011d7a31b5643e008dc4f169135c83c4be6b2ff32c0d033f358",
+    "app/src/test/java/com/kaiser/rivet/ui/provider/CredentialSettingsTest.kt": "742219ff142e06e2157e8b4e248b113c33fa434d01ad3eb7963610afeb2598bc",
+    "app/src/test/java/com/kaiser/rivet/ui/provider/PluginSettingsTest.kt": "7e9ec014cf85c21fcc90b595f910fbe597dfca8440d92c26789f2e08defe36df",
+    "app/src/test/java/com/kaiser/rivet/ui/provider/ProjectPackSettingsJiTTest.kt": "c6ca766dc13aaa7681afeb8737e704343c48483777acbec0ee1998b93bbaf9d6",
+    "app/src/test/java/com/kaiser/rivet/ui/provider/SkillSettingsTest.kt": "a10f24e40df320c2a487f0cdf88b753e3b7f0bdacb077cadeb1f2e600fce73c7",
+    "scripts/batch_b_jit/overlay/chat/BatchBRestartGateTest.kt": "0f9c0b39617abe6809097cea1befbdb85e44edbca2beddef1430fa256c4d5984",
+    "scripts/batch_b_jit/overlay/chat/BatchBRouteGateTest.kt": "6fd841dc2bc93b058bf4b00ad62257f4e3fc3872964aa8a2899f0805f1b2ef13",
+    "scripts/batch_b_jit/overlay/subagent/WorkerAmbientGateTest.kt": "445022d0611ae21265a88afa7e2c5b1d8903e0653f4b0fb8cfe0523f12f3f8e4"
+  },
+  "classesRelativeTo": "com.kaiser.rivet.",
+  "parentAssertionFailures": {
+    "chat.BatchBRestartGateTest": [
+      "diagnosisRetryAndAppendAfterReopening",
+      "selectedGuideRetryAndAppendAfterReopening",
+      "stoppingThenChangingChatAndModelNeverArmsTheOtherChat"
+    ],
+    "chat.BatchBRouteGateTest": [
+      "astraReview",
+      "compactLocalReview",
+      "newerAstraReview",
+      "riverReview"
+    ],
+    "chat.BatchBWireControlTest": [
+      "projectReadThenChatOnlyAttachmentUsesOnlyTheExistingWire"
+    ],
+    "chat.SelectedSkillJiTTest": [
+      "anUnknownNameDoesNotListUnrelatedSkills",
+      "diagnoseUsesOneGuideInTheNormalRequest",
+      "greetingDoesNotCarryASkillCatalogue",
+      "reviewUsesOneGuideInTheNormalRequest"
+    ],
+    "subagent.WorkerAmbientGateTest": [
+      "workerDoesNotReceiveUnrelatedCatalogueOnInitialOrResumedRequest",
+      "workerReceivesTheSelectedBodyOnceAndNotTheWholeCatalogue"
+    ],
+    "subagent.WorkerRouteJiTTest": [
+      "bodyOnlyReplacementCannotResumeAnOldAssignment",
+      "missingSkillCannotResumeAnOldAssignment"
+    ],
+    "subagent.WorkerStopBoundaryJiTTest": [
+      "stopWhileAnotherWorkerIsAdmittedDoesNotTurnIntoAFailure"
+    ],
+    "ui.provider.CredentialSettingsTest": [
+      "settingsOffersOnlyAnOfflineCardAndAsksEvenInYolo"
+    ],
+    "ui.provider.PluginSettingsTest": [
+      "reviewCancelInstallDisabledReopenAndRemove"
+    ],
+    "ui.provider.ProjectPackSettingsJiTTest": [
+      "sampleReadsTheCurrentProjectTwiceAndStaysDisabledAfterReopening"
+    ],
+    "ui.provider.SkillSettingsJiTTest": [
+      "aStandaloneManualKeepsPriorityAndTheBuiltInCopyCanStillBeRead",
+      "bothOfflineGuidesOpenOneAtATimeWithoutSelectingAChatSkill"
+    ]
+  },
+  "parentPasses": {
+    "agent.SkillDiscoveryTest": [
+      "catalogIsCachedUntilRefresh",
+      "catalogWithNullWorkspaceDoesNotPoisonSubsequentWorkspaceCatalog",
+      "digestIsStableAndTracksDescriptions",
+      "emptyRootsYieldAnEmptyCatalog",
+      "errorEntriesDoNotChangeTheDigest",
+      "flatFileSkillLoads",
+      "flatFileStemMustMatchTheName",
+      "folderNameMismatchBecomesAnError",
+      "globalRootLoadsDirectoriesAndFlatFiles",
+      "invalidSkillCarriesTheParserReason",
+      "offlinePreviewsDoNotChangeTheBatchASkillListingOrManualBytes",
+      "projectRivetRootShadowsProjectAgentsRoot",
+      "projectRootShadowsGlobalRoot",
+      "rivetManualIsInTheCatalogAndLoadsOnDemand",
+      "sameRootDuplicateBecomesAnError"
+    ],
+    "chat.BatchBRestartGateTest": [
+      "greetingRetryAndAppendAfterReopening"
+    ],
+    "chat.BatchBRouteGateTest": [
+      "astraHello",
+      "compactLocalHello",
+      "newerAstraHello",
+      "riverHello"
+    ],
+    "chat.SelectedSkillJiTTest": [
+      "theManualGestureStillWorks",
+      "theModelCannotLoadAManualGuideOnItsOwn"
+    ],
+    "subagent.WorkerRouteJiTTest": [
+      "aChangedPromptRevisionRequiresANewAssignment",
+      "anEffortChangeAloneKeepsTheRecipient",
+      "anOldUnpinnedWorkerNeedsANewAssignment",
+      "anUntickedWorkerCannotResume",
+      "assignedAccountIsFrozenBeforeTheApprovalWait",
+      "blankCannotResumeOnAReplacementAccount",
+      "customCannotResumeOnAReplacementAccount",
+      "defaultsCannotResumeOnAReplacementEndpoint",
+      "defaultsRechecksTheAccountAtTheFinalGate",
+      "sameRecipientResumesAfterReopen",
+      "sameSkillCanResumeWithoutRepeatingTheBody"
+    ],
+    "subagent.WorkerStopBoundaryJiTTest": [
+      "realWorkspaceRevocationStillFailsWithoutAStop"
+    ],
+    "ui.provider.SkillSettingsTest": [
+      "countSummaryCallsOutBrokenSkills",
+      "emptyStateNeedsBothListsEmpty",
+      "errorGroupComesLast",
+      "groupsFollowRootRankAndSkipEmptyRoots",
+      "manualOnlyMarkerFollowsTheFlag",
+      "noErrorsMeansNoErrorSection"
+    ]
+  },
+  "candidateExpectedPasses": 62,
+  "parentFailureFrames": {
+    "com.kaiser.rivet.chat.BatchBRestartGateTest#diagnosisRetryAndAppendAfterReopening": "BatchBRestartGateTest.kt:131",
+    "com.kaiser.rivet.chat.BatchBRestartGateTest#selectedGuideRetryAndAppendAfterReopening": "BatchBRestartGateTest.kt:131",
+    "com.kaiser.rivet.chat.BatchBRestartGateTest#stoppingThenChangingChatAndModelNeverArmsTheOtherChat": "BatchBRestartGateTest.kt:176",
+    "com.kaiser.rivet.chat.BatchBRouteGateTest#astraReview": "BatchBRouteGateTest.kt:120",
+    "com.kaiser.rivet.chat.BatchBRouteGateTest#compactLocalReview": "BatchBRouteGateTest.kt:120",
+    "com.kaiser.rivet.chat.BatchBRouteGateTest#newerAstraReview": "BatchBRouteGateTest.kt:120",
+    "com.kaiser.rivet.chat.BatchBRouteGateTest#riverReview": "BatchBRouteGateTest.kt:120",
+    "com.kaiser.rivet.chat.BatchBWireControlTest#projectReadThenChatOnlyAttachmentUsesOnlyTheExistingWire": "BatchBWireControlTest.kt:131",
+    "com.kaiser.rivet.chat.SelectedSkillJiTTest#anUnknownNameDoesNotListUnrelatedSkills": "SelectedSkillJiTTest.kt:71",
+    "com.kaiser.rivet.chat.SelectedSkillJiTTest#diagnoseUsesOneGuideInTheNormalRequest": "SelectedSkillJiTTest.kt:58",
+    "com.kaiser.rivet.chat.SelectedSkillJiTTest#greetingDoesNotCarryASkillCatalogue": "SelectedSkillJiTTest.kt:64",
+    "com.kaiser.rivet.chat.SelectedSkillJiTTest#reviewUsesOneGuideInTheNormalRequest": "SelectedSkillJiTTest.kt:58",
+    "com.kaiser.rivet.subagent.WorkerAmbientGateTest#workerDoesNotReceiveUnrelatedCatalogueOnInitialOrResumedRequest": "WorkerAmbientGateTest.kt:88",
+    "com.kaiser.rivet.subagent.WorkerAmbientGateTest#workerReceivesTheSelectedBodyOnceAndNotTheWholeCatalogue": "WorkerAmbientGateTest.kt:88",
+    "com.kaiser.rivet.subagent.WorkerRouteJiTTest#bodyOnlyReplacementCannotResumeAnOldAssignment": "WorkerRouteJiTTest.kt:150",
+    "com.kaiser.rivet.subagent.WorkerRouteJiTTest#missingSkillCannotResumeAnOldAssignment": "WorkerRouteJiTTest.kt:150",
+    "com.kaiser.rivet.subagent.WorkerStopBoundaryJiTTest#stopWhileAnotherWorkerIsAdmittedDoesNotTurnIntoAFailure": "WorkerStopBoundaryJiTTest.kt:116",
+    "com.kaiser.rivet.ui.provider.CredentialSettingsTest#settingsOffersOnlyAnOfflineCardAndAsksEvenInYolo": "CredentialSettingsTest.kt:51",
+    "com.kaiser.rivet.ui.provider.PluginSettingsTest#reviewCancelInstallDisabledReopenAndRemove": "PluginSettingsTest.kt:59",
+    "com.kaiser.rivet.ui.provider.ProjectPackSettingsJiTTest#sampleReadsTheCurrentProjectTwiceAndStaysDisabledAfterReopening": "ProjectPackSettingsJiTTest.kt:100",
+    "com.kaiser.rivet.ui.provider.SkillSettingsJiTTest#aStandaloneManualKeepsPriorityAndTheBuiltInCopyCanStillBeRead": "SkillSettingsTest.kt:147",
+    "com.kaiser.rivet.ui.provider.SkillSettingsJiTTest#bothOfflineGuidesOpenOneAtATimeWithoutSelectingAChatSkill": "SkillSettingsTest.kt:129"
+  },
+  "verified": {
+    "engine": "JUnitCore 4.13.2 with Android Gradle debug test classpath and real app classes; SDK 28 Robolectric for Android fixtures.",
+    "parent": {
+      "pass": 40,
+      "assertionFailure": 22
+    },
+    "candidate": {
+      "pass": 62,
+      "assertionFailure": 0
+    },
+    "ignored": 0
+  }
+}

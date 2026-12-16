@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.kaiser.rivet.alarm.AlarmTrial.visible(this, true)
         phoneCapture.consentLauncher = openCapturePermission
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -63,6 +64,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        com.kaiser.rivet.alarm.AlarmTrial.visible(this, false)
         phoneCapture.rivetVisible = false
         super.onStop()
         if (::chatViewModel.isInitialized) chatViewModel.browser.onAppBackground()
@@ -70,6 +72,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        com.kaiser.rivet.alarm.AlarmTrial.visible(this, true)
         phoneCapture.rivetVisible = true
         if (::chatViewModel.isInitialized) chatViewModel.browser.onAppForeground()
     }

@@ -9,6 +9,8 @@ import android.net.Uri
 import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
+import com.kaiser.rivet.agent.canonicalAppend
+import com.kaiser.rivet.agent.canonicalToolRows
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.ContextBudget
@@ -294,11 +296,25 @@ internal class WorkerSessionStore internal constructor(
         }
     }
 
+    private suspend fun <T> updateTranscript(block: () -> T) =
+        lock.withLock { backend.inTransaction(block) }
+
+    private fun activeRows(worker: WorkerRecord): List<AgentMessage> {
+        val stored = backend.getActiveMessages(worker.id)
+        val rows = canonicalToolRows(stored, recoverMissing = InterruptedTurnRecovery::pendingResult)
+        if (stored !== rows) {
+            backend.recordCompaction(worker.id, rows, worker.summary, stored.size, rows.size,
+                null, AgentContext.serializedBytes(stored), AgentContext.serializedBytes(rows),
+                worker.summary.toByteArray().size, System.currentTimeMillis())
+        }
+        return rows
+    }
+
     suspend fun loadTranscript(workerId: String): WorkerTranscript = withContext(Dispatchers.IO) {
-        lock.withLock {
+        updateTranscript {
             val worker = backend.getWorker(workerId)
                 ?: throw IllegalArgumentException("Unknown worker '$workerId'")
-            val active = backend.getActiveMessages(workerId)
+            val active = activeRows(worker)
             val interrupted = InterruptedTurnRecovery.hasPendingToolCall(active.lastOrNull()) ||
                 (worker.interrupted && InterruptedTurnRecovery.hasUnfinishedTurn(active))
             val messages = recoverInterruptedLocked(worker, interrupted, active)
@@ -319,35 +335,27 @@ internal class WorkerSessionStore internal constructor(
         messages: List<AgentMessage>,
         interrupted: Boolean,
     ): Unit = withContext(Dispatchers.IO) {
-        lock.withLock {
+        updateTranscript {
             val worker = backend.getWorker(workerId)
                 ?: throw IllegalArgumentException("Unknown worker '$workerId'")
-            val active = backend.getActiveMessages(workerId)
+            val active = activeRows(worker)
             val count = active.size
             val last = active.lastOrNull()
             val secondLast = active.getOrNull(count - 2)
-            val retractEmpty = messages.size == count - 1 &&
+            val rows = canonicalAppend(messages, count, last)
+            val retractEmpty = rows.size == count - 1 &&
                 last?.role == AgentRole.Assistant &&
                 last.text.isBlank() &&
                 last.toolCalls.isEmpty() &&
-                (count == 1 || messages.lastOrNull() == secondLast)
-            if (!retractEmpty && (messages.size < count || (count > 0 && messages[count - 1] != last))) {
+                (count == 1 || rows.lastOrNull() == secondLast)
+            if (!retractEmpty && (rows.size < count || (count > 0 && rows[count - 1] != last))) {
                 throw IllegalStateException("Worker event prefix changed")
             }
-            if (InterruptedTurnRecovery.hasPendingToolCall(last) && messages.size > count) {
-                val next = messages[count]
-                require(
-                    next.role == AgentRole.Tool &&
-                        next.toolResults.map { it.callId to it.name } == last!!.toolCalls.map { it.id to it.name },
-                ) {
-                    "Pending tool call requires its correlated results"
-                }
-            }
-            val effectiveInterrupted = interrupted || InterruptedTurnRecovery.hasPendingToolCall(messages.lastOrNull())
+            val effectiveInterrupted = interrupted || InterruptedTurnRecovery.hasPendingToolCall(rows.lastOrNull())
             backend.appendMessages(
                 workerId = workerId,
                 retractLast = retractEmpty,
-                newMessages = messages.drop(if (retractEmpty) count - 1 else count),
+                newMessages = rows.drop(if (retractEmpty) count - 1 else count),
                 interrupted = effectiveInterrupted,
                 now = System.currentTimeMillis(),
             )
@@ -428,7 +436,7 @@ internal class WorkerSessionStore internal constructor(
     ): List<AgentMessage> = withContext(Dispatchers.IO) {
         val workerId = requireNotNull(expectedSessionId) { "workerId is required for worker compaction" }
         require(summary.toByteArray(Charsets.UTF_8).size <= CodingSessions.MAX_SUMMARY_BYTES)
-        lock.withLock {
+        updateTranscript {
             val worker = backend.getWorker(workerId)
                 ?: throw IllegalArgumentException("Unknown worker '$workerId'")
             require(retained != expected || summary != worker.summary)
@@ -553,6 +561,7 @@ internal class WorkerSessionStore internal constructor(
 }
 
 internal interface WorkerStoreBackend {
+    fun <T> inTransaction(block: () -> T): T = block()
     fun upsertWorker(worker: WorkerRecord)
     fun getWorker(workerId: String): WorkerRecord?
     fun listWorkersForRun(runId: String): List<WorkerRecord>
@@ -899,6 +908,14 @@ internal class InMemoryWorkerStoreBackend : WorkerStoreBackend {
 
 private class SqliteWorkerStoreBackend(context: Context) : WorkerStoreBackend {
     private val helper = SubagentDatabase(context)
+
+    override fun <T> inTransaction(block: () -> T): T {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            return block().also { db.setTransactionSuccessful() }
+        } finally { db.endTransaction() }
+    }
 
     override fun upsertWorker(worker: WorkerRecord) {
         val db = helper.writableDatabase

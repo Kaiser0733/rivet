@@ -1,0 +1,26 @@
+[
+  {
+    "id": "rivet-manual",
+    "title": "Rivet manual",
+    "version": "1.0.0",
+    "asset": "rivet-manual.md",
+    "description": "Look up how Rivet works, where to find a setting, and what its tools, approvals, or Undo can do.",
+    "sha256": "b89d5b3d69a8f5da0aad0ac7ef5eb7f713dccca0f8dc3488c3392e61ace39303"
+  },
+  {
+    "id": "review-diff",
+    "title": "Review a diff",
+    "version": "1.0.0",
+    "asset": "review-diff.md",
+    "description": "Look for changes that break a real use case.",
+    "sha256": "da71f7457532a6cba50d628029f2947e948c294f227ce785d81bee54e647abfa"
+  },
+  {
+    "id": "diagnose-test-failure",
+    "title": "Diagnose a failed test",
+    "version": "1.0.0",
+    "asset": "diagnose-test-failure.md",
+    "description": "Tell an app bug from a test or setup problem.",
+    "sha256": "6052aa352622c038144fddb46f7af4bd7812d1f591432944b26bb12fd0854ae5"
+  }
+]

@@ -8,10 +8,15 @@ UI = Path(__file__).resolve().parents[1] / "app/src/main/java/com/kaiser/rivet/u
 class RedesignNavigationTest(unittest.TestCase):
     def test_home_header_and_composer_are_the_only_main_entry_points(self):
         chat = (UI / "chat/ChatScreen.kt").read_text()
-        header = chat.split("private fun ChatHeader(", 1)[1].split("@Composable", 1)[0]
+        header = chat.split("private fun ChatHeader(", 1)[1].split("\n@Composable", 1)[0]
         self.assertEqual(header.count("IconButton("), 2)
-        self.assertIn("onClick = onOpenSidebar", header)
-        self.assertIn("onClick = onNewChat", header)
+        for action in ("onOpenSidebar", "onNewChat"):
+            self.assertEqual(header.count("onClick = " + action), 1)
+        self.assertNotIn("onOpenTools", chat)
+        self.assertNotIn("AlarmControl", chat)
+        self.assertNotIn("alarm", header)
+        app = (UI / "RivetApp.kt").read_text()
+        self.assertIn("onOpenTools = { closeSidebarThen(openTools) }", app)
         self.assertNotIn("clickable", header)
         self.assertIn("WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)", chat)
         self.assertIn("selector?.invoke()", chat)
@@ -24,6 +29,9 @@ class RedesignNavigationTest(unittest.TestCase):
         for action in ("onOpenProjects", "onOpenTools", "onOpenBrowser", "onOpenModels", "onOpenSettings"):
             self.assertIn(action + " =", app.split("RivetSidebar(", 1)[1])
             self.assertIn(action, sidebar.split("fun RivetSidebar(", 1)[1])
+        self.assertIn('Triple("Chess", R.drawable.ic_chess, onOpenChess)', sidebar)
+        self.assertLess(sidebar.index('Triple("Browser"'), sidebar.index('Triple("Chess"'))
+        self.assertIn('onOpenChess = { closeSidebarThen(openChess) }', app)
         self.assertIn("session.title.contains(search.trim(), ignoreCase = true)", sidebar)
         self.assertIn("relativeRecency(session.updatedAt)", sidebar)
         self.assertIn('Text("New chat")', sidebar)
@@ -47,6 +55,11 @@ class RedesignNavigationTest(unittest.TestCase):
         self.assertIn('onSend("/${it.token}")', chat)
         model = (UI.parent / "chat/ChatViewModel.kt").read_text()
         self.assertIn("BuiltInSlash.Feedback -> onFeedback()", model)
+        self.assertEqual(panel.count("SlashAction.Chess"), 1)
+        slash = (UI / "chat/SkillCommandSheet.kt").read_text()
+        self.assertIn("SlashAction.Chess -> R.drawable.ic_chess", slash)
+        self.assertIn("BuiltInSlash.Chess -> onOpenChess()", model)
+        self.assertEqual(app.count("onOpenChess = openChess"), 1)
         self.assertIn("BuiltInSlash.Yolo -> toggleAutonomy(AutonomyMode.Yolo, onAutonomyChange)", model)
         self.assertIn("BuiltInSlash.BasicYolo -> toggleAutonomy(AutonomyMode.BasicYolo, onAutonomyChange)", model)
         self.assertIn("onAutonomyChange = requestAutonomy", app)
@@ -79,6 +92,9 @@ class RedesignNavigationTest(unittest.TestCase):
         self.assertIn("RivetDestination.Terminal ->", app)
         self.assertIn("onClose = { destination = RivetDestination.Tools }", app)
         tools = (UI / "processes/ProcessesScreen.kt").read_text()
+        pinned = tools.split("val actions: LazyListScope", 1)[0]
+        self.assertNotIn("onOpenChess", tools)
+        self.assertIn('RivetPageHeader("Tools", onBack)', pinned)
         self.assertIn("val (running, finished) = processItems.partition", tools)
         self.assertIn('UtilityFold(R.drawable.ic_history, "Finished processes")', tools)
         self.assertIn("mutableStateOf(false)", tools.split("private fun ProcessRow(", 1)[1])
@@ -86,14 +102,19 @@ class RedesignNavigationTest(unittest.TestCase):
         self.assertIn("maxLines = 1", header)
         self.assertIn("TextOverflow.Ellipsis", header)
 
-    def test_browser_uses_two_chrome_rows_and_opens_tab_actions_from_there(self):
+    def test_browser_keeps_tab_actions_and_shows_the_toolbar_for_loaded_pages(self):
         browser = (UI / "browser/BrowserScreen.kt").read_text()
         self.assertIn("onNewTab = session::newWindow", browser)
         self.assertIn("onClose(window.id)", browser)
         self.assertIn("window.favicon", browser)
-        toolbar = browser.split("private fun BrowserToolbar(", 1)[1].split("@Composable", 1)[0]
-        for value in ('"Page back"', '"Page forward"', '"Reload page"', '"Browser menu"', '"Share link"'):
-            self.assertIn(value, toolbar)
+        self.assertIn("if (!newTab) BrowserToolbar(", browser)
+        toolbar = browser.split("private fun BrowserToolbar(", 1)[1].split("\n}\n", 1)[0]
+        for control in ('onClick = onBack', 'onClick = onForward', 'onClick = onReload',
+                        '"Page back"', '"Page forward"', '"Reload page"', '"Browser menu"',
+                        '"Share link"', '"Close tab"', '"Page options"'):
+            self.assertIn(control, toolbar)
+        start = browser.split("private fun BrowserStartPage(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("addressField(Modifier.fillMaxWidth())", start)
         self.assertNotIn("BrowserWindowCard(", browser)
         self.assertNotIn("AlertDialog(", browser)
 
@@ -137,7 +158,9 @@ class RedesignNavigationTest(unittest.TestCase):
     def test_effort_animation_lives_in_the_reasoning_pane_and_uses_its_existing_apply(self):
         model = (UI / "chat/ModelSheet.kt").read_text()
         pane = model.split("PickerPane.Effort ->", 1)[1].split("private fun PaneHeader", 1)[0]
-        self.assertIn("it.copy(reasoning = level)", pane)
+        self.assertIn("providersViewModel.setChatReasoning(current, level)", pane)
+        vm = (UI / "provider/ProvidersViewModel.kt").read_text().split("fun setChatReasoning(", 1)[1]
+        self.assertIn("it.copy(reasoning = level)", vm.split("fun setActive(", 1)[0])
         self.assertIn("ReasoningSignal(", pane)
         self.assertNotIn("ReasoningSignal(", (UI / "chat/ChatScreen.kt").read_text())
         self.assertIn("motionDisabled()", model)

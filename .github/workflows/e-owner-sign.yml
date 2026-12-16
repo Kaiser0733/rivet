@@ -1,0 +1,458 @@
+name: E repair bc0b625 test APKs (not a Release)
+on:
+  push:
+    branches: ['fix/e-build46-device-verdict']
+    paths: ['.github/workflows/e-owner-sign.yml']
+permissions: {}
+concurrency:
+  group: rivet-e-owner-46
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  bind:
+    if: >-
+      github.repository == 'Kaiser0733/rivet' && github.repository_id == '1363811041' &&
+      github.event.repository.private == false && github.event.repository.fork == false &&
+      github.ref == 'refs/heads/fix/e-build46-device-verdict' && github.event_name == 'push' &&
+      github.event.created == false && github.event.deleted == false && github.event.forced == false &&
+      github.actor == 'Kaiser0733' && github.actor_id == '245542040' &&
+      github.triggering_actor == github.actor && github.run_attempt == '1'
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.guard.outputs.mode }}
+      target: ${{ steps.guard.outputs.name }}
+      id: ${{ steps.guard.outputs.id }}
+      pin: ${{ steps.guard.outputs.pin }}
+    steps:
+      - id: guard
+        name: Require a single owner change, exact product and existing credential scope
+        env:
+          ENV_NAME: ${{ vars.RIVET_E_SIGN_ENV }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_REPOSITORY" = Kaiser0733/rivet
+          test "$GITHUB_REPOSITORY_ID" = 1363811041
+          test "$GITHUB_ACTOR_ID" = 245542040
+          test "$GITHUB_TRIGGERING_ACTOR" = Kaiser0733
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_WORKFLOW_REF" = "Kaiser0733/rivet/.github/workflows/e-owner-sign.yml@refs/heads/fix/e-build46-device-verdict"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          python3 -IB - <<'PY'
+          import hashlib,json,os,re,subprocess
+          from pathlib import Path
+          g=os.environ
+          repo='repos/Kaiser0733/rivet'
+          wf='.github/workflows/e-owner-sign.yml'
+          def api(p):
+              return json.loads(subprocess.check_output(['gh','api',repo+p],stderr=subprocess.DEVNULL,timeout=45))
+          def descend(tree,name,expected,mode):
+              assert tree.get('truncated') is False
+              rows=[[x['path'],x['mode'],x['type'],x['sha']] for x in tree['tree'] if x['path']!=name]
+              assert hashlib.sha256(json.dumps(sorted(rows),ensure_ascii=True,separators=(',',':')).encode()).hexdigest()==expected
+              item,=[x for x in tree['tree'] if x['path']==name]
+              assert item['mode']==mode and item['type']==('tree' if mode=='040000' else 'blob')
+              return item['sha']
+          sha=g['GITHUB_SHA']
+          event=json.loads(Path(g['GITHUB_EVENT_PATH']).read_bytes())
+          assert event['before']=='bc0b62588b104bf777debde42b801dd6ac3c033a' and event['ref']=='refs/heads/fix/e-build46-device-verdict'
+          assert __debug__ and event['after']==sha and not any(event[k] for k in ('forced','created','deleted'))
+          m=api('')
+          assert m['id']==1363811041 and m['owner']['id']==245542040 and m['private'] is False and m['fork'] is False
+          assert m['default_branch']=='main'
+          commit=api('/commits/'+sha)
+          assert commit['sha']==sha and [p['sha'] for p in commit['parents']]==[event['before']]
+          assert len(commit['files'])==1 and commit['files'][0]['filename']==wf and commit['files'][0]['status']=='modified'
+          # Only one signer-only commit over the exact reviewed parent; no rebuild in this job.
+          base=api('/git/commits/'+event['before'])
+          assert base['sha']==event['before'] and base['tree']['sha']=='dda03ea2060b9226db337bb8b9179b0bf9abdb46'
+          assert [p['sha'] for p in base['parents']]==['20733163a8075ac5734ad660343721f67992ebd7']
+          tid=commit['commit']['tree']['sha']
+          tid=descend(api('/git/trees/'+tid),'.github','064c80a612cdd775c52be653510c08465020da16d1d9d9055a89aee750d9a825','040000')
+          tid=descend(api('/git/trees/'+tid),'workflows','2ad360cc85b5148cbf049f60cc6ab16ac92286e7ec3e2d8a2fe85604a5fbcfed','040000')
+          bid=descend(api('/git/trees/'+tid),'e-owner-sign.yml','098ab920df978c3b21b1a4f6d212865a5fd254696812a15d58868c684c0104aa','100644')
+          assert commit['files'][0]['sha']==bid
+          raw=subprocess.check_output(['gh','api',repo+'/contents/'+wf+'?ref='+sha,'-H','Accept: application/vnd.github.raw+json'],timeout=45)
+          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==bid
+          name=g.get('ENV_NAME','')
+          if name:
+              assert re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 _-]{0,62}',name) and name==name.strip()
+              from urllib.parse import quote
+              env=api('/environments/'+quote(name,safe=''))
+              assert env['name']==name and type(env['id']) is int and env['id']>0
+              eid=str(env['id'])
+          else:
+              eid='0'
+          with open(g['GITHUB_OUTPUT'],'a') as out:
+              print('mode='+('protected' if name else 'repository'),file=out)
+              print('name='+name,file=out)
+              print('id='+eid,file=out)
+              print('pin='+hashlib.sha256(raw).hexdigest(),file=out)
+          print("Owner push and exact E product tree verified.")
+          PY
+
+  repository:
+    needs: bind
+    if: needs.bind.result == 'success' && needs.bind.outputs.mode == 'repository' && needs.bind.outputs.id == '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions: {}
+    env: &pins
+      CERT: 5a945192c086e9412e36d3af3f5c270198d581982b0a7b6e9b67cff3bc7fa80b
+      WORKFLOW_PIN: ${{ needs.bind.outputs.pin }}
+      TARGET_ID: ${{ needs.bind.outputs.id }}
+    steps: &sign_steps
+      - name: Read only the reviewed immutable unsigned artifact
+        env:
+          GH_TOKEN: ${{ secrets.RIVET_E_LAB_ACTIONS_READ }}
+          REVIEW: ${{ secrets.RIVET_E_SIGN_REVIEW }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          for tool in apksigner zipalign aapt2; do
+            test -x "$ANDROID_HOME/build-tools/36.0.0/$tool" || { echo "HOLD: runner missing Android Build Tools 36.0.0/$tool"; exit 1; }
+          done
+          test -n "$GH_TOKEN" && test -n "$REVIEW" || { echo 'Missing scoped read bridge or independent review.'; exit 1; }
+          mkdir -m 700 "$RUNNER_TEMP/owner"
+          cd "$RUNNER_TEMP/owner"
+          python3 -IB - <<'PY'
+          import hashlib, json, os, re, shutil, subprocess, sys
+          from pathlib import Path
+          from zipfile import ZipFile
+          H=lambda b:hashlib.sha256(b).hexdigest()
+          def required(ok):
+              if not ok:
+                  raise ValueError('rejected')
+          def unique(items):
+              obj=dict(items)
+              required(len(items)==len(obj))
+              return obj
+          def read(raw):
+              required(0<len(raw)<65536)
+              return json.loads(raw,object_pairs_hook=unique)
+          PRODUCT='20733163a8075ac5734ad660343721f67992ebd7'
+          REPORT='bc0b62588b104bf777debde42b801dd6ac3c033a'
+          LAB='076c29db0f2b013b9cf8870738ca2cef7031e033ace359c04937d2b3069f1b5e'
+          PIN={'engine':('c7fde0ed562f9dd53268e6170a2133cf94048f3153f9bbbf8c683e5d83d21cb9',
+                         '4430d69b138374f87b7717400385438109577b5bc47d593c9dd467d8087c28c6','gv162-arm64-e','push'),
+               'stage':('d0ddf05a1e6660642651c912dc68f1457ddaaa68ead45387192a541870afff4a',
+                        'd9dcff7ff3e95833981fee1db41991f59412cd325bc320ca84d740ae1bfce6ef','e-owner-stage','workflow_dispatch')}
+          ROLES={'rivet':'unsigned/rivet-46.apk','browser':'unsigned/rivet-browser-46.apk'}
+          def validate(s):
+              fields=('lab repository_id environment_id engine_run engine_commit engine_zip_sha256 engine_sha256 '
+                      'stage_run stage_commit stage_zip_sha256 stage_artifact_id icon_sha256 rivet_sha256 browser_sha256 '
+                      'workflow_sha256 engine_workflow_sha256 stage_workflow_sha256').split()
+              required(set(s)==set(fields) and all(type(v) is str for v in s.values()))
+              required(H(s['lab'].encode())==LAB)
+              # Commit to all independently reviewed data except the digest of this workflow itself.
+              review={k:v for k,v in s.items() if k!='workflow_sha256'}
+              required(H(json.dumps(review,sort_keys=True,separators=(',',':')).encode())=='73c38fdc0b516a8ce88be58bd9605f7ddfcae23436d5e1a7df733e839306b276')
+              for k,v in s.items():
+                  if k=='lab' or (k=='environment_id' and v=='0'): continue
+                  if k.endswith('sha256'):
+                      required(re.fullmatch('[a-f0-9]{64}',v) and v!='0'*64)
+                  elif k.endswith('_commit'):
+                      required(re.fullmatch('[a-f0-9]{40}',v) and v!='0'*40)
+                  else: required(re.fullmatch('[1-9][0-9]{0,19}',v))
+              required(len({v for k,v in s.items() if k.endswith('sha256')})==9)
+              required(s['engine_sha256'].startswith('f4ef04a1'))
+              for k,(rid,wf,_,_) in PIN.items():
+                  required(H(s[k+'_run'].encode())==rid and s[k+'_workflow_sha256']==wf)
+
+          def run_check(s,k,r):
+              _,_,path,event=PIN[k]
+              required(r['path']=='.github/workflows/'+path+'.yml' and r['event']==event and
+                       r['run_attempt']==1 and r['status']=='completed' and r['conclusion']=='success' and
+                       str(r['id'])==s[k+'_run'] and r['head_sha']==s[k+'_commit'] and r['head_branch']=='main')
+              for name in ('repository','head_repository'):
+                  repo=r[name]
+                  required(repo['private'] is True and repo['full_name']==s['lab'] and str(repo['id'])==s['repository_id'])
+              if k=='stage':
+                  required(r['actor']['id']==245542040)
+
+          def archive_check(s,a):
+              r=a['workflow_run']
+              required(str(a['id'])==s['stage_artifact_id'] and a['expired'] is False and
+                       a['name']=='rivet-e-phone-unsigned-'+s['stage_run'] and
+                       a['digest']=='sha256:'+s['stage_zip_sha256'] and 0<a['size_in_bytes']<500000000 and
+                       str(r['repository_id'])==str(r['head_repository_id'])==s['repository_id'] and
+                       str(r['id'])==s['stage_run'] and r['head_sha']==s['stage_commit'] and r['head_branch']=='main')
+
+          def stage_check(s,st):
+              want=dict(schema='rivet.e.manual-phone-trial.v2',product_revision=PRODUCT,report_revision=REPORT,
+                  github_repository=s['lab'],github_run_id=s['stage_run'],github_sha=s['stage_commit'],
+                  engine_run=s['engine_run'],engine_commit=s['engine_commit'],engine_sha256=s['engine_sha256'],
+                  engine_zip_sha256=s['engine_zip_sha256'],icon_sha256=s['icon_sha256'],version_code=46,alarm_trial=True,
+                  sha256=dict(aar=s['engine_sha256'],rivet=s['rivet_sha256'],browser=s['browser_sha256']),
+                  manual_only=True,agent_page_access=False,privacy_status='PENDING_OWNER_PHONE',
+                  release_approved=False,signed_in_agent_access=False,production_signed=False,privacy_pass=False)
+              required(json.dumps(st,sort_keys=True)==json.dumps(want,sort_keys=True))
+
+          def digest(path):
+              with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def consume(s,path,output):
+              required(digest(path)==s['stage_zip_sha256'])
+              with ZipFile(path) as z:
+                  required(len(z.namelist())==3 and set(z.namelist())==set(ROLES.values())|{'stage.json'})
+                  for i in z.infolist():
+                      required((i.external_attr>>16)&0o170000!=0o120000 and 0<i.file_size<300*1024**2)
+                  required(z.getinfo('stage.json').file_size<65536)
+                  stage_check(s,read(z.read('stage.json')))
+                  for role,name in ROLES.items():
+                      dest=output/(role+'.apk')
+                      with z.open(name) as f,dest.open('xb') as out: shutil.copyfileobj(f,out)
+                      required(digest(dest)==s[role+'_sha256'])
+              with (output/'approved.sha256').open('x') as f:
+                  for role in ROLES: print(s[role+'_sha256']+'  '+role+'.apk',file=f)
+              (output/'icon.sha256').write_text(s['icon_sha256'])
+          def main():
+              gate='review'
+              try:
+                  raw=os.environ.pop('REVIEW')
+                  token=os.environ.pop('GH_TOKEN')
+                  s=read(raw)
+                  validate(s)
+                  required(s['workflow_sha256']==os.environ['WORKFLOW_PIN'] and s['environment_id']==os.environ['TARGET_ID'])
+                  required(__debug__ and os.environ.get('RUNNER_DEBUG','0')!='1')
+                  def api(path,output=None):
+                      cmd=['gh','api','--method','GET','repos/'+s['lab']+'/actions/'+path]
+                      opts=dict(env=dict(os.environ,GH_TOKEN=token),stderr=subprocess.DEVNULL,timeout=200)
+                      if output is None: return read(subprocess.check_output(cmd,**opts))
+                      with output.open('xb') as f: subprocess.run(cmd,stdout=f,check=True,**opts)
+                  for k in ('engine','stage'):
+                      gate=k+' run identity'
+                      run_check(s,k,api('runs/'+s[k+'_run']))
+                  gate='stage archive identity or expiry'
+                  key='artifacts/'+s['stage_artifact_id']
+                  archive_check(s,api(key))
+                  gate='stage archive download'
+                  archive=Path('stage.zip')
+                  api(key+'/zip',archive)
+                  del token,raw
+                  gate='manual-trial metadata and payload hashes'
+                  consume(s,archive,Path.cwd())
+                  archive.unlink()
+                  print('Pinned private runs and two reviewed inputs match. No build or source checkout.')
+              except Exception:
+                  print('HOLD: '+gate+'. No private details printed.',file=sys.stderr)
+                  raise SystemExit(1)
+          main()
+          PY
+      - name: Verify both unsigned apps before any signing credentials are provided
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/owner"
+          sha256sum -c --quiet approved.sha256
+          python3 -IB - <<'PY'
+          import hashlib,re,os,subprocess,sys
+          from pathlib import Path
+          from zipfile import ZipFile
+          tools=Path(os.environ['ANDROID_HOME'])/'build-tools/36.0.0'
+          cert=os.environ['CERT']
+          def call(*args):
+              return subprocess.check_output(args,stderr=subprocess.DEVNULL,timeout=100,text=True)
+          def payload(path,app,unsigned):
+              call(tools/'zipalign','-c','4',path)
+              info=call(tools/'aapt2','dump','badging',path)
+              xml=call(tools/'aapt2','dump','xmltree',path,'--file','AndroidManifest.xml')
+              package='com.kaiser.rivet' if app else 'com.kaiser.rivet.browser'
+              launcher=package+('.MainActivity' if app else '.companion.BrowserActivity')
+              assert info.startswith(f"package: name='{package}' versionCode='46' versionName='2.2.0'")
+              assert re.findall(r"^(?:minSdkVersion|sdkVersion):'(\d+)'",info,re.M)==['26' if app else '28']
+              assert re.findall(r"^targetSdkVersion:'(\d+)'",info,re.M)==['35']
+              assert re.findall(r"^launchable-activity: name='([^']+)'",info,re.M)==[launcher]
+              assert not re.search(r'\bsplit=|:sharedUserId\(|:versionCodeMajor\(|:(?:debuggable|testOnly)\([^)]*\)=(?!false\b)',xml)
+              assert 'application-debuggable' not in info and 'application-testOnly' not in info
+              assert re.search(r':allowBackup\([^)]*\)=false\b',xml)
+              if app:
+                  flag=r':name\([^)]*\)="com\.kaiser\.rivet\.ALARM_TRIAL"[^\n]*\n\s*A: [^\n]*:value\([^)]*\)=true\b'
+                  assert len(re.findall(flag,xml))==1
+              else:
+                  assert re.search(r':usesCleartextTraffic\([^)]*\)=false\b',xml)
+                  assert 'com.kaiser.rivet.browser.permission.BRIDGE' in xml and 'BrowserBridgeService' in xml
+                  assert re.findall(r"^native-code: (.*)$",info,re.M)==["'arm64-v8a'"]
+              files={}
+              with ZipFile(path) as z:
+                  assert len(z.namelist())==len(set(z.namelist()))
+                  if unsigned:
+                      with path.open('rb') as f:
+                          f.seek(z.start_dir-16)
+                          assert f.read(16)!=b'APK Sig Block 42'
+                  for item in z.infolist():
+                      assert not re.match(r'(?i)^META-INF/[^/]+\.(SF|RSA|DSA|EC)$',item.filename)
+                      if not item.is_dir():
+                          with z.open(item) as stream:
+                              files[item.filename]=hashlib.file_digest(stream,'sha256').hexdigest()
+              assert 'AndroidManifest.xml' in files and 'classes.dex' in files
+              if app:
+                  assert not any(n.endswith(('/libxul.so','/omni.ja')) for n in files)
+              else:
+                  icon,=re.findall(r"^application: label='Rivet Browser' icon='([^']+)'",info,re.M)
+                  assert files[icon]==Path('icon.sha256').read_text() and 'assets/omni.ja' in files
+              return files
+          def verify_report(report,both):
+              assert re.findall(r'^Number of signers: (\d+)$',report,re.M)==['1']
+              assert re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$',report,re.M)==[cert]
+              if both:
+                  for v in (2,3):
+                      assert re.search(fr'^Verified using v{v} scheme [^\n]+: true$',report,re.M)
+          def signed(path):
+              for extra in ([],['--min-sdk-version','26']):
+                  report=call(tools/'apksigner','verify','--verbose','--print-certs',*extra,path)
+                  verify_report(report,bool(extra))
+          try:
+              assert __debug__ and cert=='5a945192c086e9412e36d3af3f5c270198d581982b0a7b6e9b67cff3bc7fa80b'
+              for role in ('rivet','browser'):
+                  payload(Path(role+'.apk'),role=='rivet',True)
+          except Exception:
+              raise SystemExit('HOLD: unsigned app identity or manifest.')
+          print('Both unsigned package identities and trial metadata verified.')
+          PY
+      - name: Sign only the two verified payloads using the existing production signer
+        env:
+          STORE: ${{ secrets.RIVET_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RIVET_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.RIVET_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RIVET_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/owner"
+          test -n "$STORE" && test -n "$STORE_PASS" && test -n "$ALIAS" && test -n "$KEY_PASS" || exit 1
+          test "$(stat -f -c %T /dev/shm)" = tmpfs
+          key=$(mktemp /dev/shm/rivet-e.XXXXXXXX)
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$STORE" | base64 -d > "$key"
+          unset STORE
+          der=$(keytool -exportcert -keystore "$key" -storepass:env STORE_PASS -alias "$ALIAS" 2>/dev/null | sha256sum)
+          test "$(cut -d' ' -f1 <<< "$der")" = "$CERT"
+          sha256sum --check --quiet approved.sha256
+
+          for role in rivet browser; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-pass env:STORE_PASS \
+              --ks-key-alias "$ALIAS" --key-pass env:KEY_PASS \
+              --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
+              --out "$role-signed.apk" "$role.apk" >/dev/null 2>&1
+          done
+      - name: Verify signed packages, v2 and v3, every payload entry and the public allowlist
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/owner"
+          sha256sum -c --quiet approved.sha256
+          python3 -IB - <<'PY'
+          import hashlib,re,os,subprocess,sys
+          from pathlib import Path
+          from zipfile import ZipFile
+          tools=Path(os.environ['ANDROID_HOME'])/'build-tools/36.0.0'
+          cert=os.environ['CERT']
+          def call(*args):
+              return subprocess.check_output(args,stderr=subprocess.DEVNULL,timeout=100,text=True)
+          def payload(path,app,unsigned):
+              call(tools/'zipalign','-c','4',path)
+              info=call(tools/'aapt2','dump','badging',path)
+              xml=call(tools/'aapt2','dump','xmltree',path,'--file','AndroidManifest.xml')
+              package='com.kaiser.rivet' if app else 'com.kaiser.rivet.browser'
+              launcher=package+('.MainActivity' if app else '.companion.BrowserActivity')
+              assert info.startswith(f"package: name='{package}' versionCode='46' versionName='2.2.0'")
+              assert re.findall(r"^(?:minSdkVersion|sdkVersion):'(\d+)'",info,re.M)==['26' if app else '28']
+              assert re.findall(r"^targetSdkVersion:'(\d+)'",info,re.M)==['35']
+              assert re.findall(r"^launchable-activity: name='([^']+)'",info,re.M)==[launcher]
+              assert not re.search(r'\bsplit=|:sharedUserId\(|:versionCodeMajor\(|:(?:debuggable|testOnly)\([^)]*\)=(?!false\b)',xml)
+              assert 'application-debuggable' not in info and 'application-testOnly' not in info
+              assert re.search(r':allowBackup\([^)]*\)=false\b',xml)
+              if app:
+                  flag=r':name\([^)]*\)="com\.kaiser\.rivet\.ALARM_TRIAL"[^\n]*\n\s*A: [^\n]*:value\([^)]*\)=true\b'
+                  assert len(re.findall(flag,xml))==1
+              else:
+                  assert re.search(r':usesCleartextTraffic\([^)]*\)=false\b',xml)
+                  assert 'com.kaiser.rivet.browser.permission.BRIDGE' in xml and 'BrowserBridgeService' in xml
+                  assert re.findall(r"^native-code: (.*)$",info,re.M)==["'arm64-v8a'"]
+              files={}
+              with ZipFile(path) as z:
+                  assert len(z.namelist())==len(set(z.namelist()))
+                  if unsigned:
+                      with path.open('rb') as f:
+                          f.seek(z.start_dir-16)
+                          assert f.read(16)!=b'APK Sig Block 42'
+                  for item in z.infolist():
+                      assert not re.match(r'(?i)^META-INF/[^/]+\.(SF|RSA|DSA|EC)$',item.filename)
+                      if not item.is_dir():
+                          with z.open(item) as stream:
+                              files[item.filename]=hashlib.file_digest(stream,'sha256').hexdigest()
+              assert 'AndroidManifest.xml' in files and 'classes.dex' in files
+              if app:
+                  assert not any(n.endswith(('/libxul.so','/omni.ja')) for n in files)
+              else:
+                  icon,=re.findall(r"^application: label='Rivet Browser' icon='([^']+)'",info,re.M)
+                  assert files[icon]==Path('icon.sha256').read_text() and 'assets/omni.ja' in files
+              return files
+          def verify_report(report,both):
+              assert re.findall(r'^Number of signers: (\d+)$',report,re.M)==['1']
+              assert re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$',report,re.M)==[cert]
+              if both:
+                  for v in (2,3):
+                      assert re.search(fr'^Verified using v{v} scheme [^\n]+: true$',report,re.M)
+          def signed(path):
+              for extra in ([],['--min-sdk-version','26']):
+                  report=call(tools/'apksigner','verify','--verbose','--print-certs',*extra,path)
+                  verify_report(report,bool(extra))
+          try:
+              assert __debug__ and cert=='5a945192c086e9412e36d3af3f5c270198d581982b0a7b6e9b67cff3bc7fa80b'
+              names={'rivet':'1-Rivet-E-46.apk','browser':'2-Rivet-Browser-E-46.apk'}
+              target=Path('public')
+              target.mkdir(mode=0o700)
+              sums=[]
+              for role,name in names.items():
+                  path=Path(role+'-signed.apk')
+                  assert path.is_file() and not path.is_symlink()
+                  signed(path)
+                  assert payload(path,role=='rivet',False)==payload(Path(role+'.apk'),role=='rivet',True)
+                  with path.open('rb') as f: h=hashlib.file_digest(f,'sha256').hexdigest()
+                  sums.append(h+'  '+name+'\n')
+                  path.rename(target/name)
+              (target/'SHA256SUMS').write_text(''.join(sums))
+              assert {x.name for x in target.iterdir()}==set(names.values())|{'SHA256SUMS'}
+          except Exception:
+              raise SystemExit('HOLD: signed pair, certificate, payload or output verification failed.')
+          print('Test pair verified. No Release, no phone verdict, companion agent access off.')
+          PY
+          cd public
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish only the two owner-authorized test APKs and checksums for one day
+        if: success() && github.repository == 'Kaiser0733/rivet' && github.event.repository.private == false
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rivet-e-46-repair-bc0b625-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/owner/public/1-Rivet-E-46.apk
+            ${{ runner.temp }}/owner/public/2-Rivet-Browser-E-46.apk
+            ${{ runner.temp }}/owner/public/SHA256SUMS
+          if-no-files-found: error
+          overwrite: false
+          include-hidden-files: false
+          compression-level: 6
+          retention-days: 1
+
+  protected:
+    needs: bind
+    if: needs.bind.result == 'success' && needs.bind.outputs.mode == 'protected' && needs.bind.outputs.target != '' && needs.bind.outputs.id != '0'
+    environment:
+      name: ${{ needs.bind.outputs.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions: {}
+    env: *pins
+    steps: *sign_steps

@@ -1,5 +1,11 @@
 package com.kaiser.rivet.provider
 
+import com.kaiser.rivet.agent.requireCurrentAction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -16,6 +22,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
@@ -95,12 +102,14 @@ internal fun errorBodyText(body: String?): String? {
         ?: obj["message"]?.str()
 }
 
-internal fun errorBodyCode(body: String?): String? {
+internal fun errorBodyCode(body: String?, httpStatus: Int? = null): String? {
     val error = parseJsonObject(body ?: return null)?.get("error")?.obj()
     // Providers disagree on where the machine-readable code lives, and a numeric HTTP code
     // says nothing that the status line did not: prefer the first value that is a word.
     val values = listOf("status", "type", "code")
         .mapNotNull { key -> error?.get(key)?.str() }
+    // A generic rate-limit type can accompany a definitive subscription code.
+    if (httpStatus == 429 && PLAN_USAGE_LIMIT_CODE in values) return PLAN_USAGE_LIMIT_CODE
     return values.firstOrNull { value -> value.any(Char::isLetter) } ?: values.firstOrNull()
 }
 
@@ -117,8 +126,12 @@ internal fun parseRetryAfter(value: String, nowMillis: Long = System.currentTime
 fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderError {
     val retryAfterMs = retryAfter?.let(::parseRetryAfter)
     val detail = errorBodyText(body)
-    val providerCode = errorBodyCode(body)
+    val providerCode = errorBodyCode(body, code)
     val evidence = ModelLimitEvidence.parse(code, body, providerCode)
+    val quota = when (code) {
+        200, 400, 402, 429 -> body?.let(::parseJsonObject)?.quotaFailure()
+        else -> null
+    }
     return when {
         // The body says what the key is missing (an unpaid plan, a disabled API, a region
         // block); the fixed sentence alone sent users to re-check a working key.
@@ -131,11 +144,15 @@ fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderErr
             )
         code in setOf(400, 413, 422) && isContextOverflow(body.orEmpty()) ->
             ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens, evidence?.limitKind ?: LimitKind.Unknown)
+        quota != null -> quota
         // Resource exhaustion is the per-minute capacity signal, so it must be read before
         // the billing words: Google says "Quota exceeded … per minute" for a limit that
         // clears on its own, and "check your billing" is the wrong advice for it.
         code == 429 && isResourceExhausted(providerCode.orEmpty() + " " + detail.orEmpty()) ->
             ProviderError.ResourceExhausted(retryAfterMs)
+        code == 429 && (providerCode == "rate_limit_exceeded" ||
+            detail.orEmpty().contains("per minute", ignoreCase = true)) ->
+            ProviderError.RateLimited(retryAfterMs)
         code == 429 && isUsageLimit(providerCode.orEmpty() + " " + detail.orEmpty()) -> ProviderError.UsageLimit()
         code == 429 -> ProviderError.RateLimited(retryAfterMs)
         code in 500..599 -> ProviderError.Server(code, detail, retryAfterMs)
@@ -282,8 +299,9 @@ internal fun requestBuilder(url: String): Request.Builder = try {
 
 internal suspend fun OkHttpClient.await(request: Request): Response = newCall(request).await()
 
-internal suspend fun Call.await(): Response =
-    suspendCancellableCoroutine { cont ->
+internal suspend fun Call.await(): Response {
+    requireCurrentAction()
+    return suspendCancellableCoroutine { cont ->
         val terminal = AtomicBoolean(false)
         val deliveredResponse = AtomicReference<Response?>(null)
         cont.invokeOnCancellation {
@@ -309,6 +327,7 @@ internal suspend fun Call.await(): Response =
             }
         })
     }
+}
 
 // A 200 whose body is not a stream is a normal reply or an error delivered to the streaming
 // path. Reading it as SSE reported a truncation that never happened and threw the body away.
@@ -320,9 +339,9 @@ internal fun requireEventStream(response: okhttp3.Response) {
     if (type == null || type.toString().contains("event-stream", ignoreCase = true)) return
     val body = try { response.peekBody(MAX_ERROR_BODY_BYTES.toLong()).string() }
         catch (_: Exception) { "" }
-    val detail = errorBodyText(body)
-    throw if (detail != null) httpError(response.code, body, response.header("Retry-After"))
-    else ProviderError.InvalidResponse("not a stream", NOT_A_STREAM)
+    val failure = httpError(response.code, body, response.header("Retry-After"))
+    if (failure is ProviderError.UsageLimit || errorBodyText(body) != null) throw failure
+    throw ProviderError.InvalidResponse("not a stream", NOT_A_STREAM)
 }
 
 // Reads an SSE body, invoking onEvent for each non-empty data payload.
@@ -333,10 +352,59 @@ internal suspend fun OkHttpClient.sse(
     progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
     clockMillis: () -> Long = ::monotonicMillis,
     onEvent: (String) -> Unit,
-): Boolean =
-    suspendCancellableCoroutine { cont ->
-        val call = newCall(request)
-        val terminal = AtomicBoolean(false)
+): Boolean = sseWithProgress(request, progressDeadlineMs, clockMillis) {
+    onEvent(it)
+    true
+}
+
+// Some OpenAI-compatible gateways send 200 headers and empty data objects while
+// waiting for a model. Only the decoder can tell whether those advanced the reply.
+internal suspend fun OkHttpClient.sseWithProgress(
+    request: Request,
+    progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
+    clockMillis: () -> Long = ::monotonicMillis,
+    onEvent: (String) -> Boolean,
+): Boolean = coroutineScope {
+    requireCurrentAction()
+    val context = currentCoroutineContext()
+    val reply = context[SingleReply]
+    reply?.claim()
+    val limit = minOf(reply?.maxBytes ?: MAX_SSE_RESPONSE_BYTES, MAX_SSE_RESPONSE_BYTES)
+    val isolated = reply != null || context[SingleAttempt] != null
+    val call = if (request.body != null) SingleAttempt.call(this@sseWithProgress, request, isolated)
+        else newCall(request)
+    // The read loop alone cannot notice missing headers, a silent socket or a
+    // partial line. Race it with one cancellable timer, not a timer per token.
+    val terminal = AtomicBoolean(false)
+    val progress = AtomicLong(monotonicMillis())
+    val timer = launch(Dispatchers.Default) {
+        var remaining = progressDeadlineMs
+        while (remaining > 0) {
+            delay(remaining)
+            remaining = progressDeadlineMs - (monotonicMillis() - progress.get())
+        }
+        // Cancelling this scope cancels the in-flight call. Only the winner
+        // publishes a result; stopping the turn stays ordinary cancellation.
+        if (terminal.compareAndSet(false, true)) throw ProviderError.Timeout("progress")
+    }
+    try {
+        call.readEvents(limit, terminal, progressDeadlineMs, clockMillis) { payload ->
+            onEvent(payload).also { if (it) progress.set(monotonicMillis()) }
+        }
+    } finally {
+        timer.cancel()
+    }
+}
+
+private suspend fun Call.readEvents(
+    limit: Int,
+    terminal: AtomicBoolean,
+    progressDeadlineMs: Long,
+    clockMillis: () -> Long,
+    onEvent: (String) -> Boolean,
+): Boolean {
+    val call = this
+    return suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation {
             terminal.set(true)
             call.cancel()
@@ -362,13 +430,13 @@ internal suspend fun OkHttpClient.sse(
                                 source.readUtf8LineStrict(MAX_SSE_LINE_BYTES.toLong())
                             } catch (_: EOFException) {
                                 if (source.buffer.size > MAX_SSE_LINE_BYTES) {
-                                    throw ProviderError.ResponseTooLarge()
+                                    throw ProviderError.ResponseTooLarge(event = true)
                                 }
                                 break
                             }
                             val now = clockMillis()
                             responseBytes += line.toByteArray(Charsets.UTF_8).size + 2
-                            if (responseBytes > MAX_SSE_RESPONSE_BYTES) {
+                            if (responseBytes > limit) {
                                 throw ProviderError.ResponseTooLarge()
                             }
                             if (line.startsWith("data:")) {
@@ -378,11 +446,6 @@ internal suspend fun OkHttpClient.sse(
                                     break
                                 }
                                 if (payload.isNotEmpty()) {
-                                    // A real payload is progress, so it is accepted before
-                                    // the deadline is judged: a model that thought for
-                                    // longer than the budget and then answered must not
-                                    // have that first token thrown away.
-                                    lastProgressAt = now
                                     // A caller's callback is not provider output: when it
                                     // throws, its own error has to survive (a context-preparation
                                     // abort must not be reported as a provider that answered
@@ -390,18 +453,19 @@ internal suspend fun OkHttpClient.sse(
                                     // catch below cannot relabel it.
                                     if (!terminal.get()) {
                                         try {
-                                            onEvent(payload)
+                                            if (onEvent(payload)) {
+                                                lastProgressAt = now
+                                                continue
+                                            }
                                         } catch (e: kotlinx.coroutines.CancellationException) {
                                             throw e
                                         } catch (e: Exception) {
                                             throw StreamCallbackFailure(e)
                                         }
                                     }
-                                    continue
                                 }
                             }
-                            // Bytes that are not a payload (comments, empty events) keep a
-                            // dead stream looking alive, which is what the budget is for.
+                            // Empty events and comments are not model output.
                             if (now - lastProgressAt > progressDeadlineMs) {
                                 throw ProviderError.Timeout("progress")
                             }
@@ -431,3 +495,4 @@ internal suspend fun OkHttpClient.sse(
             }
         })
     }
+}

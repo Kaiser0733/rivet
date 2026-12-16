@@ -47,7 +47,8 @@ internal sealed interface SharedContent {
     }
 }
 
-data class SharedDraft(val id: String, val text: String, val imageName: String? = null)
+data class SharedDraft(val id: String, val text: String, val imageName: String? = null,
+                       val attachmentPath: String? = null)
 
 /**
  * A shared attachment is read through a transient URI grant. The blanket "couldn't

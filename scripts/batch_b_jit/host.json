@@ -1,0 +1,196 @@
+{
+  "dateUTC": "2026-12-12",
+  "localCandidateCommit": "9664637229729562b2c19190cf8c01c5cf15fadd",
+  "candidateMainTree": "6efa052a573d5f571f556d1df0e922a9d255e9d8",
+  "candidateTestTree": "7dc84e268eddf1dd54e832444353415015f2de25",
+  "terminalModuleTree": "2280e730f2ff64f680973930382e5c3464ebaaea",
+  "gradleWorkers": 1,
+  "jvmTestForks": 1,
+  "appFirstUnfiltered": {
+    "xmlFiles": 435,
+    "total": 2604,
+    "passed": 2603,
+    "failed": 1,
+    "errors": 0,
+    "skipped": 0,
+    "buildDuration": "10m 36s",
+    "sha256OfSortedUtf8ClassHashMethodLines": "f9c57be7cb391a006e8d841352057b25fd6576c91d728b4e9139ead0af52d2db",
+    "nonPass": [
+      {
+        "test": "com.kaiser.rivet.chat.ChatViewModelTest#theUndoRowComesBackAfterARestartFromTheSavedCheckpoint",
+        "outcome": "failure",
+        "type": "kotlinx.coroutines.TimeoutCancellationException",
+        "appFrames": [
+          "ChatViewModelTest.kt:4341",
+          "ChatViewModelTest.kt:3734",
+          "ChatViewModelTest.kt:3793"
+        ],
+        "message": "Timed out waiting for 15000 ms"
+      }
+    ]
+  },
+  "chatViewModelClassRerun": {
+    "xmlFiles": 2,
+    "total": 151,
+    "passed": 151,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "buildDuration": "1m 5s",
+    "sha256OfSortedUtf8ClassHashMethodLines": "f261d137a3513b5ffccec1a293c145f4a7be8c585c0b4474460936f4459fc3d8",
+    "nonPass": []
+  },
+  "appSecondUnfiltered": {
+    "xmlFiles": 435,
+    "total": 2604,
+    "passed": 2604,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "buildDuration": "5m 35s",
+    "sha256OfSortedUtf8ClassHashMethodLines": "f9c57be7cb391a006e8d841352057b25fd6576c91d728b4e9139ead0af52d2db",
+    "nonPass": []
+  },
+  "terminalFreshRerun": {
+    "xmlFiles": 1,
+    "total": 2,
+    "passed": 2,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "buildDuration": "22s",
+    "sha256OfSortedUtf8ClassHashMethodLines": "0960ffec6b291ec296c27a52c149412e210fee0072af3fdc7c0b2a437bbbcb81",
+    "nonPass": []
+  },
+  "wire": {
+    "states": [
+      "no pack",
+      "installed disabled",
+      "enabled unused"
+    ],
+    "sameAcrossStatesAndBothUnfilteredRuns": [
+      {
+        "sequence": 0,
+        "rawBytes": 21831,
+        "clockNormalizedBytes": 21803,
+        "tools": 54,
+        "normalizedSha256": "077ccc558d7af8d08a4d6ef13530d79456c785cee8fdc6ce1d267447d2dc19a3"
+      },
+      {
+        "sequence": 1,
+        "rawBytes": 22212,
+        "clockNormalizedBytes": 22184,
+        "tools": 54,
+        "normalizedSha256": "b9ca44bc2d8b26c81e4796b3f699eb752775112aa430aeb5ad0b35d3fabe263a"
+      },
+      {
+        "sequence": 2,
+        "rawBytes": 1183,
+        "clockNormalizedBytes": 1183,
+        "tools": 1,
+        "normalizedSha256": "54cc5cde9afd7688c90b1f59845c1e184dca71ba49e7287f657191ab3606b511"
+      }
+    ]
+  },
+  "bundledBytes": {
+    "app/src/main/resources/rivet-packs/project-overview.rivetpack.json": {
+      "bytes": 707,
+      "sha256": "8b3f428c0ba7d7f923526b4f51ece6c9c5240dcfdac417083a10ab25b3b48c9f"
+    },
+    "app/src/main/resources/rivet-skills/rivet-manual.md": {
+      "bytes": 3384,
+      "sha256": "b89d5b3d69a8f5da0aad0ac7ef5eb7f713dccca0f8dc3488c3392e61ace39303"
+    },
+    "app/src/main/resources/rivet-skills/diagnose-test-failure.md": {
+      "bytes": 369,
+      "sha256": "6052aa352622c038144fddb46f7af4bd7812d1f591432944b26bb12fd0854ae5"
+    },
+    "app/src/main/resources/rivet-skills/review-diff.md": {
+      "bytes": 352,
+      "sha256": "da71f7457532a6cba50d628029f2947e948c294f227ce785d81bee54e647abfa"
+    }
+  },
+  "provisionalUnfiltered": {
+    "6e510b13c4b2c205b4d784073971e43b9275a096": {
+      "mainTree": "624682f5d79eb1362fdd04cb6d487654ed25c655",
+      "testTree": "090154bcae9fb13eacafbbc2c1c453d3cc0da79c",
+      "app": {
+        "xmlFiles": 434,
+        "total": 2597,
+        "passed": 2597,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "buildDuration": "6m 40s",
+        "sha256OfSortedUtf8ClassHashMethodLines": "9462204df66a544a9494d6c2de397073e86f43b41d35324400eff3ccb3e12183",
+        "nonPass": []
+      }
+    },
+    "9c15212169d380ff3cd5401f7fd0a69bfca2610c": {
+      "mainTree": "2ba5317682bbce64961fb7ada7627cccf86bdf38",
+      "testTree": "100b1de667709b3c161cac5e20de68c79b5e52ee",
+      "app": {
+        "xmlFiles": 434,
+        "total": 2602,
+        "passed": 2601,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0,
+        "buildDuration": "9m 54s",
+        "sha256OfSortedUtf8ClassHashMethodLines": "f9e5288df6b5d9d12f45ba9a277c96712cc01dfded92bd3b96b5bdf294e811c7",
+        "nonPass": [
+          {
+            "test": "com.kaiser.rivet.subagent.SubagentEngineTest#ownerScopedStop_stopsOnlyTargetWorker",
+            "outcome": "failure",
+            "type": "kotlinx.coroutines.TimeoutCancellationException",
+            "appFrames": [
+              "SubagentEngineTest.kt:511",
+              "SubagentEngineTest.kt:510"
+            ],
+            "message": "Timed out waiting for 3000 ms"
+          }
+        ]
+      }
+    }
+  },
+  "python": {
+    "version": "Python 3.12.16",
+    "testedScriptsTree": "284b184f45712198d81d80937a2c489355cd81b4",
+    "discovered": 129,
+    "passed": 126,
+    "failed": 0,
+    "skips": {
+      "test_idna_matches_the_shipped_codec_for_unicode_ace_and_invalid_names": "needs a shared Unicode extension",
+      "test_native_objects_work_without_the_data_zone_symlinks": "needs a host with both Python modules built as shared objects",
+      "test_successful_children_share_the_permit_and_a_busy_wait_does_not_latch": "requires a shared TLS extension for successful loads"
+    }
+  },
+  "ownerScopedStop": {
+    "class": "SubagentEngineTest",
+    "method": "ownerScopedStop_stopsOnlyTargetWorker",
+    "runner": "JUnitCore on Gradle test classpaths. Repetitions are not added to the main suite or matched ledger.",
+    "observed": {
+      "exactA": {
+        "mainTree": "625e316a6126de8c2131893c08dcc1420ba120da",
+        "classPass": 9,
+        "classTotal": 10,
+        "singleMethodPass": 59,
+        "singleMethodTotal": 60
+      },
+      "beforeStopCorrection": {
+        "mainTree": "2ba5317682bbce64961fb7ada7627cccf86bdf38",
+        "classPass": 10,
+        "classTotal": 10,
+        "singleMethodPass": 59,
+        "singleMethodTotal": 60
+      },
+      "testedB": {
+        "mainTree": "6efa052a573d5f571f556d1df0e922a9d255e9d8",
+        "classPass": 10,
+        "classTotal": 10,
+        "singleMethodPass": 60,
+        "singleMethodTotal": 60
+      }
+    }
+  }
+}

@@ -59,7 +59,7 @@ class LocalProviderClient(
         val tools = if (entry.toolCalling == LocalToolCalling.None) emptyList()
         else LocalToolProtocol.profile(request.tools)
         val compact = config.resolvedContextWindowTokens() <= 4096
-        val system = if (LocalPrompt.isWired(request.system)) request.system
+        val system = if (request.localWirePrepared) request.system
         else request.system + LocalToolProtocol.systemSuffix(tools, compact = compact)
         val maxTokens = (config.resolvedMaxOutputTokens() ?: 512)
             .coerceAtMost((config.resolvedContextWindowTokens() / 4).coerceAtLeast(256))
@@ -87,6 +87,7 @@ class LocalProviderClient(
                     topP = 0.95f,
                     grammar = null,
                     owner = owner,
+                    expectExactPrompt = request.localExactPrompt,
                     onToken = { delta ->
                         if (job?.isCancelled == true) {
                             manager.stopGeneration(owner)
@@ -126,6 +127,7 @@ class LocalProviderClient(
                         topP = 0.95f,
                         grammar = LocalToolProtocol.grammar(tools),
                         owner = owner,
+                        expectExactPrompt = request.localExactPrompt,
                         onToken = {
                             if (job?.isCancelled == true) manager.stopGeneration(owner)
                         },
@@ -146,6 +148,9 @@ class LocalProviderClient(
             } catch (e: CancellationException) {
                 manager.stopGeneration(owner)
                 throw e
+            } catch (_: LocalPromptCapacityUnavailable) {
+                throw ProviderError.InvalidResponse("local_prompt_capacity",
+                    "Shorten your prompt or choose a model with more space.")
             } catch (e: LocalFailure) {
                 throw ProviderError.ProviderMessage(e.message ?: "The local model could not run.")
             } finally {

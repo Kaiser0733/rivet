@@ -1,11 +1,13 @@
 package com.kaiser.rivet.workspace
 
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
+import okio.Buffer
+import okio.utf8Size
 
 data class TextSnapshot(val path: WorkspacePath, val text: String, val sha256: String, val size: Long, val modifiedTime: Long?)
 data class TextEdit(val oldText: String, val newText: String)
@@ -21,16 +23,17 @@ object WorkspaceText {
 
     fun readBounded(input: InputStream, limit: Int = MAX_BYTES, checkCancelled: () -> Unit = {}): ByteArray {
         require(limit in 0..MAX_BYTES)
-        val output = ByteArrayOutputStream(minOf(limit, 8192))
+        // Providers can omit file size. Keep segments until EOF confirms the result fits.
+        val output = Buffer()
         val buffer = ByteArray(8192)
         while (true) {
             checkCancelled()
-            val count = input.read(buffer, 0, minOf(buffer.size, limit - output.size() + 1))
-            if (count < 0) break
-            if (output.size() + count > limit) throw WorkspaceFailure(WorkspaceFailure.Reason.TOO_LARGE)
+            val remaining = limit - output.size.toInt()
+            val count = input.read(buffer, 0, minOf(buffer.size, remaining + 1))
+            if (count < 0) return output.readByteArray()
+            if (count > remaining) throw WorkspaceFailure(WorkspaceFailure.Reason.TOO_LARGE)
             output.write(buffer, 0, count)
         }
-        return output.toByteArray()
     }
 
     fun isBinaryMime(mime: String, name: String = ""): Boolean {
@@ -65,14 +68,22 @@ object WorkspaceText {
 
     fun encode(text: String): ByteArray {
         if (text.length > MAX_BYTES) throw WorkspaceFailure(WorkspaceFailure.Reason.TOO_LARGE)
-        val bytes = try {
-            val encoded = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).encode(java.nio.CharBuffer.wrap(text))
-            ByteArray(encoded.remaining()).also { encoded.get(it) }
-        } catch (_: CharacterCodingException) {
+        val size = text.utf8Size()
+        if (size > MAX_BYTES) {
+            // codePoints combines valid pairs, leaving only unpaired surrogates in this range.
+            if (text.codePoints().anyMatch { it in 0xd800..0xdfff }) throw WorkspaceFailure(WorkspaceFailure.Reason.BINARY)
+            throw WorkspaceFailure(WorkspaceFailure.Reason.TOO_LARGE)
+        }
+        val bytes = ByteArray(size.toInt())
+        val output = ByteBuffer.wrap(bytes)
+        val encoder = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val status = encoder.encode(CharBuffer.wrap(text), output, true)
+        if (!status.isUnderflow || !encoder.flush(output).isUnderflow ||
+            output.hasRemaining() || isBinaryText(bytes)
+        ) {
             throw WorkspaceFailure(WorkspaceFailure.Reason.BINARY)
         }
-        decode(bytes)
         return bytes
     }
 

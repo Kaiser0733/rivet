@@ -71,8 +71,19 @@ class ConversationTitleLifecycleTest {
 
     private suspend fun storedConversation(store: CodingSessions, id: String): List<AgentMessage> {
         val messages = store.load(id).messages
-        assertEquals(listOf(RuntimeSnapshot.KIND), messages.mapNotNull { it.validatedContext()?.kind })
-        return messages.filter { it.internalContext == null }
+        val contexts = messages.mapNotNull { it.validatedContext()?.kind }
+        val visible = messages.filter { it.internalContext == null }
+        val userTurns = visible.count { it.role == com.kaiser.rivet.agent.AgentRole.User }
+        val timeFacts = contexts.count { it == com.kaiser.rivet.agent.TimeContext.KIND }
+        assertEquals(1, contexts.count { it == RuntimeSnapshot.KIND })
+        assertTrue("Clock data is bounded to at most one observation per admitted turn", timeFacts in 1..userTurns)
+        assertTrue(contexts.count { it == com.kaiser.rivet.agent.SkillContext.KIND } <= 1)
+        assertTrue("The title must not add a visible or hidden transcript event", contexts.all {
+            it == RuntimeSnapshot.KIND || it == com.kaiser.rivet.agent.TimeContext.KIND ||
+                it == com.kaiser.rivet.agent.SkillContext.KIND
+        })
+        assertEquals(messages.size, store.fullEventCount(id))
+        return visible
     }
 
     @Test fun firstSuccessfulTurnTitlesNewConversationWithoutChangingEvents() = runBlocking {
@@ -106,14 +117,11 @@ class ConversationTitleLifecycleTest {
         assertTrue(requests[1].tools.isEmpty())
         assertEquals(ReasoningLevel.Default, requests[1].reasoning)
         assertEquals(config.model, requests[1].model)
-        assertEquals(listOf(AgentMessage.user("Fix the login crash"), AgentMessage.assistant("Here is the fix.")),
-            storedConversation(store, id))
-        assertEquals(3, store.fullEventCount(id))
+        assertEquals(listOf("Fix the login crash", "Here is the fix."), storedConversation(store, id).map { it.text })
         assertTrue(vm.send("Thanks"))
         withTimeout(5000) { vm.uiState.first { !it.streaming && it.acceptedMessageCount == 2L } }
         assertEquals(3, requests.size)
         assertEquals(AgentMessage.assistant("You're welcome."), storedConversation(store, id).last())
-        assertEquals(5, store.fullEventCount(id))
     }
 
     @Test fun aFollowUpDuringFirstTurnCleanupRunsOnceAndKeepsTheGeneratedTitle() = runBlocking {
@@ -148,7 +156,6 @@ class ConversationTitleLifecycleTest {
         }
         assertEquals(listOf("Fix the login crash", "Here is the fix.", "Thanks", "You're welcome."),
             storedConversation(store, id).map { it.text })
-        assertEquals(5, store.fullEventCount(id))
     }
 
     @Test fun queuedFollowUpAcknowledgesTheDraftBeforeItEntersTheTranscript() = runBlocking {
@@ -279,7 +286,6 @@ class ConversationTitleLifecycleTest {
             assertEquals("New session", store.load().title)
             val id = requireNotNull(vm.uiState.value.currentSessionId)
             assertEquals(listOf("Fix it", "Done"), storedConversation(store, id).map { it.text })
-            assertEquals(3, store.fullEventCount(id))
             assertEquals(2, calls)
         }
     }

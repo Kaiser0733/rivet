@@ -13,6 +13,8 @@ internal class TurnRunContext(
     companion object Key : CoroutineContext.Key<TurnRunContext>
 
     val initialWorkspaceId = workspaceId
+    @Volatile var shell = workspaceId?.takeIf { !sessionId.isNullOrBlank() }?.let(::ProjectShell)
+    var sensitive: (String) -> Boolean = { com.kaiser.rivet.agent.SecretRedactor.redact(it, emptyList()) != it }
     private val lock = Any()
     private val processes = mutableSetOf<() -> Unit>()
     private var stopped = false

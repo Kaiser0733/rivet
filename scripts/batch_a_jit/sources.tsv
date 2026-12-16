@@ -1,0 +1,18 @@
+# Test source in b234ff4. Ranges are inclusive, one-based; * = complete original file.
+agent/ActionBoundaryJiTTest	1:94,131:144
+agent/AgentLoopTest	1:46,-1
+agent/InternalContextTest	1:11,224:266,-1
+browser/BrowserUploadDispatchTest	1:12,14:240,267:
+chat/ChatViewModelTest	1:26,28:147,165:184,4336:4337,-1
+chat/NativeGrantEgressJiTTest	*
+chat/PromptRegressionJiTTest	*
+chat/ScopedPromptJiTTest	*
+chat/SessionRunRegistryTest	*
+chat/StoredProviderRouteJiTTest	*
+runtime/PhoneCaptureToolTest	*
+runtime/SandboxDispatchJiTTest	*
+runtime/TerminalDispatchJiTTest	*
+runtime/TermuxAgentResultTest	*
+subagent/SubagentEngineTest	1:47,139:291,-1
+runtime/LocalTreeForTermux	blob:f33f313697694d94f2ee3488b68da8ffba33d057
+workspace/TestDocumentsProvider	*

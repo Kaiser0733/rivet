@@ -19,6 +19,8 @@ import com.kaiser.rivet.chat.ComposerEnter
 import com.kaiser.rivet.chat.composerEnter
 import com.kaiser.rivet.ui.dismissOnEscape
 import com.kaiser.rivet.ui.utilityClick
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.BoxWithConstraints
 import com.kaiser.rivet.ui.panelEntry
@@ -161,6 +163,7 @@ import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.AgentApprovalRequest
 import com.kaiser.rivet.agent.Skill
+import com.kaiser.rivet.plugin.PackChoice
 import com.kaiser.rivet.agent.PresentedFile
 import com.kaiser.rivet.agent.SlashCommands
 import com.kaiser.rivet.provider.ReasoningLevel
@@ -203,11 +206,14 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                onOpenProjects: () -> Unit,
                onSendFeedback: () -> Unit = {}, onAutonomyChange: (AutonomyMode) -> Unit = {},
                autonomyMode: AutonomyMode = AutonomyMode.Ask,
-               onOpenWorker: ((String) -> Unit)? = null) {
+               onOpenWorker: ((String) -> Unit)? = null,
+               onOpenChess: () -> Unit = {}) {
     val state by chatViewModel.uiState.collectAsState()
     val workers by chatViewModel.subagents.collectAsState()
     val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
-    val skillCatalog by chatViewModel.skillCatalog.collectAsState()
+    val pickerSkills by chatViewModel.pickerSkills.collectAsState()
+    val packs by chatViewModel.packChoices.collectAsState()
+    val armed by chatViewModel.armedPack.collectAsState()
     val providers by providersViewModel.listState.collectAsState()
     val chatModel = selectSessionModel(state.modelSelection, providers.activeId, providers.configs)
     val projectBinding = projectBindingState(state.currentSessionId, state.currentSessionWorkspaceId,
@@ -217,8 +223,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     }
     var modelSheetVisible by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    var usageLimitDialogVisible by remember { mutableStateOf(false) }
-    var usageLimitShownFor by remember { mutableStateOf<String?>(null) }
     var confirmUndo by remember { mutableStateOf(false) }
     var confirmExternalUndo by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf<String?>(null) }
@@ -260,19 +264,14 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
         if (activeProvider != null) chatViewModel.refreshContextMeter(activeProvider)
     }
     val isChatGptPlanActive = activeProvider?.type == ProviderType.ChatGptPlan
-    LaunchedEffect(state.error, activeProvider?.id) {
-        val isUsageLimit = state.error == ProviderError.UsageLimit().text()
-        if (isUsageLimit && isChatGptPlanActive && usageLimitShownFor != state.error) {
-            usageLimitShownFor = state.error
-            usageLimitDialogVisible = true
-        }
-    }
-    if (usageLimitDialogVisible) {
+    val warning = state.error.orEmpty()
+    var usageLimitDialogVisible by remember(state.currentSessionId, activeProvider?.id, warning) { mutableStateOf(true) }
+    if (usageLimitDialogVisible && isChatGptPlanActive && warning.startsWith(ProviderError.UsageLimit.TITLE)) {
         AlertDialog(
             onDismissRequest = { usageLimitDialogVisible = false },
             title = { Text(stringResource(R.string.chatgpt_usage_limit_title),
                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)) },
-            text = { Text(stringResource(R.string.chatgpt_usage_limit_body),
+            text = { Text(warning,
                 style = MaterialTheme.typography.bodyMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)) },
             confirmButton = {
                 RivetOutlinedButton(onClick = {
@@ -396,10 +395,11 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     ) {
                         key(state.currentSessionId) {
                             MessageList(visibleState, chatViewModel::clearError, onOpenSettings, chatViewModel::retryProjectChanges,
+                                onReviewFolder = onOpenProjects,
                                 onDiscardProjectChanges = { confirmDiscard = state.projectIdentity },
                                 onRetryInterruptedTurn = chatViewModel::retryInterruptedTurn,
                                 onDismissInterruptedTurn = chatViewModel::dismissInterruptedTurn,
-                                onRetryTurn = chatViewModel::retryFailedTurn,
+                                onRetryTurn = { chatViewModel.retryVisibleFailure(visibleState) },
                                 onChooseReasoning = chatViewModel::chooseReasoningLevel,
                                 onOpenPreview = preview::open,
                                 onLoadOlder = chatViewModel::loadOlderMessages,
@@ -433,10 +433,21 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
                 if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
                     modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
-                (SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate)?.let {
-                    Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                key(chatViewModel, state.currentSessionId) {
+                    val cache = remember { chatViewModel.cacheHitPercent(state.currentSessionId) }
+                    val percent by cache.collectAsState(initial = null)
+                    val spend = SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate
+                    if (spend != null || percent != null) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (spend != null) Text(spend, Modifier.weight(1f, fill = false),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            percent?.let { Text("Cache $it%", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        }
+                    }
                 }
                 val runningWorkers = workers.count { it.state == RunPhase.Running }
                 if (runningWorkers > SubagentScheduler.RECOMMENDED_RUNNING ||
@@ -486,9 +497,34 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     AttachmentRefusalRow(refusal, chatViewModel::dismissAttachmentRefusal,
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp))
                 }
+                val attachmentDraft = composerAttachments[state.currentSessionId].orEmpty()
+                val shared = sharedContent[state.currentSessionId]
+                var useProjectForAttachments by remember(state.currentSessionId, state.currentSessionWorkspaceId,
+                    attachmentDraft.map { it.key }, shared?.id) { mutableStateOf(false) }
+                if (state.currentSessionWorkspaceId != null &&
+                    (attachmentDraft.isNotEmpty() || shared?.imageName != null || shared?.attachmentPath != null)) {
+                    Row(Modifier.padding(horizontal = 16.dp).selectableGroup()) {
+                        for (useProject in listOf(false, true)) {
+                            Text(stringResource(if (useProject) R.string.attachment_scope_project else R.string.attachment_scope_chat),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                                    .selectable(useProjectForAttachments == useProject, role = Role.RadioButton,
+                                        onClick = { useProjectForAttachments = useProject })
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                color = if (useProjectForAttachments == useProject) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+                armed?.takeIf { it.session == state.currentSessionId }?.let {
+                    TextButton(onClick = chatViewModel::unarmPack) {
+                        Text("Next task: ${it.choice.label} · Remove")
+                    }
+                }
                 InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
-                    sharedDraft = sharedContent[state.currentSessionId],
-                    attachments = composerAttachments[state.currentSessionId].orEmpty(),
+                    packs = packs, onPickPack = chatViewModel::armPack,
+                    sharedDraft = shared,
+                    attachments = attachmentDraft,
                     onStageAttachments = chatViewModel::stageComposerAttachments,
                     onDropAttachment = { key -> chatViewModel.removeComposerAttachment(state.currentSessionId, key) },
                     onPickerUnavailable = chatViewModel::attachmentPickerUnavailable,
@@ -496,7 +532,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     composerAckCount = state.composerAckCount,
                     commandAckCount = state.commandAckCount,
                     error = state.error, notice = state.notice, sessionId = state.currentSessionId,
-                    skills = skillCatalog?.skills.orEmpty(),
+                    skills = pickerSkills, onPickSkill = chatViewModel::pickSkill,
                     onRequestSkills = chatViewModel::refreshSkillCatalog,
                     folderName = state.projectName,
                     folderPath = com.kaiser.rivet.ui.workspaceFolderPath(state.currentSessionWorkspaceId)
@@ -504,7 +540,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     onOpenProjects = onOpenProjects,
                     selector = modelSelector,
                     contextReading = contextReading,
-                    onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange) }, onCancel = chatViewModel::cancel,
+                    onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments, onOpenChess) },
+                    onCancel = chatViewModel::cancel,
                     modifier = Modifier.fillMaxWidth())
             }
         }
@@ -519,10 +556,10 @@ private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: 
         IconButton(onClick = onOpenSidebar) {
             Icon(painterResource(R.drawable.ic_sidebar), "Open sidebar")
         }
-        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp),
-            style = MaterialTheme.typography.titleMedium, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
-        Box(Modifier.width(88.dp).height(48.dp), contentAlignment = Alignment.CenterEnd) {
+        Column(Modifier.weight(1f).height(48.dp).padding(horizontal = 8.dp),
+            verticalArrangement = Arrangement.Center) {
+            Text(title, style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             val mode = when (autonomyMode) {
                 AutonomyMode.Ask -> null
                 AutonomyMode.BasicYolo -> "Basic YOLO"
@@ -530,7 +567,7 @@ private fun ChatHeader(title: String, autonomyMode: AutonomyMode, canStartChat: 
             }
             if (mode != null) {
                 Text(mode, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         IconButton(onClick = onNewChat, enabled = canStartChat) {
@@ -595,10 +632,12 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         modifier: Modifier = Modifier,
                         listState: LazyListState = rememberLazyListState(),
                         workers: List<WorkerRecord> = emptyList(),
-                        onLoadOlder: () -> Unit = {}) {
+                        onLoadOlder: () -> Unit = {},
+                        onReviewFolder: () -> Unit = {}) {
     val hasOlder = state.hasOlderMessages
     val browserState by browser.state.collectAsState()
-    val showBrowserCard = browserState.chatPreviewVisible(state.currentSessionId)
+    val backend by browser.backend.current.collectAsState()
+    val showBrowserCard = backend.builtIn && browserState.chatPreviewVisible(state.currentSessionId)
     val deliverables = remember(state.messages) { presentedFilesForTurns(state.messages) }
     val projection = remember(state.currentSessionId) { AgentActivityProjection() }
     val timeline = remember(projection, state.messages, state.transcriptStart, state.toolLifecycle, state.messageReasoning, workers) {
@@ -894,12 +933,14 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         ErrorRow(error, onDismissError,
                             when (state.errorAction) {
                                 ChatErrorAction.OpenSettings -> "Open Settings"
+                                ChatErrorAction.ReviewFolder -> "Open Projects"
                                 ChatErrorAction.RetryProjectChanges -> "Try again"
                                 ChatErrorAction.RetryTurn -> "Retry"
                                 ChatErrorAction.ShowDetails, null -> null
                             },
                             when (state.errorAction) {
                                 ChatErrorAction.OpenSettings -> onOpenSettings
+                                ChatErrorAction.ReviewFolder -> onReviewFolder
                                 ChatErrorAction.RetryProjectChanges -> onRetryProjectChanges
                                 ChatErrorAction.RetryTurn -> onRetryTurn
                                 ChatErrorAction.ShowDetails, null -> null
@@ -1087,11 +1128,16 @@ private fun TurnHeader(
 ) {
     val lastAnswer = turn.answerItem?.item as? AgentConversationItem.Message
     val hasAnswer = lastAnswer?.message?.text?.isNotBlank() == true
+    val commandIssue = remember(turn) {
+        if (turn.spec.isLive) null else commandStatus(turn.processItems.flatMap { entry ->
+            (entry.item as? AgentConversationItem.Activity)?.group?.operations.orEmpty()
+        })
+    }
     val outcome = FoldOutcomeObservation(
         turnStartedAt = state.turnStartedAt.takeIf { isLastTurn && turn.userItem != null },
         acceptedMessageCount = state.acceptedMessageCount,
         spec = turn.spec,
-        cleanFinish = hasAnswer && state.turnStartedWallClock == null &&
+        cleanFinish = hasAnswer && commandIssue == null && state.turnStartedWallClock == null &&
             state.run?.phase !in setOf(RunPhase.Paused, RunPhase.Stopped, RunPhase.Failed),
     )
     var observedOutcome by remember { mutableStateOf<FoldOutcomeObservation?>(null) }
@@ -1137,6 +1183,7 @@ private fun TurnHeader(
                     state.run?.phase == RunPhase.Paused -> state.run.plainState().replaceFirstChar { it.titlecase() }
                 turn.spec.isError -> "Failed"
                 turn.spec.isStopped || stoppedNotice -> "Stopped"
+                commandIssue != null -> commandIssue
                 hasAnswer && turn.spec.durationMs != null -> turn.spec.foldLabel()
                 else -> stringResource(R.string.open_tools)
             }
@@ -1966,6 +2013,9 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      onDropAttachment: (String) -> Unit,
                      onPickerUnavailable: () -> Unit,
                      skills: List<Skill> = emptyList(),
+                     packs: List<PackChoice> = emptyList(),
+                     onPickPack: suspend (PackChoice) -> Boolean = { false },
+                     onPickSkill: (Skill) -> Unit = {},
                      onRequestSkills: suspend () -> Unit = {},
                      folderName: String?, folderPath: String?,
                      onOpenProjects: () -> Unit,
@@ -2023,9 +2073,10 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
     }
     // The "/" picker only appears while the first token is still being typed; picking a
     // row just completes the text, and sending is what loads the skill.
+    val pickerScope = rememberCoroutineScope()
     val commandQuery = skillCommandQuery(draft)
     val commandMatches = if (commandQuery == null) emptyList()
-        else slashRows(skills, commandQuery, compactEnabled = compactRowEnabled(streaming), autonomyMode = autonomyMode)
+        else slashRows(skills, commandQuery, compactEnabled = compactRowEnabled(streaming), autonomyMode = autonomyMode, packs = packs)
     var dismissedCommand by rememberSaveable { mutableStateOf<String?>(null) }
     val showCommands = commandQuery != null && dismissedCommand != draft && commandMatches.isNotEmpty()
     LaunchedEffect(commandQuery != null) {
@@ -2061,9 +2112,20 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                 Box(Modifier.panelEntry(progress)) {
                     SlashCommandPanel(commandMatches) { row ->
                         dismissedCommand = null
+                        if (row.pack != null) {
+                            pickerScope.launch {
+                                if (onPickPack(row.pack) && draftFor(drafts, sessionId) == draft) {
+                                    drafts = withDraft(drafts, sessionId, "")
+                                }
+                            }
+                            return@SlashCommandPanel
+                        }
                         val nextDraft = when (row.action) {
                             SlashAction.Goal -> "/goal "
-                            null -> row.skill?.let { "/${it.name} " } ?: draft
+                            null -> row.skill?.let {
+                                onPickSkill(it)
+                                "/${it.name} "
+                            } ?: draft
                             else -> ""
                         }
                         drafts = withDraft(drafts, sessionId, nextDraft)

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Rivet Browser</string>
+    <bool name="browser_bridge_enabled">false</bool>
+    <string name="address">Address or search</string>
+    <string name="more">More</string>
+    <string name="close_browser">Close browser</string>
+    <string name="browsing">Rivet is browsing</string>
+    <string name="google" translatable="false">Google</string>
+    <string name="wikipedia" translatable="false">Wikipedia</string>
+    <string name="go">Go</string>
+    <string name="first_tab">Tab 1</string>
+    <string name="second_tab">Tab 2</string>
+    <string name="new_tab">New tab</string>
+    <string name="close_tab">Close tab</string>
+    <string name="back">Back</string>
+    <string name="forward">Forward</string>
+    <string name="reload">Reload</string>
+    <string name="take">Take over</string>
+    <string name="hand_back">Hand back</string>
+    <string name="stop_work">Stop work</string>
+    <string name="held">Couldn\'t close the current tab. No other tab opened.</string>
+    <string name="closing">Waiting for the browser to close</string>
+    <string name="pressure">Low memory. Page closed. Enter an address to continue.</string>
+    <string name="off">Browser off</string>
+    <string name="revoking">Taking control…</string>
+    <string name="handing_back">Giving control back…</string>
+    <string name="uncertain">Check the site before trying again. The last action may have gone through.</string>
+    <string name="watch">Watch only</string>
+    <string name="private_page">Only you can see this page</string>
+    <string name="full">Two tabs open. Close one first.</string>
+    <string name="invalid">Enter an HTTPS address or search words.</string>
+    <string name="failed">Page unavailable. Nothing was retried.</string>
+    <string name="loading">Loading…</string>
+    <string name="restore">You’re in control</string>
+    <string name="unavailable">Browser engine unavailable. Browsing is off.</string>
+    <string name="restart">Browser engine unavailable. Choose More → Turn off, then reopen Rivet Browser.</string>
+    <string name="stopped">Stopped</string>
+    <string name="paused">Rivet paused</string>
+    <string name="ready">You’re in control</string>
+    <string name="parked">Tab paused. Tap Go to load the home page again.</string>
+    <string name="blocked">Request blocked. Only secure websites can open here.</string>
+    <string name="popup">New window blocked. Open a tab yourself.</string>
+    <string name="repost">Form not sent again. Check the site before retrying.</string>
+    <string name="cancelled">Loading stopped. Check the site before trying again.</string>
+    <string name="lost">This tab stopped. Nothing was retried.</string>
+    <string name="turn_off">Turn off</string>
+    <string name="cancel_load">Stop</string>
+    <string name="save_layout_failed">Tab layout could not be saved.</string>
+    <string name="file_offer">Save this file? Limit: 128 MB.</string>
+    <string name="file_save">Save as…</string>
+    <string name="file_cancel">Cancel</string>
+    <string name="file_pending">Saving…</string>
+    <string name="file_saved">Saved</string>
+    <string name="file_error">Could not finish the download. Check the file before opening.</string>
+    <string name="file_limit">One download at a time.</string>
+    <string name="permission_denied">This site permission is not available.</string>
+    <string name="file_open">Open with…</string>
+    <string name="file_close">Dismiss</string>
+    <string name="audio_prompt">Allow this site to play sound automatically?</string>
+    <string name="allow">Allow</string>
+    <string name="deny">Deny</string>
+    <string name="before_leaving">This will close the live page. Unsent forms and page history will be lost.</string>
+    <string name="stay">Stay here</string>
+    <string name="leave">Continue</string>
+</resources>

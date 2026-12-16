@@ -48,6 +48,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.R
+import com.kaiser.rivet.chat.ChatErrorAction
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.ui.RivetPageHeader
 import com.kaiser.rivet.ui.workspaceFolderPath
@@ -60,6 +61,7 @@ internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
     val enabled = state.ready && !state.projectLoading &&
         !state.undoing && !state.recoveringProjectChanges
     var opening by rememberSaveable { mutableStateOf(false) }
+    var clearing by rememberSaveable { mutableStateOf(false) }
     var moveSessionId by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun openFolder(uri: Uri, flags: Int) {
@@ -101,6 +103,13 @@ internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
         }
     }
 
+    LaunchedEffect(clearing) {
+        if (clearing) {
+            val result = viewModel.uiState.first { !it.projectLoading }
+            clearing = false
+            if (result.currentSessionWorkspaceId == null) onBack()
+        }
+    }
     LaunchedEffect(opening) {
         if (opening) {
             val result = viewModel.uiState.first { !it.projectLoading }
@@ -120,17 +129,30 @@ internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                         UtilityLead(R.drawable.ic_folder, state.projectName ?: "No folder selected",
                             workspaceFolderPath(state.projectIdentity ?: state.currentSessionWorkspaceId)) {
                             state.projectError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                            if (state.projectLoading) Text("Opening folder…")
+                            if (state.projectLoading) Text(if (clearing) "Opening chat…" else "Opening folder…")
                             RivetOutlinedButton(onClick = {
                                 chooseProject(state.currentSessionWorkspaceId?.let(Uri::parse))
                             }, enabled = enabled) {
                                 Text("Open another folder")
                             }
                             state.currentSessionId?.let { sessionId ->
+                                if (state.errorAction == ChatErrorAction.ReviewFolder) {
+                                    Text("Choose the same folder again to start fresh with current folder permissions. " +
+                                        "Earlier messages stay in history. Rivet won't resend them.")
+                                }
                                 RivetOutlinedButton(onClick = {
                                     chooseProject(state.currentSessionWorkspaceId?.let(Uri::parse), move = sessionId)
                                 }, enabled = enabled) {
                                     Text("Move this chat")
+                                }
+                                if (state.currentSessionWorkspaceId != null) {
+                                    RivetOutlinedButton(onClick = {
+                                        viewModel.clearWorkingFolder(sessionId)
+                                        clearing = true
+                                    }, enabled = enabled) { Text("Clear working folder") }
+                                    Text("Starts a new chat without a folder. This chat stays in its project.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }

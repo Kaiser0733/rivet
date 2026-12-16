@@ -1,0 +1,30 @@
+# ID, class.method, required parent assertion substring (PASS for a control)
+J01	chat.SessionRunRegistryTest.sameSessionReentryCannotReplaceLiveClaim	expected same:
+J02	agent.ActionBoundaryJiTTest.expiredApprovalCannotStartTheAction	A five-minute-old native review
+J03	agent.ActionBoundaryJiTTest.grantWithdrawnDuringReceiptWaitDoesNotDispatch	Nothing reached the workspace
+J04	chat.ChatViewModelTest.projectlessSideEffectRequiresDurableStartReceipt	Action withheld before native launch
+J06	agent.ActionBoundaryJiTTest.reviewedMemoryBatchDoesNotWriteAfterGrantWithdrawal	A pending review is not a durable write permission
+J07	agent.ActionBoundaryJiTTest.legacyProjectReceiptCannotReplacePrivateReceipt	An untrusted mirror cannot settle an app-private unknown
+J08	browser.BrowserUploadDispatchTest.withdrawnAgentGrantNeverReachesTheChooser	A withdrawn grant must deliver no file to the chooser
+J09	runtime.PhoneCaptureToolTest.allowedCaptureCannotSaveAfterProjectGrantIsWithdrawn	The project save must not run after withdrawal
+J10	agent.ActionBoundaryJiTTest.uncertainDispatchedActionIsNotCancelledOrFailed	expected:<[Cancelled, Unknown, Unknown]>
+J11	agent.InternalContextTest.appObservationsNeverReadmitAsHumanTurn	expected:<[inspect lavender specimen]>
+J12	chat.ScopedPromptJiTTest.chatOnlyAttachmentCannotOpenBoundProjectOrResendItsPastOutput	Prior project replies must not leave
+J13	chat.PromptRegressionJiTTest.defaultPromptDoesNotRepeatModelNameOrMandateAnswerFormatting	The display name must not supply instructions
+J14	ui.provider.PromptChoiceEntryTest.blankSurvivesACancelledCustomEditAndReopen	Settings must expose the system prompt editor
+J15	chat.PromptRegressionJiTTest.compactLocalRenderingPreservesAnExplicitSystemSectionExactlyOnce	Compact and large routes preserve the same user-authored bytes
+J16	subagent.SubagentEngineTest.retryAndReopenDoNotRewriteSentPromptSpan	changed the already sent system text
+ROUTE-Q	chat.ScopedPromptJiTTest.queuedTurnDoesNotSendAfterItsSavedRouteChanges	Nothing from the queued draft reaches the replacement provider
+ROUTE-R	chat.StoredProviderRouteJiTTest.missingSavedSelectionCannotResolveToTheUnrelatedActiveProvider	A revoked receiver cannot silently fall back
+UNKNOWN	agent.AgentLoopTest.savedUnknownOutcomePreventsASecondNativeDispatchWithoutTheJournal	The reopened loop must not repeat the possible native send
+TIMEOUT	runtime.TermuxAgentResultTest.aMissingBroadcastDoesNotReplayTheSameCommand	expected:<1> but was:<3>
+MAIN	runtime.TerminalDispatchJiTTest.termuxNeverSendsAfterAuthorityIsLostInMainThreadHandoff	A withdrawn grant must not enter the Android dispatch sink
+FOLDER	runtime.TerminalDispatchJiTTest.aSecondaryFolderGrantIsRecheckedAtTheAndroidDispatch	The chat still owns its run, but the destination grant was withdrawn
+SANDBOX	runtime.SandboxDispatchJiTTest.workspaceWithdrawalAtServiceHandoffPreventsBackgroundProcessLaunch	No shell reached the process sink after withdrawal
+HTTP	chat.NativeGrantEgressJiTTest.revokedSecondaryFolderCannotReachSecondPhysicalHttpSend	A post-admission native grant loss must leave zero physical HTTP arrivals
+TITLE	chat.NativeGrantEgressJiTTest.revokedSecondaryFolderCannotReachTitleHttpSend	A post-admission native grant loss must leave zero physical HTTP arrivals
+KEEP-TIMEOUT	runtime.TermuxAgentResultTest.threeDistinctCommandsWithMissingBroadcastsStillLockTheFourthCommand	PASS
+KEEP-MAIN	runtime.TerminalDispatchJiTTest.termuxStillSendsExactlyOnceWhenTheAuthorityStaysCurrent	PASS
+KEEP-SANDBOX	runtime.SandboxDispatchJiTTest.liveWorkspaceStartsOneManagedBackgroundProcess	PASS
+KEEP-HTTP	chat.NativeGrantEgressJiTTest.retainedSecondaryFolderCanCompleteTheSameLocalHttpSend	PASS
+KEEP-TITLE	chat.NativeGrantEgressJiTTest.retainedSecondaryFolderCanCompleteTheSameTitleHttpSend	PASS

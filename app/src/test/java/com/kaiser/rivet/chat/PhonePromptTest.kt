@@ -7,13 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhonePromptTest {
-    @Test fun cloudSystemPromptExplainsPhoneAccessAndTheAddOnOnce() {
+    @Test fun phoneSetupAdviceBelongsToTheRealCapabilityFailureNotTheSystem() {
         for (workspace in listOf(true, false)) {
-            val prompt = ChatViewModel.systemInstruction(workspace, "test-model")
-            assertTrue(prompt.contains("\n\nPhone access"))
-            assertTrue(prompt.contains("Settings → Phone access → Advanced"))
-            assertTrue(prompt.contains("say once"))
+            assertTrue(!ChatViewModel.systemInstruction(workspace, "test-model").contains("Settings → Phone access"))
         }
+        assertTrue(AgentToolError.content("capability_addon_required").contains("Settings → Phone access → Advanced"))
     }
 
     @Test fun localPromptRequiresACloudModelEvenInCompactMode() {

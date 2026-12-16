@@ -290,10 +290,13 @@ class GeminiClientTest {
 
         server.enqueue(MockResponse().setBody("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}]}\n\n"))
         client.streamAgent(AgentRequest(
-            "gemini-x", listOf(AgentMessage.assistant("", response.toolCalls, response.transportState)),
+            "gemini-x", listOf(AgentMessage.assistant("", response.toolCalls, response.transportState),
+                AgentMessage.tools(listOf(AgentToolResult("g-1", "list_directory", "{}")))),
             "", ReasoningLevel.Default, emptyList(),
         )) {}
-        assertTrue(server.takeRequest().body.readUtf8().contains("\"thoughtSignature\":\"text-sig\""))
+        val replay = server.takeRequest().body.readUtf8()
+        assertTrue(replay.contains("\"thoughtSignature\":\"text-sig\""))
+        assertTrue(replay.contains("\"functionResponse\":{\"id\":\"g-1\""))
     }
 
     @Test

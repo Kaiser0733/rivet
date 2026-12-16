@@ -1,0 +1,58 @@
+{
+  "mobile/android/app/geckoview-prefs.js": {
+    "after": "d311aefd371219fd944bcefd012683500c57e9d8a6ee3d33f247fdd005b39e92",
+    "before": "42bb9ce07c1afcff6634122d61e2451c10b3b8abb33359a838e56d3401c21957"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHLSResourceWrapper.java": {
+    "after": "75f40731db3fe553c8ddf0cfe4a75734dac2748d36f35afd88f7c4e9cd404ce2",
+    "before": "40b22ce63156e97354334adb644df883a58e471576f6d1b282622f1714761e98"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsPlayer.java": {
+    "after": "5e3c510c78bd75fb3077340be8c72b25fd70b5130e48f659b044ca3042992f50",
+    "before": "073686b6de1ed73a84974731abf26caa2b6b49a73311b211471c1228a99f6e86"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java": {
+    "after": "70e2a3b9360d22349b451ee393e364b4dccdc7f62c374d43123b640e9aeec460",
+    "before": "24a85029baba244fcc3cd2cd9ed4adcdc7536cf977c424d9363d1443dfc9a5eb"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/IntentUtils.java": {
+    "after": "4bc454c0cb16cf3014248b0033170c116c04faf34b0099fb647c45e65114f172",
+    "before": "975817559b922a05173bce374e66eb16144e589871f797a23c650ef3b4e6e17e"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/geckoview/ContentInputStream.java": {
+    "after": "d8ce4a6ae02d995715728df22db2025c98e4e615985c0b4b55bf6eb66902ef5d",
+    "before": "8482c6354d455728068c7f7af8c2d8833cb077a4ce4e73578f56b236e12403fc"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java": {
+    "after": "1563ceb8dc8ffc0d36cc50cf77bd8e4f1571e66ca07ee5de59ea7ef2def4f5b6",
+    "before": "a4e554645e553069222d6155875e6cf3792a65e0e209a9b8322746aa284e2d5c"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java": {
+    "after": "b7ada2fa15c997913381af2b41ec4c97f84614ff3d4a89dd8f755cb6e40c035a",
+    "before": "5870a058df210cdfe5c0604ae212aa1661c98fa75442df192fd2233a33bb50a2"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/geckoview/PromptController.java": {
+    "after": "03d6f0028be66e53574074ce1b3b34ba7aa4428c80c840e11d3a4bc8b972adf2",
+    "before": "04c625d8dbfbd9f73137e47e9607a1ac2b642697d226d00ceb9fd0316b74c6c7"
+  },
+  "mobile/android/geckoview/src/main/java/org/mozilla/geckoview/TranslationsController.java": {
+    "after": "784300a1571e9245c67167ac953a68f928150392bcbae8772f17b6b4fc3875f8",
+    "before": "436daedc3dd370e6436e56d8b2873354f477211ae5140a511280b464119e8b61"
+  },
+  "mobile/shared/modules/geckoview/GeckoViewNavigation.sys.mjs": {
+    "after": "93440a0a664eb0d736bbd3153b714d9bc3dea9797a95430f327d11e31dc9cf02",
+    "before": "fb5926acbf81a405929309b39076f1ef86c4e407795f8903963d3f15158f208c"
+  },
+  "mobile/shared/modules/geckoview/GeckoViewProgress.sys.mjs": {
+    "after": "d55a3e532b2544ce4fd17b395f7317844e02e808b1ba89f4b1087c2f3782693a",
+    "before": "f52b4f095ede3171af54638035ab467d4600b0c79868ee9a495455bde4a61add"
+  },
+  "mobile/shared/modules/geckoview/GeckoViewUtils.sys.mjs": {
+    "after": "8980cd336a0c4edd24ca137fed92015565237428a4bf4033155ca042c1a76874",
+    "before": "a34cde8e7712b212ee4e06c752dec2ef0a3b93bbdef16a531302172b93eec8c2"
+  },
+  "mobile/shared/modules/geckoview/LoadURIDelegate.sys.mjs": {
+    "after": "a15233a01ed170ccd7ae6b7c0c52dd210015e70534847a6b3eac08e947571ca4",
+    "before": "1526ee3917af600678ba0d10e25b6673f2b52155e63b461b64a9c612ff7aa5c3"
+  }
+}

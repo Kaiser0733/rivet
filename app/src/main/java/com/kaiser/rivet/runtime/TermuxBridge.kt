@@ -13,6 +13,7 @@ import android.provider.DocumentsContract
 import android.util.Log
 import com.kaiser.rivet.agent.FOREGROUND_COMMAND_TIMEOUT_MS
 import com.kaiser.rivet.agent.foregroundCommandTimeout
+import com.kaiser.rivet.agent.ActionNoLongerAuthorized
 import com.kaiser.rivet.agent.AgentApprovalRequest
 import com.kaiser.rivet.agent.AgentLoop
 import com.kaiser.rivet.agent.AgentToolCall
@@ -22,6 +23,8 @@ import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentWorkspaceFailure
 import com.kaiser.rivet.agent.PreparedAgentTool
 import com.kaiser.rivet.agent.ToolGuidance
+import com.kaiser.rivet.agent.requireCurrentAction
+import com.kaiser.rivet.agent.markActionDispatched
 import com.kaiser.rivet.workspace.GrantPath
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
@@ -58,6 +61,13 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         call: AgentToolCall,
         project: SafWorkspace?,
         resolveGrant: suspend (String) -> SafWorkspace,
+    ) = prepare(call, project, fromAlarm = false, resolveGrant)
+
+    internal fun prepare(
+        call: AgentToolCall,
+        project: SafWorkspace?,
+        fromAlarm: Boolean,
+        resolveGrant: suspend (String) -> SafWorkspace,
     ): PreparedAgentTool {
         val objectArgs = runCatching { Json.parseToJsonElement(call.arguments).jsonObject }.getOrNull()
         val args = runCatching {
@@ -75,7 +85,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         return PreparedAgentTool(call, AgentApprovalRequest(call, "Run in Termux?",
             args.command + (if (args.cwd.isEmpty()) "" else "\nIn folder: ${args.cwd}") +
                 "\nThis runs with full Termux-user powers, outside Rivet's sandbox. For a cloud folder, Rivet copies the selected cwd into Termux.",
-            dangerous = true)) {
+            dangerous = true), requiresNativeConsent = fromAlarm) {
             var target: Location? = null
             val result = try {
                 if (!installed()) TermuxRunResult(error = "termux_missing")
@@ -86,10 +96,20 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
                     val copy = location.copy
                     if (copy != null) {
                         runtime.withTermuxWorkspaces(identities(copy.workspace, project)) {
-                            copy.run(args.command, OUTPUT_BYTES) { wrapper -> execute(args, location, wrapper) }
+                            var received = false
+                            copy.run(args.command, OUTPUT_BYTES) { wrapper ->
+                                try { execute(args, location, wrapper).also { received = true } }
+                                catch (e: ActionNoLongerAuthorized) {
+                                    if (!received) throw e
+                                    // Cleanup must not erase the first command's result.
+                                    TermuxRunResult(error = e.code)
+                                }
+                            }
                         }
                     } else if (files == null) execute(args, location) else {
                         val run: suspend () -> TermuxRunResult = {
+                            location.checkAccess()
+                            requireCurrentAction()
                             files.prepare()
                             files.verify(execute(args, location))
                         }
@@ -97,6 +117,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
                     }
                 }
             } catch (e: CancellationException) { throw e }
+            catch (e: ActionNoLongerAuthorized) { throw e }
             catch (e: AgentWorkspaceFailure) { TermuxRunResult(error = e.code) }
             catch (e: MirrorFailure) { TermuxRunResult(error = e.code, detail = e.path) }
             catch (e: WorkspaceFailure) { TermuxRunResult(error = "termux_cwd_unavailable", detail = e.reason.message) }
@@ -147,11 +168,24 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         val directory = workspace.stat(route.path)
         if (!directory.directory) throw WorkspaceFailure(WorkspaceFailure.Reason.NOT_DIRECTORY)
         if (!directory.capabilities.create) throw AgentWorkspaceFailure("termux_workspace_read_only")
+        val checkAccess: suspend () -> Unit = {
+            val grantId = route.grantId
+            if (grantId != null) {
+                val current = try { resolveGrant(grantId) }
+                    catch (e: AgentWorkspaceFailure) { throw ActionNoLongerAuthorized(e.code) }
+                if (current.tree != workspace.tree) throw ActionNoLongerAuthorized("grant_revoked")
+            }
+            if (app.contentResolver.persistedUriPermissions.none {
+                    it.uri == workspace.tree && it.isReadPermission && it.isWritePermission
+                }) {
+                throw ActionNoLongerAuthorized(if (grantId == null) "workspace_changed" else "grant_revoked")
+            }
+        }
         val root = sharedRoot(workspace)
         if (root == null) {
             if (workspace.tree.authority == TERMUX_DOCUMENTS) throw AgentWorkspaceFailure("termux_project_subfolder_required")
             return Location("", toolRoot = route.qualify(route.path.value).ifEmpty { "." },
-                copy = TermuxFolderCopy(app, workspace, route.path))
+                copy = TermuxFolderCopy(app, workspace, route.path, checkAccess, ::termuxProjects), checkAccess = checkAccess)
         }
         val local = if (route.path.isRoot) root.directory else File(root.directory, route.path.value)
         val token = UUID.randomUUID().toString()
@@ -159,7 +193,16 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         val folder = File(local, ".rivet-termux/$token")
         val files = OutputFiles(workspace, path, route.qualify(path.value), folder.path, token)
         return Location(local.path, files, root.directory.path, route.prefix ?: ".",
-            sharedRoot = root, aliasCwd = aliasToVerify?.takeUnless { it == local.path })
+            sharedRoot = root, aliasCwd = aliasToVerify?.takeUnless { it == local.path }, checkAccess = checkAccess)
+    }
+
+    private fun termuxProjects(): List<String>? = buildList {
+        for (permission in app.contentResolver.persistedUriPermissions) {
+            if (!permission.isReadPermission || permission.uri.authority != TERMUX_DOCUMENTS) continue
+            // Only the installed Termux provider's own paths can be checked inside its UID.
+            val root = runCatching { sharedRoot(permission.uri) }.getOrNull() ?: return null
+            add(root.selected.path)
+        }
     }
 
     private fun guardedPrivateCwd(cwd: String, project: Uri?, afterLoss: Boolean = false): Location {
@@ -264,6 +307,9 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
                 .putExtra("com.termux.RUN_COMMAND_BACKGROUND", spec.background)
                 .putExtra("com.termux.RUN_COMMAND_RUNNER", "app-shell")
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", callback)
+            location.checkAccess()
+            requireCurrentAction()
+            markActionDispatched()
             if (app.startForegroundService(intent) == null) return@withContext TermuxRunResult(error = "termux_missing")
 
             if (fallback == null) {
@@ -348,6 +394,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         val cwd: String, val files: OutputFiles? = null, val root: String? = null, val toolRoot: String? = null,
         val copy: TermuxFolderCopy? = null, val sharedRoot: TermuxWorkspace.Root? = null,
         val aliasCwd: String? = null, val privateCwd: TermuxPrivateCwd? = null,
+        val checkAccess: suspend () -> Unit = {},
     )
     private data class Arguments(val command: String, val cwd: String, val timeout: Long)
     private fun TermuxOutcome.toResult(filePreview: Boolean) = TermuxRunResult(
@@ -400,6 +447,9 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         val summary = when (failure) {
             null -> "Termux command finished"
             "termux_nonzero_exit" -> "Termux exited with code ${result.exitCode}"
+            "termux_copy_not_started" -> result.detail ?: "Termux command not started."
+            "termux_copy_pending", "termux_copy_unconfirmed", "termux_copy_retained" ->
+                listOfNotNull(AgentToolError.action(failure), location?.copy?.recoveryPath).joinToString(" ")
             else -> AgentToolError.action(failure) ?: failure
         }
         return AgentToolResult(call.id, call.name, content, error = failure != null, summary = summary)

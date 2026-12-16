@@ -80,6 +80,7 @@ internal fun RivetSidebar(
     onOpenProjects: () -> Unit,
     onOpenTools: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onOpenChess: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenSettings: () -> Unit,
     onBuyMeCoffee: () -> Unit = {},
@@ -87,7 +88,9 @@ internal fun RivetSidebar(
     val state by viewModel.uiState.collectAsState()
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val shortcuts = listOf(Triple("Tools", R.drawable.ic_tools, onOpenTools),
-        Triple("Browser", R.drawable.ic_web, onOpenBrowser), Triple("Models", R.drawable.ic_models, onOpenModels))
+        Triple("Browser", R.drawable.ic_web, onOpenBrowser),
+        Triple("Chess", R.drawable.ic_chess, onOpenChess),
+        Triple("Models", R.drawable.ic_models, onOpenModels))
     val openEnabled = state.ready && !state.projectLoading && !state.undoing && !state.recoveringProjectChanges
     val actionsEnabled = openEnabled && !state.streaming
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -170,9 +173,11 @@ internal fun RivetSidebar(
                 }
                 Spacer(Modifier.size(8.dp))
                 if (landscape) {
-                    Row(Modifier.fillMaxWidth()) {
-                        shortcuts.forEach { (label, icon, open) ->
-                            SidebarLink(label, icon, open, Modifier.weight(1f), compact = true)
+                    shortcuts.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth()) {
+                            pair.forEach { (label, icon, open) ->
+                                SidebarLink(label, icon, open, Modifier.weight(1f), compact = true)
+                            }
                         }
                     }
                 } else shortcuts.forEach { (label, icon, open) -> SidebarLink(label, icon, open) }

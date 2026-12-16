@@ -101,7 +101,6 @@
     <string name="chatgpt_signin_timeout">ChatGPT sign-in timed out. Try again.</string>
     <string name="chatgpt_signin_server_error">ChatGPT sign-in didn\'t complete (error: %1$s). Try again.</string>
     <string name="chatgpt_usage_limit_title">ChatGPT plan limit reached</string>
-    <string name="chatgpt_usage_limit_body">Your ChatGPT plan limit for Rivet is reached. Manage your usage in ChatGPT settings.</string>
     <string name="chatgpt_models_busy">ChatGPT is busy right now. Try again in a bit.</string>
     <string name="chatgpt_models_unreachable">Rivet couldn\'t reach ChatGPT. Check your connection and try again.</string>
     <string name="chatgpt_models_none">ChatGPT didn\'t return any models right now. Try again in a bit.</string>
@@ -124,4 +123,21 @@
         <item quantity="one">%d day ago</item>
         <item quantity="other">%d days ago</item>
     </plurals>
+    <string name="user_prompt_title">System prompt</string>
+    <string name="user_prompt_defaults">Defaults</string>
+    <string name="user_prompt_blank">Blank</string>
+    <string name="user_prompt_custom">Custom</string>
+    <string name="user_prompt_editor">Your instructions</string>
+    <string name="user_prompt_description">New chats start with these instructions. Safety rules always apply.</string>
+    <string name="user_prompt_save">Save for new chats</string>
+    <string name="user_prompt_saved">Saved for new chats.</string>
+    <string name="user_prompt_failed">Couldn’t read or save the prompt. Choose a setting and try again.</string>
+    <string name="user_prompt_invalid">Shorten the prompt to 4,096 UTF-8 bytes or remove unsupported characters.</string>
+    <string name="user_prompt_unknown">Unavailable</string>
+    <string name="user_prompt_current">This chat: %1$s</string>
+    <string name="user_prompt_apply_hint">Apply after pending work ends. The next turn starts a fresh prompt.</string>
+    <string name="user_prompt_apply">Apply to this chat</string>
+    <string name="user_prompt_applied">Applied to this chat. The next turn starts a fresh prompt.</string>
+    <string name="attachment_scope_chat">Chat only</string>
+    <string name="attachment_scope_project">Use project</string>
 </resources>

@@ -111,10 +111,11 @@ class PythonToolchainTest {
         val env = pythonEnvironment(base, File("/zone/python"), File("/zone/tmp"))
 
         assertTrue("PYTHONHOME=/zone/python" in env)
-        assertTrue("SSL_CERT_FILE=/system/etc/security/cacerts" in env)
+        assertTrue("SSL_CERT_DIR=/system/etc/security/cacerts" in env)
+        assertFalse(env.any { it.startsWith("PIP_CERT=") || it.startsWith("SSL_CERT_FILE=") })
         assertTrue("TMPDIR=/zone/tmp" in env)
         assertEquals(1, env.count { it.startsWith("TMPDIR=") })
         assertFalse("TMPDIR=/mirror/tmp" in env)
-        assertEquals(base.size + 2, env.size)
+        assertEquals(base.size + 5, env.size)
     }
 }

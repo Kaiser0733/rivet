@@ -55,4 +55,15 @@ class PaintWatchdogTest {
         assertEquals(PaintWatchdog.Directive.None,
             PaintWatchdog().onSample("https://example.com/a", PaintVerdict.BlankWithDom))
     }
+
+    @Test fun verifiedRecoveryRearmsTheSameUrlButUnknownSamplesDoNot() {
+        val watchdog = PaintWatchdog()
+        val url = "https://fixture.invalid/logs"
+        watchdog.onPageFinished(url)
+        assertEquals(PaintWatchdog.Directive.Restart, watchdog.onSample(url, PaintVerdict.BlankWithDom))
+        watchdog.onSample(url, PaintVerdict.Unknown)
+        assertEquals(PaintWatchdog.Directive.Stop, watchdog.onSample(url, PaintVerdict.Stale))
+        watchdog.onSample(url, PaintVerdict.Painted)
+        assertEquals(PaintWatchdog.Directive.Restart, watchdog.onSample(url, PaintVerdict.BlankWithDom))
+    }
 }

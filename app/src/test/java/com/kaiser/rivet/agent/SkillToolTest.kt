@@ -47,15 +47,15 @@ class SkillToolTest {
         assertTrue(result.content.contains("can only be invoked by the user"))
     }
 
-    @Test fun unknownNameListsTheAvailableSkills() {
+    @Test fun unknownNameDoesNotListTheCatalogue() {
         val result = skillToolResult(call,
             catalog(skill("explain-error"), skill("notes")), "explain")
 
         assertTrue(result.error)
         assertTrue(result.content.contains("skill_not_found"))
-        assertTrue(result.content.contains("explain-error"))
-        assertTrue(result.content.contains("notes"))
-        assertTrue(result.content.contains("exact names"))
+        assertFalse(result.content.contains("explain-error"))
+        assertFalse(result.content.contains("notes"))
+        assertTrue(result.content.contains("Continue"))
     }
 
     @Test fun emptyCatalogSaysNothingIsInstalled() {
@@ -76,7 +76,7 @@ class SkillToolTest {
             "missing",
         )
         assertTrue(result.error)
-        assertTrue(result.content.contains("public-skill"))
+        assertFalse(result.content.contains("public-skill"))
         assertFalse(result.content.contains("secret-manual-skill"))
     }
 }

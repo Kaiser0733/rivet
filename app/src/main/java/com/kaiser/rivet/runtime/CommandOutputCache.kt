@@ -64,6 +64,7 @@ class CommandOutputCache(private val directory: File) {
         private var stdout: FileOutputStream? = null
         private var stderr: FileOutputStream? = null
         private var failed = false
+        private var remaining = SPILL_BYTES
 
         private var opened = false
 
@@ -81,6 +82,12 @@ class CommandOutputCache(private val directory: File) {
         @Synchronized fun append(isStderr: Boolean, bytes: ByteArray, size: Int) {
             if (!opened) open()
             if (failed) return
+            // Never advertise a clipped file as a complete, pageable result.
+            if (size > remaining) {
+                failed = true
+                return
+            }
+            remaining -= size
             try {
                 (if (isStderr) stderr else stdout)?.write(bytes, 0, size)
             } catch (_: IOException) {
@@ -144,6 +151,7 @@ class CommandOutputCache(private val directory: File) {
 
     companion object {
         private val ID = Regex("[0-9a-f-]{36}")
+        private const val SPILL_BYTES = 16 * 1024 * 1024
         private const val PREVIEW_BYTES = 1_024 * 1_024
         // Retain space for JSON quoting of control characters on the tool wire.
         private const val PAGE_BYTES = 3 * 1_024

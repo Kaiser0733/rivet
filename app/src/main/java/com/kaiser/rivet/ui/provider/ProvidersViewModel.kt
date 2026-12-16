@@ -23,6 +23,8 @@ import com.kaiser.rivet.provider.runSignIn
 import com.kaiser.rivet.provider.selectListedModel
 import com.kaiser.rivet.provider.refreshRememberedModels
 import com.kaiser.rivet.provider.withChatModel
+import com.kaiser.rivet.provider.rememberDefault
+import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.LimitSource
 import com.kaiser.rivet.provider.ModelIdNormalizer
 import com.kaiser.rivet.provider.ModelInfo
@@ -78,6 +80,7 @@ class ProvidersViewModel private constructor(
     app: Application,
     private val secrets: SecretStore,
     subagentStoreOverride: SubagentPoolStore? = null,
+    providerStoreOverride: ProviderStore? = null,
 ) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, SecretStore(app))
 
@@ -90,7 +93,10 @@ class ProvidersViewModel private constructor(
         subagentStore: SubagentPoolStore,
     ) : this(app, SecretStore(app, testKey), subagentStore)
 
-    private val store = ProviderStore(app, secrets)
+    internal constructor(app: Application, testKey: javax.crypto.SecretKey, providerStore: ProviderStore) :
+        this(app, SecretStore(app, testKey), providerStoreOverride = providerStore)
+
+    private val store = providerStoreOverride ?: ProviderStore(app, secrets)
     private val subagentStore = subagentStoreOverride ?: SubagentPoolStore(app, store)
     private val gitHub = GitHubTokenStore(app)
     private val toolchain = Toolchain(app)
@@ -323,7 +329,7 @@ class ProvidersViewModel private constructor(
 
     fun startEdit(id: String, model: String? = null) {
         val saved = _listState.value.configs.firstOrNull { it.id == id } ?: return
-        val config = model?.let { saved.withChatModel(it) } ?: saved
+        val config = model?.let { saved.withChatModel(it) } ?: saved.rememberDefault()
         cancelChatGptSignIn()
         cancelEditorRequests()
         val email = if (config.type == ProviderType.ChatGptPlan) {
@@ -608,9 +614,9 @@ class ProvidersViewModel private constructor(
             throw e
         } catch (e: Exception) {
             val message = when (e) {
+                is ProviderError.UsageLimit -> e.text()
                 is ProviderError.RateLimited,
                 is ProviderError.ResourceExhausted,
-                is ProviderError.UsageLimit,
                 is ProviderError.Server -> "ChatGPT is busy right now. Try again in a bit."
                 is ProviderError.Network,
                 is ProviderError.Timeout -> "Rivet couldn't reach ChatGPT. Check your connection and try again."
@@ -657,9 +663,9 @@ class ProvidersViewModel private constructor(
             throw e
         } catch (e: Exception) {
             val message = when (e) {
+                is ProviderError.UsageLimit -> e.text()
                 is ProviderError.RateLimited,
                 is ProviderError.ResourceExhausted,
-                is ProviderError.UsageLimit,
                 is ProviderError.Server -> res.getString(R.string.free_models_busy)
                 is ProviderError.Network,
                 is ProviderError.Timeout -> res.getString(R.string.free_models_unreachable)
@@ -786,7 +792,7 @@ class ProvidersViewModel private constructor(
         cancelEditorRequests()
         val launched = viewModelScope.launch {
             val state = _editorState.value
-            val config = state.config.withModelId(state.config.model, state.models)
+            val config = state.config.withModelId(state.config.model, state.models).rememberDefault()
             if (config.model.isBlank()) return@launch
             val invalidHeader = config.headers.firstOrNull {
                 !com.kaiser.rivet.provider.ProviderHeaderPolicy.isValidHeaderName(it.name) ||
@@ -855,6 +861,21 @@ class ProvidersViewModel private constructor(
             }
             _listState.update { list ->
                 if (list.activeId == id) list.copy(activeId = null) else list
+            }
+        }
+    }
+
+    internal fun setChatReasoning(config: ProviderConfig, level: ReasoningLevel) {
+        viewModelScope.launch {
+            try {
+                store.mutate(config.id) {
+                    if (it.type == config.type && it.baseUrl == config.baseUrl && it.withChatModel(config.model) != null)
+                        it.copy(reasoning = level) else it
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _listState.update { it.copy(loadError = "Couldn't save the reasoning level.") }
             }
         }
     }

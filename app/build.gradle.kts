@@ -27,13 +27,20 @@ android {
 
     defaultConfig {
         applicationId = "com.kaiser.rivet"
+        manifestPlaceholders["rivetAlarmTrial"] = providers.gradleProperty("rivetAlarmTrial").orNull == "true"
         minSdk = 26
         targetSdk = 35
         versionCode = 43
         versionName = "2.2.0"
     }
 
+    sourceSets.getByName("main") {
+        aidl.srcDir(rootProject.file("browser-ipc/src/main/aidl"))
+        java.srcDir(rootProject.file("browser-ipc/src/main/java"))
+    }
+
     buildFeatures {
+        aidl = true
         compose = true
     }
 

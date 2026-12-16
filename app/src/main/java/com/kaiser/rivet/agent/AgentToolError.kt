@@ -18,6 +18,10 @@ internal object AgentToolError {
         it.name.lowercase() to it.message
     }
     private val actions = workspaceActions + mapOf(
+        "browser_foreground_required" to "Only public HTTPS text is available on an alarm. Return to Rivet to check the page. Do not repeat the action.",
+        "alarm_review_required" to "Not run. This tool needs your approval with the chat open. Do not retry in this wake.",
+        "browser_manual_only" to "Only the user may open Rivet Browser. Do not retry or use another tool to reach the page.",
+        "browser_backend_changed" to "The selected browser changed. This action was not sent. Do not retry.",
         "project_timeout" to "This operation timed out. Check the files or process before retrying.",
         "sync_required" to "Rivet could not safely reconcile project changes. Stop and review the project before retrying.",
         "workspace_unavailable" to "Choose the project again before retrying the command.",
@@ -38,11 +42,13 @@ internal object AgentToolError {
         "too_long" to "The memory fact is too long. Keep one fact under 500 characters.",
         "reserved_memory" to "Project memory belongs to the user. Use the remember tool; file tools cannot edit .rivet/memory.md directly.",
         "approval_unavailable" to "Rivet could not safely request confirmation for this operation, so it stopped.",
+        "approval_expired" to "The review expired. Nothing was sent. Request a fresh review if still needed.",
+        "action_revoked" to "The turn or action is no longer active. Rivet withheld it.",
         "approval_changed" to "The target or workspace changed while approval was pending. Rivet withheld the action.",
         "process_limit" to "Rivet already has the maximum number of active project operations. Stop one in Tools and retry.",
         "output_unavailable" to "Cached command output expired or does not exist. Re-run the command with grep, tail, or max_lines.",
         "thermal_blocked" to "The phone is too hot. Wait for it to cool before retrying, and do not retry the same long command now.",
-        "battery_low" to "Battery is low — terminal paused for long jobs. Charge the phone or run a short command.",
+        "battery_low" to "Not started: low battery blocks background jobs and command timeouts over 60 s. Charge first.",
         "foreground_service_unavailable" to "Rivet couldn't keep the background process or local preview running. Try again while Rivet is open.",
         "preview_unavailable" to "Rivet couldn't start a local preview for this project. Check the selected files and try again.",
         "process_unavailable" to "That Rivet process is no longer active. List active processes before trying again.",

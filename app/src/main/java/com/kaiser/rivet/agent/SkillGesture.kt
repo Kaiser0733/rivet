@@ -12,6 +12,9 @@ private val LEADING_SKILL_GESTURE = Regex("^/([a-z0-9]+(?:-[a-z0-9]+)*)\\s+(\\S[
  * follows the token. Unknown names, manual-only skills and a task-less `/name` pass
  * through unchanged: no error, no hint.
  */
+internal fun requestedSkill(message: String): String? =
+    LEADING_SKILL_GESTURE.matchEntire(message)?.groupValues?.get(1)?.takeIf { it.length <= 64 }
+
 internal fun skillGesture(message: String, catalog: SkillCatalog?): SkillGesture? {
     val match = LEADING_SKILL_GESTURE.matchEntire(message) ?: return null
     val skill = catalog?.skills?.firstOrNull { it.name == match.groupValues[1] } ?: return null

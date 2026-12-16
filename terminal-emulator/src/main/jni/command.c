@@ -19,10 +19,9 @@ static jint fail(JNIEnv* env, const char* message) {
     return -1;
 }
 
-JNIEXPORT jintArray JNICALL Java_com_kaiser_rivet_runtime_CommandNative_start(
-    JNIEnv* env, jobject instance, jstring command, jstring cwd, jobjectArray environment,
-    jlong address_space_limit) {
-    (void) instance;
+static jintArray start_command(
+    JNIEnv* env, jstring command, jstring cwd, jobjectArray environment,
+    jlong address_space_limit, int capture) {
     if (!command || !cwd || !environment) {
         fail(env, "Invalid command arguments");
         return NULL;
@@ -33,6 +32,7 @@ JNIEXPORT jintArray JNICALL Java_com_kaiser_rivet_runtime_CommandNative_start(
     char** envp = calloc((size_t) count + 1, sizeof(char*));
     int out[2] = {-1, -1};
     int err[2] = {-1, -1};
+    int state[2] = {-1, -1};
     pid_t pid = -1;
     jintArray result = NULL;
     if (!envp) goto cleanup;
@@ -51,10 +51,14 @@ JNIEXPORT jintArray JNICALL Java_com_kaiser_rivet_runtime_CommandNative_start(
     cwd_utf8 = (*env)->GetStringUTFChars(env, cwd, NULL);
     if (!cwd_utf8) goto cleanup;
     if (pipe2(out, O_CLOEXEC) != 0 || pipe2(err, O_CLOEXEC) != 0) goto cleanup;
+    if (capture && pipe2(state, O_CLOEXEC) != 0) goto cleanup;
     pid_t owner = getpid();
     pid = fork();
     if (pid == 0) {
         close(out[0]); close(err[0]);
+        // Hold the private pipe in stdin until the two ordinary streams are
+        // in place. Their source descriptors may include fd 9.
+        if (capture && dup2(state[1], STDIN_FILENO) < 0) _exit(126);
         if (rivet_close_descriptors(out[1], err[1]) < 0) _exit(126);
         sigset_t events;
         if (rivet_prepare_monitor(owner, &events) < 0) _exit(126);
@@ -62,13 +66,16 @@ JNIEXPORT jintArray JNICALL Java_com_kaiser_rivet_runtime_CommandNative_start(
         if (shell < 0) _exit(126);
         if (shell > 0) {
             close(out[1]); close(err[1]);
+            if (capture) close(STDIN_FILENO);
             rivet_monitor(owner, shell, &events);
         }
         rivet_prepare_shell();
         if (setsid() < 0) _exit(126);
+        if (dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
+        if (capture && dup2(STDIN_FILENO, 9) < 0) _exit(126);
         int input = open("/dev/null", O_RDONLY);
-        if (input < 0 || dup2(input, 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
-        if (rivet_close_descriptors(-1, -1) < 0) _exit(126);
+        if (input < 0 || dup2(input, 0) < 0) _exit(126);
+        if (rivet_close_descriptors(capture ? 9 : -1, -1) < 0) _exit(126);
         if (address_space_limit > 0) {
             struct rlimit limit;
             limit.rlim_cur = (rlim_t) address_space_limit;
@@ -87,10 +94,11 @@ JNIEXPORT jintArray JNICALL Java_com_kaiser_rivet_runtime_CommandNative_start(
     if (pid < 0) goto cleanup;
     close(out[1]); out[1] = -1;
     close(err[1]); err[1] = -1;
-    result = (*env)->NewIntArray(env, 3);
+    jsize count_fds = capture ? 4 : 3;
+    result = (*env)->NewIntArray(env, count_fds);
     if (result) {
-        jint values[] = {(jint) pid, out[0], err[0]};
-        (*env)->SetIntArrayRegion(env, result, 0, 3, values);
+        jint values[] = {(jint) pid, out[0], err[0], state[0]};
+        (*env)->SetIntArrayRegion(env, result, 0, count_fds, values);
     }
     if (!result || (*env)->ExceptionCheck(env)) {
         kill(pid, SIGUSR1);
@@ -99,8 +107,11 @@ JNIEXPORT jintArray JNICALL Java_com_kaiser_rivet_runtime_CommandNative_start(
     } else {
         out[0] = -1;
         err[0] = -1;
+        state[0] = -1;
     }
 cleanup:
+    if (state[0] >= 0) close(state[0]);
+    if (state[1] >= 0) close(state[1]);
     if (out[0] >= 0) close(out[0]);
     if (out[1] >= 0) close(out[1]);
     if (err[0] >= 0) close(err[0]);
@@ -110,6 +121,20 @@ cleanup:
     if (envp) { for (jsize i = 0; i < count; ++i) free(envp[i]); free(envp); }
     if (!result && !(*env)->ExceptionCheck(env)) fail(env, "Cannot start command");
     return result;
+}
+
+JNIEXPORT jintArray JNICALL Java_com_kaiser_rivet_runtime_CommandNative_start(
+    JNIEnv* env, jobject instance, jstring command, jstring cwd, jobjectArray environment,
+    jlong address_space_limit) {
+    (void) instance;
+    return start_command(env, command, cwd, environment, address_space_limit, 0);
+}
+
+JNIEXPORT jintArray JNICALL Java_com_kaiser_rivet_runtime_CommandNative_startWithState(
+    JNIEnv* env, jobject instance, jstring command, jstring cwd, jobjectArray environment,
+    jlong address_space_limit) {
+    (void) instance;
+    return start_command(env, command, cwd, environment, address_space_limit, 1);
 }
 
 JNIEXPORT jint JNICALL Java_com_kaiser_rivet_runtime_CommandNative_waitFor(

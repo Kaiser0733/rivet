@@ -47,6 +47,34 @@ class SkillDiscovery(private val globalRoot: File) {
             scan(workspace).also { cache.put(workspaceId, hasWorkspace, it) }
         }
 
+    // A named load checks only that name in precedence order. The full catalogue is for Settings and the picker.
+    internal suspend fun lookup(workspace: AgentWorkspace?, name: String): Skill? = withContext(Dispatchers.IO) {
+        if (name.length !in 1..64 || !namePattern.matches(name)) return@withContext null
+        val errors = mutableListOf<SkillError>()
+        if (workspace != null) {
+            for ((kind, root) in projectRoots) {
+                loadWorkspaceSkill(name, "$root/$name/$SKILL_FILE_NAME", "$root/$name", kind, errors,
+                    workspace::read)?.let { return@withContext it.skill }
+                loadWorkspaceSkill(name, "$root/$name.md", root, kind, errors,
+                    workspace::read)?.let { return@withContext it.skill }
+            }
+        }
+        val folder = File(globalRoot, name)
+        for (file in listOf(File(folder, SKILL_FILE_NAME), File(globalRoot, "$name.md"))) {
+            if (!file.isFile || !file.canonicalFile.toPath().startsWith(globalRoot.canonicalFile.toPath())) continue
+            loadFileSkill(file, name, file.parentFile!!.absolutePath, SkillRootKind.Global, errors)
+                ?.let { return@withContext it.skill }
+        }
+        val index = BuiltInSkillIndex.load()
+        index.entries.firstOrNull { it.id == name }?.let { index.resolve(it) }
+    }
+
+    private val namePattern = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
+    private val projectRoots = listOf(
+        SkillRootKind.ProjectRivet to ".rivet/skills",
+        SkillRootKind.ProjectAgents to ".agents/skills",
+    )
+
     private suspend fun scan(workspace: AgentWorkspace?): SkillCatalog = withContext(Dispatchers.IO) {
         val located = mutableListOf<LocatedSkill>()
         val errors = mutableListOf<SkillError>()
@@ -57,12 +85,10 @@ class SkillDiscovery(private val globalRoot: File) {
                 list = workspace::list, read = workspace::read)
         }
         located += scanDirectory(globalRoot, SkillRootKind.Global, errors)
-        val manual = SkillDiscovery::class.java.getResourceAsStream("/rivet-skills/rivet-manual.md")
-            ?.bufferedReader()?.use { it.readText() }
-        manual?.let {
-            acceptSkill("rivet-manual", "rivet-skills/rivet-manual.md", "rivet-skills",
-                SkillRootKind.Bundled, it, errors)
-        }?.let(located::add)
+        val index = BuiltInSkillIndex.load()
+        index.entries.firstOrNull { it.id == "rivet-manual" }?.let { index.resolve(it) }?.let {
+            located += LocatedSkill(it, SkillRootKind.Bundled.rank(), "rivet-skills/rivet-manual.md")
+        }
         catalogOf(located, errors)
     }
 }
@@ -121,7 +147,7 @@ private suspend fun loadWorkspaceSkill(
         errors += SkillError(expectedName, path, "larger than ${MAX_SKILL_BYTES / 1024} KB")
         return null
     }
-    return acceptSkill(expectedName, path, baseDir, kind, snapshot.text, errors)
+    return acceptSkill(expectedName, path, baseDir, kind, snapshot.text, errors, snapshot.sha256)
 }
 
 /** Scan one java.io.File root, shaped like [scanWorkspace]. */
@@ -177,6 +203,7 @@ private fun acceptSkill(
     kind: SkillRootKind,
     text: String,
     errors: MutableList<SkillError>,
+    digest: String = InternalContext.digest(text),
 ): LocatedSkill? = when (val parsed = parseSkill(text)) {
     is SkillParseResult.Invalid -> {
         errors += SkillError(expectedName, path, parsed.reason)
@@ -189,20 +216,16 @@ private fun acceptSkill(
                 "name \"${skill.name}\" must match \"$expectedName\"")
             null
         } else {
-            LocatedSkill(skill.copy(source = SkillSource(baseDir, kind)), kind.rank(), path)
+            LocatedSkill(skill.copy(source = SkillSource(baseDir, kind), fileDigest = digest), kind.rank(), path)
         }
     }
 }
 
-/**
- * Resolve conflicts and freeze the catalog. Entries are taken lowest rank first, in the
- * scan's name order, so the winner never depends on map iteration. Cross-root shadowing is the intended
- * behaviour and stays silent; two skills with one name in the *same* root are ambiguous
- * and the loser becomes an error entry.
- */
+// Cross-root shadowing is expected. Keep only the losing source labels for Settings.
 internal fun catalogOf(located: List<LocatedSkill>, errors: List<SkillError>): SkillCatalog {
     val winners = LinkedHashMap<String, LocatedSkill>()
     val conflicts = mutableListOf<SkillError>()
+    val shadowed = mutableMapOf<String, MutableSet<SkillRootKind>>()
     // Stable sort by rank only: within one root the scan already visited entries in
     // name order, so the winner never depends on map/scan iteration order.
     for (entry in located.sortedBy { it.rank }) {
@@ -214,9 +237,12 @@ internal fun catalogOf(located: List<LocatedSkill>, errors: List<SkillError>): S
                 path = entry.path,
                 reason = "duplicate name; using ${current.path}",
             )
+            else -> entry.skill.source?.let { source ->
+                shadowed.getOrPut(entry.skill.name) { mutableSetOf() }.add(source.kind)
+            }
         }
     }
     val skills = winners.values.map { it.skill }.sortedBy { it.name }
     val allErrors = (errors + conflicts).sortedWith(compareBy({ it.path }, { it.displayName }))
-    return SkillCatalog(skills, allErrors, skillCatalogDigest(skills))
+    return SkillCatalog(skills, allErrors, skillCatalogDigest(skills), shadowed)
 }

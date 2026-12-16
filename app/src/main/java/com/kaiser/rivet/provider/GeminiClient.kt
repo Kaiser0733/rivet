@@ -2,7 +2,6 @@ package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.MediaInput
 import kotlinx.coroutines.CancellationException
-import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentReasoning
 import com.kaiser.rivet.agent.AgentReasoningBlock
@@ -30,6 +29,15 @@ internal class GeminiClient(
     private val config: ProviderConfig,
     private val apiKey: String,
 ) : ProviderClient {
+    private var attempts: ProviderAttemptScope? = null
+
+    internal fun tracking(scope: ProviderAttemptScope) =
+        GeminiClient(config, apiKey).also {
+            it.attempts = scope
+            it.inputConfig = inputConfig
+            it.onInputObserved = onInputObserved
+        }
+
     private var inputConfig = config
     var onInputObserved: suspend (String, InputModality, Boolean, Long) -> Unit = { _, _, _, _ -> }
 
@@ -93,7 +101,7 @@ internal class GeminiClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = modelMessages(request.messages)
+        val source = wireMessages(request.messages)
         val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
@@ -169,8 +177,12 @@ internal class GeminiClient(
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = GeminiAgentStream(onReasoning, onDelta, request.model)
-        val completed = withFinalUsage({ stream.finalUsage }) { http.sse(httpRequest, onEvent = stream::accept) }
-        return stream.response(completed)
+        val shot = BrowserShotDelivery.attached(media.messages, images)
+        return attempts.attempt(config, request, shot) { transport, facts ->
+            stream.facts = facts
+            val completed = withFinalUsage({ stream.finalUsage }) { transport.sse(httpRequest, onEvent = stream::accept) }
+            stream.response(completed)
+        }
     }
 
     private fun base(url: String): Request.Builder {
@@ -286,8 +298,12 @@ internal class GeminiAgentStream(
     private var finished = false
     private var finishReason: String? = null
 
+    internal var facts: AttemptFacts? = null
+
     fun accept(payload: String) {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
+        facts?.accept(root)
+        if (root["error"] != null) root.quotaFailure()?.let { throw it }
         root["error"]?.obj()?.get("message")?.str()?.let {
             throw providerMessage(it, root["error"]?.obj()?.get("status")?.str())
         }
@@ -366,5 +382,5 @@ internal class GeminiAgentStream(
     }
 }
 
-private const val GEMINI_LOCAL_ID_PREFIX = "_rivet_gemini_"
+internal const val GEMINI_LOCAL_ID_PREFIX = "_rivet_gemini_"
 private const val GEMINI_MODEL_PAGE_LIMIT = 20

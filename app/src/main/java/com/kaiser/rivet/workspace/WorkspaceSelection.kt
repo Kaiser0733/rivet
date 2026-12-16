@@ -77,11 +77,14 @@ class WorkspaceSelection(context: Context, private val viewedTree: StateFlow<Str
         val flags = returnedFlags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         try {
             persistence.withLock {
-                val alreadyGranted = if (prepare == null) 0 else grantFlags(uri)
-                try {
-                    resolver.takePersistableUriPermission(uri, flags)
-                } catch (_: SecurityException) {
-                    throw WorkspaceFailure(WorkspaceFailure.Reason.PERMISSION)
+                val alreadyGranted = grantFlags(uri)
+                // Retaking an unchanged grant updates persistedTime and invalidates the chat's access pin.
+                if (alreadyGranted != flags) {
+                    try {
+                        resolver.takePersistableUriPermission(uri, flags)
+                    } catch (_: SecurityException) {
+                        throw WorkspaceFailure(WorkspaceFailure.Reason.PERMISSION)
+                    }
                 }
                 val candidate = SafWorkspace(resolver, uri)
                 var selected = false

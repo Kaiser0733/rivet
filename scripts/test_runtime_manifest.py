@@ -8,6 +8,26 @@ from runtime_manifest import (
 )
 
 
+DEBUG_ALARM = """    E: service
+      A: android:name(0x01010003)="com.kaiser.rivet.alarm.ModelAlarmJob"
+      A: android:permission(0x01010006)="android.permission.BIND_JOB_SERVICE"
+      A: android:exported(0x01010010)=(type 0x12)0xffffffff
+    E: receiver
+      A: android:name(0x01010003)="com.kaiser.rivet.alarm.ModelAlarmReceiver"
+      A: android:exported(0x01010010)=(type 0x12)0x00000000
+      E: intent-filter
+        E: action
+          A: android:name(0x01010003)="android.intent.action.BOOT_COMPLETED"
+        E: action
+          A: android:name(0x01010003)="android.intent.action.MY_PACKAGE_REPLACED"
+        E: action
+          A: android:name(0x01010003)="android.intent.action.TIME_SET"
+        E: action
+          A: android:name(0x01010003)="android.intent.action.TIMEZONE_CHANGED"
+        E: action
+          A: android:name(0x01010003)="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+"""
+
 DEBUG_TREE = """
 E: manifest
   E: uses-permission
@@ -33,16 +53,30 @@ E: manifest
       A: android:name(0x01010003)="androidx.profileinstaller.ProfileInstallReceiver"
       A: android:permission(0x01010006)="android.permission.DUMP"
       A: android:exported(0x01010010)=(type 0x12)0xffffffff
-"""
+""" + DEBUG_ALARM
 
 RELEASE_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="com.kaiser.rivet.browser.permission.BRIDGE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <application>
+        <service android:name=".alarm.ModelAlarmJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".alarm.ModelAlarmReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <activity android:name=".MainActivity" android:exported="true" />
         <service android:name=".runtime.PersistentProcessService" android:exported="false"
             android:foregroundServiceType="specialUse">
@@ -122,6 +156,8 @@ DEBUG_QUERIES = """  E: queries
       E: action
         A: android:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
     E: package
+      A: android:name(0x01010003)="com.kaiser.rivet.browser" (Raw: "com.kaiser.rivet.browser")
+    E: package
       A: android:name(0x01010003)="com.termux" (Raw: "com.termux")
 """
 
@@ -130,12 +166,16 @@ RELEASE_QUERIES = """    <queries>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="*/*" />
         </intent>
+        <package android:name="com.kaiser.rivet.browser" />
         <package android:name="com.termux" />
     </queries>"""
 
+DEBUG_TREE = DEBUG_TREE.replace("  E: application", DEBUG_QUERIES + "  E: application")
+RELEASE_MANIFEST = RELEASE_MANIFEST.replace("<application>", RELEASE_QUERIES + "\n    <application>")
+
 
 def release_with_queries(queries: str) -> str:
-    return RELEASE_MANIFEST.replace("<application>", queries + "\n    <application>")
+    return RELEASE_MANIFEST.replace(RELEASE_QUERIES, queries)
 
 
 def release_with_capture(service: str) -> str:
@@ -174,12 +214,12 @@ class RuntimeManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "non-exported"):
             verify_apk_runtime_manifest(DEBUG_TREE.replace("0x00000000", "0x1"), ALLOWED_PERMISSIONS)
 
-    def test_debug_apk_requires_subtype_and_no_boot_receiver(self):
+    def test_debug_apk_requires_subtype_and_rejects_other_boot_receivers(self):
         with self.assertRaisesRegex(AssertionError, "subtype"):
             verify_apk_runtime_manifest(DEBUG_TREE.replace("E: property", "E: metadata"), ALLOWED_PERMISSIONS)
         with self.assertRaisesRegex(AssertionError, "boot"):
-            verify_apk_runtime_manifest(DEBUG_TREE.replace("androidx.profileinstaller.ProfileInstallReceiver",
-                "android.intent.action.BOOT_COMPLETED"), ALLOWED_PERMISSIONS)
+            verify_apk_runtime_manifest(DEBUG_TREE.replace('    E: provider', '      E: intent-filter\n        E: action\n'
+                '          A: android:name(0x01010003)="android.intent.action.BOOT_COMPLETED"\n    E: provider'), ALLOWED_PERMISSIONS)
 
     def test_debug_apk_rejects_unexpected_receiver_or_provider(self):
         extra_receiver = '    E: receiver\n      A: android:name(0x01010003)="example.UnexpectedReceiver"\n'
@@ -203,7 +243,7 @@ class RuntimeManifestTest(unittest.TestCase):
                 'foregroundServiceType="dataSync"'))
         with self.assertRaisesRegex(AssertionError, "unexpected release permissions"):
             verify_release_runtime_manifest(RELEASE_MANIFEST.replace("<application>",
-                '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" /><application>'))
+                '<uses-permission android:name="android.permission.WAKE_LOCK" /><application>'))
 
     def test_debug_apk_allows_locked_down_file_provider(self):
         verify_apk_runtime_manifest(DEBUG_TREE + DEBUG_FILE_PROVIDER, ALLOWED_PERMISSIONS)
@@ -400,28 +440,105 @@ class RuntimeManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "phone-capture services"):
             verify_release_runtime_manifest(release_with_capture(wrong_name))
 
-    def test_queries_allow_only_the_termux_package(self):
-        verify_apk_runtime_manifest(DEBUG_TREE + DEBUG_QUERIES, ALLOWED_PERMISSIONS)
+    def test_queries_allow_only_termux_and_rivet_browser(self):
+        verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS)
         verify_release_runtime_manifest(release_with_queries(RELEASE_QUERIES))
+
+    def test_missing_or_duplicate_browser_visibility_is_rejected(self):
+        for target in ("com.termux", "com.other.browser"):
+            with self.assertRaises(AssertionError):
+                verify_apk_runtime_manifest(DEBUG_TREE.replace("com.kaiser.rivet.browser", target), ALLOWED_PERMISSIONS)
+            with self.assertRaises(AssertionError):
+                verify_release_runtime_manifest(release_with_queries(
+                    RELEASE_QUERIES.replace("com.kaiser.rivet.browser", target)))
+
+    def test_bridge_permission_is_required_but_no_other_browser_permission_is_allowed(self):
+        bridge = "com.kaiser.rivet.browser.permission.BRIDGE"
+        self.assertIn(bridge, ALLOWED_PERMISSIONS)
+        with self.assertRaises(AssertionError):
+            verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS - {bridge})
+        with self.assertRaises(AssertionError):
+            verify_release_runtime_manifest(RELEASE_MANIFEST.replace(bridge, bridge + "_DEBUG"))
 
     def test_queries_reject_undeclared_or_duplicate_packages(self):
         extra = DEBUG_QUERIES + (
             '    E: package\n'
             '      A: android:name(0x01010003)="com.example.other" (Raw: "com.example.other")\n')
-        with self.assertRaisesRegex(AssertionError, "only the Termux package"):
-            verify_apk_runtime_manifest(DEBUG_TREE + extra, ALLOWED_PERMISSIONS)
+        with self.assertRaisesRegex(AssertionError, "Termux and Rivet Browser"):
+            verify_apk_runtime_manifest(DEBUG_TREE.replace(DEBUG_QUERIES, extra), ALLOWED_PERMISSIONS)
         wrong = DEBUG_QUERIES.replace('"com.termux"', '"com.example.other"')
-        with self.assertRaisesRegex(AssertionError, "only the Termux package"):
-            verify_apk_runtime_manifest(DEBUG_TREE + wrong, ALLOWED_PERMISSIONS)
+        with self.assertRaisesRegex(AssertionError, "Termux and Rivet Browser"):
+            verify_apk_runtime_manifest(DEBUG_TREE.replace(DEBUG_QUERIES, wrong), ALLOWED_PERMISSIONS)
 
         release_extra = RELEASE_QUERIES.replace(
             '<package android:name="com.termux" />',
             '<package android:name="com.termux" />\n        <package android:name="com.example.other" />')
-        with self.assertRaisesRegex(AssertionError, "only the Termux package"):
+        with self.assertRaisesRegex(AssertionError, "Termux and Rivet Browser"):
             verify_release_runtime_manifest(release_with_queries(release_extra))
         release_wrong = RELEASE_QUERIES.replace('com.termux', 'com.example.other')
-        with self.assertRaisesRegex(AssertionError, "only the Termux package"):
+        with self.assertRaisesRegex(AssertionError, "Termux and Rivet Browser"):
             verify_release_runtime_manifest(release_with_queries(release_wrong))
+
+
+class AlarmManifestJiTTest(unittest.TestCase):
+    def test_alarm_time_uses_os_special_access_only(self):
+        exact = "android.permission.SCHEDULE_EXACT_ALARM"
+        self.assertIn(exact, ALLOWED_PERMISSIONS)
+        with self.assertRaises(AssertionError):
+            verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS - {exact})
+        with self.assertRaises(AssertionError):
+            verify_release_runtime_manifest(RELEASE_MANIFEST.replace(exact, "android.permission.USE_EXACT_ALARM"))
+
+    def test_the_paired_alarm_components_pass_in_debug(self):
+        verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS | {"android.permission.RECEIVE_BOOT_COMPLETED"})
+
+    def test_the_paired_alarm_components_pass_in_release(self):
+        verify_release_runtime_manifest(RELEASE_MANIFEST)
+
+    def test_the_receiver_is_private_and_the_job_requires_android(self):
+        for original, changed in (
+            ("android.permission.BIND_JOB_SERVICE", "android.permission.INTERNET"),
+            ("android.permission.BIND_JOB_SERVICE", ""),
+            ("TIME_SET", "TIMEZONE_CHANGED"),
+            ("SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED", "MANAGE_EXACT_ALARMS"),
+            ("MY_PACKAGE_REPLACED", "PACKAGE_REPLACED"),
+            ("BOOT_COMPLETED", "LOCKED_BOOT_COMPLETED"),
+            ("ModelAlarmReceiver", "OtherReceiver"),
+            ("ModelAlarmJob", "OtherService"),
+        ):
+            with self.subTest(change=(original, changed)):
+                with self.assertRaises(AssertionError):
+                    verify_apk_runtime_manifest(DEBUG_TREE.replace(original, changed), ALLOWED_PERMISSIONS)
+                with self.assertRaises(AssertionError):
+                    verify_release_runtime_manifest(RELEASE_MANIFEST.replace(original, changed))
+        for ordinary, danger in (("false", "true"), ("true", "false")):
+            with self.assertRaises(AssertionError):
+                verify_release_runtime_manifest(RELEASE_MANIFEST.replace(
+                    'android:exported="' + ordinary + '"', 'android:exported="' + danger + '"', 1))
+        for mask, changed in (("0x00000000", "0xffffffff"), ("0xffffffff", "0x0")):
+            with self.assertRaises(AssertionError):
+                verify_apk_runtime_manifest(DEBUG_TREE.replace(
+                    DEBUG_ALARM, DEBUG_ALARM.replace(mask, changed)), ALLOWED_PERMISSIONS)
+
+    def test_alarm_receiver_is_the_only_boot_target_and_does_not_widen_process_rights(self):
+        with self.assertRaises(AssertionError):
+            verify_apk_runtime_manifest(DEBUG_TREE + DEBUG_ALARM, ALLOWED_PERMISSIONS)
+        with self.assertRaises(AssertionError):
+            verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS - {"android.permission.RECEIVE_BOOT_COMPLETED"})
+        for addition in (
+            '<uses-permission-sdk-23 android:name="android.permission.SCHEDULE_EXACT_ALARM" />',
+            '<uses-permission android:name="android.permission.USE_EXACT_ALARM" />',
+        ):
+            with self.assertRaises(AssertionError):
+                verify_release_runtime_manifest(RELEASE_MANIFEST.replace("<application>", addition + "<application>"))
+        for replacement in ('android:process=":alarm"', 'android:directBootAware="true"', 'android:enabled="false"'):
+            with self.assertRaises(AssertionError):
+                verify_release_runtime_manifest(RELEASE_MANIFEST.replace(
+                    'android:name=".alarm.ModelAlarmReceiver"', 'android:name=".alarm.ModelAlarmReceiver" ' + replacement))
+        with self.assertRaises(AssertionError):
+            verify_release_runtime_manifest(RELEASE_MANIFEST.replace(
+                '</application>', '<activity><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" />'
+                '</intent-filter></activity></application>'))
 
 
 if __name__ == "__main__":

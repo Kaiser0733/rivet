@@ -8,8 +8,10 @@ package com.kaiser.rivet.browser
 internal data class BrowserNoticeCopy(val text: String, val retry: Boolean)
 
 internal fun browserNoticeCopy(code: String?, message: String): BrowserNoticeCopy = when (code) {
+    "outcome_unknown" -> BrowserNoticeCopy(
+        "The action may have happened. Check the page before trying again.", retry = false)
     "browser_renderer_died" -> BrowserNoticeCopy(
-        "The page renderer stopped. Reopen it and check what happened before repeating your last action.", retry = true)
+        "The page renderer stopped. Try again, then check the page before repeating any action.", retry = true)
     "browser_renderer_oom" -> BrowserNoticeCopy(
         "Rivet ran out of memory opening the page. Close an unused app, then reopen the page.", retry = true)
     "browser_renderer_blocked" -> BrowserNoticeCopy(

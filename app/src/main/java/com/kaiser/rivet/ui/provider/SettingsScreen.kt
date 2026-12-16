@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -101,8 +100,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal enum class SettingsSection {
-    Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills,
-    Updates, About, Usage, EditMemory, BrowserMemory,
+    Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills, Plugins,
+    Updates, About, Usage, EditMemory, Browser, BrowserMemory, UserPrompt,
+    Credentials,
 }
 
 @Composable
@@ -134,8 +134,11 @@ fun SettingsScreen(
     onSaveSpendPrice: (Double?) -> Unit = {},
     onOpenModels: () -> Unit = {},
     onSendFeedback: () -> Unit = {},
+    userPromptChat: com.kaiser.rivet.chat.ChatViewModel? = null,
 ) {
     val state by viewModel.listState.collectAsState()
+    val testBuild = stringResource(R.string.test_build_id)
+    val buildLabel = if (testBuild.isBlank()) versionName else "$versionName · $testBuild"
     val subagentState by viewModel.subagentPoolState.collectAsState()
     val subagentError by viewModel.subagentPoolError.collectAsState()
     val gitHubState by viewModel.gitHubState.collectAsState()
@@ -210,7 +213,7 @@ fun SettingsScreen(
                             skillSummary = skillCountSummary(skillCatalog),
                             memorySummary = if (hasProject) "${memoryLines.size} saved" else "No project",
                             browserMemorySummary = browserLimit.label,
-                            versionSummary = versionName,
+                            versionSummary = buildLabel,
                             onSelect = {
                                 agentFromMemory = false
                                 section = it
@@ -227,7 +230,10 @@ fun SettingsScreen(
                         onEdit = { id -> onEditProvider(id) },
                         onDelete = { provider -> deleteTarget = provider },
                         onNewProvider = onNewProvider,
-                        setup = { ProviderSetup(viewModel, onOpenModels, showActions = active == null) },
+                        setup = {
+                            ProviderSetup(viewModel, onOpenModels, showActions = active == null,
+                                onOpenUserPrompt = { section = SettingsSection.UserPrompt })
+                        },
                         onOpenGitHub = { section = SettingsSection.GitHub },
                     )
                     SettingsSection.Appearance -> AppearanceDetail(
@@ -236,6 +242,7 @@ fun SettingsScreen(
                         onThemeChange = onThemeChange,
                         appearanceError = appearanceError,
                     )
+                    SettingsSection.Browser -> BrowserDetail(userPromptChat)
                     SettingsSection.BrowserMemory -> BrowserMemoryDetail(browserLimit) { limit ->
                         browserMemory.setLimit(limit)
                         browserLimit = limit
@@ -264,8 +271,19 @@ fun SettingsScreen(
                         subagentSummary = subagentSummary(subagentState, state.configs),
                         onOpenSubagents = { section = SettingsSection.Subagents },
                     )
+                    SettingsSection.UserPrompt -> {
+                        val chat = userPromptChat
+                        val state = chat?.uiState?.collectAsState()?.value
+                        UserPromptSettings(
+                            sessionId = state?.currentSessionId,
+                            canApply = state?.currentSessionId?.let { chat?.canApplyUserPrompt(it) } == true,
+                            loadForChat = { chat?.loadUserPrompt(it) },
+                            applyToChat = { id, choice -> if (chat == null) "No open chat." else chat.applyUserPrompt(id, choice) },
+                        )
+                    }
                     SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { section = SettingsSection.PhoneAddOn })
                     SettingsSection.PhoneAddOn -> PhoneAddOnDetail()
+                    SettingsSection.Credentials -> CredentialSettings()
                     SettingsSection.Subagents -> {
                         val catalogs by viewModel.workerModelCatalogs.collectAsState()
                         LaunchedEffect(state.configs) { viewModel.loadWorkerModelCatalogs(state.configs) }
@@ -292,19 +310,25 @@ fun SettingsScreen(
                         onConnect = viewModel::connectGitHub,
                         onConnected = { section = SettingsSection.GitHub },
                     )
+                    SettingsSection.Plugins -> PluginSettings(
+                        projectForChat = { userPromptChat?.pluginProject() },
+                        onRevoked = { id, scope -> userPromptChat?.onPackRevoked(id, scope) },
+                    )
                     SettingsSection.Skills -> SkillsSettings(
                         catalog = skillCatalog,
                         selectedName = selectedSkill,
                         onSelect = { selectedSkill = it },
                         onLoadFiles = onLoadSkillFiles,
                         onInstall = onInstallSkill,
+                        workspaceId = userPromptChat?.uiState?.collectAsState()?.value?.projectIdentity,
+                        onPreferenceChanged = onRefreshSkills,
                     )
                     SettingsSection.Usage -> DetailScroll {
                         Text(conversationUsage?.diagnostics() ?: "No usage has been reported for this conversation.")
                     }
                     SettingsSection.Updates -> DetailScroll { UpdatesSection(versionName) }
                     SettingsSection.About -> AboutDetail(
-                        versionName = versionName,
+                        versionName = buildLabel,
                         onShowUsage = { section = SettingsSection.Usage },
                         onOpenUpdates = { section = SettingsSection.Updates },
                     )
@@ -330,19 +354,23 @@ private fun SettingsTopBar(section: SettingsSection?, title: String?, onBack: ()
 internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.Providers -> "Account & providers"
     SettingsSection.Appearance -> "Appearance"
+    SettingsSection.Browser -> "Browser"
     SettingsSection.BrowserMemory -> "Browser memory"
     SettingsSection.Agent -> "Permissions & spending"
     SettingsSection.Phone -> "Phone access"
     SettingsSection.PhoneAddOn -> "Phone access add-on"
     SettingsSection.Subagents -> "Subagents"
     SettingsSection.Memory -> "Memory & compaction"
+    SettingsSection.Credentials -> "Credentials"
     SettingsSection.GitHub -> "GitHub"
     SettingsSection.GitHubConnect -> "Connect GitHub"
     SettingsSection.EditMemory -> "Edit project memory"
     SettingsSection.Skills -> "Skills"
+    SettingsSection.Plugins -> "Plugins"
     SettingsSection.Updates -> "Updates"
     SettingsSection.About -> "About"
     SettingsSection.Usage -> "Conversation usage"
+    SettingsSection.UserPrompt -> "System prompt"
 }
 
 @Composable
@@ -368,8 +396,12 @@ private fun SectionList(
                     { onSelect(SettingsSection.Agent) }, true)
                 SectionListItem(R.drawable.ic_phone_access, SettingsSection.Phone.title(), "",
                     { onSelect(SettingsSection.Phone) }, true)
+                SectionListItem(R.drawable.ic_tools, stringResource(R.string.user_prompt_title), "",
+                    { onSelect(SettingsSection.UserPrompt) }, true)
                 SectionListItem(R.drawable.ic_skills, SettingsSection.Skills.title(), skillSummary,
                     { onSelect(SettingsSection.Skills) }, true)
+                SectionListItem(R.drawable.ic_tools, SettingsSection.Plugins.title(), "Local packs",
+                    { onSelect(SettingsSection.Plugins) }, true)
                 SectionListItem(R.drawable.ic_memory, SettingsSection.Memory.title(), memorySummary,
                     { onSelect(SettingsSection.Memory) }, false)
             }
@@ -378,8 +410,12 @@ private fun SectionList(
             SettingsGroup {
                 SectionListItem(R.drawable.ic_subagents, SettingsSection.Subagents.title(), subagentSummary,
                     { onSelect(SettingsSection.Subagents) }, true)
+                SectionListItem(R.drawable.ic_profile, SettingsSection.Credentials.title(), "Offline demo",
+                    { onSelect(SettingsSection.Credentials) }, true)
                 SectionListItem(R.drawable.ic_appearance, SettingsSection.Appearance.title(), themeSummary,
                     { onSelect(SettingsSection.Appearance) }, true)
+                SectionListItem(R.drawable.ic_browser, SettingsSection.Browser.title(), "Choose app",
+                    { onSelect(SettingsSection.Browser) }, true)
                 SectionListItem(R.drawable.ic_browser, SettingsSection.BrowserMemory.title(), browserMemorySummary,
                     { onSelect(SettingsSection.BrowserMemory) }, true)
                 SectionListItem(R.drawable.ic_feedback, "Send feedback", "", onSendFeedback, true)
@@ -738,7 +774,6 @@ private fun ProviderDetail(
     setup: @Composable () -> Unit,
     onOpenGitHub: () -> Unit,
 ) {
-    val headingColor = MaterialTheme.colorScheme.onSurfaceVariant
     val presets = listOf(
         ProviderType.OpenAiCompatible,
         ProviderType.OpenAi,
@@ -764,36 +799,40 @@ private fun ProviderDetail(
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(vertical = 8.dp)) }
         }
-        item {
-            UtilityLead(R.drawable.ic_profile, active?.name ?: "Connect a provider",
-                active?.model?.takeIf { it.isNotBlank() }) {
-                if (active?.type == ProviderType.Local) {
+        if (active != null) item(key = "active") {
+            UtilityFold(R.drawable.ic_profile, displaySafeText(active.name),
+                "Active · " + displaySafeText(active.model), contentStartPadding = 8.dp) {
+                if (active.type == ProviderType.Local) {
                     Text("Managed in Models", style = MaterialTheme.typography.bodySmall)
-                } else if (active != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onEdit(active.id) }) { Text("Edit connection") }
-                        TextButton(onClick = { onDelete(active) }) { Text("Remove provider") }
+                } else {
+                    RivetOutlinedButton(onClick = { onEdit(active.id) },
+                        modifier = Modifier.fillMaxWidth()) { Text("Change model or connection") }
+                    TextButton(onClick = { onDelete(active) }) {
+                        Text("Remove provider", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
         }
-        item(key = "provider-setup") { setup() }
-        item { SectionListItem(R.drawable.ic_files, "GitHub", "", onOpenGitHub, true) }
-        if (saved.isNotEmpty()) {
-            item { SectionHeading("Other saved providers", Modifier.padding(top = 16.dp, bottom = 4.dp), color = headingColor) }
-            items(saved, key = { it.id }) { provider ->
-                ProviderRow(provider, isActive = false,
-                    onSelect = { onSelect(provider) },
-                    onEdit = { onEdit(provider.id) },
-                    onDelete = { onDelete(provider) })
+        if (saved.isNotEmpty()) item(key = "saved") {
+            UtilityFold(R.drawable.ic_models, "Other providers", saved.size.toString(), contentStartPadding = 4.dp) {
+                saved.forEach { provider ->
+                    ProviderRow(provider, isActive = false,
+                        onSelect = { onSelect(provider) },
+                        onEdit = { onEdit(provider.id) },
+                        onDelete = { onDelete(provider) })
+                }
             }
         }
-        item {
-            SectionHeading("Add a provider", Modifier.padding(top = 24.dp, bottom = 8.dp), color = headingColor)
+        item(key = "provider-setup") {
+            val setupTitle = if (active == null) "Connect a provider" else "Add a provider"
+            UtilityFold(R.drawable.ic_settings, setupTitle, contentStartPadding = 8.dp) {
+                setup()
+                presets.forEach { type ->
+                    UtilityRow(R.drawable.ic_profile, typeDisplayName(type), onClick = { onNewProvider(type) })
+                }
+            }
         }
-        items(presets, key = { it.name }) { type ->
-            UtilityRow(R.drawable.ic_profile, typeDisplayName(type), onClick = { onNewProvider(type) })
-        }
+        item { SectionListItem(R.drawable.ic_files, "GitHub", "", onOpenGitHub, false) }
     }
 }
 
@@ -978,14 +1017,14 @@ private fun ProviderRow(
         ) {
             RadioButton(selected = isActive, onClick = if (isActive) null else onSelect)
             Column(Modifier.weight(1f).padding(start = 4.dp, end = 4.dp)) {
-                Text(provider.name, style = MaterialTheme.typography.titleSmall,
+                Text(displaySafeText(provider.name), style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface)
                 val providerDetail = if (provider.type == ProviderType.Local) {
                     "${typeDisplayName(provider.type)} · installed model"
                 } else {
                     "${typeDisplayName(provider.type)} · ${provider.model}"
                 }
-                Text(providerDetail, style = MaterialTheme.typography.bodySmall,
+                Text(displaySafeText(providerDetail), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (provider.type == ProviderType.Local) {
                     Text("Managed in Models", style = MaterialTheme.typography.labelSmall,

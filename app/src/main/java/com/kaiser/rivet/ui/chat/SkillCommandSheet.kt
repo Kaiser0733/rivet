@@ -44,6 +44,7 @@ internal fun SlashCommandPanel(rows: List<SlashRow>, onPick: (SlashRow) -> Unit)
                     val icon = when (row.action) {
                         SlashAction.Goal -> R.drawable.ic_pin
                         SlashAction.Feedback -> R.drawable.ic_edit
+                        SlashAction.Chess -> R.drawable.ic_chess
                         SlashAction.Compact -> R.drawable.ic_history
                         SlashAction.Yolo, SlashAction.BasicYolo -> R.drawable.ic_processes
                         null -> R.drawable.ic_files

@@ -10,6 +10,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.UUID
+
+internal data class LiveFolderBinding(val grant: FolderGrant, val revision: Long, val incarnation: String)
 
 internal class AndroidGrantedFolders(context: Context) {
     private val app = context.applicationContext
@@ -21,25 +24,53 @@ internal class AndroidGrantedFolders(context: Context) {
         permissionLock.withLock { registry().list() }
     }
 
+    suspend fun snapshotForRun(): List<LiveFolderBinding> = withContext(Dispatchers.IO) {
+        permissionLock.withLock { snapshots() }
+    }
+
+    suspend fun isCurrent(bindings: List<LiveFolderBinding>): Boolean {
+        if (bindings.isEmpty()) return true
+        return withContext(Dispatchers.IO) {
+            permissionLock.withLock {
+                val current = snapshots().associateBy { it.grant.id }
+                bindings.all { expected -> current[expected.grant.id] == expected }
+            }
+        }
+    }
+
     suspend fun add(uri: Uri, resultFlags: Int): FolderGrant = withContext(Dispatchers.IO) {
         if (uri.scheme != "content" || !DocumentsContract.isTreeUri(uri) ||
             resultFlags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION == 0) {
             throw WorkspaceFailure(WorkspaceFailure.Reason.PERMISSION)
         }
         val access = FolderAccess(resultFlags and READ != 0, resultFlags and WRITE != 0)
-        permissionLock.withLock { registry().add(uri.toString(), access) }
+        permissionLock.withLock {
+            registry(reissuedTree = uri.toString()).add(uri.toString(), access).also { grant -> revisions[grant.id] = ++nextRevision }
+        }
     }
 
     suspend fun remove(id: String) = withContext(Dispatchers.IO) {
-        permissionLock.withLock { registry().remove(id) }
+        permissionLock.withLock {
+            registry().remove(id)
+            revisions.remove(id)
+        }
     }
 
-    suspend fun resolve(id: String, write: Boolean = false, expectedTree: String? = null): SafWorkspace {
-        val grant = list().firstOrNull { it.id == id } ?: throw AgentWorkspaceFailure("grant_missing")
-        if (expectedTree != null && grant.treeUri != expectedTree) throw AgentWorkspaceFailure("grant_revoked")
-        if (grant.revoked) throw AgentWorkspaceFailure("grant_revoked")
-        if (write && !grant.write) throw AgentWorkspaceFailure("grant_read_only")
-        return SafWorkspace(resolver, Uri.parse(grant.treeUri))
+    suspend fun resolve(
+        id: String,
+        write: Boolean = false,
+        expectedTree: String? = null,
+        expectedRevision: Long? = null,
+    ): SafWorkspace = withContext(Dispatchers.IO) {
+        permissionLock.withLock {
+            val grant = registry().list().firstOrNull { it.id == id } ?: throw AgentWorkspaceFailure("grant_missing")
+            if ((expectedTree != null && grant.treeUri != expectedTree) ||
+                (expectedRevision != null && expectedRevision != (revisions[id] ?: 0L)) || grant.revoked) {
+                throw AgentWorkspaceFailure("grant_revoked")
+            }
+            if (write && !grant.write) throw AgentWorkspaceFailure("grant_read_only")
+            SafWorkspace(resolver, Uri.parse(grant.treeUri))
+        }
     }
 
     internal fun owns(tree: String): Boolean = stored().values.any { it.treeUri == tree }
@@ -52,7 +83,20 @@ internal class AndroidGrantedFolders(context: Context) {
         }.getOrNull()
     }.toMap(linkedMapOf())
 
-    private fun registry() = GrantedFolders(stored(),
+    private fun snapshots(): List<LiveFolderBinding> {
+        val nativeStamps = resolver.persistedUriPermissions.associate { it.uri.toString() to it.persistedTime }
+        return registry().list().map { grant ->
+            val token = registration(grant.id) ?: "legacy"
+            LiveFolderBinding(grant, revisions[grant.id] ?: 0L, "$token:${nativeStamps[grant.treeUri]}")
+        }
+    }
+
+    private fun registration(id: String): String? =
+        prefs.getString(id, null)?.let { value ->
+            runCatching { JSONObject(value).optString("incarnation").ifEmpty { null } }.getOrNull()
+        }
+
+    private fun registry(reissuedTree: String? = null) = GrantedFolders(stored(),
         persisted = { resolver.persistedUriPermissions.associate {
             it.uri.toString() to FolderAccess(it.isReadPermission, it.isWritePermission)
         } },
@@ -72,8 +116,10 @@ internal class AndroidGrantedFolders(context: Context) {
         save = { grants ->
             val edit = prefs.edit().clear()
             grants.values.forEach { grant ->
+                val token = if (grant.treeUri == reissuedTree) UUID.randomUUID().toString()
+                    else registration(grant.id)
                 edit.putString(grant.id, JSONObject().put("treeUri", grant.treeUri).put("label", grant.label)
-                    .put("read", grant.read).put("write", grant.write).toString())
+                    .put("read", grant.read).put("write", grant.write).put("incarnation", token).toString())
             }
             if (!edit.commit()) throw WorkspaceFailure(WorkspaceFailure.Reason.PROVIDER)
         },
@@ -83,6 +129,9 @@ internal class AndroidGrantedFolders(context: Context) {
 
     companion object {
         internal val permissionLock = Mutex()
+        // Grants can be removed and reissued with the same display ID and URI.
+        private val revisions = mutableMapOf<String, Long>()
+        private var nextRevision = 0L
         private const val READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
         private const val WRITE = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 

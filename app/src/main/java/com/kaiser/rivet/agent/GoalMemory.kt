@@ -360,7 +360,16 @@ internal object GoalMemoryContext {
 
     fun updates(messages: List<AgentMessage>, workspace: String?, goal: GoalDocument?,
                 memory: String): List<AgentMessage> {
-        val text = content(goal, memory)
+        // A fact copied verbatim from current project guidance need not be paid for
+        // twice. Never edit the backing notebook: removing that guidance restores the
+        // fact on the next observation. Do not collapse merely similar user text.
+        val guidance = if (workspace == null || memory.isBlank()) emptySet() else
+            ProjectContext.current(messages, workspace).values.asSequence()
+                .filterNot { it.removed }.flatMap { it.content.lineSequence() }
+                .map { it.trim().removePrefix("- ").trim() }.filter { it.isNotEmpty() }.toSet()
+        val facts = if (guidance.isEmpty()) memory else
+            MemoryFormat.render(MemoryFormat.facts(memory).filterNot { it in guidance })
+        val text = content(goal, facts)
         val digest = InternalContext.digest(text)
         val current = messages.asReversed().firstNotNullOfOrNull { message ->
             message.validatedContext()?.takeIf {

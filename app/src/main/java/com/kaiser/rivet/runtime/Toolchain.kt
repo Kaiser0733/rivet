@@ -2,7 +2,6 @@ package com.kaiser.rivet.runtime
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.system.Os
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -110,8 +109,10 @@ internal class Toolchain(context: Context) {
         python = pythonWarning == null && pythonExecutable?.isFile == true,
         git = git?.isFile == true,
         writableEntryPoints = entryAudit?.violations?.map { it.name } ?: emptyList(),
+        downloads = downloadSetup,
     )
 
+    @Volatile private var downloadSetup = DownloadSetup()
     @Volatile private var prepared = false
     @Volatile private var pythonReady = false
     @Volatile private var pythonWarning: String? = null
@@ -188,9 +189,13 @@ internal class Toolchain(context: Context) {
                     }
                 }
                 val pipBinary = pip?.takeIf { it.isFile }
-                syncLinks(farm, farmTargets(BUSYBOX_APPLETS, binary?.absolutePath,
+                val targets = farmTargets(BUSYBOX_APPLETS, binary?.absolutePath,
                     python?.takeIf { pythonReady }?.absolutePath, gitBinary?.absolutePath,
-                    pipBinary?.takeIf { pythonReady }?.absolutePath), pruneEmpty = true)
+                    pipBinary?.takeIf { pythonReady }?.absolutePath).toMutableMap()
+                val fetch = nativeDir?.let { File(it, "librivetfetch.so") }
+                targets += downloadTargets(fetch?.takeIf { pythonReady && it.isFile }, File("/system/bin/curl").canExecute())
+                syncLinks(farm, targets, pruneEmpty = true)
+                downloadSetup = DownloadSetup.observe(path(), fetch)
                 if (pythonReady) preparePip()
                 entryAudit = ToolchainEntryAudit.audit(
                     farmLinks = publishedLinks(farm),
@@ -280,7 +285,7 @@ internal class Toolchain(context: Context) {
         val failures = File(stdlib, ".rivet-native")
         if (Files.isSymbolicLink(failures.toPath())) throw IOException("invalid module status directory")
         if (!failures.exists()) failures.mkdir()
-        for (name in listOf("_rivet_native.py", "_ssl.py", "unicodedata.py", "encodings/idna.py")) {
+        for (name in listOf("_rivet_native.py", "_rivet_fetch.py", "_ssl.py", "unicodedata.py", "encodings/idna.py")) {
             val bytes = app.assets.open("python-network/$name").use { it.readBytes() }
             val target = File(stdlib, name)
             val parent = requireNotNull(target.parentFile)
@@ -419,11 +424,38 @@ internal fun markToolchainExecutables(home: File): Int {
     return changed
 }
 
+/** Effective default PATH at farm setup, not a promise about later shell aliases or HTTPS. */
+internal enum class DownloadEntry(val label: String) {
+    System("system"), Wrapper("wrapper"), Missing("not found"), Unknown("unknown")
+}
+
+internal data class DownloadSetup(
+    val curl: DownloadEntry = DownloadEntry.Unknown,
+    val wget: DownloadEntry = DownloadEntry.Unknown,
+) {
+    companion object {
+        fun observe(path: String, launcher: File?): DownloadSetup {
+            val dirs = path.split(':').filter { it.isNotEmpty() }
+            fun resolve(name: String): DownloadEntry = try {
+                val file = dirs.asSequence().map { File(it, name) }.firstOrNull { it.isFile && it.canExecute() }
+                when {
+                    file == null -> DownloadEntry.Missing
+                    file.parent in SYSTEM_PATH.split(':') -> DownloadEntry.System
+                    launcher != null && file.canonicalFile == launcher.canonicalFile -> DownloadEntry.Wrapper
+                    else -> DownloadEntry.Unknown
+                }
+            } catch (_: Exception) { DownloadEntry.Unknown }
+            return DownloadSetup(resolve("curl"), resolve("wget"))
+        }
+    }
+}
+
 internal data class ToolchainAvailability(
     val busybox: Boolean = false,
     val python: Boolean = false,
     val git: Boolean = false,
     val writableEntryPoints: List<String> = emptyList(),
+    val downloads: DownloadSetup = DownloadSetup(),
 ) {
     val any: Boolean get() = busybox || python || git
 }
@@ -486,6 +518,14 @@ internal fun gitExecTargets(git: String?, remoteHttps: String?): Map<String, Str
     return targets
 }
 
+internal fun downloadTargets(launcher: File?, systemCurl: Boolean): Map<String, String> {
+    if (launcher == null) return emptyMap()
+    return buildMap {
+        put("wget", launcher.absolutePath)
+        if (!systemCurl) put("curl", launcher.absolutePath)
+    }
+}
+
 /** Compares wanted links with the links already on disk, regardless of target shape. */
 internal fun planLinks(wanted: Map<String, String>, existing: Map<String, String>): FarmPlan =
     FarmPlan(
@@ -513,7 +553,7 @@ private fun publishedLinks(root: File?): Map<String, String> {
     if (root == null || !root.isDirectory) return emptyMap()
     val links = LinkedHashMap<String, String>()
     for (child in root.listFiles().orEmpty()) {
-        links[child.name] = try { Os.readlink(child.absolutePath) }
+        links[child.name] = try { Files.readSymbolicLink(child.toPath()).toString() }
         catch (_: Exception) { child.absolutePath }
     }
     return links
@@ -528,7 +568,7 @@ private fun syncLinks(root: File, wanted: Map<String, String>, pruneEmpty: Boole
     for (directory in directories) {
         directory.listFiles()?.forEach { child ->
             try {
-                existing[child.relativeTo(root).path] = Os.readlink(child.absolutePath)
+                existing[child.relativeTo(root).path] = Files.readSymbolicLink(child.toPath()).toString()
             } catch (_: Exception) {
                 // A real file or directory is not one of our links.
             }
@@ -541,7 +581,7 @@ private fun syncLinks(root: File, wanted: Map<String, String>, pruneEmpty: Boole
         link.parentFile?.mkdirs()
         link.delete()
         try {
-            Os.symlink(wanted.getValue(name), link.absolutePath)
+            Files.createSymbolicLink(link.toPath(), File(wanted.getValue(name)).toPath())
         } catch (_: Exception) {
             // One link that cannot be made must not stop the rest.
         }
@@ -598,6 +638,8 @@ internal fun extractCaBundle(input: InputStream, target: File): Boolean {
     }
 }
 
+private val CERTIFICATE_VARIABLES = setOf("SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE")
+
 /** Python may be unavailable before its home and temporary directory are prepared. */
 internal fun pythonEnvironment(
     base: List<String>,
@@ -618,8 +660,20 @@ internal fun pythonEnvironment(
     }
     if (!temporaryReplaced) environment += "TMPDIR=${temporary.absolutePath}"
     environment += "PYTHONHOME=${home.absolutePath}"
-    environment.removeAll { it.startsWith("SSL_CERT_FILE=") }
-    environment += "SSL_CERT_FILE=${certificates?.absolutePath ?: SYSTEM_CA_PATH}"
+    environment.removeAll { entry ->
+        entry.startsWith("PIP_") || entry.substringBefore('=') in CERTIFICATE_VARIABLES
+    }
+    // pip 24 uses vendored requests, which does not read SSL_CERT_FILE.
+    if (certificates != null) {
+        environment += "SSL_CERT_FILE=${certificates.absolutePath}"
+        environment += "PIP_CERT=${certificates.absolutePath}"
+        environment += "CURL_CA_BUNDLE=${certificates.absolutePath}"
+    } else {
+        environment += "SSL_CERT_DIR=$SYSTEM_CA_PATH"
+    }
+    environment += "PIP_CONFIG_FILE=/dev/null"
+    environment += "PIP_DISABLE_PIP_VERSION_CHECK=1"
+    environment += "PIP_DEFAULT_TIMEOUT=30"
     return environment
 }
 

@@ -57,13 +57,26 @@ class SoulSurfaceTest(unittest.TestCase):
         self.assertIn("EXPAND_MS = RivetMotion.CHAT_FOLD_EXPAND_MS", motion)
         self.assertIn("COLLAPSE_MS = RivetMotion.CHAT_FOLD_COLLAPSE_MS", motion)
 
+    def test_provider_copy_identifies_the_current_account_or_offers_a_connection(self):
+        settings = (UI / "provider/SettingsScreen.kt").read_text()
+        detail = settings.split("private fun ProviderDetail(", 1)[1].split("\n@Composable", 1)[0]
+        active = detail.split('if (active != null)', 1)[1].split('if (saved.isNotEmpty())', 1)[0]
+        self.assertIn('displaySafeText(active.name)', active)
+        self.assertIn('"Active · " + displaySafeText(active.model)', active)
+        self.assertIn('onEdit(active.id)', active)
+
+        setup = detail.split('item(key = "provider-setup")', 1)[1]
+        self.assertIn('if (active == null) "Connect a provider" else "Add a provider"', setup)
+        self.assertIn('UtilityFold(R.drawable.ic_settings, setupTitle', setup)
+        self.assertIn('presets.forEach', setup)
+        self.assertIn('onNewProvider(type)', setup)
+
     def test_specialist_copy_names_the_existing_action_or_value(self):
         cases = (
-            ("provider/SettingsScreen.kt", 'private fun ProviderDetail(', 'active?.name ?: "Connect a provider"'),
             ("local/ModelsScreen.kt", 'private fun DeviceCard(', "formatParams(ceiling.maxParamsB)"),
             ("provider/SettingsScreen.kt", 'private fun PhoneAccessDetail(', "Choose Rivet in the Android share sheet"),
             ("provider/SettingsScreen.kt", 'private fun PhoneAccessDetail(', "Rivet asks before each capture. After you allow it, tap Capture now in the notification."),
-            ("browser/BrowserScreen.kt", 'Text(', "Enter a web address or search."),
+            ("browser/BrowserScreen.kt", "private fun BrowserAddressField(", '"Address or search"'),
         )
         for path, anchor, expected in cases:
             with self.subTest(path=path, copy=expected):

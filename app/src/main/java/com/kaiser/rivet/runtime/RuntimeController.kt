@@ -8,7 +8,13 @@ import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import java.io.File
-import com.kaiser.rivet.agent.foregroundCommandTimeout
+import com.kaiser.rivet.agent.ActionNoLongerAuthorized
+import com.kaiser.rivet.agent.actionDispatchContext
+import com.kaiser.rivet.agent.builtinCommandTimeout
+import com.kaiser.rivet.agent.requireCurrentAction
+import com.kaiser.rivet.agent.markActionDispatched
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.job
@@ -166,7 +172,7 @@ class RuntimeController(
     internal suspend fun runCheckpointedCommand(command: String, cwd: String, timeoutMs: Long,
                                                 checkpointId: String?, onOutput: ((String, String) -> Unit)? = null): RuntimeCommandResult {
         val active = activeMirror() ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "workspace_unavailable")
-        val commandTimeout = foregroundCommandTimeout(timeoutMs)
+        val commandTimeout = builtinCommandTimeout(timeoutMs)
         val readings = governor.readings()
         managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
         commandGate(commandTimeout, readings)?.let {
@@ -175,7 +181,15 @@ class RuntimeController(
         val externalRevision = externalRevisions[active.workspaceIdentity]
         val ready = prepareCommandWorktree(active)
         val execute: suspend () -> RuntimeCommandResult = {
-            runForeground(active, ready, externalRevision, command, cwd, commandTimeout, checkpointId, onOutput)
+            // Keep the lease in the deadline job until cancelled children finish cleanup.
+            val shell = currentShell()
+            if (shell != null && !shell.lease.tryLock()) {
+                RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "shell_busy")
+            } else try {
+                runForeground(active, ready, externalRevision, command, cwd, commandTimeout, checkpointId, onOutput)
+            } finally {
+                shell?.lease?.unlock()
+            }
         }
         return if (currentCoroutineContext()[com.kaiser.rivet.agent.CommandWorktreeBudget] != null) {
             projectDeadline(COMMAND_COMPLETION_GRACE_MS + commandTimeout, execute)
@@ -226,6 +240,12 @@ class RuntimeController(
         val registry = managedProcesses
         var processId: String? = null
         var refusal = "workspace_unavailable"
+        val turn = currentCoroutineContext()[TurnRunContext]
+        val shell = currentShell()?.takeIf { it.workspace == active.workspaceIdentity }
+        val state = shell?.state
+        currentCoroutineContext()[ShellReview]?.let {
+            if (it.state !== state) throw ActionNoLongerAuthorized("approval_changed")
+        }
         val plan = projectLock(active.workspaceIdentity).withLock {
             val identity = active.workspaceIdentity
             if (currentCoroutineContext()[TurnRunContext] == null && selection.currentIdentity() != identity) {
@@ -243,7 +263,12 @@ class RuntimeController(
             // A queued Termux writer can slip between preparation and this command's lease.
             val current = if (externalRevisions[identity] == externalRevision) ready else shellWorktree(active, identity)
             val directory = runtimeDirectory(current.worktree, cwd)
-            val environment = environment(active, directory)
+            if (state?.directoryKey != null && state.cwd == cwd && command.trim() != "rivet-reset" &&
+                worktreeCwdKey(directory.path) != state.directoryKey) {
+                refusal = "invalid_cwd"
+                return@withLock null
+            }
+            val environment = environment(active, directory) + state?.exports.orEmpty().map { (k, v) -> "$k=$v" }
             ForegroundPlan(active, identity, directory, environment, governor.memoryCapBytes(),
                 warning, CompletableDeferred(), checkpointId).also {
                 worktreeCommands.getOrPut(identity) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(it.lease)
@@ -252,9 +277,14 @@ class RuntimeController(
 
         val spool = outputCache.begin(plan.identity)
         val launchSignal = CompletableDeferred<Unit>()
-        val running = backgroundScope.async {
+        val dispatched = AtomicBoolean()
+        val requested = if (shell != null && command.trim() == "rivet-session") {
+            "command -p printf '%s\\n' 'Session on for this chat and project. Use history or rivet-reset.'"
+        } else command
+        val frame = if (requested == command) ShellFrame.forCommand(command, state) else null
+        val running = backgroundScope.async(actionDispatchContext() + (frame ?: EmptyCoroutineContext)) {
             launchSignal.await()
-            runShell(command, plan.directory.absolutePath, plan.environment,
+            runShell(requested, plan.directory.absolutePath, plan.environment,
                 timeoutMs = commandTimeout,
                 memoryCap = plan.memoryCap,
                 onOutput = { stdout, stderr ->
@@ -262,10 +292,12 @@ class RuntimeController(
                     onOutput?.invoke(stdout, stderr)
                 },
                 onChunk = { isStderr, bytes, count -> spool.append(isStderr, bytes, count) },
+                onDispatch = { dispatched.set(true) },
+                onStarted = { processId?.let { registry?.markCommandRunning(it) } },
             )
         }
         if (registry != null) {
-            processId = registry.registerCommand(command, cwd, plan.identity, projectName(), running)
+            processId = registry.registerCommand(command, cwd, plan.identity, projectName(), running, started = false)
             if (processId == null) {
                 running.cancel()
                 withContext(NonCancellable + Dispatchers.IO) {
@@ -276,18 +308,33 @@ class RuntimeController(
             }
         }
         val id = processId
+        // The detached runner must still hear the owning chat's Stop. Cancelling
+        // its job lets the native monitor reap the group and adopted children.
+        fun stop() {
+            if (id == null || registry?.stop(id) != true) running.cancel()
+        }
+        val unregister = currentCoroutineContext()[TurnRunContext]?.registerProcess(::stop)
         launchSignal.complete(Unit)
         var outcome: CommandOutput? = null
         var result: RuntimeCommandResult? = null
         try {
             outcome = running.await()
+        } catch (cancelled: CancellationException) {
+            stop()
+            throw cancelled
         } finally {
             withContext(NonCancellable) {
+                unregister?.invoke()
                 running.cancelAndJoin()
-                result = finishForeground(plan, id, cwd, outcome, spool)
+                result = finishForeground(plan, id, cwd, outcome, spool, dispatched.get())
             }
         }
-        return checkNotNull(result)
+        var receipt = checkNotNull(result)
+        if (shell != null && turn != null && com.kaiser.rivet.agent.actionIsCurrent()) {
+            receipt = shell.complete(command, active.worktree, frame, receipt, turn.sensitive)
+        }
+        val pip = pipFailureHint(command, receipt) ?: return receipt
+        return receipt.copy(toolchainWarning = pip)
     }
 
     private suspend fun shellWorktree(active: WorkspaceMirror, identity: String, prepared: MirrorReady? = null): MirrorReady {
@@ -337,14 +384,15 @@ class RuntimeController(
         cwd: String,
         output: CommandOutput?,
         spool: CommandOutputCache.Spool,
+        dispatched: Boolean,
     ): RuntimeCommandResult? = withContext(NonCancellable + Dispatchers.IO) {
         val keepOutput = output != null && (output.stdoutTruncated || output.stderrTruncated ||
             CommandOutputCache.worthCaching(output.stdout, output.stderr))
         val spill = runCatching { spool.finish(keepOutput) }
-        val sync = releaseCommandWorktree(plan, sync = true)
+        val sync = releaseCommandWorktree(plan, sync = dispatched)
         if (sync != null && id != null) managedProcesses?.setProjectSync(id, sync)
         if (output == null) {
-            if (id != null) managedProcesses?.failCommand(id)
+            if (id != null) managedProcesses?.failCommand(id, stoppedBeforeStart = !dispatched)
             return@withContext null
         }
         if (output.memoryLimit) governor.recordStop("memory limit")
@@ -370,13 +418,20 @@ class RuntimeController(
         memoryCap: Long?,
         onOutput: (String, String) -> Unit,
         onChunk: (Boolean, ByteArray, Int) -> Unit,
+        onDispatch: () -> Unit,
+        onStarted: () -> Unit,
     ): CommandOutput {
         suspend fun execute(effective: String) = coroutineScope {
             val env = toolchain.commandEnvironment(environment.toList(), coroutineContext.job)
-            commandProcess.run(effective, directory, env.toTypedArray(), timeoutMs, onOutput, memoryCap, onChunk)
+            requireCurrentAction()
+            markActionDispatched()
+            onDispatch()
+            val script = coroutineContext[ShellFrame]?.wrap(effective) ?: effective
+            commandProcess.run(script, directory, env.toTypedArray(), timeoutMs, onOutput, memoryCap, onChunk, onStarted)
         }
         if (!toolchain.gitReady || !GitCommandAuth.needsAuth(command)) return execute(command)
         return gitCommands.withLock {
+            requireCurrentAction()
             val credential = gitHub.refresh()
             try { execute(GitCommandAuth.authenticated(command, credential)) }
             finally { if (credential != null) gitHub.clearCredentialFile() }
@@ -913,8 +968,22 @@ class RuntimeController(
         val id = registry.registerBackground(command, identity, projectName()) {
             job?.cancel(CancellationException("Stopped from Processes"))
         } ?: throw MirrorFailure("process_limit")
+        try {
+            if (!registry.ensureForegroundService(app)) {
+                registry.finishBackground(id, ManagedProcessStatus.Failed, null)
+                throw MirrorFailure("foreground_service_unavailable")
+            }
+        } catch (e: ActionNoLongerAuthorized) {
+            registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+            throw e
+        } catch (e: CancellationException) {
+            registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+            throw e
+        }
         val ring = ProcessLogRing().also { backgroundRings[id] = it }
-        val runningJob = backgroundScope.launch {
+        val dispatched = AtomicBoolean()
+        val launchResult = CompletableDeferred<ActionNoLongerAuthorized?>()
+        val runningJob = backgroundScope.launch(actionDispatchContext(), start = CoroutineStart.LAZY) {
             var outcome: CommandOutput? = null
             try {
                 outcome = runShell(
@@ -925,7 +994,15 @@ class RuntimeController(
                     },
                     onChunk = ring::append,
                     memoryCap = governor.memoryCapBytes(),
+                    onDispatch = { dispatched.set(true) },
+                    onStarted = {
+                        registry.markBackgroundRunning(id)
+                        launchResult.complete(null)
+                    },
                 )
+            } catch (e: ActionNoLongerAuthorized) {
+                registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+                launchResult.complete(e)
             } catch (e: CancellationException) {
                 registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
                 throw e
@@ -945,20 +1022,23 @@ class RuntimeController(
                         it.exitCode,
                     )
                 }
-                withContext(NonCancellable) {
+                if (dispatched.get()) withContext(NonCancellable) {
                     syncTerminal(identity, turnOwned)?.let { registry.setProjectSync(id, it) }
                 }
             }
         }
         job = runningJob
-        if (registry.info(id, identity)?.status == ManagedProcessStatus.Stopping) {
-            runningJob.cancel(CancellationException("Stopped before start"))
+        runningJob.invokeOnCompletion {
+            if (!dispatched.get()) backgroundRings.remove(id)
+            launchResult.complete(null)
         }
-        registry.markBackgroundRunning(id)
-        if (!registry.ensureForegroundService(app)) {
-            runningJob.cancel()
-            registry.finishBackground(id, ManagedProcessStatus.Failed, null)
-            throw MirrorFailure("foreground_service_unavailable")
+        if (registry.info(id, identity)?.status == ManagedProcessStatus.Starting) runningJob.start()
+        else runningJob.cancel(CancellationException("Stopped before start"))
+        try {
+            launchResult.await()?.let { throw it }
+        } catch (e: CancellationException) {
+            if (!dispatched.get()) runningJob.cancel()
+            throw e
         }
         if (!turnOwned) {
             val guard = backgroundScope.launch {
@@ -1044,6 +1124,7 @@ class RuntimeController(
         } catch (e: CancellationException) { throw e
         } catch (e: WorkspaceFailure) { throw MirrorFailure(e.reason.name.lowercase()) }
 
+        requireCurrentAction()
         if (turn == null) registry.stopForOtherWorkspaces(expectedWorkspace)
         val existing = registry.previewFor(expectedWorkspace, rootPath.value)
         if (existing?.url == null) registry.stopPreviewsForWorkspace(expectedWorkspace)
@@ -1059,6 +1140,7 @@ class RuntimeController(
             )
         }
 
+        requireCurrentAction()
         val server = LocalPreviewServer(
             rootPath,
             entryPath,
@@ -1066,6 +1148,7 @@ class RuntimeController(
             stat = workspace::stat,
             copyTo = { path, output, limit -> workspace.copyFileTo(path, output, limit).size },
         )
+        markActionDispatched()
         val url = try { server.start() }
             catch (e: CancellationException) { throw e
             } catch (_: Exception) { throw MirrorFailure("preview_unavailable") }
@@ -1081,6 +1164,10 @@ class RuntimeController(
             if (!registry.ensureForegroundService(app)) throw MirrorFailure("foreground_service_unavailable")
             registry.markPreviewRunning(id)
             return PreviewLaunch(id, url, entryPath.value, reused = false)
+        } catch (_: ActionNoLongerAuthorized) {
+            // Binding already happened. Close the listener without claiming it never started.
+            registry.stop(id)
+            throw MirrorFailure("preview_unavailable")
         } catch (e: CancellationException) {
             registry.stop(id)
             throw e
@@ -1148,7 +1235,7 @@ class RuntimeController(
         val temporary = mirror.temporary.apply { mkdirs() }
         if (!home.isDirectory || !temporary.isDirectory) throw MirrorFailure("storage")
         return (baseEnvironment(home, toolchain.path(), temporary, cwd) +
-            "RIVET_WORKSPACE=${mirror.worktree.absolutePath}").toTypedArray()
+            "RIVET_WORKSPACE=${mirror.worktree.canonicalPath}").toTypedArray()
     }
 
     private fun runtimeDirectory(worktree: File, cwd: String): File {

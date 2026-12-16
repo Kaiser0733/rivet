@@ -1,12 +1,15 @@
 package com.kaiser.rivet.browser
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
+import android.content.ContextWrapper
 import android.graphics.Rect
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import android.webkit.WebView
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -18,7 +21,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -71,6 +76,25 @@ class BrowserUrlFieldUiTest {
         compose.onNodeWithText("Google").performClick()
 
         assertWebViewLoads(root, session, BrowserUrlPolicy.GOOGLE_HOME)
+    }
+
+    @Test fun nativeNewTabHasOneCenteredAddressAndRealShortcuts() {
+        lateinit var root: View
+        val session = sessionAt("", rendererVisible = true)
+        compose.setContent {
+            root = LocalView.current
+            BrowserScreen(session = session, onClose = {})
+        }
+        compose.onNodeWithText("Address or search").assertIsDisplayed()
+        val editor = compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
+        assertTrue("the search address is in the body", editor.top.value >= 140f)
+        assertEquals("", session.state.value.url)
+        val activity = generateSequence(root.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().first()
+        assertEquals(0, activity.window.attributes.flags and FLAG_SECURE)
+        compose.onNodeWithText("Wikipedia").performClick()
+        assertWebViewLoads(root, session, "https://www.wikipedia.org/")
+        assertEquals(0, activity.window.attributes.flags and FLAG_SECURE)
     }
 
     @Test fun searchLoadsInTheNextSessionWhenTheScreenStaysMounted() {

@@ -1,0 +1,467 @@
+package com.kaiser.rivet.alarm
+
+import android.app.Application
+import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.agent.AgentResponse
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AutonomyMode
+import com.kaiser.rivet.agent.GoalDocument
+import com.kaiser.rivet.agent.GoalState
+import com.kaiser.rivet.agent.MessageProvenance
+import com.kaiser.rivet.agent.isHumanUserTurn
+import com.kaiser.rivet.chat.ChatViewModel
+import com.kaiser.rivet.chat.ProviderRuntimeResult
+import com.kaiser.rivet.chat.ProviderRuntimeSource
+import com.kaiser.rivet.chat.SessionRunRegistry
+import com.kaiser.rivet.provider.AgentRequest
+import com.kaiser.rivet.provider.ModelInfo
+import com.kaiser.rivet.provider.ProviderClient
+import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.ProviderError
+import com.kaiser.rivet.provider.ProviderType
+import com.kaiser.rivet.provider.TestResult
+import com.kaiser.rivet.storage.AutonomyStore
+import com.kaiser.rivet.storage.SessionGoalStore
+import com.kaiser.rivet.storage.SessionModelSelection
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class AlarmDeliveryTest {
+    private class Fixture(val app: Application) : ProviderClient {
+        var config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Notebook",
+            "https://cloud.invalid/v1", "small-model")
+        var beforeSnapshot: suspend () -> Unit = {}
+        val source = object : ProviderRuntimeSource {
+            override suspend fun load() = ProviderRuntimeResult.Ready(config, "test-key")
+            override suspend fun loadForAlarm(selection: SessionModelSelection): ProviderRuntimeResult {
+                beforeSnapshot()
+                return load()
+            }
+        }
+        val registry = SessionRunRegistry(app)
+        val db = registry.sessions
+        val alarms = AlarmStore(app, db)
+        val calls = CopyOnWriteArrayList<AgentRequest>()
+        lateinit var vm: ChatViewModel
+        lateinit var ticket: AlarmTicket
+        var reply: suspend (AgentRequest) -> AgentResponse = { AgentResponse("Notebook checked.") }
+        override suspend fun listModels() = emptyList<ModelInfo>()
+        override suspend fun testConnection() = TestResult(true, "Fixture")
+        override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+                                         onDelta: (String) -> Unit): AgentResponse {
+            calls += request
+            return when (calls.size) {
+                1 -> AgentResponse(toolCalls = listOf(AgentToolCall("wake", AlarmTool.NAME,
+                    """{"time":"10hr","message":"Check the notebook"}""")))
+                2 -> AgentResponse("Waiting for my alarm.")
+                else -> reply(request)
+            }
+        }
+
+        suspend fun arm(withGoal: Boolean, newGoalRounds: Int?) {
+            val id = checkNotNull(db.create(null).id)
+            db.rename(id, "Training")
+            db.setModelSelection(id, SessionModelSelection(config.id, config.model))
+            if (withGoal) {
+                SessionGoalStore(app).save(id, GoalDocument("Wait for notebook", GoalState.Active,
+                    "2026-12-12", id, roundsStarted = 1, maxRounds = 2, id = "goal-fixture"))
+            }
+            vm = ChatViewModel(app, db, source, { _, _ -> this }, runRegistry = registry)
+            vm.uiState.first { it.ready && it.currentSessionId == id && !it.projectLoading }
+            val task = "Check the notebook in ten hours."
+            check(vm.send(if (newGoalRounds == null) task else "/goal --rounds $newGoalRounds $task"))
+            val review = vm.uiState.first {
+                it.pendingApproval != null || it.error != null ||
+                    !it.streaming && it.messages.any { row -> row.text == "Waiting for my alarm." }
+            }
+            if (newGoalRounds == 1) {
+                assertNull(review.pendingApproval)
+                assertNull(review.error)
+                registry.activeRuns.first { it.isEmpty() }
+                return
+            }
+            assertNull(review.pendingApproval)
+            assertNull(review.error)
+            vm.uiState.first { !it.streaming && it.messages.any { row -> row.text == "Waiting for my alarm." } }
+            registry.activeRuns.first { it.isEmpty() }
+            ticket = checkNotNull(alarms.read(id)?.pending) { db.load(id).messages.flatMap { it.toolResults }.toString() }
+            assertEquals(2, calls.size)
+        }
+
+        suspend fun run(online: Boolean = true, runs: SessionRunRegistry = registry,
+                        checkNetwork: () -> Boolean = { online }) =
+            runAlarm(app, ticket.id, ticket.jobId, runs, network = checkNetwork) {
+                ChatViewModel(app, runs.sessions, source, { _, _ -> this }, runRegistry = runs, alarmRunner = true)
+            }
+
+        suspend fun dispose() {
+            if (::vm.isInitialized) vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            registry.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    private fun fixture(withGoal: Boolean = false, newGoalRounds: Int? = null,
+                        block: suspend Fixture.() -> Unit) = runBlocking<Unit> {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val holder = Fixture(RuntimeEnvironment.getApplication())
+        try {
+            withTimeout(30_000) { holder.arm(withGoal, newGoalRounds); holder.block() }
+        } finally {
+            holder.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun coldJobAfterLongDelayResumesOwnerNotSelectedChatOnce() = fixture {
+        assertTrue(run())
+        ticket = ticket.makeDue(db, late = 3 * DAY)
+        assertTrue(run(online = false))
+        assertEquals(2, calls.size)
+        val selected = checkNotNull(db.create(null).id)
+        val previous = db.load(ticket.session).messages
+        val cold = SessionRunRegistry(app)
+        try {
+            assertFalse(run(runs = cold))
+            assertFalse(run(runs = cold))
+            assertEquals(alarms.read(ticket.session).toString(), 3, calls.size)
+            val outcome = checkNotNull(alarms.read(ticket.session))
+            assertEquals(AlarmPhase.Completed, outcome.phase)
+            val receipt = outcome.receipt.describe(ticket.due)
+            for (stage in listOf("job+", "claim+", "provider+", "response+", "reply+")) {
+                assertTrue(receipt, stage in receipt)
+            }
+            assertFalse("Notebook" in receipt || "test-key" in receipt)
+            val saved = db.load(ticket.session).messages
+            assertEquals(previous, saved.take(previous.size))
+            assertEquals(1, saved.count { it.isHumanUserTurn })
+            assertEquals(1, saved.count { it.internalContext?.kind == ALARM_CONTEXT })
+            assertEquals("Notebook checked.", saved.last().text)
+            assertEquals(selected, db.load().id)
+            assertTrue(db.load().messages.isEmpty())
+            val wake = calls.last()
+            assertEquals("small-model", wake.model)
+            assertEquals(1, wake.messages.count { it.isHumanUserTurn })
+            assertEquals(1, wake.messages.count { it.provenance == MessageProvenance.Observation &&
+                it.text.contains("AI alarm") && it.text.contains("Check the notebook") })
+            assertTrue(wake.tools.none { it.name == AlarmTool.NAME || it.name == "phone_shot" ||
+                it.name == "spawn_subagent" || it.name == "open_app" })
+        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+    }
+
+    @Test fun coldWakeUsesAnEmptyPrivateReaderInsteadOfTakingTheForegroundTab() = fixture {
+        ticket = ticket.makeDue(db, late = 4_000)
+        val cold = SessionRunRegistry(app)
+        try {
+            reply = {
+                if (calls.size == 3) AgentResponse(toolCalls = listOf(
+                    AgentToolCall("status", "browser_status", "{}"),
+                    AgentToolCall("read", "browser_read", "{}"),
+                    AgentToolCall("tap", "browser_click", """{"text":"Post"}"""),
+                    AgentToolCall("auth", "browser_open", """{"url":"https://example.org/login"}"""),
+                )) else AgentResponse("No public page open.")
+            }
+            assertFalse(run(runs = cold))
+            val wake = calls[2].tools
+            assertEquals(calls.first().tools.filter { it.name.startsWith("browser_") },
+                wake.filter { it.name.startsWith("browser_") })
+            assertFalse(wake.any { it.name == "run_command" })
+            val results = calls.last().messages.flatMap { it.toolResults }.associateBy { it.callId }
+            val status = results.getValue("status")
+            assertTrue(status.content, !status.error && "reader" in status.content && "page_ready" in status.content)
+            assertTrue("browser_not_open" in results.getValue("read").content)
+            for (key in listOf("tap", "auth")) {
+                val blocked = results.getValue(key)
+                assertTrue(blocked.content, blocked.error && "browser_foreground_required" in blocked.content)
+            }
+            assertEquals(4, calls.size)
+        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+    }
+
+    @Test fun coldTermuxRequestNeedsVisibleApprovalAndDoesNotHangTheWake() = fixture {
+        ticket = ticket.makeDue(db)
+        val cold = SessionRunRegistry(app)
+        try {
+            reply = {
+                if (calls.size == 3) AgentResponse(toolCalls = listOf(
+                    AgentToolCall("terminal", "termux_command", """{"command":"pwd"}"""),
+                )) else AgentResponse("Check from the open chat.")
+            }
+            assertFalse(run(runs = cold))
+            assertNull(cold.approvals.pending.value)
+            val result = calls.last().messages.flatMap { it.toolResults }.single { it.callId == "terminal" }
+            assertTrue(result.content, result.error && "alarm_review_required" in result.content)
+            assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+            assertFalse(run(runs = cold))
+            assertEquals(4, calls.size)
+        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+    }
+
+    @Test fun interruptedFollowUpDistinguishesAToolResponseFromASavedAnswer() = fixture {
+        ticket = ticket.makeDue(db)
+        val entered = CompletableDeferred<Unit>()
+        reply = {
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(AgentToolCall("file", "list_directory", "{}")))
+            else { entered.complete(Unit); awaitCancellation() }
+        }
+        coroutineScope {
+            val work = async { run() }
+            entered.await()
+            work.cancelAndJoin()
+        }
+        val fresh = SessionRunRegistry(app)
+        try {
+            val reopened = checkNotNull(AlarmStore(app, fresh.sessions).read(ticket.session))
+            assertEquals(AlarmPhase.Unknown, reopened.phase)
+            val line = reopened.receipt.describe(ticket.due)
+            assertTrue(line, "calls=2" in line && "returned=1" in line && "stop=" in line)
+            assertFalse("reply+" in line)
+            assertFalse(run(runs = fresh))
+            assertEquals(4, calls.size)
+        } finally { fresh.scope.coroutineContext[Job]?.cancelAndJoin() }
+    }
+
+    @Test fun visibleOwnerGetsTheReplyAndASecondJobCannotRaceTheSameRequest() = fixture {
+        ticket = ticket.makeDue(db)
+        val sending = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        reply = { sending.complete(Unit); release.await(); AgentResponse("I woke once.") }
+        coroutineScope {
+            val request = async { run() }
+            sending.await()
+            assertEquals(AlarmPhase.Claimed, alarms.read(ticket.session)?.phase)
+            assertFalse(run())
+            release.complete(Unit)
+            assertFalse(request.await())
+        }
+        assertEquals(3, calls.size)
+        assertEquals("I woke once.", vm.uiState.value.messages.last().text)
+        assertEquals(1, vm.uiState.value.messages.count { it.internalContext?.kind == ALARM_CONTEXT })
+    }
+
+    @Test fun savedAlarmReplyIsSettledBeforeAWaitingForegroundTurnCanTakeTheChat() = fixture {
+        ticket = ticket.makeDue(db)
+        val sending = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        reply = {
+            if (calls.size == 3) {
+                sending.complete(Unit)
+                release.await()
+                AgentResponse("Alarm reply.")
+            } else AgentResponse("Foreground reply.")
+        }
+        coroutineScope {
+            val request = async { run() }
+            sending.await()
+            val released = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                registry.activeRuns.first { it.isEmpty() }
+                AlarmStore.revision.value to registry.lastRun?.alarmId
+            }
+            release.complete(Unit)
+            val (receiptRevision, alarmOwner) = released.await()
+            assertTrue(vm.send("A different foreground question"))
+            assertFalse(request.await())
+            vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Foreground reply." }
+            assertEquals(AlarmStore.revision.value, receiptRevision)
+            assertNull(alarmOwner)
+        }
+        assertEquals(4, calls.size)
+        val record = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Completed, record.phase)
+        val claim = checkNotNull(record.receipt.claimEventId)
+        val reply = checkNotNull(record.receipt.replyEventId)
+        assertTrue(reply > claim)
+        val saved = db.load(ticket.session).messages
+        assertEquals(listOf("Alarm reply.", "A different foreground question", "Foreground reply."),
+            saved.takeLast(3).map { it.text })
+    }
+
+    @Test fun stopDuringAHeavyReplyRevokesTheClaimAndIgnoresLateCallbacks() = fixture {
+        ticket = ticket.makeDue(db)
+        val sending = CompletableDeferred<Unit>()
+        reply = { sending.complete(Unit); awaitCancellation() }
+        coroutineScope {
+            val request = async { run() }
+            sending.await()
+            vm.stop()
+            request.await()
+        }
+        assertFalse(run())
+        assertEquals(3, calls.size)
+        assertFalse(vm.uiState.value.streaming)
+        assertFalse(vm.retryInterruptedTurn())
+    }
+
+    @Test fun serverErrorWithRetryAfterDoesNotSendAnotherRequestOrOfferHumanRetry() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { throw ProviderError.Server(503, retryAfterMs = 0) }
+        assertFalse(run())
+        val outcome = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Unknown, outcome.phase)
+        assertNotNull(outcome.receipt.providerAt)
+        assertNull(outcome.receipt.responseAt)
+        assertNull(outcome.receipt.replyAt)
+        assertEquals(3, calls.size)
+        vm.retryFailedTurn()
+        assertFalse(run())
+        assertEquals(3, calls.size)
+        assertFalse(vm.uiState.value.streaming)
+    }
+
+    @Test fun changedAccountRouteRefusesWithoutFallingBack() = fixture {
+        ticket = ticket.makeDue(db)
+        config = config.copy(baseUrl = "https://other.invalid/v1")
+        assertFalse(run())
+        assertEquals(AlarmPhase.Blocked, alarms.read(ticket.session)?.phase)
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun raisingAutonomyWhileAsleepIsNotAnUnattendedGrant() = fixture {
+        ticket = ticket.makeDue(db)
+        val settings = AutonomyStore(app)
+        val previous = settings.mode.first()
+        try {
+            settings.setMode(AutonomyMode.Yolo)
+            assertFalse(run())
+            assertEquals(2, calls.size)
+            assertEquals(AlarmPhase.Blocked, alarms.read(ticket.session)?.phase)
+        } finally {
+            settings.setMode(previous)
+        }
+    }
+
+    @Test fun stopBeforeTheWakeDisarmsAndCannotBeReplayed() = fixture {
+        ticket = ticket.makeDue(db)
+        vm.stop()
+        assertFalse(run())
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun coldJobNeverArmsAnotherAlarmOrGetsAHiddenSeventhRequest() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { AgentResponse(toolCalls = listOf(AgentToolCall("again-${calls.size}", AlarmTool.NAME,
+            """{"time":"1hr","message":"keep going"}"""))) }
+        assertFalse(run())
+        assertEquals(2 + MAX_WAKE_REQUESTS, calls.size)
+        assertTrue(alarms.pending().isEmpty())
+        val results = db.load(ticket.session).messages.dropWhile { it.internalContext?.kind != ALARM_CONTEXT }
+            .flatMap { it.toolResults }
+        assertEquals(MAX_WAKE_REQUESTS, results.size)
+        assertTrue(results.toString(), results.all { it.name == AlarmTool.NAME && it.summary.startsWith("Stopped") })
+        assertTrue(results.first().error)
+    }
+
+    @Test fun lostNetworkAtCommitDefersWithoutASendThenWakesOnce() = fixture {
+        ticket = ticket.makeDue(db)
+        var checks = 0
+        assertTrue(run(checkNetwork = { ++checks < 3 }))
+        assertEquals(ticket, alarms.read(ticket.session)?.pending)
+        assertEquals(2, calls.size)
+        assertFalse(run())
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun jobStoppedBeforeClaimAndSecondConcurrentJobLeaveAnUnsentTicket() = fixture {
+        ticket = ticket.makeDue(db)
+        val entered = CompletableDeferred<Unit>()
+        beforeSnapshot = { entered.complete(Unit); awaitCancellation() }
+        coroutineScope {
+            val first = async { run() }
+            entered.await()
+            assertTrue(run())
+            first.cancelAndJoin()
+        }
+        assertEquals(ticket, alarms.read(ticket.session)?.pending)
+        assertEquals(2, calls.size)
+        beforeSnapshot = {}
+        assertFalse(run())
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun jobStoppedDuringInferenceLeavesUnknownAndDoesNotReplay() = fixture {
+        ticket = ticket.makeDue(db)
+        val entered = CompletableDeferred<Unit>()
+        reply = { entered.complete(Unit); awaitCancellation() }
+        coroutineScope {
+            val first = async { run() }
+            entered.await()
+            first.cancelAndJoin()
+        }
+        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+        assertFalse(run())
+        assertFalse(vm.retryInterruptedTurn())
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun firstAutomaticGoalRoundMayReserveOnlyTheFollowingRound() = fixture(newGoalRounds = 2) {
+        val active = checkNotNull(vm.uiState.value.goal)
+        assertNotNull(active.id)
+        assertEquals(1, active.roundsStarted)
+        assertEquals(active.alarmStamp(), ticket.goal)
+        assertEquals(2, ticket.round)
+        ticket = ticket.makeDue(db)
+        assertFalse(run())
+        assertFalse(run())
+        assertEquals(3, calls.size)
+        assertEquals(2, SessionGoalStore(app).load(ticket.session)?.roundsStarted)
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+    }
+
+    @Test fun lastAutomaticGoalRoundCannotPromiseAnotherWake() = fixture(newGoalRounds = 1) {
+        assertEquals(1, vm.uiState.value.goal?.roundsStarted)
+        assertEquals(2, calls.size)
+        assertTrue(calls.all { call -> call.tools.none { it.name == AlarmTool.NAME } })
+        val result = calls.last().messages.flatMap { it.toolResults }.single { it.callId == "wake" }
+        assertTrue(result.error)
+        assertTrue(alarms.pending().isEmpty())
+    }
+
+    @Test fun pendingGoalWaitsThenConsumesItsLastRoundOnlyOnce() = fixture(withGoal = true) {
+        val goals = SessionGoalStore(app)
+        assertNotNull(ticket.goal)
+        assertEquals(2, ticket.round)
+        assertEquals(1, goals.load(ticket.session)?.roundsStarted)
+        ticket = ticket.makeDue(db)
+        assertFalse(run())
+        assertFalse(run())
+        assertEquals(2, goals.load(ticket.session)?.roundsStarted)
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun pausingGoalCancelsAnArmedWake() = fixture(withGoal = true) {
+        ticket = ticket.makeDue(db)
+        vm.pauseGoal(checkNotNull(vm.uiState.value.goal).editKey())
+        vm.uiState.first { it.goal?.state == GoalState.Paused }
+        assertFalse(run())
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun sessionEditAndDeleteNeverRecreateTheOwner() = fixture {
+        ticket = ticket.makeDue(db)
+        db.delete(ticket.session)
+        assertFalse(run())
+        assertFalse(db.list().any { it.id == ticket.session })
+        assertEquals(2, calls.size)
+    }
+}

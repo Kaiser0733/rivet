@@ -1,0 +1,32 @@
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSession.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSession.java
+@@ -729,9 +729,8 @@
+             final NavigationDelegate delegate,
+             final String event,
+             final GeckoBundle message,
+             final EventCallback callback) {
+-          Log.d(LOGTAG, "handleMessage " + event + " uri=" + message.getString("uri"));
+           if ("GeckoView:LocationChange".equals(event)) {
+             if (message.getBoolean("isTopLevel")) {
+               final GeckoBundle[] perms = message.getBundleArray("permissions");
+               final List<PermissionDelegate.ContentPermission> permList =
+@@ -1008,9 +1007,8 @@
+             final ContentDelegate delegate,
+             final String event,
+             final GeckoBundle message,
+             final EventCallback eventCallback) {
+-          Log.d(LOGTAG, "handleMessage " + event + " uri=" + message.getString("uri"));
+
+           final GeckoResult<SlowScriptResponse> result =
+               delegate.onSlowScript(GeckoSession.this, message.getString("scriptFileName"));
+           if (result != null) {
+@@ -1055,9 +1053,8 @@
+             final ProgressDelegate delegate,
+             final String event,
+             final GeckoBundle message,
+             final EventCallback callback) {
+-          Log.d(LOGTAG, "handleMessage " + event + " uri=" + message.getString("uri"));
+           if ("GeckoView:PageStart".equals(event)) {
+             if (getSelectionActionDelegate() != null) {
+               getSelectionActionDelegate().onDismissClipboardPermissionRequest(GeckoSession.this);
+             }

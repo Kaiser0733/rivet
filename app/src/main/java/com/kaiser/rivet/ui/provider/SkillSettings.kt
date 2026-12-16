@@ -1,44 +1,48 @@
 package com.kaiser.rivet.ui.provider
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
-import com.kaiser.rivet.ui.RivetLayout
-import com.kaiser.rivet.ui.UtilityFold
-import com.kaiser.rivet.ui.UtilityLead
-import com.kaiser.rivet.ui.UtilityGlyph
-import com.kaiser.rivet.ui.RivetOutlinedButton
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.kaiser.rivet.storage.SkillPreferenceStore
+import com.kaiser.rivet.storage.SkillUse
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.kaiser.rivet.R
+import com.kaiser.rivet.agent.BuiltInSkillIndex
+import com.kaiser.rivet.agent.BuiltInSkillRef
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
 import com.kaiser.rivet.agent.SkillError
 import com.kaiser.rivet.agent.SkillRootKind
-import com.kaiser.rivet.R
+import com.kaiser.rivet.ui.RivetLayout
+import com.kaiser.rivet.ui.RivetOutlinedButton
+import com.kaiser.rivet.ui.UtilityFold
+import com.kaiser.rivet.ui.UtilityLead
+import com.kaiser.rivet.ui.UtilityRow
 import com.kaiser.rivet.ui.chat.displaySafeText
 
 /** The settings-family labels for each discovery root, in rank order. */
@@ -51,16 +55,42 @@ private val SKILL_GROUP_LABELS = listOf(
 
 /** One page section: a source group, or the malformed entries at the end. */
 internal sealed interface SkillPageSection {
-    data class Skills(val kind: SkillRootKind, val label: String, val skills: List<Skill>) : SkillPageSection
+    data class Skills(
+        val kind: SkillRootKind,
+        val label: String,
+        val skills: List<Skill>,
+        val previews: List<BuiltInSkillRef>,
+    ) : SkillPageSection
     data class Errors(val errors: List<SkillError>) : SkillPageSection
 }
 
-internal fun skillPageSections(catalog: SkillCatalog): List<SkillPageSection> {
+internal fun skillPageSections(
+    catalog: SkillCatalog,
+    builtIns: List<BuiltInSkillRef> = emptyList(),
+): List<SkillPageSection> {
     val groups = SKILL_GROUP_LABELS.mapNotNull { (kind, label) ->
         val skills = catalog.skills.filter { it.source?.kind == kind }
-        if (skills.isEmpty()) null else SkillPageSection.Skills(kind, label, skills)
+        val previews = if (kind == SkillRootKind.Bundled) {
+            builtIns.filterNot { ref -> skills.any { it.name == ref.id } }
+        } else emptyList()
+        if (skills.isEmpty() && previews.isEmpty()) null
+        else SkillPageSection.Skills(kind, label, skills, previews)
     }
     return if (catalog.errors.isEmpty()) groups else groups + SkillPageSection.Errors(catalog.errors)
+}
+
+private fun skillStatus(skill: Skill, catalog: SkillCatalog, builtIns: List<BuiltInSkillRef>,
+                        mode: SkillUse): String {
+    val ref = builtIns.firstOrNull { it.id == skill.name }
+    if (ref != null && skill.source?.kind == SkillRootKind.Bundled) return "v${ref.version} · ${mode.label}"
+    val shadowed = catalog.shadowedRoots[skill.name].orEmpty()
+    val labels = SKILL_GROUP_LABELS.filter { (kind, _) ->
+        kind in shadowed || (ref != null && kind == SkillRootKind.Bundled)
+    }.map { it.second }
+    return listOfNotNull(
+        if (mode == SkillUse.Available) manualOnlyLabel(skill) else mode.label,
+        if (labels.isNotEmpty()) "Takes priority over ${labels.joinToString()}" else null,
+    ).joinToString(" · ")
 }
 
 /** Root-row subtitle: the installed count, with broken skills called out. */
@@ -79,10 +109,6 @@ internal fun skillsAreEmpty(catalog: SkillCatalog?): Boolean =
 internal fun manualOnlyLabel(skill: Skill): String? =
     if (skill.disableModelInvocation) "manual only" else null
 
-/**
- * Settings -> Skills: the grouped catalog, or one skill's read-only detail. Installing
- * lives in SkillInstallDialog; this screen only lists and describes what is installed.
- */
 @Composable
 internal fun SkillsSettings(
     catalog: SkillCatalog?,
@@ -90,21 +116,37 @@ internal fun SkillsSettings(
     onSelect: (String) -> Unit,
     onLoadFiles: suspend (Skill) -> List<String>,
     onInstall: () -> Unit,
+    workspaceId: String? = null,
+    onPreferenceChanged: suspend () -> Unit = {},
 ) {
+    val index by produceState<BuiltInSkillIndex?>(null) { value = BuiltInSkillIndex.load() }
+    var preview by remember { mutableStateOf<BuiltInSkillRef?>(null) }
+    val builtIns = index?.entries.orEmpty()
+    var revision by remember { mutableStateOf(0) }
+    val changed: suspend () -> Unit = {
+        revision++
+        onPreferenceChanged()
+    }
+    preview?.let { ref ->
+        index?.let { SkillPreview(it, ref, changed) { preview = null } }
+    }
     val selected = catalog?.skills?.firstOrNull { it.name == selectedName }
     if (selected != null) {
-        SkillDetail(selected, onLoadFiles)
+        val bundled = builtIns.firstOrNull { selected.source?.kind == SkillRootKind.Bundled && it.id == selected.name }
+        SkillDetail(selected, onLoadFiles, bundled, workspaceId, changed) { preview = it }
     } else {
         val listing: @Composable (Modifier) -> Unit = { modifier ->
             when {
-                catalog == null -> DetailScroll(modifier) {
+                catalog == null || index == null -> DetailScroll(modifier) {
                     Text("Loading skills…", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                skillsAreEmpty(catalog) -> DetailScroll(modifier) {
+                skillsAreEmpty(catalog) && builtIns.isEmpty() -> DetailScroll(modifier) {
+                    Text("Built-in previews unavailable.")
                     UtilityFold(R.drawable.ic_info, "How to add skills", "No skills installed") { EmptySkills() }
                 }
-                else -> SkillsList(skillPageSections(catalog), onSelect, modifier)
+                else -> SkillsList(catalog, requireNotNull(index), workspaceId, revision,
+                    onSelect, { preview = it }, modifier)
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -133,14 +175,23 @@ private fun InstallRow(onInstall: () -> Unit) {
 
 @Composable
 private fun SkillsList(
-    sections: List<SkillPageSection>,
+    catalog: SkillCatalog,
+    index: BuiltInSkillIndex,
+    workspaceId: String?,
+    revision: Int,
     onSelect: (String) -> Unit,
+    onPreview: (BuiltInSkillRef) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val builtIns = index.entries
+    val context = LocalContext.current.applicationContext
+    val prefs = remember(context) { SkillPreferenceStore(context) }
+    val sections = remember(catalog, builtIns) { skillPageSections(catalog, builtIns) }
     LazyColumn(
         modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
     ) {
+        if (builtIns.isEmpty()) item { Text("Built-in previews unavailable.") }
         sections.forEach { section ->
             when (section) {
                 is SkillPageSection.Skills -> {
@@ -149,7 +200,22 @@ private fun SkillsList(
                             Modifier.padding(top = 16.dp, bottom = 4.dp))
                     }
                     items(section.skills, key = { "skill:${section.kind.name}:${it.name}" }) { skill ->
-                        SkillRow(skill) { onSelect(skill.name) }
+                        val mode = remember(skill, workspaceId, revision) { prefs.mode(prefs.key(skill, workspaceId)) }
+                        UtilityRow(R.drawable.ic_skills, skill.name, skillStatus(skill, catalog, builtIns, mode)) {
+                            onSelect(skill.name)
+                        }
+                    }
+                    items(section.previews, key = { "preview:${it.id}" }) { ref ->
+                        val hidden = catalog.skills.any { it.name == ref.id }
+                        val mode = remember(ref, revision) { prefs.mode(prefs.key(index.pickerEntry(ref), null)) }
+                        val detail = when {
+                            hidden -> "Preview only"
+                            mode == SkillUse.Disabled -> "Disabled"
+                            else -> "/${ref.id} · Manual only"
+                        }
+                        UtilityRow(R.drawable.ic_skills, ref.title, "v${ref.version} · $detail") {
+                            onPreview(ref)
+                        }
                     }
                 }
                 is SkillPageSection.Errors -> {
@@ -168,27 +234,24 @@ private fun SkillsList(
 }
 
 @Composable
-private fun SkillRow(skill: Skill, onOpen: () -> Unit) {
-    Column {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                .clickable(onClick = onOpen)
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            UtilityGlyph(R.drawable.ic_skills)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(skill.name, style = MaterialTheme.typography.bodyLarge)
-                manualOnlyLabel(skill)?.let { marker ->
-                    Text(marker, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+private fun SkillPreview(index: BuiltInSkillIndex, ref: BuiltInSkillRef,
+                         onChanged: suspend () -> Unit, onClose: () -> Unit) {
+    val body = produceState<String?>(null, index, ref) {
+        value = index.preview(ref)?.let(::displaySafeText) ?: "This preview is unavailable."
+    }.value ?: return
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(ref.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Built in · v${ref.version}", style = MaterialTheme.typography.labelMedium)
+                Text(ref.description, style = MaterialTheme.typography.titleSmall)
+                Text(body)
+                SkillUseControls(index.pickerEntry(ref), null, onChanged)
             }
-            Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(18.dp))
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-    }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
 }
 
 @Composable
@@ -215,11 +278,25 @@ private fun EmptySkills() {
 }
 
 @Composable
-private fun SkillDetail(skill: Skill, onLoadFiles: suspend (Skill) -> List<String>) {
-    var files by remember(skill.name) { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(skill.name) { files = onLoadFiles(skill) }
+private fun SkillDetail(
+    skill: Skill,
+    onLoadFiles: suspend (Skill) -> List<String>,
+    bundled: BuiltInSkillRef?,
+    workspaceId: String?,
+    onChanged: suspend () -> Unit,
+    onPreview: (BuiltInSkillRef) -> Unit,
+) {
+    var files by remember(skill) { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(skill) {
+        if (skill.source?.kind != SkillRootKind.Bundled) files = onLoadFiles(skill)
+    }
     DetailScroll {
-        UtilityLead(R.drawable.ic_skills, skill.name, manualOnlyLabel(skill))
+        UtilityLead(R.drawable.ic_skills, skill.name, manualOnlyLabel(skill)) {
+            if (bundled != null) {
+                RivetOutlinedButton(onClick = { onPreview(bundled) }) { Text("Preview") }
+            }
+        }
+        SkillUseControls(skill, workspaceId, onChanged)
         UtilityFold(R.drawable.ic_info, "Description") {
             Text(displaySafeText(skill.description))
             Text(displaySafeText(skill.source?.baseDir.orEmpty()), style = MaterialTheme.typography.bodySmall)
@@ -237,6 +314,37 @@ private fun SkillDetail(skill: Skill, onLoadFiles: suspend (Skill) -> List<Strin
             UtilityFold(R.drawable.ic_folder, "Bundled files") {
                 files.forEach { file -> Text(file) }
             }
+        }
+    }
+}
+
+@Composable
+private fun SkillUseControls(skill: Skill, workspaceId: String?, onChanged: suspend () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val prefs = remember(context) { SkillPreferenceStore(context) }
+    val key = prefs.key(skill, workspaceId)
+    val scope = rememberCoroutineScope()
+    var mode by remember(key) { mutableStateOf(prefs.mode(key)) }
+    var failed by remember(key) { mutableStateOf(false) }
+    val actual = if (skill.disableModelInvocation && mode == SkillUse.Available) SkillUse.Manual else mode
+    Text("Use: ${actual.label}")
+    if (failed) Text("Couldn't save the change.", color = MaterialTheme.colorScheme.error)
+    fun change(next: SkillUse) {
+        scope.launch {
+            failed = !prefs.save(key, next)
+            if (!failed) {
+                mode = next
+                onChanged()
+            }
+        }
+    }
+    Row {
+        if (actual != SkillUse.Disabled) TextButton(onClick = { change(SkillUse.Disabled) }) { Text("Disable") }
+        if (actual != SkillUse.Manual && skill.userInvocable) {
+            TextButton(onClick = { change(SkillUse.Manual) }) { Text("Manual only") }
+        }
+        if (actual != SkillUse.Available && !skill.disableModelInvocation) {
+            TextButton(onClick = { change(SkillUse.Available) }) { Text("Enable") }
         }
     }
 }

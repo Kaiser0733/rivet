@@ -17,6 +17,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.RandomAccessFile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -538,9 +539,12 @@ class SafWorkspaceTest {
         val entry = workspace.createFile(path("a"))
         provider.reportMetadata = false
         assertNull(workspace.stat(entry.path).size)
-        provider.nodes[entry.documentId]!!.bytes.writeBytes(byteArrayOf(0, 1))
+        val file = provider.nodes.getValue(entry.documentId).bytes
+        file.writeBytes(byteArrayOf(0, 1))
         failure(WorkspaceFailure.Reason.BINARY) { workspace.readTextFile(entry.path) }
-        provider.nodes[entry.documentId]!!.bytes.writeBytes(ByteArray(WorkspaceText.MAX_BYTES + 1))
+        RandomAccessFile(file, "rw").use { it.setLength(WorkspaceText.MAX_BYTES + 1L) }
+        assertEquals(WorkspaceText.MAX_BYTES + 1L, file.length())
+        assertNull(workspace.stat(entry.path).size)
         failure(WorkspaceFailure.Reason.TOO_LARGE) { workspace.readTextFile(entry.path) }
     }
     @Test fun editsOverOneMiBSucceedAndReturnALargeFileWarning() = runBlocking {

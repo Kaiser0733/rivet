@@ -7,6 +7,7 @@ import com.kaiser.rivet.agent.AgentToolEffect
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.BasicAutonomyRisk
 import com.kaiser.rivet.agent.PreparedAgentTool
+import com.kaiser.rivet.agent.requireCurrentAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -35,13 +36,16 @@ internal class BrowserUploadTool(private val app: Context, private val source: B
             reviewed.forEach { append("\n${JsonPrimitive(it.path)} (${it.size} bytes, ${it.mime})") }
         }
         return PreparedAgentTool(call, AgentApprovalRequest(call, "Upload these files?", detail),
-            effect = AgentToolEffect.BrowserAction, basicAutonomyRisk = BasicAutonomyRisk.Elevated) {
+            effect = AgentToolEffect.BrowserAction, basicAutonomyRisk = BasicAutonomyRisk.Elevated,
+            requiresNativeConsent = true, validateTarget = { session.uploadTargetStillSelected(target) }) {
+            requireCurrentAction()
             val store = BrowserUploadStore.get(app)
             val batch = store.reserve(reviewed)
             try {
                 withContext(Dispatchers.IO) {
                     store.prepareDirectory()
                     for ((record, approved) in batch.records.zip(reviewed)) {
+                        requireCurrentAction()
                         val current = try {
                             record.file.outputStream().use { source.read(approved.path, it, approved.size) }
                         } catch (e: BrowserFailure) {

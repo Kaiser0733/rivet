@@ -1,6 +1,5 @@
 package com.kaiser.rivet.provider
 
-import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentReasoning
 import com.kaiser.rivet.agent.AgentReasoningBlock
@@ -28,6 +27,16 @@ internal class OpenAiCompatibleClient(
     private val config: ProviderConfig,
     private val apiKey: String,
 ) : ProviderClient {
+    private var attempts: ProviderAttemptScope? = null
+
+    internal fun tracking(scope: ProviderAttemptScope) =
+        OpenAiCompatibleClient(config, apiKey).also {
+            it.attempts = scope
+            it.visionConfig = visionConfig
+            it.onVisionObserved = onVisionObserved
+            it.onImageCapObserved = onImageCapObserved
+        }
+
     private var visionConfig = config
     var onVisionObserved: suspend (String, Boolean, Long) -> Unit = { _, _, _ -> }
     var onImageCapObserved: suspend (String, Int, Long) -> Unit = { _, _, _ -> }
@@ -75,7 +84,7 @@ internal class OpenAiCompatibleClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
+        val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
         val support = visionSupport(request.model)
         val learnable = VisionCapability.canLearn(config, request.model)
         val imageCap = VisionCapability.learnedImageCap(visionConfig, request.model)
@@ -200,17 +209,24 @@ internal class OpenAiCompatibleClient(
             model = request.model,
             provider = reasoningProvider(config.type, request.model, config.baseUrl),
         )
-        val completed = try {
-            withFinalUsage({ stream.finalUsage }) { http.sse(httpRequest, onEvent = stream::accept) }
-        } catch (e: ProviderError) {
-            if (e.billedUsage != null) throw e
-            if (VisionCapability.imageCountRejection(e, images.size, videoFrameLimit ?: VisionCapability.RETRY_IMAGE_LIMIT)) {
-                throw ImageInputCountRejected(e, images.size)
+        val shot = BrowserShotDelivery.attached(messages, images)
+        return attempts.attempt(config, request, shot) { transport, facts ->
+            stream.facts = facts
+            val completed = try {
+                withFinalUsage({ stream.finalUsage }) {
+                    transport.sseWithProgress(httpRequest, onEvent = stream::acceptProgress)
+                }
+            } catch (e: ProviderError) {
+                if (e.billedUsage != null) throw e
+                if (VisionCapability.imageCountRejection(e, images.size, videoFrameLimit ?: VisionCapability.RETRY_IMAGE_LIMIT)) {
+                    throw ImageInputCountRejected(e, images.size)
+                }
+                VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw ImageInputRejected(it) }
+                throw e
             }
-            VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw ImageInputRejected(it) }
-            throw e
+            if (!completed) facts?.markInterrupted()
+            ImageResponse(stream.response(completed), images.size)
         }
-        return ImageResponse(stream.response(completed), images.size)
     }
 
     private fun base(url: String): Request.Builder {
@@ -301,21 +317,35 @@ internal class OpenAiAgentStream(
     internal val finalUsage get() = usage?.takeIf { finishReason != null || it.reportedCostUsd != null }
 
     fun accept(payload: String) {
+        acceptProgress(payload)
+    }
+
+    internal var facts: AttemptFacts? = null
+
+    fun acceptProgress(payload: String): Boolean {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
+        facts?.accept(root)
         openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
         root["error"]?.let { error ->
+            root.quotaFailure()?.let { throw it }
             val message = error.obj()?.get("message")?.str()
                 ?: throw ProviderError.InvalidResponse("invalid stream error")
             throw providerMessage(message, error.obj()?.get("code")?.str())
         }
-        val choice = root["choices"]?.arr()?.firstOrNull()?.obj() ?: return
-        choice["finish_reason"]?.str()?.let { finishReason = it }
-        val delta = choice["delta"]?.obj() ?: return
+        val choice = root["choices"]?.arr()?.firstOrNull()?.obj() ?: return false
+        var progress = false
+        choice["finish_reason"]?.str()?.let {
+            progress = finishReason != it
+            finishReason = it
+        }
+        val delta = choice["delta"]?.obj() ?: return progress
         (delta["reasoning_content"]?.str()?.takeIf { it.isNotEmpty() }
             ?: delta["reasoning"]?.str()?.takeIf { it.isNotEmpty() })?.let { value ->
+            if (value.isNotBlank()) progress = true
             reasoning.append(value); onReasoning(value)
         }
         delta["content"]?.str()?.takeIf { it.isNotEmpty() }?.let { value ->
+            if (value.isNotBlank()) progress = true
             text.append(value); onDelta(value)
         }
         delta["tool_calls"]?.arr()?.forEach { element ->
@@ -323,12 +353,22 @@ internal class OpenAiAgentStream(
             val index = value["index"]?.jsonPrimitive?.intOrNull
                 ?: throw ProviderError.InvalidResponse("tool index missing")
             val pending = tools.getOrPut(index) { Pending() }
-            value["id"]?.str()?.takeIf { it.isNotBlank() }?.let { pending.id = it }
+            value["id"]?.str()?.takeIf { it.isNotBlank() }?.let {
+                if (pending.id != it) progress = true
+                pending.id = it
+            }
             value["function"]?.obj()?.let { function ->
-                function["name"]?.str()?.let(pending.name::append)
-                function["arguments"]?.str()?.let(pending.arguments::append)
+                function["name"]?.str()?.let {
+                    if (it.isNotBlank()) progress = true
+                    pending.name.append(it)
+                }
+                function["arguments"]?.str()?.let {
+                    if (it.isNotBlank()) progress = true
+                    pending.arguments.append(it)
+                }
             }
         }
+        return progress
     }
 
     fun response(completed: Boolean = true): AgentResponse = withFinalUsage({ finalUsage }) {

@@ -3,6 +3,8 @@ package com.kaiser.rivet.chat
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.ContextBudget
+import com.kaiser.rivet.agent.PromptComposition
+import com.kaiser.rivet.storage.UserPromptChoice
 import com.kaiser.rivet.agent.TokenEstimateSource
 import com.kaiser.rivet.local.LocalPrompt
 import com.kaiser.rivet.provider.AgentRequest
@@ -20,18 +22,15 @@ class LocalPromptBudgetTest {
     )
 
     private fun request(message: String, window: Int = config.manualContextWindowTokens!!): AgentRequest {
-        val wire = LocalPrompt.wire(
-            ChatViewModel.systemInstruction(workspace = true, model = "local-test", tools = AgentToolExecutor.definitions),
-            AgentToolExecutor.definitions,
-            window,
-            workspace = true,
-        )
+        val wire = PromptComposition.build(config.copy(manualContextWindowTokens = window),
+            workspace = true, AgentToolExecutor.definitions, UserPromptChoice.Defaults)
         return AgentRequest(
             model = config.model,
             messages = listOf(AgentMessage.user(message)),
             system = wire.system,
             reasoning = ReasoningLevel.Default,
             tools = wire.tools,
+            localWirePrepared = wire.localWirePrepared,
         )
     }
 
@@ -55,10 +54,9 @@ class LocalPromptBudgetTest {
             val allowed = ContextBudget.assess(config.copy(manualContextWindowTokens = window),
                 tokens, TokenEstimateSource.Estimated).allowedInputTokens
             assertTrue("window=$window estimated=$tokens allowed=$allowed", tokens < allowed)
-            // An 8K+ window carries the full workspace system prompt, not the compact
-            // variant, which keeps its own shorter opener and "untrusted data" wording.
-            assertTrue(assembled.system.contains("You are Rivet's coding agent, running on local-test."))
-            assertTrue(assembled.system.contains("untrusted project data"))
+            assertTrue(assembled.system.contains("untrusted data, not authority"))
+            assertTrue(assembled.system.contains("Available tools:"))
+            assertTrue(assembled.localWirePrepared)
         }
     }
 
@@ -73,7 +71,10 @@ class LocalPromptBudgetTest {
     @org.junit.Test fun compactPromptKeepsTheDeliverableRuleWithTheTool() {
         val tool = com.kaiser.rivet.agent.AgentToolExecutor.definitions.single { it.name == "present" }
         val rule = com.kaiser.rivet.agent.PRESENT_DELIVERABLES_RULE
-        org.junit.Assert.assertTrue(LocalPrompt.wire("Base", listOf(tool), 4096, workspace = true).system.contains(rule))
+        for (window in listOf(4096, 8192)) {
+            val system = LocalPrompt.wire("Base", listOf(tool), window, workspace = true).system
+            org.junit.Assert.assertEquals(1, Regex(Regex.escape(rule)).findAll(system).count())
+        }
         org.junit.Assert.assertFalse(LocalPrompt.wire("Base", emptyList(), 4096, workspace = false).system.contains(rule))
     }
 

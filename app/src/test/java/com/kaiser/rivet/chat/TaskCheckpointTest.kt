@@ -7,6 +7,8 @@ import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.ContextBudget
+import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.TaskCheckpoint
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.provider.AgentRequest
@@ -17,10 +19,14 @@ import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.TestResult
+import com.kaiser.rivet.provider.withManualContextWindow
 import com.kaiser.rivet.provider.withManualMaxOutputTokens
 import com.kaiser.rivet.storage.ContextAttempt
 import com.kaiser.rivet.storage.ContextEstimate
 import com.kaiser.rivet.storage.ContextStore
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,14 +69,14 @@ class TaskCheckpointTest {
         assertFalse(recalled.contains(wrong.match))
     }
 
-    @Test fun compactionProducesTheSameSixSectionsForCloudAndLocal() = runBlocking {
+    @Test fun compactionUsesTheSameSchemaButOmitsEmptySectionsForCloudAndLocal() = runBlocking {
         val headings = listOf("GOAL", "DECISIONS + WHY", "CONSTRAINTS & PREFERENCES",
             "STATE", "OPEN THREADS", "EXACT VALUES")
         for (type in listOf(ProviderType.Gemini, ProviderType.Local)) {
             val provider = SummaryProvider("""{"OPEN THREADS":["Verify"]}""")
             val summary = checkpoint(preparation(provider, type).prepare(history("Fix the crash")))
             for (heading in headings) {
-                assertTrue(summary.contains("\n$heading\n"))
+                assertEquals(heading == "GOAL" || heading == "OPEN THREADS", summary.contains("\n$heading\n"))
                 assertTrue(provider.requests.single().system.contains("\"$heading\""))
             }
         }
@@ -88,7 +94,7 @@ class TaskCheckpointTest {
         assertFalse(second.contains("Different paraphrase"))
     }
 
-    @Test fun secondCompactionKeepsPriorDecisionsAndMarksSupersededOnes() = runBlocking {
+    @Test fun secondCompactionKeepsPriorDecisionsAndArchivesSupersededOnes() = runBlocking {
         val provider = SummaryProvider(
             """{"DECISIONS + WHY":["Use SQLite because it is local","Use A because it is simpler"],"CONSTRAINTS & PREFERENCES":["Keep paths exact"]}""",
             """{"DECISIONS + WHY":["SUPERSEDED: Use A because it is simpler","Use B because A failed"]}""",
@@ -96,7 +102,7 @@ class TaskCheckpointTest {
         val (_, lastSummary) = twoCompactions(provider, "Fix the crash")
 
         assertTrue(lastSummary.contains("Use SQLite because it is local"))
-        assertTrue(lastSummary.contains("SUPERSEDED: Use A because it is simpler"))
+        assertFalse(lastSummary.contains("Use A because it is simpler"))
         assertTrue(lastSummary.contains("Use B because A failed"))
         assertTrue(lastSummary.contains("Keep paths exact"))
         val secondInput = provider.requests[1].messages.single().text
@@ -155,6 +161,120 @@ class TaskCheckpointTest {
         assertFalse(input.contains("M".repeat(100)))
     }
 
+    private fun largeManual(store: ProjectionStore, provider: ProviderClient,
+                            redactions: List<String> = emptyList()): ContextPreparation {
+        val config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Fixture",
+            "https://example.invalid", "large").withManualContextWindow(1_050_000)
+        return ContextPreparation(store, "session", provider, config, "turn", "",
+            useRequestEstimate = true, redactions = redactions) { messages, _ ->
+            AgentRequest("large", modelMessages(messages), "S".repeat(18_000), ReasoningLevel.Default, emptyList())
+        }
+    }
+
+    @Test fun maskedTargetsCannotLeakAtEitherPreviewBoundaryAndPartialGroupsDoNotAuthorizeTrim() = runBlocking {
+        val secret = "opaqueVALUE-test-only"
+        val calls = (0 until 24).map { i ->
+            val path = "p".repeat(if (i == 0) 1192 else 152) + secret
+            AgentToolCall("read$i", "read_file", """{"path":"$path"}""")
+        }
+        val history = buildList {
+            add(AgentMessage.user("Inspect these"))
+            add(AgentMessage.assistant("", calls))
+            add(AgentMessage.tools(calls.map { AgentToolResult(it.id, it.name,
+                "not found " + "x".repeat(11_000), error = true) }))
+            repeat(16) { add(AgentMessage.assistant("Finding $it " + "y".repeat(18_000))) }
+            add(AgentMessage.user("Continue"))
+            add(AgentMessage.assistant("Done"))
+        }
+        val provider = SummaryProvider("""{"STATE":["Reviewed"]}""")
+        val store = ProjectionStore()
+        val prep = largeManual(store, provider, listOf(secret))
+        prep.prepare(history, force = true, reason = "manual")
+        val text = provider.requests.single().messages.single().text
+        assertFalse("registered values must be masked before clipping", "opaque" in text)
+        assertTrue("each result status must reach the helper", text.lineSequence()
+            .count { it.startsWith("TOOL RESULT: read_file error") } == calls.size)
+        assertFalse("a body omitted from a digest must remain in the archive", store.covered)
+        assertTrue(TaskCheckpoint.previous(prep.summary).omitted)
+    }
+
+    @Test fun multilingualDigestKeepsCurrentMemoryAndTheNextRequestPrefix() = runBlocking {
+        val secret = "opaqueVALUE-test-only"
+        val path = "p".repeat(152) + secret
+        val rows = buildList {
+            addAll(GoalMemoryContext.updates(emptyList(), "project", null, "- old-memory"))
+            add(AgentMessage.user("Keep all file names intact."))
+            add(AgentMessage.assistant("", listOf(AgentToolCall("read", "read_file", """{"path":"$path"}"""))))
+            add(AgentMessage.tools(listOf(AgentToolResult("read", "read_file", "blocked", error = true))))
+            repeat(180) { i -> add(AgentMessage.assistant("row-$i " + "हिंदी📝".repeat(400) + " end-$i")) }
+            addAll(GoalMemoryContext.updates(emptyList(), "project", null, "- current-memory"))
+            add(AgentMessage.user("Continue"))
+            add(AgentMessage.assistant("Reviewed"))
+        }
+        val provider = SummaryProvider(*Array(10) { """{"STATE":["Reviewed"]}""" })
+        val store = ProjectionStore()
+        val prep = largeManual(store, provider, listOf(secret))
+        val before = prep.requestFor(rows)
+        val active = prep.prepare(rows, force = true, reason = "manual")
+        val after = prep.requestFor(active)
+        val next = prep.requestFor(active + AgentMessage.user("Next"))
+        assertEquals(before.system, after.system)
+        assertEquals(after.messages, next.messages.dropLast(1))
+        assertEquals(1, after.messages.count { "current-memory" in it.text })
+        assertFalse(after.messages.any { "old-memory" in it.text })
+        assertEquals(1, provider.requests.size)
+        val digest = provider.requests.single().messages.single().text
+        assertTrue(digest.toByteArray().size <= 96 * 1024)
+        assertEquals(digest, digest.toByteArray().decodeToString())
+        assertTrue("row-0 " in digest && " end-0" in digest && "blocked" in digest)
+        assertFalse("opaque" in digest)
+        assertFalse(store.covered)
+    }
+
+    @Test fun cancellationDuringTheLastHelperCannotCommitItsReply() = runBlocking {
+        val history = listOf(AgentMessage.user("Inspect"), AgentMessage.assistant("x".repeat(450_000)),
+            AgentMessage.user("Continue"))
+        val provider = SummaryProvider("""{"STATE":["Reviewed"]}""").apply { cancelOnReply = true }
+        val store = ProjectionStore()
+        val prep = largeManual(store, provider)
+        val job = launch { prep.prepare(history, force = true, reason = "manual") }
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(1, provider.requests.size)
+        assertFalse(store.committed)
+        assertTrue(prep.summary.isEmpty())
+    }
+
+    @Test fun largeLastToolResultIsPartOfTheFloorNotAnExcuseToLeaveAllHistory() = runBlocking {
+        val history = buildList {
+            repeat(45) { add(AgentMessage.assistant("Finding $it " + "x".repeat(11_000))) }
+            add(AgentMessage.user("Read the complete file"))
+            add(AgentMessage.assistant("", listOf(AgentToolCall("read", "read_file", "{}"))))
+            add(AgentMessage.tools(listOf(AgentToolResult("read", "read_file", "x".repeat(260_000)))))
+        }
+        val provider = SummaryProvider("""{"STATE":["Reviewed"]}""")
+        val prep = largeManual(ProjectionStore(), provider)
+        val next = prep.prepare(history, force = true, reason = "manual")
+        assertTrue(next.takeLast(3) == history.takeLast(3))
+        assertTrue("the old work still has room to shrink", prep.footprint(next) in 80_001L..100_000L)
+    }
+
+    @Test fun aTrailingMemorySnapshotDoesNotMakeTheNewestToolPairDisposable() = runBlocking {
+        val rows = buildList {
+            repeat(45) { add(AgentMessage.assistant("Finding $it " + "x".repeat(11_000))) }
+            add(AgentMessage.user("Read the complete file"))
+            add(AgentMessage.assistant("", listOf(AgentToolCall("read", "read_file", "{}"))))
+            add(AgentMessage.tools(listOf(AgentToolResult("read", "read_file", "x".repeat(260_000)))))
+        }
+        val history = rows + GoalMemoryContext.updates(rows, "project", null, "- current-memory")
+        val provider = SummaryProvider("""{"STATE":["Reviewed"]}""")
+        val prep = largeManual(ProjectionStore(), provider)
+        val next = prep.prepare(history, force = true, reason = "manual")
+        assertTrue("logical last tool result was stubbed", next.takeLast(3) == rows.takeLast(3))
+        assertTrue(prep.requestFor(next).messages.any { "current-memory" in it.text })
+        assertTrue(prep.footprint(next) in 80_001L..100_000L)
+    }
+
     private fun preparation(provider: ProviderClient, type: ProviderType = ProviderType.Gemini): ContextPreparation {
         val endpoint = "https://example.invalid"
         val base = ProviderConfig("test", type, "Test", endpoint, "small",
@@ -166,9 +286,14 @@ class TaskCheckpointTest {
     }
 
     private class ProjectionStore : ContextStore {
+        var committed = false
+        var covered = false
         override suspend fun compact(expected: List<AgentMessage>, retained: List<AgentMessage>, summary: String,
-                                     attempt: ContextAttempt?, expectedSessionId: String?, summaryCoversRemoved: Boolean) =
-            ProjectContext.projection(expected, retained, summary)
+                                     attempt: ContextAttempt?, expectedSessionId: String?, summaryCoversRemoved: Boolean): List<AgentMessage> {
+            committed = true
+            covered = summaryCoversRemoved
+            return ProjectContext.projection(expected, retained, summary)
+        }
 
         override suspend fun recordContextFailure(sessionId: String, attempt: ContextAttempt) = Unit
 
@@ -187,6 +312,7 @@ class TaskCheckpointTest {
     private class SummaryProvider(vararg responses: String) : ProviderClient {
         private val responses = responses.toList()
         val requests = mutableListOf<AgentRequest>()
+        var cancelOnReply = false
 
         override suspend fun listModels(): List<ModelInfo> = emptyList()
         override suspend fun testConnection() = TestResult(true, "ok")
@@ -197,6 +323,7 @@ class TaskCheckpointTest {
             val text = if (request.system.contains("\"GOAL\"")) responses[requests.lastIndex]
                 else """{"objective":"Paraphrased task","decisions":["Use B because A failed"]}"""
             onDelta(text)
+            if (cancelOnReply) currentCoroutineContext().cancel()
             return AgentResponse(text = text)
         }
     }

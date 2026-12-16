@@ -2,6 +2,7 @@ package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentUsage
+import java.time.Instant
 import kotlin.random.Random
 
 sealed class ProviderError(message: String) : Exception(message) {
@@ -17,7 +18,14 @@ sealed class ProviderError(message: String) : Exception(message) {
     class Forbidden(val detail: String? = null) : ProviderError("forbidden")
     class RateLimited(val retryAfterMs: Long? = null) : ProviderError("rate limited")
     class ResourceExhausted(val retryAfterMs: Long? = null) : ProviderError("resource exhausted")
-    class UsageLimit : ProviderError("provider usage limit")
+    class UsageLimit(
+        internal val windowMinutes: Long? = null,
+        internal val resetAt: Instant? = null,
+    ) : ProviderError("provider usage limit") {
+        companion object {
+            internal const val TITLE = "Usage limit reached"
+        }
+    }
     class ContextOverflow(
         val reportedLimitTokens: Int? = null,
         val attemptedTokens: Long? = null,
@@ -26,15 +34,14 @@ sealed class ProviderError(message: String) : Exception(message) {
     class OutputLimitExceeded(
         val reportedLimitTokens: Int? = null,
         val attemptedTokens: Long? = null,
+        val canClamp: Boolean = true,
     ) : ProviderError("output limit exceeded")
     class ModelNotFound(val model: String) : ProviderError("model not found: $model")
     class UnsupportedEndpoint : ProviderError("endpoint not supported")
     class UnsupportedConfiguration : ProviderError("unsupported generation configuration")
     class MalformedUrl(val url: String) : ProviderError("malformed url")
     class Network(val reason: String) : ProviderError("network: $reason")
-    // "socket" = nothing arrived at all (transport idle timeout); "progress" = lines
-    // arrived but no data payload for the progress budget. They read the same to the
-    // user, so the difference has to be recorded here to be diagnosable at all.
+    // Socket inactivity and absence of stream progress are diagnosed separately.
     class Timeout(val stage: String = "idle") : ProviderError("timeout")
     class InvalidResponse(val detail: String, val userText: String? = null) : ProviderError("invalid response: $detail")
     class IncompleteGeneration(
@@ -46,7 +53,11 @@ sealed class ProviderError(message: String) : Exception(message) {
         val isLengthCut: Boolean
             get() = reason in setOf("length", "max_tokens", "MAX_TOKENS", "max_output_tokens")
     }
-    class ResponseTooLarge : ProviderError("provider response exceeded Rivet's size limit")
+    class ResponseTooLarge(val event: Boolean = false) : ProviderError("provider response exceeded Rivet's size limit") {
+        internal var browserShotPath: String? = null
+        val limitText get() = if (event) "A reply event exceeded Rivet's 128 KiB limit."
+            else "This reply hit Rivet's 16 MB response limit."
+    }
     class ContextUnfit(val model: String? = null) : ProviderError("context does not fit this model")
     class Server(val status: Int, val detail: String? = null, val retryAfterMs: Long? = null) : ProviderError("server error: $status")
     object EmptyResponse : ProviderError("empty response")
@@ -59,30 +70,35 @@ sealed class ProviderError(message: String) : Exception(message) {
         is Forbidden -> "The provider rejected access for this key." + said(detail)
         is RateLimited -> "Rate limited by the provider. Wait a moment and try again."
         is ResourceExhausted -> "The provider's request capacity is exhausted. Wait before trying again or choose another model."
-        is UsageLimit -> "The provider account has reached its usage limit. Check its billing or usage settings."
+        is UsageLimit -> description()
         is ContextOverflow -> "The model's context is full. Rivet could not reduce this request enough to continue."
-        is OutputLimitExceeded -> "The model's output limit is lower than Rivet requested. Rivet will use the smaller limit next time."
+        is OutputLimitExceeded -> if (canClamp)
+            "The model's output limit is lower than Rivet requested. Rivet will use the smaller limit next time."
+        else "ChatGPT rejected the output limit. Rivet can't lower it on this connection."
         is ModelNotFound -> "Model \"$model\" was not found by this provider."
         is UnsupportedEndpoint -> "This endpoint is not supported by the provider."
         is UnsupportedConfiguration -> "This model's output limit is too small for manual thinking. Select a model with a larger output limit or set reasoning to Provider default."
         is MalformedUrl -> "The base URL is not a valid URL."
         is Network -> when (reason) {
-            "dns" -> "Couldn't resolve the provider host. This can be temporary. Check your connection and try again. If it keeps happening, check the base URL."
-            "connect" -> "Could not connect to the provider."
-            "tls" -> "The TLS connection to the provider failed."
+            "dns" -> "Request not sent: couldn't resolve the provider host. This can be temporary. Check your connection and try again. If it keeps happening, check the base URL."
+            "connect" -> "Request not sent: couldn't connect to the provider. Check your connection and retry."
+            "tls" -> "The secure connection failed. $UNCERTAIN_DELIVERY"
             "permission" -> "Android blocked network access for Rivet."
-            else -> "The network request failed."
+            else -> "Connection lost. $UNCERTAIN_DELIVERY"
         }
-        is Timeout -> "The provider took too long to respond."
+        is Timeout -> "The provider didn't respond in time. $UNCERTAIN_DELIVERY"
         is InvalidResponse -> userText ?: "The provider returned a response Rivet could not parse."
         is IncompleteGeneration -> "The model stopped before finishing its response. Try again or choose another model."
-        is ResponseTooLarge -> "This reply hit Rivet's 16 MB response limit. Ask the model to write or edit the file in smaller parts."
+        is ResponseTooLarge -> "$limitText Ask the model to reply in smaller parts."
         is ContextUnfit -> "This conversation no longer fits the selected model's context window. Choose a model with a larger window, or start a new conversation. Your original transcript is kept."
         is Server -> "Provider server error (HTTP $status)." + said(detail)
         EmptyResponse -> "The provider returned an empty response."
         is ProviderMessage -> "The model provider couldn't complete this request. Try again or check its settings."
     }
 }
+
+private const val UNCERTAIN_DELIVERY = "The provider may have received this request. Rivet didn't resend it. " +
+    "Check progress first. Retry sends another request and you may be charged twice."
 
 // One shape for quoting the provider's own words, so every banner reads the same way.
 private fun said(detail: String?): String =
@@ -95,11 +111,10 @@ internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
         is ProviderError.RateLimited -> retryAfterMs
         is ProviderError.ResourceExhausted -> retryAfterMs
         is ProviderError.Server -> retryAfterMs
-        is ProviderError.Timeout, ProviderError.EmptyResponse -> null
-        is ProviderError.Network -> {
-            if (reason == "permission" || reason == "tls") return null
-            null
-        }
+        ProviderError.EmptyResponse -> null
+        // A reset or timeout can hide an accepted, billable POST. Retry only
+        // connection failures that happened before dispatch.
+        is ProviderError.Network -> if (reason == "connect" || reason == "dns") null else return null
         else -> return null
     }
     if (retryAfter != null && retryAfter > 0) return retryAfter.takeIf { it <= 10_000 }

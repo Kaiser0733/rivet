@@ -5,6 +5,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 
 @Serializable
 internal data class TaskCheckpoint(
@@ -19,6 +20,9 @@ internal data class TaskCheckpoint(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("OMITTED") val omitted: Boolean = false,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("CURRENT SNAPSHOT") val snapshot: Boolean = false,
 ) {
     fun merge(update: TaskCheckpoint, pinnedGoal: String): TaskCheckpoint {
         val threads = safeItems(update.openThreads)
@@ -27,12 +31,13 @@ internal data class TaskCheckpoint(
         val archive = (safeItems(update.archiveIndex).map { it.take(120) } + archiveIndex).distinct()
         return TaskCheckpoint(
             goal = pinnedGoal,
-            decisions = mergeItems(decisions, update.decisions),
+            decisions = mergeItems(if (update.snapshot) emptyList() else decisions, update.decisions)
+                .distinctBy { it.trim().removeSuffix(".") },
             constraints = mergeItems(constraints, update.constraints),
-            state = (state + safeItems(update.state)).distinct(),
-            openThreads = (openThreads.filterNot { it in resolved } +
+            state = mergeItems(if (update.snapshot) emptyList() else state, update.state),
+            openThreads = (openThreads.filterNot { update.snapshot || it in resolved || it.startsWith(RESOLVED) } +
                 threads.filterNot { it.startsWith(RESOLVED) }).distinct(),
-            exactValues = (exactValues + safeItems(update.exactValues)).distinct(),
+            exactValues = mergeItems(if (update.snapshot) emptyList() else exactValues, update.exactValues),
             userQuotes = userQuotes,
             archiveIndex = archive.take(8),
             omitted = omitted || archive.size > 8,
@@ -47,11 +52,11 @@ internal data class TaskCheckpoint(
             }
             .filter { it.isNotBlank() && it.toByteArray(Charsets.UTF_8).size <= 320 && AgentContext.redact(it) == it }
         val candidates = (lines + userQuotes.asSequence()).distinct().toList()
-        val (pinned, recent) = candidates.partition { line ->
+        val pinned = candidates.filter { line ->
             !line.trimEnd().endsWith('?') && pinnedQuote.containsMatchIn(line)
         }
-        val quotes = pinned + recent
-        return copy(userQuotes = quotes.take(16), omitted = omitted || quotes.size > 16)
+        // Casual requests and expired deadlines are searchable in the original chat.
+        return copy(userQuotes = pinned.take(16), omitted = omitted || pinned.size > 16)
     }
 
     fun fit(maxBytes: Int): TaskCheckpoint? {
@@ -69,21 +74,27 @@ internal data class TaskCheckpoint(
             }
             return candidate
         }
-        for (first in 1 until state.size) {
-            val candidate = copy(state = state.drop(first), omitted = true)
-            if (candidate.encode().toByteArray(Charsets.UTF_8).size <= maxBytes) return candidate
+        var low = 1
+        var high = state.size
+        while (low < high) {
+            val middle = (low + high) / 2
+            val candidate = copy(state = state.drop(middle), omitted = true)
+            if (candidate.encode().toByteArray(Charsets.UTF_8).size <= maxBytes) high = middle
+            else low = middle + 1
         }
-        return withoutState
+        return copy(state = state.drop(low), omitted = true)
     }
 
     fun encode(): String = json.encodeToString(serializer(), this)
 
     fun modelText(): String = buildString {
         if (omitted) append("Some older checkpoint details were omitted.\n\n")
-        append("GOAL\n").append(goal).append('\n')
+        if (goal.isNotBlank()) append("GOAL\n").append(goal).append('\n')
         fun section(heading: String, items: List<String>) {
+            val shown = items.filterNot { it.isBlank() || it.startsWith(SUPERSEDED) || it.startsWith(RESOLVED) }
+            if (shown.isEmpty()) return
             append('\n').append(heading).append('\n')
-            items.forEach { append("- ").append(it).append('\n') }
+            shown.forEach { append("- ").append(it).append('\n') }
         }
         section("DECISIONS + WHY", decisions)
         section("CONSTRAINTS & PREFERENCES", constraints)
@@ -98,8 +109,7 @@ internal data class TaskCheckpoint(
         val incoming = safeItems(updates)
         val superseded = incoming.filter { it.startsWith(SUPERSEDED) }
             .map { it.removePrefix(SUPERSEDED) }.toSet()
-        val carried = previous.map { if (it in superseded) "$SUPERSEDED$it" else it }
-        return (carried + incoming.filterNot { it.startsWith(SUPERSEDED) }).distinct()
+        return (previous + incoming).filterNot { it in superseded || it.startsWith(SUPERSEDED) }.distinct()
     }
 
     companion object {
@@ -110,14 +120,33 @@ internal data class TaskCheckpoint(
 
         private fun safeItems(items: List<String>) = items.map(AgentContext::redact).filter(String::isNotBlank)
 
-        fun parse(raw: String): TaskCheckpoint? {
+        fun historical(content: String): String =
+            "Historical checkpoint (time unknown; not current; live observations supersede it).\n" +
+                (parse(content)?.modelText() ?: content)
+
+        // Keep the persisted checkpoint at 8 KiB. Allow one bounded response to be
+        // fitted locally, rather than rejecting a whole valid reply a few bytes over.
+        const val REPLY_BYTES = 4 * TaskState.MAX_BYTES
+
+        fun parse(raw: String): TaskCheckpoint? = decode(raw, TaskState.MAX_BYTES)
+
+        fun parseReply(raw: String): TaskCheckpoint? = decode(raw, REPLY_BYTES)
+
+        private fun decode(raw: String, limit: Int): TaskCheckpoint? {
+            if (raw.length > limit + 32) return null
             val text = raw.trim().let { value ->
                 if (value.startsWith("```")) value.substringAfter('\n', "").substringBeforeLast("```").trim()
                 else value
             }
-            if (text.toByteArray(Charsets.UTF_8).size > TaskState.MAX_BYTES) return null
-            return try { json.decodeFromString(serializer(), text) }
-            catch (_: IllegalArgumentException) { null }
+            if (text.toByteArray(Charsets.UTF_8).size > limit) return null
+            return try {
+                val parsed = json.decodeFromString(serializer(), text)
+                if (!parsed.snapshot) return parsed
+                val keys = json.parseToJsonElement(text).jsonObject.keys
+                // A partial or old-style delta must never clear whole sections.
+                if (keys.containsAll(listOf("DECISIONS + WHY", "STATE", "OPEN THREADS", "EXACT VALUES"))) parsed
+                else parsed.copy(snapshot = false)
+            } catch (_: IllegalArgumentException) { null }
         }
 
         fun previous(raw: String): TaskCheckpoint {

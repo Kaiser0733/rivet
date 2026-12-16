@@ -25,17 +25,31 @@ class TermuxVisibilityTest {
         val packages = (queries.item(0) as Element).getElementsByTagName("package")
         val names = (0 until packages.length)
             .map { (packages.item(it) as Element).getAttribute("android:name") }
-        assertEquals(listOf("com.termux"), names)
+        assertEquals(listOf("com.kaiser.rivet.browser", "com.termux"), names)
     }
 
     @Test fun theTermuxResultReceiptHasNoPublicAndroidEntryPoint() {
         val root = DocumentBuilderFactory.newInstance().newDocumentBuilder()
             .parse(manifest).documentElement
         val receivers = root.getElementsByTagName("receiver")
-        assertEquals(1, receivers.length)
-        val receiver = receivers.item(0) as Element
-        assertEquals(".runtime.TermuxResultReceiver", receiver.getAttribute("android:name"))
-        assertEquals("false", receiver.getAttribute("android:exported"))
+        val entries = (0 until receivers.length).map { receivers.item(it) as Element }
+        assertEquals(2, entries.size)
+        val byName = entries.associateBy { it.getAttribute("android:name") }
+        assertEquals(setOf(".runtime.TermuxResultReceiver", ".alarm.ModelAlarmReceiver"), byName.keys)
+        for (entry in entries) assertEquals("false", entry.getAttribute("android:exported"))
+        val receiver = byName.getValue(".runtime.TermuxResultReceiver")
         assertEquals(0, receiver.getElementsByTagName("intent-filter").length)
+        val alarm = byName.getValue(".alarm.ModelAlarmReceiver")
+        assertEquals(1, alarm.getElementsByTagName("intent-filter").length)
+        val actions = alarm.getElementsByTagName("action")
+        val names = (0 until actions.length).map { (actions.item(it) as Element).getAttribute("android:name") }
+        val expected = listOf(
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+            "android.intent.action.BOOT_COMPLETED",
+            "android.intent.action.MY_PACKAGE_REPLACED",
+            "android.intent.action.TIME_SET",
+            "android.intent.action.TIMEZONE_CHANGED",
+        )
+        assertEquals(expected.sorted(), names.sorted())
     }
 }

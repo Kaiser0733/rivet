@@ -5,8 +5,10 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.kaiser.rivet.RivetApplication
+import com.kaiser.rivet.agent.ActionNoLongerAuthorized
 import com.kaiser.rivet.agent.AgentApprovalRequest
 import com.kaiser.rivet.agent.RunPauseReason
+import com.kaiser.rivet.agent.requireCurrentAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -92,6 +94,7 @@ class ManagedProcesses {
         workspaceIdentity: String,
         projectName: String?,
         job: Job,
+        started: Boolean = true,
     ): String? = synchronized(lock) {
         if (!TerminalStartGate.canAcceptManagedRegistration(job.isActive)) return@synchronized null
         if (entries.values.count { it.info.status in ACTIVE && it.persistent } >= MAX_PERSISTENT_PROCESSES ||
@@ -101,7 +104,8 @@ class ManagedProcesses {
         val suffix = cwd.takeIf(String::isNotEmpty)?.let { " · $it" }.orEmpty()
         val entry = Entry(
             ManagedProcessInfo(id, ManagedProcessKind.Command, projectName?.take(100) ?: "Selected project",
-                (safeCommand + suffix).take(MAX_LABEL_CHARS), ManagedProcessStatus.Running,
+                (safeCommand + suffix).take(MAX_LABEL_CHARS),
+                if (started) ManagedProcessStatus.Running else ManagedProcessStatus.Starting,
                 System.currentTimeMillis(), commandForDisplay = CommandRedactor.redact(command, oneLine = false)),
             workspaceIdentity,
             persistent = false,
@@ -135,9 +139,9 @@ class ManagedProcesses {
         publishLocked()
     }
 
-    fun failCommand(id: String) = synchronized(lock) {
+    fun failCommand(id: String, stoppedBeforeStart: Boolean = false) = synchronized(lock) {
         entries[id]?.let { entry ->
-            if (entry.info.status == ManagedProcessStatus.Stopping) {
+            if (stoppedBeforeStart || entry.info.status == ManagedProcessStatus.Stopping) {
                 entry.info = entry.info.copy(status = ManagedProcessStatus.Stopped,
                     finishedAtMillis = entry.info.finishedAtMillis ?: System.currentTimeMillis())
             } else entry.info = entry.info.copy(status = ManagedProcessStatus.Failed,
@@ -273,13 +277,13 @@ class ManagedProcesses {
         id
     }
 
-    internal fun markBackgroundRunning(id: String) = synchronized(lock) {
-        entries[id]?.let { entry ->
-            if (entry.info.status == ManagedProcessStatus.Starting) {
-                entry.info = entry.info.copy(status = ManagedProcessStatus.Running)
-                publishLocked()
-            }
-        }
+    internal fun markCommandRunning(id: String) = markRunning(id)
+    internal fun markBackgroundRunning(id: String) = markRunning(id)
+
+    private fun markRunning(id: String) = synchronized(lock) {
+        val entry = entries[id]?.takeIf { it.info.status == ManagedProcessStatus.Starting } ?: return@synchronized
+        entry.info = entry.info.copy(status = ManagedProcessStatus.Running)
+        publishLocked()
     }
 
     internal fun updateBackgroundOutput(id: String, stdout: String, stderr: String) = synchronized(lock) {
@@ -508,8 +512,12 @@ class ManagedProcesses {
         try {
             val intent = Intent(context.applicationContext, PersistentProcessService::class.java)
                 .setAction(PersistentProcessService.ACTION_START)
+            requireCurrentAction()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
             else context.startService(intent)
+        } catch (e: ActionNoLongerAuthorized) {
+            synchronized(lock) { if (serviceWaiter === waiter) serviceWaiter = null }
+            throw e
         } catch (e: CancellationException) {
             synchronized(lock) { if (serviceWaiter === waiter) serviceWaiter = null }
             throw e

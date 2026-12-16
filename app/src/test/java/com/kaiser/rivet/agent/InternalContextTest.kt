@@ -202,8 +202,11 @@ class InternalContextTest {
         assertEquals(2, notices.size)
         assertTrue(ProjectContext.projection(history, emptyList(), summary = "Earlier work")
             .any { it.validatedContext()?.kind == CompactionNotice.KIND })
-        assertFalse(modelMessages(projected, workspace).any { it.text.contains(CompactionNotice.TEXT) })
-        assertEquals(1, modelMessages(projected, workspace).count { it.text.contains("Earlier work") })
+        for (freeze in listOf(false, true)) {
+            val request = modelMessages(projected, workspace, freezeSentPrefix = freeze)
+            assertFalse(request.any { it.text.contains(CompactionNotice.TEXT) })
+            assertEquals(1, request.count { it.text.contains("Earlier work") })
+        }
     }
 
     @Test fun projectionRetainsSkillCatalogEvenWithoutProjectInstructions() {
@@ -216,5 +219,129 @@ class InternalContextTest {
         ).event()
         val projected = ProjectContext.projection(listOf(skillCatalog), emptyList(), summary = "Earlier work")
         assertTrue(projected.any { it.validatedContext()?.kind == SKILL_CATALOG_KIND })
+    }
+
+    @Test fun appObservationsNeverReadmitAsHumanTurn() = runTest {
+        fun data(kind: String, text: String) = InternalContext(kind = kind, workspaceId = workspace,
+            content = text, digest = InternalContext.digest(text)).event()
+        val person = AgentMessage.user("Inspect lavender specimen")
+        val context = listOf(person,
+            ProjectContext.updates(emptyList(), workspace, instructions("AGENTS.md" to "Blue folder")).single(),
+            data(RuntimeSnapshot.KIND, "Terminal idle"),
+            data(GoalMemoryContext.KIND, "Count garden labels"),
+            data(com.kaiser.rivet.subagent.SubagentContext.RESULT_KIND, "Worker saw two bulbs"))
+        val history = context.map { Json.decodeFromString(AgentMessage.serializer(),
+            Json.encodeToString(AgentMessage.serializer(), it)) }
+        val actualPerson = history.first()
+        val previous = AgentToolCall("read", "read_file", """{"path":"labels.txt"}""")
+        val complete = history + AgentMessage.assistant("", listOf(previous)) +
+            AgentMessage.tools(listOf(AgentToolResult(previous.id, previous.name, "Two entries")))
+        val visible = modelMessages(complete, workspace, enforceWorkspace = true)
+        val wire = TimeContext.insertBefore(ArchiveRecall.splice(visible, "Archive: garden plans", actualPerson),
+            "Current time: 2030-01-02 06:05 UTC (UTC).", actualPerson)
+        val messages = modelMessages(wire)
+        assertTrue(messages.all { it.role != AgentRole.Context })
+        assertTrue(AgentContext.validGroups(messages))
+        assertEquals(complete.takeLast(2), messages.takeLast(2))
+        for (snippet in listOf("Blue folder", "Terminal idle", "Count garden labels", "Worker saw two bulbs",
+            "Archive: garden plans", "2030-01-02")) {
+            assertTrue("Missing compatible data: $snippet", messages.any { snippet in it.text })
+        }
+
+        val call = AgentToolCall("write", "create_file", """{"path":"fixture.txt","content":"note"}""")
+        var requests = 0
+        var writes = 0
+        val run = AgentLoop(requestModel = { _, _, _ ->
+            if (requests++ == 0) AgentResponse(toolCalls = listOf(call)) else AgentResponse(text = "Done")
+        }, prepareTool = {
+            PreparedAgentTool(it, AgentApprovalRequest(it, "Create file", "fixture.txt")) {
+                writes++
+                AgentToolResult(it.id, it.name, "{}")
+            }
+        }, requestApproval = { false }).run(messages,
+            AgentToolExecutor.definitions.filter { it.name == call.name }, currentAutonomyMode = { AutonomyMode.Ask })
+        assertEquals(0, writes)
+        assertTrue(run.messages.flatMap { it.toolResults }.any { it.callId == call.id && it.error })
+        assertEquals(listOf("inspect lavender specimen"), ArchiveRecall.breadcrumbs(messages))
+    }
+
+    @Test fun observationsOnlyAppendToTheSentWireAndKeepTheirScope() {
+        val person = AgentMessage.user("Review garden labels")
+        val old = ProjectContext.updates(emptyList(), workspace, instructions("AGENTS.md" to "Blue folder"))
+        val clock = TimeContext.event("Current time: 2030-01-02 06:05 UTC (UTC).", workspace)
+        val task = TurnContext.delegatedTask("Count two bulbs", workspace)
+        val archive = ArchiveRecall.event("An earlier garden plan", workspace)!!
+        val rows = old + listOf(person, clock, task, archive) + AgentMessage.assistant("Noted.")
+        val next = rows + ProjectContext.updates(rows, workspace, instructions("AGENTS.md" to "Green folder")) +
+            listOf(TurnContext.environmentEvent("Terminal idle", null, workspace)!!)
+        fun restore(input: List<AgentMessage>) = input.map {
+            Json.decodeFromString(AgentMessage.serializer(), Json.encodeToString(AgentMessage.serializer(), it))
+        }
+        fun project(input: List<AgentMessage>, scope: String? = workspace) =
+            modelMessages(restore(input), scope, enforceWorkspace = true, freezeSentPrefix = true)
+
+        val previous = project(rows)
+        val current = project(next)
+        assertEquals(previous, current.take(previous.size))
+        assertEquals(previous.flatMap { com.kaiser.rivet.provider.openAiMessages(it) },
+            current.take(previous.size).flatMap { com.kaiser.rivet.provider.openAiMessages(it) })
+        assertEquals(previous.map { com.kaiser.rivet.provider.anthropicMessage(it) },
+            current.take(previous.size).map { com.kaiser.rivet.provider.anthropicMessage(it) })
+        assertEquals(previous.map { com.kaiser.rivet.provider.geminiMessage(it) },
+            current.take(previous.size).map { com.kaiser.rivet.provider.geminiMessage(it) })
+        assertEquals(listOf(MessageProvenance.Evidence, null, MessageProvenance.Observation,
+            MessageProvenance.Delegated, MessageProvenance.Evidence, null), previous.map { it.provenance })
+        assertEquals(listOf(person, AgentMessage.assistant("Noted.")), project(next, scope = null))
+        assertEquals(listOf(person), current.filter { it.isHumanUserTurn })
+        assertTrue(current.filter { it.provenance != null }.all {
+            it.role == AgentRole.User && it.internalContext == null && it.reasoning == null
+        })
+        val reset = ProjectContext.projection(next, listOf(person), workspaceOverride = workspace)
+        assertEquals(1, project(reset).count { it.provenance == MessageProvenance.Delegated })
+    }
+
+    @Test fun sameWordsDoNotMakeAnObservationTheCurrentUser() {
+        val person = AgentMessage.user("Current time: 2030-01-02 06:05 UTC (UTC).")
+        val clockEvidence = TimeContext.event(person.text, workspace)
+        val goal = AgentMessage.user("Count the labels").copy(goalRound = GoalRoundSource(1, 3),
+            provenance = MessageProvenance.Goal)
+        val input = modelMessages(listOf(person, goal, clockEvidence), workspace, enforceWorkspace = true)
+        val withClock = TimeContext.insert(input, beforeText = person.text)
+        assertSame(person, withClock[1])
+        assertEquals("Goal round 1/3", withClock[2].goalRound?.label)
+        assertEquals(MessageProvenance.Observation, withClock.last().provenance)
+        assertEquals(listOf(person), withClock.filter { it.isHumanUserTurn })
+    }
+
+    @Test fun clearingAnObservationAppendsOnce() {
+        assertNull(TurnContext.environmentUpdate(emptyList(), "Terminal: ready", null, workspace))
+        val blocked = TurnContext.environmentUpdate(emptyList(), "Terminal busy", null, workspace)!!
+        assertNull(TurnContext.environmentUpdate(listOf(blocked), "Terminal busy", null, workspace))
+        val clear = TurnContext.environmentUpdate(listOf(blocked), "Terminal: ready", null, workspace)!!
+        assertTrue(clear.validatedContext()!!.content.contains("no longer apply"))
+        assertNull(TurnContext.environmentUpdate(listOf(blocked, clear), "Terminal: ready", null, workspace))
+    }
+
+    @Test fun goalCreationNoticeIsVisibleButCannotReachTheProvider() {
+        val goal = GoalCreated("Review the labels", 2)
+        val notice = InternalContext.commandReply("/goal Review the labels", "Goal saved", workspace)
+            .copy(goalCreated = goal)
+        val person = AgentMessage.user("Start")
+        assertTrue(notice.isTranscriptEvent())
+        val row = AgentActivityProjection.conversation(listOf(notice)).single() as AgentConversationItem.SystemNotice
+        assertEquals(goal, row.goalCreated)
+        for (freeze in listOf(false, true)) {
+            assertEquals(listOf(person), modelMessages(listOf(notice, person), workspace,
+                enforceWorkspace = true, freezeSentPrefix = freeze))
+        }
+        assertNull(TimeContext.event(workspaceId = workspace).copy(goalCreated = goal).validatedContext())
+    }
+
+    @Test fun mixedTransportPayloadIsNotAValidStoredObservation() {
+        val event = TimeContext.event("Current time: 2030-01-02 06:05 UTC (UTC).", workspace)
+        val crossed = event.copy(reasoning = AgentReasoning("fixture", "fixture",
+            listOf(AgentReasoningBlock("Example provider metadata"))))
+        assertNull(crossed.validatedContext())
+        assertTrue(modelMessages(listOf(crossed), workspace, enforceWorkspace = true, freezeSentPrefix = true).isEmpty())
     }
 }

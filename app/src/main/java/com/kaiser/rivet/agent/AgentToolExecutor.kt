@@ -116,6 +116,10 @@ interface AgentWorkspace {
     suspend fun delete(path: String, approved: WorkspaceStructuralStamp)
 }
 
+internal fun memoryReview(facts: List<String>): String =
+    "Save to ${MemoryFormat.PATH}. Future chats and workers in this project can use these facts.\n\n" +
+        facts.joinToString("\n") { "+ - $it" }
+
 private val OUTPUT_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 private const val MAX_FETCH_CHARS = 16_000
 class AgentToolExecutor(
@@ -148,6 +152,9 @@ class AgentToolExecutor(
     private val externalDeletes: ExternalDeleteGuard? = null,
     private val currentSessionId: () -> String? = { null },
     private val currentTurnId: String? = null,
+    private val memoryTargetIsCurrent: () -> Boolean = { true },
+    private val loadSkill: (suspend (AgentToolCall, String) -> AgentToolResult)? = null,
+    private val pluginRead: ((AgentToolCall) -> PreparedAgentTool)? = null,
 ) {
     suspend fun prepare(call: AgentToolCall): PreparedAgentTool {
         if (worker && call.name in FileScopeRegistry.SHELL_TOOLS) {
@@ -301,27 +308,23 @@ class AgentToolExecutor(
                         success(call, boundedSearchValue(report), "Searched  \"${args.query.take(48)}\"")
                     }
                 }
-                // Returns catalog text only, so no workspace read or approval is needed.
+                "plugin_read" -> if (worker || pluginRead == null) invalid(call, "unknown_tool") else pluginRead.invoke(call)
                 "skill" -> {
                     val args = json.decodeFromString<SkillArgs>(call.arguments)
                     require(args.name.isNotBlank() && args.name.length <= 64)
                     PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
-                        execute(call) { skillToolResult(call, skills, args.name, loadedSkills) }
+                        execute(call) {
+                            loadSkill?.invoke(call, args.name) ?: skillToolResult(call, skills, args.name, loadedSkills)
+                        }
                     }
                 }
                 "remember" -> {
                     val args = json.decodeFromString<RememberArgs>(call.arguments)
-                    val fact = args.fact.trim()
+                    val fact = args.fact.replace(Regex("\\s+"), " ").trim()
                     require(fact.isNotEmpty() && fact.length <= MemoryFormat.MAX_FACT_CHARS)
+                    if (MemoryFormat.hasSecret(fact)) return invalid(call, "secret")
                     val writer = rememberMemory ?: throw AgentWorkspaceFailure("unsupported")
-                    val before = try { workspace.read(MemoryFormat.PATH).text }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { "" }
-                    val detail = when (val preview = MemoryFormat.append(before, fact)) {
-                        is MemoryFormat.Append.Saved ->
-                            "Update project memory\n\n" + MemoryFormat.diff(before, preview.markdown)
-                        is MemoryFormat.Append.Refused -> "Update project memory\n\n$fact"
-                    }
+                    val detail = memoryReview(listOf(fact))
                     mutation(call, "Update project memory", detail, fact.length * 2 + 512,
                         memoryFact = fact) {
                         when (val result = writer(fact)) {
@@ -491,21 +494,39 @@ class AgentToolExecutor(
                         }
                     }
                     require(args.byteOffset == null && args.outputStream == null)
-                    val cwd = path(args.cwd, root = true)
+                    val shell = com.kaiser.rivet.runtime.currentShell()
+                    val reviewed = shell?.state
+                    val folder = when (args.cwd) {
+                        null -> if (args.command.trim() == "rivet-reset") "" else reviewed?.cwd.orEmpty()
+                        "." -> ""
+                        else -> args.cwd
+                    }
+                    val cwd = path(folder, root = true)
+                    val variables = reviewed?.exports?.keys.orEmpty()
+                    val detail = buildString {
+                        append(args.command)
+                        if (reviewed?.persistent == true) append("\nShell session: this chat and project")
+                        if (cwd.isNotEmpty()) append("\nIn folder: $cwd")
+                        if (variables.isNotEmpty()) append("\nSaved variables: " + variables.joinToString())
+                    }
                     require(args.timeoutMs >= 1000)
                     PreparedAgentTool(
                         call,
-                        AgentApprovalRequest(call, "Run command",
-                            "${args.command}${if (cwd.isEmpty()) "" else "\nIn folder: $cwd"}",
-                            dangerous = true),
+                        AgentApprovalRequest(call, "Run command", detail, dangerous = true),
                         effect = AgentToolEffect.ForegroundCommand,
-                        basicAutonomyRisk = ApprovalPolicy.basicCommandRisk(args.command),
+                        validateTarget = { shell?.state === reviewed },
+                        basicAutonomyRisk = if (variables.isEmpty()) ApprovalPolicy.basicCommandRisk(args.command)
+                            else BasicAutonomyRisk.Elevated,
                         modelRequestsApproval = args.askUser,
                         blockedReason = ApprovalPolicy.blockedCommandReason(args.command),
                     ) {
                         execute(call) {
-                            val result = runCommand?.invoke(args.command, cwd, args.timeoutMs.toLong())
-                                ?: throw AgentWorkspaceFailure("runtime_unavailable")
+                            if (com.kaiser.rivet.runtime.currentShell() !== shell || shell?.state !== reviewed) {
+                                throw ActionNoLongerAuthorized("approval_changed")
+                            }
+                            val result = withContext(com.kaiser.rivet.runtime.ShellReview(reviewed)) {
+                                runCommand?.invoke(args.command, cwd, builtinCommandTimeout(args.timeoutMs.toLong()))
+                            } ?: throw AgentWorkspaceFailure("runtime_unavailable")
                             commandResult(call, result, args)
                         }
                     }
@@ -652,6 +673,8 @@ class AgentToolExecutor(
                     ) {
                         execute(call) {
                             val selected = currentWorkspaceIdentity()
+                            requireCurrentAction()
+                            if (selected == identity) markActionDispatched()
                             val stopped = selected == identity && managedProcesses?.stop(args.processId, identity) == true
                             if (!stopped) throw AgentWorkspaceFailure("process_unavailable")
                             success(call, buildJsonObject {
@@ -702,10 +725,13 @@ class AgentToolExecutor(
                         AgentApprovalRequest(call, if (external) "Download file" else "Download project file",
                             "$target\nFrom $host over HTTPS" + if (external) NO_EXTERNAL_UNDO else ""),
                         resultContentLimitBytes = DOWNLOAD_RESULT_BYTES,
+                        validateTarget = { !external || externalTargetsAreCurrent(call) },
                         effect = if (external) AgentToolEffect.WorkspaceMutation else AgentToolEffect.Download,
                         modelRequestsApproval = args.askUser,
                     ) {
                         execute(call) {
+                            requireCurrentAction()
+                            markActionDispatched()
                             client.download(args.url, contentHash).use { staged ->
                                 val saved = FileInputStream(staged.file).use { input ->
                                     workspace.writeDownloaded(target, input, overwriteHash)
@@ -786,8 +812,17 @@ class AgentToolExecutor(
                 else BasicAutonomyRisk.Elevated,
             modelRequestsApproval = modelRequestsApproval,
             memoryFact = memoryFact,
+            requiresNativeConsent = memoryFact != null,
+            validateTarget = {
+                (memoryFact == null || memoryTargetIsCurrent()) && (!external || externalTargetsAreCurrent(call))
+            },
         ) { execute(call) { action() } }
     }
+
+    private suspend fun externalTargetsAreCurrent(call: AgentToolCall): Boolean =
+        try { externalTargets(call) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
 
     private suspend fun externalTargets(call: AgentToolCall): Boolean {
         val router = workspace as? RoutedAgentWorkspace ?: return false
@@ -839,6 +874,8 @@ class AgentToolExecutor(
     private suspend fun execute(call: AgentToolCall, action: suspend () -> AgentToolResult): AgentToolResult = try {
         action()
     } catch (e: CancellationException) {
+        throw e
+    } catch (e: ActionNoLongerAuthorized) {
         throw e
     } catch (e: WorkspaceFailure) {
         failure(call, e.reason.name.lowercase())
@@ -913,6 +950,7 @@ class AgentToolExecutor(
         var stderr = slice.stderr
         var stdoutCut = result.stdoutTruncated || slice.stdoutTruncated
         var stderrCut = result.stderrTruncated || slice.stderrTruncated
+        val observation = RuntimeDiagnostics.command(result)
         val failure = result.error ?: when {
             result.sync == "failed" -> "sync_failed"
             result.sync == "conflict" -> "sync_conflict"
@@ -920,6 +958,11 @@ class AgentToolExecutor(
             else -> null
         }
         fun value() = buildJsonObject {
+            observation?.let { put("runtime_observation", it) }
+            if (observation == RuntimeDiagnostics.BATTERY) {
+                put("requested_timeout_ms", args.timeoutMs)
+                put("effective_timeout_ms", builtinCommandTimeout(args.timeoutMs.toLong()))
+            }
             failure?.let {
                 put("error", it)
                 AgentToolError.action(it)?.let { action ->
@@ -971,6 +1014,8 @@ class AgentToolExecutor(
         }
         val summary = when {
             result.sync == "failed" || result.sync == "conflict" -> "Project sync failed"
+            observation == RuntimeDiagnostics.BATTERY -> "Command not started: low battery"
+            observation == RuntimeDiagnostics.SSL_LOADER -> "Command failed: stderr reports Python _ssl load failure"
             result.error != null -> "Failed  run_command"
             result.processId != null -> "Command running in background"
             result.timedOut -> "Command timed out"
@@ -1177,7 +1222,7 @@ class AgentToolExecutor(
     @Serializable private data class GitDiffArgs(val path: String = "")
     @Serializable private data class CommandArgs(
         val command: String = "",
-        val cwd: String = "",
+        val cwd: String? = null,
         @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = FOREGROUND_COMMAND_TIMEOUT_MS,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
         @kotlinx.serialization.SerialName("output_id") val outputId: String? = null,
@@ -1268,9 +1313,9 @@ class AgentToolExecutor(
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
             AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
-            AgentToolDefinition("run_command", "Run one foreground command (up to two minutes) or page cached output with output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines.",
+            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines.",
                 schema(emptyList(), "command" to string, "output_id" to string, "cwd" to string,
-                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", FOREGROUND_COMMAND_TIMEOUT_MS) },
+                    "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", BUILTIN_COMMAND_MAX_MS) },
                     "offset" to nonNegativeInteger,
                     "byte_offset" to nonNegativeInteger, "output_stream" to string,
                     "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },

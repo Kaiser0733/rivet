@@ -69,9 +69,18 @@ class TermuxAgentResultTest {
         assertTrue(results.last().content.contains("stopped after three"))
     }
 
-    @Test fun threeMissingBroadcastsStillLockTheFourthCommand() = runTest {
+    @Test fun aMissingBroadcastDoesNotReplayTheSameCommand() = runTest {
         val (starts, results) = turn(List(4) { args("true") }) { true }
+        assertEquals(1, starts)
+        assertEquals(listOf("termux_timeout", "outcome_unknown", "outcome_unknown", "outcome_unknown"),
+            results.map { it.field("error") })
+        assertTrue(results.all { it.error })
+    }
+
+    @Test fun threeDistinctCommandsWithMissingBroadcastsStillLockTheFourthCommand() = runTest {
+        val (starts, results) = turn((1..4).map { args("printf 'fixture $it'") }) { true }
         assertEquals(3, starts)
+        assertEquals(4, results.size)
         assertTrue(results.take(3).all { it.error && it.field("error") == "termux_timeout" })
         assertTrue(results.last().content.contains("stopped after three"))
     }

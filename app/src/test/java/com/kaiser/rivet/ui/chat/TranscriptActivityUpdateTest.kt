@@ -23,6 +23,24 @@ import org.robolectric.annotation.Config
 class TranscriptActivityUpdateTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun reopenedTurnShowsExpiredApprovalWithoutExpandingTools() {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val browser = BrowserSession(app, models = null)
+        val command = AgentToolCall("cmd", "run_command", """{"command":"python --version"}""")
+        val receipt = AgentToolResult(command.id, command.name, """{"error":"approval_expired"}""", error = true)
+        val messages = listOf(AgentMessage.user("Check Python"), AgentMessage.assistant("", listOf(command)),
+            AgentMessage.tools(listOf(receipt)), AgentMessage.assistant("Want me to try again?"))
+        val state = ChatUiState(messages = messages, turnDurationsMs = mapOf(0 to 312_000L))
+        compose.setContent {
+            MessageList(state, onDismissError = {}, onOpenSettings = {}, onRetryProjectChanges = {},
+                onDiscardProjectChanges = {}, onRetryInterruptedTurn = {}, onDismissInterruptedTurn = {},
+                onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser)
+        }
+        compose.onNodeWithText("Want me to try again?").assertExists()
+        compose.onNodeWithText("Approval expired · command not run").assertExists()
+        compose.onNodeWithText("Completed in 5m12s").assertDoesNotExist()
+    }
+
     @Test fun arrivingAnswerDoesNotReadAnEarlierToolsReceiptAgain() {
         val app: Application = RuntimeEnvironment.getApplication()
         val browser = BrowserSession(app, models = null)

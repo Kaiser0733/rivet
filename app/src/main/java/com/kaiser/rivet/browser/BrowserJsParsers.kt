@@ -21,20 +21,15 @@ internal object BrowserJsParsers {
     fun parseClickTarget(raw: String): BrowserClickTarget {
         val clean = BrowserElementRefs.unwrapJsResult(raw)
         val obj = runCatching { Json.parseToJsonElement(clean) as? JsonObject }.getOrNull()
-        if (obj != null) {
-            val found = (obj["found"] as? JsonPrimitive)?.booleanOrNull == true
-            if (!found) {
-                return BrowserClickTarget(found = false, risky = false, description = "page control")
-            }
-            val description = (obj["description"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                ?.ifBlank { null } ?: "page control"
-            val risky = ((obj["risky"] as? JsonPrimitive)?.booleanOrNull ?: false) ||
-                RISKY_LABEL_REGEX.containsMatchIn(description)
-            val inForm = (obj["inForm"] as? JsonPrimitive)?.booleanOrNull ?: false
-            val tag = (obj["tag"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
-            return BrowserClickTarget(found = true, risky = risky, description = description, inForm = inForm, tag = tag)
-        }
-        return BrowserClickTarget(found = false, risky = false, description = "page control")
+        val missing = BrowserClickTarget(false, false, "page control")
+        fun flag(key: String) = (obj?.get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+        fun label(key: String) = (obj?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        if (flag("found") != true) return missing
+        val description = label("description") ?: return missing
+        val risky = flag("risky") ?: return missing
+        val inForm = flag("inForm") ?: return missing
+        val tag = label("tag") ?: return missing
+        return BrowserClickTarget(true, risky || RISKY_LABEL_REGEX.containsMatchIn(description), description, inForm, tag)
     }
 
     fun parseScrollYValue(raw: String): Int? =

@@ -54,6 +54,7 @@ import com.kaiser.rivet.ui.browser.BrowserScreen
 import com.kaiser.rivet.ui.browser.findActivity
 import com.kaiser.rivet.ui.terminal.TerminalPane
 import com.kaiser.rivet.ui.chat.ChatScreen
+import com.kaiser.rivet.ui.chess.ChessRoute
 import com.kaiser.rivet.ui.history.RivetSidebar
 import com.kaiser.rivet.provider.ProviderType
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +72,8 @@ import com.kaiser.rivet.ui.provider.SettingsScreen
 import com.kaiser.rivet.ui.provider.SkillInstallScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,9 +85,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
     LaunchedEffect(chatViewModel) {
         chatViewModel.approvalLapses.collect { lapse ->
             val approval = lapse.request
-            android.util.Log.i("RivetApproval",
-                "Approval ended token=${approval.approvalToken} session=${approval.sessionId} reason=${lapse.reason}")
-            val message = approval.sessionTitle?.let { "Approval ended in $it." } ?: "The pending approval ended."
+            val message = if (lapse.reason == "approval_expired") "Review expired. Nothing was sent."
+                else approval.sessionTitle?.let { "Approval ended in $it." } ?: "The pending approval ended."
             android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -131,6 +133,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         // settings sheet are booleans, so a swipe-close or a Back-close cannot disagree
         // with a separate flag.
         var destination by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
+        var chessReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var workerBackDestination by rememberSaveable { mutableStateOf(RivetDestination.Tools) }
         var modelsReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var installReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
@@ -138,14 +141,22 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         val terminalStateLine by chatViewModel.terminalStatusLine.collectAsState()
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val browserState by chatViewModel.browser.state.collectAsState()
-        val sendFeedback: () -> Unit = {
+        val browserSelection by chatViewModel.browserRouter.current.collectAsState()
+        fun browserNotice(text: String) {
+            android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
+        }
+        fun openSite(url: String) {
+            if (!chatViewModel.browserRouter.current.value.builtIn) {
+                browserNotice("Switch to the built-in browser in Settings to open this link.")
+                return
+            }
             coroutineScope.launch {
-                runCatching {
-                    chatViewModel.browser.openVisual("https://vastraalabs.online/feedback",
-                        userInitiated = true)
-                }
+                try { chatViewModel.browser.openVisual(url, userInitiated = true) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { browserNotice("Couldn’t open this link.") }
             }
         }
+        val sendFeedback: () -> Unit = { openSite("https://vastraalabs.online/feedback") }
         var confirmYolo by rememberSaveable { mutableStateOf(false) }
         val persistAutonomy: (AutonomyMode) -> Unit = { value ->
             if (!autonomySaving && value != autonomyMode) {
@@ -243,6 +254,10 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
             { coroutineScope.launch { drawerState.slideTo(DrawerValue.Closed) }; Unit }
         }
         val openTools = remember { { destination = RivetDestination.Tools } }
+        val openChess: () -> Unit = {
+            chessReturn = destination
+            destination = RivetDestination.Chess
+        }
         val openModels: () -> Unit = {
             modelsReturn = destination
             destination = RivetDestination.Models
@@ -269,7 +284,9 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                     installZip = null
                     destination = destination.backDestination(installReturn)
                 }
-                destination == RivetDestination.Terminal -> destination = destination.backDestination()
+                destination == RivetDestination.Chess -> destination = chessReturn
+                destination == RivetDestination.Terminal ->
+                    destination = destination.backDestination()
                 destination == RivetDestination.Workers -> {
                     chatViewModel.closeWorker()
                     destination = workerBackDestination
@@ -312,25 +329,23 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                                 onOpenTools = { closeSidebarThen(openTools) },
                                                 onOpenBrowser = {
                                                     closeSidebarThen {
-                                                        if (com.kaiser.rivet.browser.BrowserDrivingPolicy.cardVisible(
+                                                        if (!chatViewModel.browserRouter.current.value.builtIn) {
+                                                            coroutineScope.launch {
+                                                                chatViewModel.openCompanion(activity)?.let(::browserNotice)
+                                                            }
+                                                        } else if (com.kaiser.rivet.browser.BrowserDrivingPolicy.cardVisible(
                                                                 browserState.agentRunActive, browserState.agentVisualActive,
                                                                 browserState.watchVisible, browserState.visible))
                                                             chatViewModel.browser.watch()
                                                         else chatViewModel.browser.userOpen()
                                                     }
                                                 },
+                                                onOpenChess = { closeSidebarThen(openChess) },
                                                 onOpenModels = { closeSidebarThen(openModels) },
                                                 onOpenSettings = { closeSidebarThen(openSettings) },
                                                 onBuyMeCoffee = {
                                                     closeSidebarThen {
-                                                        coroutineScope.launch {
-                                                            runCatching {
-                                                                chatViewModel.browser.openVisual(
-                                                                    "https://www.buymeacoffee.com/Vastraalabs",
-                                                                    userInitiated = true,
-                                                                )
-                                                            }
-                                                        }
+                                                        openSite("https://www.buymeacoffee.com/Vastraalabs")
                                                     }
                                                 },
                                             )
@@ -340,6 +355,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     ChatScreen(chatViewModel, providersViewModel,
                                         onOpenSettings = openSettings,
                                         onOpenSidebar = openHistory,
+                                        onOpenChess = openChess,
                                         onSendFeedback = sendFeedback,
                                         onAutonomyChange = requestAutonomy,
                                         autonomyMode = autonomyMode,
@@ -371,6 +387,21 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     onRestoreCheckpoint = chatViewModel::restoreRunCheckpoint,
                                     checkpointNotice = conversation.runCheckpointNotice,
                                 )
+                            }
+                            RivetDestination.Chess -> ProtectedControls {
+                                val gate = chatViewModel.runRegistry.approvals.pending
+                                val approval by gate.collectAsState()
+                                val running by remember(chatViewModel) {
+                                    chatViewModel.uiState.map { it.streaming }.distinctUntilChanged()
+                                }.collectAsState(false)
+                                ChessRoute(running, approval != null, canSend = { gate.value == null },
+                                    onChat = {
+                                        val target = approval?.sessionId
+                                        if (target != null && target != chatViewModel.uiState.value.currentSessionId &&
+                                            gate.value?.sessionId == target) chatViewModel.resumeSession(target)
+                                        destination = RivetDestination.Chat
+                                    },
+                                    onBack = { destination = chessReturn })
                             }
                             RivetDestination.Terminal -> ProtectedControls {
                                 TerminalPane(chatViewModel.terminalSession, terminalStateLine,
@@ -424,6 +455,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     val conversation by chatViewModel.uiState.collectAsState()
                                     val skillCatalog by chatViewModel.skillCatalog.collectAsState()
                                     SettingsScreen(
+                                        userPromptChat = chatViewModel,
                                         conversationUsage = conversation.usage,
                                         skillCatalog = skillCatalog,
                                         memoryLines = conversation.memoryLines,
@@ -486,7 +518,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                     }
                 }
             }
-            if (browserState.visible || (browserState.rendererVisible && !browserState.teardownRequested)) {
+            if (browserSelection.builtIn &&
+                (browserState.visible || (browserState.rendererVisible && !browserState.teardownRequested))) {
                 BrowserScreen(
                     chatViewModel.browser,
                     onClose = { chatViewModel.browser.close() },

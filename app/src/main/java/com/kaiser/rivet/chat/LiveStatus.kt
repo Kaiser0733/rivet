@@ -6,6 +6,7 @@ package com.kaiser.rivet.chat
 internal fun liveStatusLabel(activity: String?, toolRunning: Boolean,
                              writing: Boolean, waitingForApproval: Boolean): String = when {
     waitingForApproval -> "Waiting for approval"
+    activity == "Stopping…" -> "Stopping"
     // While a tool runs the activity text already names what it is doing.
     toolRunning -> activity?.trim()?.trimEnd('…', '.')?.trim()?.ifBlank { null } ?: "Working"
     writing -> "Writing"

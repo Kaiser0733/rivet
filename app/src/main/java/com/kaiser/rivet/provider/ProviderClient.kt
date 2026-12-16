@@ -22,6 +22,8 @@ data class ModelInfo(
 
 data class TestResult(val ok: Boolean, val message: String)
 
+enum class RequestPurpose { Conversation, Archive, Compaction }
+
 data class AgentRequest(
     val model: String,
     val messages: List<AgentMessage>,
@@ -32,6 +34,10 @@ data class AgentRequest(
     val outputLimitOverride: Int? = null,
     /** False after this provider+model refused replayed reasoning. */
     val replayReasoning: Boolean = true,
+    /** App-owned. Text may mention the local wire marker without being preassembled. */
+    val localWirePrepared: Boolean = false,
+    val localExactPrompt: Boolean = false,
+    val purpose: RequestPurpose = RequestPurpose.Conversation,
 )
 
 interface ProviderClient {

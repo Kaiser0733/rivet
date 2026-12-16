@@ -1,6 +1,5 @@
 package com.kaiser.rivet.provider
 
-import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentReasoning
 import com.kaiser.rivet.agent.AgentReasoningBlock
@@ -31,6 +30,12 @@ internal class AnthropicClient(
     private val config: ProviderConfig,
     private val apiKey: String,
 ) : ProviderClient {
+    private var attempts: ProviderAttemptScope? = null
+
+    internal fun tracking(scope: ProviderAttemptScope) =
+        AnthropicClient(config, apiKey).also {
+            it.attempts = scope
+        }
 
     override suspend fun listModels(): List<ModelInfo> {
         val root = requestBuilder(Endpoints.anthropicModels(config.baseUrl)).build().url
@@ -102,7 +107,7 @@ internal class AnthropicClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = ProviderMediaAttachments.prepare(modelMessages(request.messages), config, request.model).messages
+        val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
         val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
@@ -113,8 +118,12 @@ internal class AnthropicClient(
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = AnthropicAgentStream(onReasoning, onDelta, request.model)
-        val completed = withFinalUsage({ stream.finalUsage }) { http.sse(httpRequest, onEvent = stream::accept) }
-        return stream.response(completed)
+        val shot = BrowserShotDelivery.attached(messages, images)
+        return attempts.attempt(config, request, shot) { transport, facts ->
+            stream.facts = facts
+            val completed = withFinalUsage({ stream.finalUsage }) { transport.sse(httpRequest, onEvent = stream::accept) }
+            stream.response(completed)
+        }
     }
 
     internal fun requestBody(
@@ -164,7 +173,7 @@ internal class AnthropicClient(
             }
             AnthropicThinkingMode.Unsupported -> Unit
         }
-        val wireMessages = modelMessages(request.messages)
+        val wireMessages = wireMessages(request.messages)
         put("messages", buildJsonArray {
             wireMessages.forEach { m ->
                 add(anthropicMessage(m, images, request.replayReasoning, request.model))
@@ -315,8 +324,11 @@ internal class AnthropicAgentStream(
     private var messageStopped = false
     private var stopReason: String? = null
 
+    internal var facts: AttemptFacts? = null
+
     fun accept(payload: String) {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
+        facts?.accept(root)
         when (root["type"]?.str()) {
             "message_stop" -> messageStopped = true
             "message_start" -> anthropicUsage(root["message"]?.obj() ?: root)?.let { usage = it }
@@ -331,6 +343,7 @@ internal class AnthropicAgentStream(
                 }
             }
             "error" -> {
+                root.quotaFailure()?.let { throw it }
                 val message = root["error"]?.obj()?.get("message")?.str()
                     ?: throw ProviderError.InvalidResponse("stream error")
                 throw providerMessage(message, root["error"]?.obj()?.get("type")?.str())
@@ -426,6 +439,7 @@ internal class AnthropicAgentStream(
                 transportState = if (truncatedCalls.isNotEmpty()) transportState() else null,
             )
         }
+        if (!messageStopped) facts?.markInterrupted()
         if (!messageStopped && !completed && text.isEmpty() && tools.isEmpty()) {
             throw ProviderError.IncompleteGeneration("incomplete stream")
         }

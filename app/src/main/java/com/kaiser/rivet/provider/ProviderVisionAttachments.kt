@@ -25,11 +25,20 @@ internal object ProviderVisionAttachments {
 
     fun trailingImages(
         messages: List<AgentMessage>,
-        encode: (String) -> EncodedImage? = ImageAttachmentEncoder::encodeForWire,
+        encode: ((String) -> EncodedImage?)? = null,
     ): Map<String, EncodedImage> = buildMap {
+        val latestShot = BrowserShotDelivery.latest(messages)
         for (result in trailingImageResults(messages)) {
             val path = result.imagePath ?: continue
-            encode(path)?.let { put(result.callId, it) }
+            if (result.name != "browser_shot") {
+                (encode ?: ImageAttachmentEncoder::encodeForWire)(path)?.let { put(result.callId, it) }
+                continue
+            }
+            if (result !== latestShot) continue
+            val image = (encode ?: ImageAttachmentEncoder::encodeBrowserShot)(path)
+            if (image != null && image.base64.length in 1..ImageAttachmentEncoder.SHOT_BASE64_LIMIT) {
+                put(result.callId, image)
+            }
         }
     }
 
@@ -37,7 +46,7 @@ internal object ProviderVisionAttachments {
         messages: List<AgentMessage>,
         support: VisionSupport,
         videoFrameLimit: Int? = null,
-        encode: (String) -> EncodedImage? = ImageAttachmentEncoder::encodeForWire,
+        encode: ((String) -> EncodedImage?)? = null,
     ): Pair<List<AgentMessage>, Map<String, EncodedImage>> {
         val projectImages = projectImageInputs(messages)
         val frameKeys = projectFrameKeys(messages)
@@ -46,7 +55,7 @@ internal object ProviderVisionAttachments {
         val selectedProject = if (keptProjectFrames == null) projectImages else
             projectImages.filterKeys { it !in frameKeys || it in keptProjectFrames }
         if (support != VisionSupport.Supported) {
-            return messages.map { message ->
+            val prepared = messages.map { message ->
                 if (message.role == AgentRole.Tool && projectImages.isNotEmpty()) {
                     withProjectImageStatus(message, projectImages, "This model cannot view project images.")
                 } else if (message.role != AgentRole.User || message.imagePaths.isEmpty()) message else {
@@ -54,10 +63,13 @@ internal object ProviderVisionAttachments {
                         else "Rivet could not confirm that this model accepts images."
                     withImageNotes(message, message.imagePaths, note, emptyList())
                 }
-            } to if (support is VisionSupport.Unsupported) emptyMap() else trailingImages(messages, encode)
+            }
+            val images = if (support is VisionSupport.Unsupported) emptyMap() else trailingImages(messages, encode)
+            return BrowserShotDelivery.project(prepared, images) to images
         }
+        val encodeFile = encode ?: ImageAttachmentEncoder::encodeForWire
         val projectEncoded = selectedProject.mapNotNull { (key, input) ->
-            encode(input.cachePath)?.let { key to it }
+            encodeFile(input.cachePath)?.let { key to it }
         }.toMap()
         val unavailable = selectedProject.filterKeys { it !in projectEncoded }
         val withProjectStatus = if (unavailable.isEmpty()) messages else messages.map { message ->
@@ -79,7 +91,7 @@ internal object ProviderVisionAttachments {
         val selectedUserPaths = if (keptUserFrames == null) userPaths else
             userPaths.filter { it !in framePaths || it in keptUserFrames }
         val encoded = selectedUserPaths
-            .mapNotNull { path -> encode(path)?.let { path to it } }.toMap()
+            .mapNotNull { path -> encodeFile(path)?.let { path to it } }.toMap()
         val userImages = encoded.mapKeys { userKey(it.key) }
         val missing = latestPaths.filter { it in selectedUserPaths && it !in encoded }
         val prepared = if (missing.isEmpty() || latestImage == null) withProjectStatus else withProjectStatus.map { message ->
@@ -88,7 +100,8 @@ internal object ProviderVisionAttachments {
                     latestImage.imagePaths.filter { it in encoded })
             } else message
         }
-        return prepared to (trailingImages(withProjectStatus, encode) + projectEncoded + userImages)
+        val images = trailingImages(prepared, encode) + projectEncoded + userImages
+        return BrowserShotDelivery.project(prepared, images) to images
     }
 
     private fun videoFramePaths(messages: List<AgentMessage>): Set<String> = buildSet {

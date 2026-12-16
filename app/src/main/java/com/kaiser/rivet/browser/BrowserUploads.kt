@@ -56,6 +56,7 @@ internal class BrowserUploads(private val now: () -> Long) {
         val marker: String,
         val deadline: Long,
         val active: () -> Boolean,
+        val actionAllowed: suspend () -> Boolean,
         val onHandoff: () -> Unit,
     ) {
         val reply = CompletableDeferred<List<BrowserUploadFile>>()
@@ -92,14 +93,19 @@ internal class BrowserUploads(private val now: () -> Long) {
         current?.let { current = null; it.reply.completeExceptionally(why) }
     }
 
+    fun stage(target: BrowserUploadTarget, files: List<BrowserUploadFile>,
+              active: () -> Boolean, onHandoff: () -> Unit): Pending =
+        stage(target, files, active, { true }, onHandoff)
+
     @Synchronized fun stage(target: BrowserUploadTarget, files: List<BrowserUploadFile>,
-                            active: () -> Boolean, onHandoff: () -> Unit): Pending {
+                            active: () -> Boolean, actionAllowed: suspend () -> Boolean,
+                            onHandoff: () -> Unit): Pending {
         if (target.revision != revision || target.runId == null || owner != target.runId) throw pageChanged()
         if (current != null) throw BrowserFailure("browser_busy", "Another upload is still waiting for its chooser.")
         if (files.size !in 1..8 || files.any { it.uri.scheme != "content" || it.size < 0 || it.name.isBlank() }) {
             throw BrowserFailure("browser_upload_file", "Choose one to eight readable files.")
         }
-        return Pending(target, files.toList(), MARKER + UUID.randomUUID(), now() + TIMEOUT_MS, active, onHandoff)
+        return Pending(target, files.toList(), MARKER + UUID.randomUUID(), now() + TIMEOUT_MS, active, actionAllowed, onHandoff)
             .also { current = it }
     }
 
@@ -110,6 +116,25 @@ internal class BrowserUploads(private val now: () -> Long) {
 
     @Synchronized fun forget(p: Pending) {
         if (current === p) current = null
+    }
+
+    @Synchronized fun pendingForChooser(): Pending? = current
+
+    // The UI may finish checking the app grant after this chooser was replaced.
+    @Synchronized fun agentChooser(expected: Pending, live: BrowserUploadTarget?, spec: UploadInput,
+                                   authorized: Boolean, deliver: (Array<Uri>?) -> Unit) {
+        if (current !== expected) {
+            deliver(null)
+            return
+        }
+        if (!authorized) {
+            current = null
+            expected.reply.completeExceptionally(BrowserFailure("browser_upload_scope_changed",
+                "The folder or task changed. No files were offered."))
+            deliver(null)
+            return
+        }
+        chooser(live, user = false, spec, deliver)
     }
 
     // Android does not identify the input. The approved page supplies a per-attempt marker.

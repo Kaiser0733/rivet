@@ -87,9 +87,10 @@ internal class SubagentTools(
                     approval = approval,
                     effect = AgentToolEffect.Delegation,
                     basicAutonomyRisk = BasicAutonomyRisk.Elevated,
+                    validateTarget = { sessionId() == currentSession && supervisor.assignmentIsCurrent(validated.entry) },
                 ) {
-                    workerStore.grantSpawn(currentSession)
                     val outcome = supervisor.executeSpawn(validated.brief, validated.entry, validated.skill)
+                    if (!outcome.error) workerStore.grantSpawn(currentSession)
                     AgentToolResult(
                         callId = call.id,
                         name = call.name,

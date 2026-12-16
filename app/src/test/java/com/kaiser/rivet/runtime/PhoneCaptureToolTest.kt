@@ -3,13 +3,18 @@ package com.kaiser.rivet.runtime
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentFileSnapshot
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentLoop
+import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.ui.chat.presentedFilesForTurns
 import com.kaiser.rivet.provider.VisionSupport
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import org.junit.Test
 
 class PhoneCaptureToolTest {
+    @get:Rule val scratch = TemporaryFolder()
     private val call = AgentToolCall("id", "phone_shot", "{}")
     private fun saved(path: String) = AgentFileSnapshot(path, "", "a".repeat(64), 7)
 
@@ -59,6 +64,45 @@ class PhoneCaptureToolTest {
         }) { capture }.execute()
         assertTrue(result.content.contains("\"path\":\"screenshot-shot.png\""))
         assertEquals(capture.path, result.imagePath)
+    }
+
+    @Test fun allowedCaptureCannotSaveAfterProjectGrantIsWithdrawn() = runBlocking {
+        val image = scratch.newFolder("phone-shots").resolve("fe969c77-c4f6-4149-ab54-edb600d171f6.png")
+        image.writeText("inert local fixture; not a screenshot")
+        var grantLive = true
+        var captures = 0
+        var saves = 0
+        var requests = 0
+        var exposed = false
+        val loop = AgentLoop(
+            requestModel = { history, _, _ ->
+                exposed = exposed || history.flatMap { it.toolResults }.any { it.imagePath != null }
+                if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
+                else AgentResponse(text = "Done")
+            },
+            prepareTool = { proposal ->
+                PhoneCaptureTool.prepare(proposal, { VisionSupport.Supported }, {
+                    saves++
+                    saved("fixture.png")
+                }) {
+                    captures++
+                    grantLive = false
+                    PhoneCaptureResult(path = image.absolutePath)
+                }
+            },
+            requestApproval = { true },
+            workspaceIsCurrent = { grantLive },
+        )
+
+        val result = loop.run(listOf(AgentMessage.user("Capture the fixture screen")),
+            listOf(PhoneCaptureTool.definition))
+
+        assertEquals("The allowed capture reached the mock consent path", 1, captures)
+        assertEquals("The project save must not run after withdrawal", 0, saves)
+        assertFalse("Revoked capture must not cross the request boundary", exposed)
+        assertFalse("Revoked capture must not be published",
+            result.messages.flatMap { it.toolResults }.any { it.imagePath != null || it.presentedFiles.isNotEmpty() })
+        assertFalse("Only the unattached app-owned temporary image must be discarded", image.exists())
     }
 
     @Test fun denialAndDismissalReturnTheCorrelatedToolResult() = runBlocking {

@@ -24,9 +24,19 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
     suspend fun fetch(url: String): ReaderDocument = fetchPage(url).document
 
     suspend fun fetchPage(url: String, visibleOnly: Boolean = true, sourceText: Boolean = false): ReaderPage =
+        load(url, visibleOnly, sourceText) {}
+
+    internal suspend fun fetchForWake(url: String) = load(url, visibleOnly = true, sourceText = false) { target ->
+        if (!WakeReader.allowed(target)) throw BrowserFailure("browser_foreground_required")
+        com.kaiser.rivet.agent.requireCurrentAction()
+    }
+
+    private suspend fun load(url: String, visibleOnly: Boolean, sourceText: Boolean,
+                             beforeRequest: suspend (String) -> Unit): ReaderPage =
         withTimeoutOrNull(20_000L) {
             var target = url
             repeat(MAX_REDIRECTS) {
+                beforeRequest(target)
                 val request = Request.Builder()
                     .url(BrowserUrlPolicy.requireReadable(target))
                     .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1")
@@ -110,7 +120,7 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
         const val MAX_READ_BYTES = 2L * 1024 * 1024
         private const val MAX_REDIRECTS = 6
 
-        private fun defaultClient() = OkHttpClient.Builder()
+        internal fun defaultClient() = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)

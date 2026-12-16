@@ -9,9 +9,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import com.kaiser.rivet.ui.workspace.ProjectsScreen
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
@@ -25,15 +30,8 @@ import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import javax.crypto.spec.SecretKeySpec
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import org.junit.After
-import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -48,10 +46,6 @@ import org.robolectric.annotation.Config
 class ChatAutonomyIndicatorTest {
     @get:Rule val compose = createComposeRule()
 
-    @Before fun useTestDispatcher() = Dispatchers.setMain(Dispatchers.Unconfined)
-
-    @After fun restoreDispatcher() = Dispatchers.resetMain()
-
     private fun chatViewModel(app: Application, sessions: CodingSessions = CodingSessions(app)) =
         ChatViewModel(app, sessions, ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
             { _, _ -> error("This fixture does not send a turn") })
@@ -63,12 +57,13 @@ class ChatAutonomyIndicatorTest {
         val mode = mutableStateOf(AutonomyMode.Ask)
         val width = mutableStateOf(320.dp)
         try {
-            runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready } } }
             compose.setContent {
                 Box(Modifier.size(width.value, 540.dp)) {
                     ChatScreen(chat, providers, {}, {}, {}, autonomyMode = mode.value)
                 }
             }
+            val composerField = compose.onNode(hasSetTextAction())
+            compose.waitUntil(15_000) { composerField.isDisplayed() && chat.uiState.value.ready }
             for (laneWidth in listOf(320.dp, 720.dp)) {
                 compose.runOnIdle { width.value = laneWidth; mode.value = AutonomyMode.Ask }
                 // Warm the first layout in both indicator states so a delayed inset pass
@@ -123,24 +118,46 @@ class ChatAutonomyIndicatorTest {
         val chat = chatViewModel(app, sessions)
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         val width = mutableStateOf(720.dp)
+        val projects = mutableStateOf(false)
         try {
-            val ready = runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading } } }
-            assertEquals(ready.error, parentTree.toString(), ready.currentSessionWorkspaceId)
             compose.setContent {
-                Box(Modifier.size(width.value, 540.dp)) { ChatScreen(chat, providers, {}, {}, {}) }
+                Box(Modifier.size(width.value, 540.dp)) {
+                    if (projects.value) ProjectsScreen(chat) { projects.value = false }
+                    else ChatScreen(chat, providers, {}, {}, { projects.value = true })
+                }
             }
-            compose.onNodeWithContentDescription("/storage/emulated/0/Bot").assertIsDisplayed()
-            compose.onNodeWithText("/Bot").assertIsDisplayed()
+            // Drive the real Android UI dispatcher instead of running ViewModel and
+            // Compose continuations on whichever IO thread finishes a query first.
+            val parentFolder = compose.onNode(hasText("/Bot") and
+                hasContentDescription("/storage/emulated/0/Bot"))
+            compose.waitUntil(15_000) { parentFolder.isDisplayed() }
+            val ready = chat.uiState.value
+            assertEquals(ready.error, parentTree.toString(), ready.currentSessionWorkspaceId)
+            val nestedFolder = compose.onNode(hasText("Clients/Bot") and
+                hasContentDescription("/storage/emulated/0/Clients/Bot"))
             compose.runOnIdle { chat.resumeSession(nestedId) }
-            compose.waitUntil(10_000) {
-                compose.onAllNodesWithText("Clients/Bot").fetchSemanticsNodes().isNotEmpty()
-            }
+            compose.waitUntil(10_000) { nestedFolder.isDisplayed() }
             assertEquals(nestedTree.toString(), chat.uiState.value.currentSessionWorkspaceId)
-            compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
-            compose.onNodeWithContentDescription("/storage/emulated/0/Clients/Bot").assertIsDisplayed()
             compose.runOnIdle { width.value = 320.dp }
-            compose.onNodeWithText("Clients/Bot").assertIsDisplayed()
-            compose.onNodeWithContentDescription("/storage/emulated/0/Clients/Bot").assertIsDisplayed()
+            nestedFolder.assertIsDisplayed().performClick()
+            compose.onNodeWithText("Clear working folder").performScrollTo().performClick()
+            val unboundFolder = compose.onNodeWithContentDescription("Projects")
+            compose.waitUntil(10_000) { unboundFolder.isDisplayed() }
+            nestedFolder.assertDoesNotExist()
+            assertEquals(false, projects.value)
+            assertEquals(null, chat.uiState.value.currentSessionWorkspaceId)
+            assertEquals(null, runBlocking { sessions.loadSelected(null).workspaceId })
+
+            compose.runOnIdle { chat.resumeSession(nestedId) }
+            // A session binding becomes visible to direct ViewModel reads before
+            // collectAsState and the transitioning composer have displayed it.
+            compose.waitUntil(10_000) { nestedFolder.isDisplayed() }
+            assertEquals(nestedId, chat.uiState.value.currentSessionId)
+            assertEquals(nestedTree.toString(), chat.uiState.value.projectIdentity)
+            assertEquals(nestedTree.toString(), runBlocking { sessions.loadSelected(null).workspaceId })
+            val grants = app.contentResolver.persistedUriPermissions
+                .filter { it.isReadPermission && it.isWritePermission }.map { it.uri }.toSet()
+            assertEquals(setOf(parentTree, nestedTree), grants.intersect(setOf(parentTree, nestedTree)))
         } finally {
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
