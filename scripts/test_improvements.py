@@ -188,7 +188,8 @@ class ImprovementsTest(unittest.TestCase):
     def test_context_meter_uses_the_active_config_and_updates_with_the_compaction_notice(self):
         chat = source("ui/chat/ChatScreen.kt")
         self.assertIn("state.contextMeter?.takeIf { it.matches(config) }", chat)
-        self.assertIn("ConversationContextMeter(contextReading", chat)
+        self.assertIn("CurrentStateButton(contextReading, onOpenCurrentState)", chat)
+        self.assertIn("ConversationContextMeter(reading)", source("ui/chat/CurrentChatState.kt"))
         model = source("chat/ChatViewModel.kt")
         self.assertIn("contextEstimate = estimate, contextMeter = meter, error = null", model)
         self.assertIn("context.requestFor(compacted)", model)
