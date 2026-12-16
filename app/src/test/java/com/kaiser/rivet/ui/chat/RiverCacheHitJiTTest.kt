@@ -15,6 +15,7 @@ import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.http
 import com.kaiser.rivet.provider.providerClient
+import com.kaiser.rivet.storage.BuiltInPrompts
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import java.net.InetAddress
@@ -100,12 +101,15 @@ class RiverCacheHitJiTTest {
                 ProviderRuntimeResult.Ready(river, "fixture")
             }, ::providerClient)
             try {
+                val preset = BuiltInPrompts.entries.single { it.id == "builtin-ptc" }
                 val id = runBlocking { withTimeout(10_000) {
                     chat.uiState.first { it.ready && !it.projectLoading }
                     val key = checkNotNull(store.create(null).id)
                     store.clearAutoTitle(key)
                     chat.resumeSession(key)
                     chat.uiState.first { it.currentSessionId == key && it.ready && !it.projectLoading }
+                    assertNull(chat.selectPromptPreset(key, preset))
+                    assertFalse(store.promptPresetSession(key).locked)
                     key
                 } }
                 compose.setContent { ChatScreen(chat, providers, {}, {}, {}) }
@@ -122,7 +126,11 @@ class RiverCacheHitJiTTest {
                     val post = checkNotNull(host.takeRequest(5, TimeUnit.SECONDS))
                     assertEquals("/v1/chat/completions", post.path)
                     assertEquals("Bearer fixture", post.getHeader("Authorization"))
-                    assertTrue(post.body.readUtf8().contains("\"include_usage\":true"))
+                    val payload = post.body.readUtf8()
+                    assertTrue(payload.contains("\"include_usage\":true"))
+                    assertTrue(payload.contains(preset.prefix))
+                    assertEquals(preset, runBlocking { store.promptPresetSession(id).preset })
+                    assertTrue(runBlocking { store.promptPresetSession(id).locked })
                     assertEquals(index, host.requestCount)
                 }
                 fun expect(text: String, showing: Boolean = true) {
