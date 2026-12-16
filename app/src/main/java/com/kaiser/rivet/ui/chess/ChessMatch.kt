@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -243,7 +244,8 @@ private fun TurnControl(state: ChessState, model: ChessViewModel, approval: Bool
         position.check -> "Black is in check"
         else -> "Black to move"
     }
-    Row(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 8.dp),
+    Row(Modifier.widthIn(max = 720.dp).fillMaxWidth().heightIn(min = 68.dp)
+        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).semantics { if (!state.asking) liveRegion = LiveRegionMode.Polite }) {
             if (state.asking) ThinkingClock(state.thinkingSince)
