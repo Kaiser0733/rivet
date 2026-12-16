@@ -181,9 +181,9 @@ class ChatModelVisibilityJiTTest {
     @Test fun modelEditorHasAClosedConnectionAndOffersSavedExtrasOffline() = withProviders { providers ->
         compose.runOnUiThread { providers.startEdit(alpha.id) }
         compose.setContent { ProviderEditor(providers) {} }
-        compose.onNodeWithText("Test connection").assertDoesNotExist()
+        compose.onNodeWithText("Check connection").assertDoesNotExist()
         compose.onNodeWithText("Connection").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Test connection").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Check connection").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Connection").performScrollTo().performClick()
         compose.onNodeWithText("Chat models").performScrollTo().performClick()
         compose.onNodeWithText("Second model").performScrollTo().assertIsDisplayed()

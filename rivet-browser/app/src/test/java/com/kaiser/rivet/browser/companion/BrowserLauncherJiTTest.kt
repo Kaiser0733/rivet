@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -140,15 +141,55 @@ class BrowserLauncherJiTTest {
         assertEquals(1, port.requests.size)
     }
 
-    @Test fun personalMoreExplainsUnavailableHandoffWithoutCallingTheAgent() = launch {
-        views().single { it.contentDescription == app.getText(R.string.more) }.performClick()
-        val widgets = views().filterIsInstance<TextView>().filter { it.isShown }.toList()
-        assertTrue(widgets.any { it.text == "You already have control. Agent access is off." })
-        for (label in listOf("Take control", "Hand back to Rivet")) {
-            val action = widgets.single { it.text == label }
-            assertFalse(action.isEnabled)
-            action.performClick()
+    @Test fun moreIsCompactAndPersonalOwnershipStaysOnTheHomeSurface() = launch {
+        val more = views().single { it.contentDescription == app.getText(R.string.more) }
+        val dp = resources.displayMetrics.density
+        fun px(n: Int) = (n * dp).toInt()
+        fun layout() {
+            fun exact(n: Int) = View.MeasureSpec.makeMeasureSpec(px(n), View.MeasureSpec.EXACTLY)
+            measure(exact(360), exact(720))
+            layout(0, 0, px(360), px(720))
         }
+        fun shown(text: String) = views().filterIsInstance<TextView>().any { it.isShown && it.text == text }
+        assertTrue(shown("New tab · Agent access is off"))
+        assertFalse(button(R.string.turn_off).isShown)
+        assertFalse(button(R.string.take).isShown)
+        assertFalse(button(R.string.hand_back).isShown)
+
+        repeat(2) {
+            more.performClick()
+            layout()
+            val card = button(R.string.turn_off)
+            assertTrue(card.isShown)
+            val bounds = Rect(0, 0, card.width, card.height)
+            offsetDescendantRectToMyCoords(card, bounds)
+            val anchor = Rect(0, 0, more.width, more.height)
+            offsetDescendantRectToMyCoords(more, anchor)
+            assertTrue("menu ends near toolbar: $bounds, anchor: $anchor", bounds.bottom - anchor.bottom < px(200))
+            assertTrue("menu has side margins and doesn't replace the page", card.width < px(274))
+            assertNotNull(button(R.string.new_tab).compoundDrawables[1])
+            assertFalse(button(R.string.first_tab).isShown)
+            assertFalse(button(R.string.reload).isShown)
+            assertTrue(shown("Google"))
+            val editor = views().filterIsInstance<EditText>().single()
+            editor.setText("queued.example")
+            editor.onEditorAction(EditorInfo.IME_ACTION_GO)
+            editor.text.clear()
+            assertTrue(port.requests.isEmpty())
+            val overlay = views().single { it.contentDescription == "Dismiss menu" }
+            assertTrue(overlay.isShown)
+            overlay.performClick()
+            assertFalse(card.isShown)
+            assertTrue(port.requests.isEmpty())
+        }
+
+        more.performClick()
+        button(R.string.new_tab).performClick()
+        more.performClick()
+        assertTrue(button(R.string.first_tab).isShown)
+        assertTrue(button(R.string.second_tab).isShown)
+        assertTrue(back())
+        assertFalse(button(R.string.turn_off).isShown)
         assertEquals(BrowserWire.State.DETACHED, control.state())
         assertTrue(port.requests.isEmpty())
         assertTrue(port.snapshots.isEmpty())

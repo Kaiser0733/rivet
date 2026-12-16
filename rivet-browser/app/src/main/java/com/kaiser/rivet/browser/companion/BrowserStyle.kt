@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
@@ -36,6 +39,56 @@ internal class BrowserStyle(private val context: Context) {
         val face = shape(fill, radius)
         val content = if (inset == 0) face else InsetDrawable(face, dp(inset))
         return RippleDrawable(ColorStateList.valueOf(0x3365aaff), content, null)
+    }
+
+    fun menuGlyph(label: Int) = object : Drawable() {
+        private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun isStateful() = true
+        override fun getIntrinsicWidth() = dp(20)
+        override fun getIntrinsicHeight() = dp(20)
+        override fun onStateChange(state: IntArray): Boolean {
+            invalidateSelf()
+            return true
+        }
+        override fun setAlpha(alpha: Int) { pen.alpha = alpha }
+        override fun setColorFilter(colorFilter: ColorFilter?) { pen.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Android")
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
+
+        override fun draw(canvas: Canvas) {
+            pen.color = if (android.R.attr.state_enabled in state) accent else muted
+            val save = canvas.save()
+            canvas.translate(bounds.exactCenterX(), bounds.exactCenterY())
+            canvas.scale(bounds.width() / 20f, bounds.height() / 20f)
+            when (label) {
+                R.string.new_tab, R.string.close_tab -> {
+                    if (label == R.string.close_tab) canvas.rotate(45f)
+                    canvas.drawLine(-6f, 0f, 6f, 0f, pen)
+                    canvas.drawLine(0f, -6f, 0f, 6f, pen)
+                }
+                R.string.back, R.string.forward -> {
+                    if (label == R.string.forward) canvas.rotate(180f)
+                    canvas.drawLine(-6f, 0f, 6f, 0f, pen)
+                    canvas.drawLine(-6f, 0f, -1f, -5f, pen)
+                    canvas.drawLine(-6f, 0f, -1f, 5f, pen)
+                }
+                R.string.reload -> {
+                    canvas.drawArc(-6f, -6f, 6f, 6f, 28f, 290f, false, pen)
+                    canvas.drawLine(5f, -8f, 5f, -4f, pen)
+                    canvas.drawLine(5f, -4f, 1f, -4f, pen)
+                }
+                R.string.turn_off -> {
+                    canvas.drawArc(-6f, -6f, 6f, 6f, -51f, 282f, false, pen)
+                    canvas.drawLine(0f, -8f, 0f, -2f, pen)
+                }
+            }
+            canvas.restoreToCount(save)
+        }
     }
 
     fun portrait() = object : ImageView(context) {

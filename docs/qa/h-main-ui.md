@@ -16,29 +16,12 @@ Inputs: phone verdict on 8f3e960e and marked screenshots 01, 02, 04–07. The **
 
 Flow walk: test narrow/light and dark, large text, reduced motion, repeated opening/back, empty and multiple providers with duplicate IDs across endpoints, a cancelled edit, a blocked grant and a live turn. Check the common chat path still works without opening settings or exposing credentials. Device-only outcomes remain for the combined APK.
 
-## Test ID overlay
+## Build identity
 
-In the disposable stage checkout only, after verifying the exact source and before either Gradle invocation:
-
-    (cd rivet && python3 -IB docs/qa/h-test-label.py apply "$verified_source_sha")
-    (cd rivet && python3 -IB docs/qa/h-test-label.py manifest-gradle "$verified_source_sha") > "$RUNNER_TEMP/owner.gradle"
-
-After building both, before the existing clean-tree check:
-
-    (cd rivet && python3 -IB docs/qa/h-test-label.py restore "$verified_source_sha")
-
-Use the generated init script for both existing owner-stage builds only. Check the
-exact APK metadata for each app: code 46 with `2.2.0-h.<sha12>-rivet` or
-`2.2.0-h.<sha12>-browser`, respectively. For the independent signer check,
-embed the same literal expected names from the already pinned product SHA;
-do not load verification code from candidate APKs or derive the ID from the
-signer job. Package IDs, certificate and production app versions do not change.
-
-The SHA must be the already pinned immutable commit, not an event ref, a user-supplied branch or a guessed revision. Either nonzero exit stops staging. Keep the existing clean-tree and identity checks. Confirm the literal label on both compiled resources, and on Settings → About and Browser → More. For this test pair, install the verified APKs manually over the existing apps.
-The production updater's strict numeric parser may report an error on the
-test-only suffix under Check for updates. At normal launch that error is not
-a dialog: the launch reminder only displays a compatible release result.
-Production builds and their updater are unchanged.
+Do not inject a build badge or override either app's version in staging.
+Bind the exact source commit and artifact digests in CI/signing metadata,
+not in the APK UI. Keep the package and production-certificate checks.
+Settings → About shows Rivet's normal version.
 
 ## What to check in the combined build
 
@@ -46,7 +29,7 @@ Production builds and their updater are unchanged.
 2. Open Projects → Clear working folder. No folder is selected in the new chat, including after restart. Return via history to the first conversation: its folder, messages and grant still belong to it. Reopening the old chat intentionally reselects that project.
 3. Settings → System prompt: save Blank, edit Custom, cancel. Blank remains selected. Applying to an existing chat is separate. In Credentials, expand How to use, choose a demo response and cancel review. Background a second review: no approval should survive.
 4. In Account & providers, open only the active row, then Change model or connection. Open Chat models and choose an extra ID. Save. In chat, Model lists the default and that extra under the correct provider. Hide the extra and save. The list stops offering it; an earlier chat remains bound to it. Test duplicate IDs on two providers and a catalog with many unchecked models. No listing request belongs on the chat path.
-5. On both installed apps read the staged source label. Compare it to the verified source revision, not the signing commit. On a non-staged build, no empty build row or separator should appear.
+5. About shows the plain version. Browser → More has no build badge. Confirm the exact source in the build receipt.
 
 ## Local evidence before integration
 

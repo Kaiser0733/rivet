@@ -1,6 +1,5 @@
 from pathlib import Path
 import unittest
-from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "app/src/main"
@@ -19,14 +18,6 @@ class MainUiJiTTest(unittest.TestCase):
         self.assertIn('store.create(workspaceId = null)', clear)
         self.assertNotIn('setWorkspace', clear)
         self.assertNotIn('release', clear)
-
-    def test_staged_label_in_settings_not_updater(self):
-        screen = (UI / "provider/SettingsScreen.kt").read_text()
-        self.assertIn('R.string.test_build_id', screen)
-        self.assertIn('UpdatesSection(versionName)', screen)
-        label = ElementTree.parse(MAIN / 'res/values/build_id.xml').getroot().find("string")
-        self.assertEqual(label.attrib, {'name': 'test_build_id', 'translatable': 'false'})
-        self.assertIsNone(label.text)
 
     def test_system_prompt_save_and_apply_are_separate_and_in_order(self):
         prompt = (UI / 'provider/UserPromptSettings.kt').read_text()

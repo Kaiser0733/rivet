@@ -194,19 +194,19 @@ class CompanionHJiTTest {
     }
 
     @Test fun chromeOffersOneAddressAndKeepsSecondaryActionsOutOfTheWay() = launch {
-        assertNotNull(shown("New tab"))
+        assertNotNull(shown("New tab · Agent access is off"))
         assertTrue(input.isShown)
         assertFalse(button(R.string.go).isShown)
         assertFalse(button(R.string.turn_off).isShown)
         assertFalse(button(R.string.first_tab).isShown)
         openMenu()
         assertTrue(button(R.string.turn_off).isShown)
-        assertTrue(button(R.string.first_tab).isShown)
+        assertFalse(button(R.string.first_tab).isShown)
         assertTrue(chrome.back())
         assertFalse(button(R.string.first_tab).isShown)
         assertTrue(port.requests.isEmpty())
-        assertEquals("Take over", app.getString(R.string.take))
-        assertEquals("Hand back", app.getString(R.string.hand_back))
+        assertEquals("Take control", app.getString(R.string.take))
+        assertEquals("Hand back to Rivet", app.getString(R.string.hand_back))
     }
 
     @Test fun adaptiveBrowserIconResolvesAtLauncherSize() {
@@ -370,7 +370,7 @@ class CompanionHJiTTest {
         val close = chrome.walk().singleOrNull { it.contentDescription == "Close browser" }
         assertNotNull("close without discarding the tab", close)
         assertTrue(close!!.isShown)
-        assertNotNull(shown("New tab"))
+        assertNotNull(shown("New tab · Agent access is off"))
         assertNotNull(shown("Google"))
         assertTrue(input.isShown)
         send("kaggle.com")

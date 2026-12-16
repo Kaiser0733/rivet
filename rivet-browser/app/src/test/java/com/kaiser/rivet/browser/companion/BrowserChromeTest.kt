@@ -33,7 +33,9 @@ class BrowserChromeTest {
     private val control = BrowserControl()
     private val session = ManualBrowser(control, port)
     private val activity by lazy { Robolectric.buildActivity(Activity::class.java).setup().get() }
-    private val screen by lazy { BrowserChrome(activity, session).also { activity.setContentView(it) } }
+    private var mounted: BrowserChrome? = null
+    private val screen: BrowserChrome get() = mounted ?: mount()
+    private fun mount() = BrowserChrome(activity, session).also { activity.setContentView(it); mounted = it }
     private val input get() = screen.walk().filterIsInstance<EditText>().single()
     private val channel = UUID.randomUUID()
     private val task = BrowserTask(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
@@ -125,7 +127,7 @@ class BrowserChromeTest {
         assertEquals(1, port.opened)
     }
 
-    @Test fun watchActionIsWithinThumbReachAndHandBackSharesTheHeader() {
+    @Test fun ownershipActionsShareTheMainChromeAcrossTwoHandoffsAndReopen() {
         val page = watch()
         val density = activity.resources.displayMetrics.density
         fun px(dp: Int) = (density * dp).toInt()
@@ -140,15 +142,30 @@ class BrowserChromeTest {
                 screen.offsetDescendantRectToMyCoords(target, this)
             }
         }
-        assertTrue("reach Take over below the page", bounds(R.string.take).top >= px(600))
-        button(R.string.take).performClick()
-        port.barriers.single().invoke()
-        assertTrue("Hand back above the address", bounds(R.string.hand_back).bottom <= px(80))
-        assertTrue(button(R.string.stop_work).isShown)
-        button(R.string.hand_back).performClick()
-        port.snapshots.single().invoke(page)
-        assertTrue(bounds(R.string.take).top >= px(600))
+        val visit = port.active
+        repeat(2) { pass ->
+            assertEquals("Take control", button(R.string.take).text.toString())
+            assertTrue("Take control visible in main chrome before opening More", bounds(R.string.take).bottom < px(160))
+            assertFalse(button(R.string.hand_back).isShown)
+            button(R.string.take).performClick()
+            port.barriers.last().invoke()
+            assertFalse(button(R.string.take).isShown)
+            assertEquals("Hand back to Rivet", button(R.string.hand_back).text.toString())
+            assertTrue("Hand back in the same band", bounds(R.string.hand_back).bottom < px(160))
+            assertTrue(button(R.string.stop_work).isShown)
+            assertEquals(pass, port.snapshots.size)
+            val detached = screen
+            detached.detach()
+            mount()
+            assertTrue(bounds(R.string.hand_back).bottom < px(160))
+            assertEquals(pass, port.snapshots.size)
+            button(R.string.hand_back).performClick()
+            port.snapshots.last().invoke(page)
+            assertTrue(displays(R.string.watch))
+            assertSame(visit, port.active)
+        }
         assertEquals(1, port.requests.size)
+        assertEquals(1, port.opened)
     }
 
     @Test fun stopWinsOverAnOutstandingSnapshotAndLeavesManualHistoryIntact() {

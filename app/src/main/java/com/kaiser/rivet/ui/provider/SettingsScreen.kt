@@ -137,8 +137,6 @@ fun SettingsScreen(
     userPromptChat: com.kaiser.rivet.chat.ChatViewModel? = null,
 ) {
     val state by viewModel.listState.collectAsState()
-    val testBuild = stringResource(R.string.test_build_id)
-    val buildLabel = if (testBuild.isBlank()) versionName else "$versionName · $testBuild"
     val subagentState by viewModel.subagentPoolState.collectAsState()
     val subagentError by viewModel.subagentPoolError.collectAsState()
     val gitHubState by viewModel.gitHubState.collectAsState()
@@ -213,7 +211,7 @@ fun SettingsScreen(
                             skillSummary = skillCountSummary(skillCatalog),
                             memorySummary = if (hasProject) "${memoryLines.size} saved" else "No project",
                             browserMemorySummary = browserLimit.label,
-                            versionSummary = buildLabel,
+                            versionSummary = versionName,
                             onSelect = {
                                 agentFromMemory = false
                                 section = it
@@ -328,7 +326,7 @@ fun SettingsScreen(
                     }
                     SettingsSection.Updates -> DetailScroll { UpdatesSection(versionName) }
                     SettingsSection.About -> AboutDetail(
-                        versionName = buildLabel,
+                        versionName = versionName,
                         onShowUsage = { section = SettingsSection.Usage },
                         onOpenUpdates = { section = SettingsSection.Updates },
                     )
@@ -745,7 +743,7 @@ private fun TermuxSettings() {
     UtilityFold(R.drawable.ic_processes, "Termux bridge", if (installed) "Installed" else "Not installed") {
         Text(TermuxCommand.SETUP, style = MaterialTheme.typography.bodyMedium)
         Text("To share an existing folder with this conversation, use Projects → Move this chat. Choose the project subfolder on device storage or in the Termux picker. " +
-            "This changes the chat’s folder, not its files. Test bridge checks the service, not shared files.",
+            "This changes the chat’s folder, not its files. The bridge check contacts the service, not shared files.",
             style = MaterialTheme.typography.bodyMedium)
         TextButton(enabled = installed && !testing, onClick = {
             testing = true
@@ -755,7 +753,7 @@ private fun TermuxSettings() {
                 catch (_: Exception) { output = "Couldn't start the Termux bridge. Try again while Rivet is open." }
                 finally { testing = false }
             }
-        }) { Text(if (testing) "Testing…" else "Test bridge") }
+        }) { Text(if (testing) "Checking…" else "Check bridge") }
     }
     output?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     Spacer(Modifier.height(24.dp))

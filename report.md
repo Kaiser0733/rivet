@@ -1,3 +1,38 @@
+# H follow-up · browser chrome and plain version
+
+Based on exact main `14d56d3cc2e9f00f1eef1b7409b3108dac7bd190`. The phone
+capture shows one tab, no history, two inactive agent buttons and a build
+badge in a tray that takes over the whole page.
+
+| Entry or state | What the user sees and can do | Never |
+| --- | --- | --- |
+| Personal launch, home, live page or status-only Rivet connection | “You’re in control”; the new-tab subtitle says agent access is off. Normal address, shortcuts, history and tab actions still work. | No fake buttons, agent enable switch, browser grant or signed-in exposure. |
+| Eligible public-session fixture, Rivet driving | “Rivet is browsing” and **Take control** on the shared home/page chrome. | No editable address or website input while Rivet owns the tab. |
+| Taking control or giving it back | Input remains fenced while the existing barrier or fresh page observation finishes. **Take control** can cancel a pending handback; **Stop work** still cancels the task. | No new lease, click replay or permission change from a stale callback. |
+| You own the eligible paused session | **Hand back to Rivet** in the same main strip. Going private, changing tabs, stopping or disconnecting removes it. | No handback to a different, unresolved or ineligible visit. |
+| More | A compact upper-corner card; rounded groups fit inside the outer corners like the browser's address bar. Tabs and history groups appear only when useful; Add, Close, navigation and Turn off use simple icons and labels. Outside tap or Back closes the card; the page stays behind it. | No overflow ownership buttons, typing through the overlay, focus on underlying page controls or unconfirmed page discard. |
+| About and next stage | Plain existing version in Rivet About; no Browser badge. Use the authorized kit's pinned source and artifact checks. | No version suffix, injected label resources or `h-test-label.py` in the next stage. |
+
+Shipped BrowserProcess still constructs `BrowserControl(statusOnly = true)`.
+No production route has been enabled for agent handback. The eligible
+path is exercised with the authorized public-session fixture only. There
+are no auth, Gecko, built-in WebView, updater or version changes. The
+existing connection and Termux diagnostics remain as Check connection
+and Check bridge. A past staged APK cannot be relabeled in place.
+
+Walk: open More twice, dismiss outside or Back, try a queued Go while
+open, keep the same personal page, and open a second tab. In the eligible
+fixture take control, remount the Browser chrome while paused, hand back
+to the same visit and repeat. No implicit load, snapshot or grant.
+
+Evidence: on the exact parent, both control/menu JiT methods failed on
+API 28 and 35 (4/4 red), and both plain-version source checks failed.
+Candidate: 175/175 companion JVM/Robolectric tests passing;
+the H Python source checks are 8/8. Parent/candidate used the same
+offline repository filters and inert-browser debug unit-test suite.
+Not verified: phone visuals or system screenshots, Gecko on device,
+main app Compose build, CI, hb, signing, installation or release.
+
 # H phone report follow-up · launcher/control/build/picker
 
 Compared the tester's b40beb08 report with exact current main `1ce08f27`.
