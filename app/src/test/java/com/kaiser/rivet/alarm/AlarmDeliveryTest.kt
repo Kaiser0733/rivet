@@ -184,8 +184,11 @@ class AlarmDeliveryTest {
             }
             assertFalse(run(runs = cold))
             val wake = calls[2].tools
-            assertEquals(calls.first().tools.filter { it.name.startsWith("browser_") },
-                wake.filter { it.name.startsWith("browser_") })
+            assertEquals(setOf("browser_open", "browser_read", "browser_find", "browser_status", "browser_close"),
+                wake.map { it.name }.filter { it.startsWith("browser_") }.toSet())
+            val open = wake.single { it.name == "browser_open" }
+            assertFalse(open.parameters.toString().contains("visual"))
+            assertTrue(open.description.contains("public HTTPS"))
             assertFalse(wake.any { it.name == "run_command" })
             val results = calls.last().messages.flatMap { it.toolResults }.associateBy { it.callId }
             val status = results.getValue("status")
@@ -210,6 +213,7 @@ class AlarmDeliveryTest {
             }
             assertFalse(run(runs = cold))
             assertNull(cold.approvals.pending.value)
+            assertTrue(calls[2].tools.none { it.name == "termux_command" })
             val result = calls.last().messages.flatMap { it.toolResults }.single { it.callId == "terminal" }
             assertTrue(result.content, result.error && "alarm_review_required" in result.content)
             assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)

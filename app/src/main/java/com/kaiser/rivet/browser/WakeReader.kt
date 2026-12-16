@@ -21,12 +21,18 @@ internal object WakeReader {
         })
         .build()
 
+    private val plainAnchor = Regex("[a-zA-Z][a-zA-Z0-9_-]{0,63}")
+
+    fun requestUrl(raw: String): String? =
+        raw.takeIf(::allowed)?.substringBefore('#')
+
     fun allowed(raw: String): Boolean {
         val url = raw.toHttpUrlOrNull() ?: return false
         val host = url.host
         // Proxy-resolved addresses cannot be checked by this reader's DNS policy.
         if (ProxySelector.getDefault()?.select(url.toUri())?.any { it.type() != Proxy.Type.DIRECT } == true) return false
-        return raw.length <= 4096 && url.isHttps && url.port == 443 && url.fragment == null &&
+        return raw.length <= 4096 && url.isHttps && url.port == 443 &&
+            (url.fragment == null || url.fragment?.matches(plainAnchor) == true) &&
             url.username.isEmpty() && url.password.isEmpty() && RecoveryUrl.allowed(raw) &&
             '.' in host && ':' !in host && host.substringAfterLast('.').any(Char::isLetter) &&
             !host.endsWith(".localhost") && !host.endsWith(".local")

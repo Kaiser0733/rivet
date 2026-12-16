@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ComposerProjectScope
+import com.kaiser.rivet.browser.ReaderService
+import com.kaiser.rivet.browser.WakeReader
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.chat.ChatViewModel
@@ -53,6 +55,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -78,6 +84,12 @@ class AlarmPlanProjectTest {
     private val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val host = MockWebServer()
     private val original = http.interceptors
+    private val publicGets = mutableListOf<String>()
+    private val reader by lazy {
+        ReaderService::class.java.getDeclaredField("client").apply { isAccessible = true }
+            .get(WakeReader.service) as OkHttpClient
+    }
+    private val originalReader by lazy { reader.interceptors }
     private val interceptors = OkHttpClient::class.java.getDeclaredField("interceptors").apply { isAccessible = true }
 
     @Before fun setUp() {
@@ -92,11 +104,21 @@ class AlarmPlanProjectTest {
         }
         interceptors.set(http, listOf(local) + original)
         check(http.interceptors.first() === local)
+        val public = Interceptor { chain ->
+            val request = chain.request()
+            check(request.method == "GET" && request.url.toString() == "https://example.org/research")
+            check(request.header("Cookie") == null && request.header("Authorization") == null)
+            publicGets += request.url.toString()
+            Response.Builder().protocol(Protocol.HTTP_1_1).code(200).request(request).message("Test")
+                .body("PUBLIC_FIXTURE_621".toResponseBody("text/plain".toMediaType())).build()
+        }
+        interceptors.set(reader, listOf(public) + originalReader)
         Dispatchers.setMain(Dispatchers.Unconfined)
     }
 
     @After fun cleanUp() = runBlocking<Unit> {
         interceptors.set(http, original)
+        interceptors.set(reader, originalReader)
         disk.coroutineContext[Job]?.cancelAndJoin()
         Dispatchers.resetMain()
         host.shutdown()
@@ -245,7 +267,7 @@ class AlarmPlanProjectTest {
 
     @Test fun wakeReadsNewNotebookContentsOnlyFromTheGrantedProject() = checkWake(Scenario.Read)
     @Test fun coldShellCanInspectTheProjectButDoesNotSilentlyApproveCommands() = checkWake(Scenario.Shell)
-    @Test fun coldBasicModeLaunchesAnAllowedCommandOnlyOnce() {
+    @Test fun coldBasicModeReadsPublicTextAndRunsTheBoundProjectCommandOnce() {
         val settings = AutonomyStore(app)
         val previous = runBlocking { settings.mode.first() }
         try {
@@ -334,7 +356,9 @@ class AlarmPlanProjectTest {
             val launches = mutableListOf<String>()
             val checkingShell = case == Scenario.Shell || case == Scenario.RoutineShell
             if (checkingShell) {
-                response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"inspect","name":"list_processes","arguments":"{}"}}""")
+                if (case == Scenario.RoutineShell) response(
+                    """{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"public","name":"browser_open","arguments":"{\"url\":\"https://example.org/research#results\",\"mode\":\"reader\"}"}}""")
+                else response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"inspect","name":"list_processes","arguments":"{}"}}""")
                 response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"shell","name":"run_command","arguments":"{\"command\":\"pwd\"}"}}""")
             } else response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"read","name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}""")
             response("""{"type":"response.output_text.delta","delta":"Read complete"}""")
@@ -351,13 +375,15 @@ class AlarmPlanProjectTest {
                 assertEquals(5, host.requestCount)
                 assertEquals(AlarmPhase.Completed, receipt.phase)
                 val results = cold.sessions.load(id).messages.flatMap { it.toolResults }.associateBy { it.callId }
-                val inspect = results.getValue("inspect")
-                assertTrue(inspect.content, !inspect.error && "processes" in inspect.content)
+                val inspect = results.getValue(if (case == Scenario.RoutineShell) "public" else "inspect")
                 val shell = results.getValue("shell")
                 if (case == Scenario.Shell) {
+                    assertTrue(inspect.content, !inspect.error && "processes" in inspect.content)
                     assertTrue(shell.content, shell.error && "alarm_review_required" in shell.content)
                     assertTrue(launches.isEmpty())
                 } else {
+                    assertTrue(inspect.content, !inspect.error && "PUBLIC_FIXTURE_621" in inspect.content)
+                    assertEquals(listOf("https://example.org/research"), publicGets)
                     assertTrue(shell.content, !shell.error && "command-ok" in shell.content)
                     assertEquals(1, launches.size)
                 }
@@ -385,7 +411,9 @@ class AlarmPlanProjectTest {
                 it.jsonObject.getValue("name").jsonPrimitive.content in commands
             }
             assertEquals(commands.size, shell(bodies.first()).size)
-            assertEquals(shell(bodies.first()), shell(bodies[2]))
+            assertEquals(shell(bodies.first()).filterNot {
+                it.jsonObject.getValue("name").jsonPrimitive.content == "termux_command"
+            }, shell(bodies[2]))
             assertTrue("Not a new user request or approval" in bodies[2].toString())
             assertTrue(bodies.take(3).none { "NEW_STATUS_482" in it.toString() })
             assertTrue("NEW_STATUS_482" in bodies[3].toString())

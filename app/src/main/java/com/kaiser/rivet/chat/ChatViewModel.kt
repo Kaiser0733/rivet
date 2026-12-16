@@ -1327,7 +1327,7 @@ class ChatViewModel internal constructor(
                         } == true
                     val outcome = when {
                         !done && ticket.probe -> AlarmTrial.INTERRUPTED
-                        done -> AlarmTrial.result(getApplication(), ticket)
+                        done -> AlarmTrial.result(getApplication(), ticket, alarms.read(ticket.session)?.receipt?.signal)
                         else -> "No saved reply confirmed. A request may have been billed. No automatic retry."
                     }
                     val saved = alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome)
@@ -3704,8 +3704,14 @@ class ChatViewModel internal constructor(
                 val actionAuthority = ActionAuthority(ownsLiveRun, ::dataScopeIsCurrent,
                     canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true,
                     unavailableToolCode = { name ->
-                        if (!builtIn && (name.startsWith("browser_") || name == "open_url" || name == "phone_shot"))
-                            "browser_manual_only" else "unknown_tool"
+                        when {
+                            !builtIn && (name.startsWith("browser_") || name == "open_url" || name == "phone_shot") ->
+                                "browser_manual_only"
+                            alarm?.probe == false && (name in BrowserTools.NAMES || name == "open_url" ||
+                                name == "phone_shot") -> "browser_foreground_required"
+                            alarm?.probe == false && name == "termux_command" -> "alarm_review_required"
+                            else -> "unknown_tool"
+                        }
                     })
                 val scoped = client.metered { usage, estimated -> record(snapshot.config, usage, estimated) }
                     .inActionScope(actionAuthority)
@@ -3719,6 +3725,9 @@ class ChatViewModel internal constructor(
                     val expected = capturedGrants[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
                     return grantedFolders.resolve(id, write, expected.grant.treeUri, expected.revision)
                 }
+                fun canReviewAlarm() = alarm != null &&
+                    (getApplication<Application>() as? RivetApplication)?.phoneCapture?.rivetResumed == true &&
+                    runRegistry.viewedOwner(alarm.session) === owner
                 val wakeTermux = alarm?.probe == false && !chatOnly && snapshot.config.type != ProviderType.Local
                 val prepareTermux = if (phone != null || wakeTermux) {
                     { call: AgentToolCall -> termuxBridge.prepare(call, workspace, wakeTermux) { id -> liveGrant(id, write = true) } }
@@ -3925,10 +3934,14 @@ class ChatViewModel internal constructor(
                     else AgentToolExecutor.definitions.filter { it.name == "read_file" }
                 } else turnFileTools(workspace != null)
                 val tools = if (localToolBlock != null) emptyList() else
-                    (if (browserTools != null || wakeBrowser != null) BrowserTools.definitions else emptyList()) +
+                    (when {
+                        wakeBrowser != null -> WakeBrowser.definitions
+                        browserTools != null -> BrowserTools.definitions
+                        else -> emptyList()
+                    }) +
                     workspaceTools + (when {
                         phone != null -> phoneTools(builtIn)
-                        wakeTermux -> phoneTools(builtIn).filter { it.name == "termux_command" }
+                        wakeTermux && canReviewAlarm() -> phoneTools(builtIn).filter { it.name == "termux_command" }
                         else -> emptyList()
                     }) +
                     (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
@@ -4376,8 +4389,7 @@ class ChatViewModel internal constructor(
                             }
                         },
                         requestApproval = { request ->
-                            if (alarm != null && ((getApplication<Application>() as? RivetApplication)?.phoneCapture?.rivetResumed != true ||
-                                    runRegistry.viewedOwner(alarm.session) !== owner)) {
+                            if (alarm != null && !canReviewAlarm()) {
                                 throw com.kaiser.rivet.agent.ApprovalUnavailable("alarm_review_required")
                             }
                             val projectName = current.projectName?.takeIf { request.call.name == "remember" }

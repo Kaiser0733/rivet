@@ -123,4 +123,31 @@ internal class WakeBrowser(
     }
 
     private fun foreground(): Nothing = throw BrowserFailure("browser_foreground_required")
+
+    companion object {
+        val definitions = BrowserTools.definitions.mapNotNull { tool ->
+            val text = when (tool.name) {
+                "browser_open" -> "Open a public HTTPS text page without cookies or sign-in. " +
+                    "Use mode reader. Interactive or private pages require the foreground."
+                "browser_read" -> "Read a chunk of the public document opened in this wake."
+                "browser_find" -> "Find text in the public document opened in this wake."
+                "browser_status" -> "Check this wake's text reader; it has no access to live tabs."
+                "browser_close" -> "Close this wake's text document."
+                else -> return@mapNotNull null
+            }
+            if (tool.name != "browser_open") tool.copy(description = text)
+            else tool.copy(description = text, parameters = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("url", buildJsonObject { put("type", "string") })
+                    put("mode", buildJsonObject {
+                        put("type", "string")
+                        put("enum", JsonArray(listOf(JsonPrimitive("reader"), JsonPrimitive("auto"))))
+                    })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("url"))))
+                put("additionalProperties", false)
+            })
+        }
+    }
 }

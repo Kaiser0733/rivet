@@ -123,6 +123,16 @@ class AlarmRecentsTimingJiTTest {
         assertEquals(1, db.load(due.session).messages.count { it.text == AlarmTrial.REPLY })
     }
 
+    @Test fun measuredOsLatenessStaysVisibleEvenIfTheAppIsReopened() = alarmProcessFixture {
+        val db = CodingSessions(app)
+        val due = hidden(db, 140_000L)
+        AlarmTrial.visible(app, true)
+        assertFalse(runAlarm(app, due.id, due.jobId, fromTimer = true))
+        val result = checkNotNull(AlarmStore(app, db).trial()).result
+        assertTrue(result, result.startsWith("Inconclusive · callback outside"))
+        assertTrue(result, "Android timer +" in result && "armed=" in result)
+    }
+
     @Test fun anOnTimeCallbackWithoutAReplyExpiresAndCannotBeCalledWaitingForever() = alarmProcessFixture {
         ShadowSystemClock.advanceBy(Duration.ofMinutes(3))
         val due = hidden(CodingSessions(app), 149_000L)

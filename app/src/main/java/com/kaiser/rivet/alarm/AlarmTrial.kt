@@ -136,7 +136,7 @@ internal object AlarmTrial {
         bootWall > 0L && kotlin.math.abs((at.wall - at.elapsed) - bootWall) <= 1_000L
 
     @Synchronized
-    fun result(context: Context, ticket: AlarmTicket): String {
+    fun result(context: Context, ticket: AlarmTicket, signal: AlarmSignal? = null): String {
         val state = trace(context)
         val started = state.getString("token", null) == ticket.id
         val hidden = state.getLong("hidden", 0L)
@@ -156,13 +156,13 @@ internal object AlarmTrial {
             !started || callback !in ticket.due..now || elapsed == null ->
                 "Inconclusive · timing unavailable"
             !entryClock -> "Inconclusive · timing changed during the check"
+            // A callback already late on both clocks stays late even if the user
+            // returns or the clock changes during reply work.
+            !replyClock && !(wallLate && elapsedLate) -> "Inconclusive · timing changed during the check"
+            wallLate || elapsedLate -> "Inconclusive · callback outside the 2-minute check window"
             hidden == 0L -> "Inconclusive · foreground reply"
             state.getBoolean("returned", false) -> "Inconclusive · reopened before completion"
             hidden > ticket.due -> "Inconclusive · left Rivet after the target"
-            // A callback already late on both clocks stays late even if the clock
-            // changes during reply work. Uncertain timing can never earn credit.
-            !replyClock && !(wallLate && elapsedLate) -> "Inconclusive · timing changed during the check"
-            wallLate || elapsedLate -> "Inconclusive · callback outside the 2-minute check window"
             now - ticket.due > WINDOW_MS || elapsed > WINDOW_MS || completed.elapsed - targetElapsed > WINDOW_MS ->
                 "Inconclusive · callback in time, reply outside the 2-minute check window"
             else -> "PASS · offscreen reply before reopening"
@@ -175,7 +175,8 @@ internal object AlarmTrial {
             else "$entry · reply timing unavailable"
         } else ""
         val alert = AlarmCheckNotification.blocked(context)?.let { " · $it" }.orEmpty()
-        return "$receipt$delivery · 1 local reply · 0 API calls$alert"
+        val arm = signal?.let { " · armed=${it.name}" }.orEmpty()
+        return "$receipt$delivery$arm · 1 local reply · 0 API calls$alert"
     }
 
     class Client : ProviderClient {

@@ -141,7 +141,7 @@ class AlarmTrialTest {
                 AlarmTrial.visible(app, false)
                 AlarmTrial.visible(app, true)
             }
-            val ticket = checkNotNull(store.trial()?.pending).makeDue(sessions)
+            val ticket = checkNotNull(store.trial()?.pending).makeDue(sessions, late = 0L)
             assertFalse(runAlarm(app, ticket.id, ticket.jobId, this, network = { error("Offline only") }))
             val row = checkNotNull(store.trial())
             assertTrue(row.result, row.result.startsWith("Inconclusive"))

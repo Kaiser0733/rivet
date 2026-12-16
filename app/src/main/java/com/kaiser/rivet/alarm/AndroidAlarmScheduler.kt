@@ -137,8 +137,10 @@ class ModelAlarmReceiver : BroadcastReceiver() {
                                 runAlarm(app, token, id, registry, fromTimer = true, arrival = arrival)
                             } else if (ticket != null && arrival.wall >= ticket.due) {
                                 // Promote the same durable job, never issue a provider call in this receiver.
-                                val promoted = AndroidAlarmScheduler(app).expediteDue(ticket)
-                                store.trace(ticket) { it.copy(timerAt = it.timerAt ?: arrival.wall, expedited = promoted) }
+                                store.trace(ticket) { it.copy(timerAt = it.timerAt ?: arrival.wall) }
+                                if (AndroidAlarmScheduler(app).expediteDue(ticket)) {
+                                    store.trace(ticket) { it.copy(expedited = true) }
+                                }
                             }
                         }
                     }

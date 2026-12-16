@@ -51,6 +51,15 @@ class WakeBrowserTest {
         assertEquals(listOf("https://example.org/redir", "https://example.org/log"), requests)
     }
 
+    @Test fun theWakeReaderStripsOnlyAnOrdinaryAnchorAndKeepsCredentialsPrivate() = runBlocking<Unit> {
+        val wake = browser()
+        val opened = wake.call("open", """{"url":"https://example.org/log#results","mode":"reader"}""")
+        assertFalse(opened.content, opened.error)
+        assertTrue("browser_foreground_required" in
+            wake.call("open", """{"url":"https://example.org/log#access_token=secret"}""").content)
+        assertEquals(listOf("https://example.org/log"), requests)
+    }
+
     @Test fun disallowedRedirectInvalidatesThePreviousPageAndNeverTouchesAnInteractiveControl() = runBlocking<Unit> {
         val wake = browser()
         assertFalse(wake.call("open", """{"url":"https://example.org/log"}""").error)

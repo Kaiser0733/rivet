@@ -68,7 +68,9 @@ class AlarmOsBoundaryTest {
                     val note = request.messages.single { it.provenance == MessageProvenance.Observation &&
                         "Read notebook Q7" in it.text }
                     assertTrue("late" in note.text)
-                    assertTrue(request.tools.any { it.name == "termux_command" })
+                    assertFalse(request.tools.any { it.name == "termux_command" })
+                    assertEquals(setOf("browser_open", "browser_read", "browser_find", "browser_status", "browser_close"),
+                        request.tools.map { it.name }.filter { it.startsWith("browser_") }.toSet())
                     assertFalse(request.tools.any { it.name in setOf("set_alarm", "phone_shot", "spawn_process") })
                     AgentResponse("Reply from background")
                 }
