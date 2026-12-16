@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.kaiser.rivet.browser.BrowserUiState
 import com.kaiser.rivet.browser.BrowserWindowSummary
+import com.kaiser.rivet.ui.RivetOutlinedButton
 import com.kaiser.rivet.ui.RivetPageHeader
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -68,8 +69,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -135,7 +138,6 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
         keyboardController?.hide()
     }
     val navigate: (String) -> Unit = { input ->
-        clearUrlFocus()
         if (!BrowserUrlPolicy.isBlankTab(input.trim())) scope.launch {
             try {
                 session.openVisual(input, userInitiated = true)
@@ -144,7 +146,28 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
             }
         }
     }
-    val submitUrl: () -> Unit = { navigate(address.text) }
+    val submitUrl: () -> Unit = {
+        clearUrlFocus()
+        navigate(address.text)
+    }
+    val newTab = BrowserUrlPolicy.isBlankTab(state.url) && !state.readerMode
+    val addressField: @Composable (Modifier, Boolean) -> Unit = { fieldModifier, home ->
+        BrowserAddressField(
+            modifier = fieldModifier,
+            home = home,
+            address = address,
+            focused = isUrlFocused,
+            onAddressChange = { address = it },
+            focusRequester = focusRequester,
+            onFocusChange = { isUrlFocused = it },
+            onSelectAddress = {
+                address = address.copy(selection = TextRange(0, address.text.length), composition = null)
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            },
+            onSubmit = submitUrl,
+        )
+    }
     var pageOptions by remember { mutableStateOf(false) }
     val goBack: () -> Unit = {
         if (pageOptions) pageOptions = false
@@ -175,21 +198,12 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                             onClose = session::closeWindow,
                             onNewTab = session::newWindow,
                             onBack = onClose,
+                            onOptions = if (newTab) ({ clearUrlFocus(); pageOptions = true }) else null,
                         )
                     },
                     trailing = {
-                        BrowserToolbar(
-                            address = address,
-                            focused = isUrlFocused,
-                            onAddressChange = { address = it },
-                            onFocusChange = { isUrlFocused = it },
-                            focusRequester = focusRequester,
-                            onSelectAddress = {
-                                address = address.copy(selection = TextRange(0, address.text.length), composition = null)
-                                focusRequester.requestFocus()
-                                keyboardController?.show()
-                            },
-                            onSubmit = submitUrl,
+                        if (!newTab) BrowserToolbar(
+                            addressField = { addressField(it, false) },
                             onBack = { scope.launch { runCatching { session.back(userInitiated = true) } } },
                             onForward = { scope.launch { runCatching { session.forward() } } },
                             onReload = { scope.launch { runCatching { session.reload() } } },
@@ -277,14 +291,11 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                     ReaderPane(state.readerText, state.title, Modifier.fillMaxSize()) { url ->
                         scope.launch { runCatching { session.openVisual(url, userInitiated = true) } }
                     }
-                } else if (BrowserUrlPolicy.isBlankTab(state.url)) {
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
-                        contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Enter a web address or search.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            TextButton(onClick = { navigate(BrowserUrlPolicy.GOOGLE_HOME) }) { Text("Google") }
-                        }
-                    }
+                } else if (newTab) {
+                    BrowserStartPage(
+                        addressField = { addressField(it, true) },
+                        onNavigate = { target -> clearUrlFocus(); navigate(target) },
+                    )
                 } else if (state.rendererVisible && !state.pageReady) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
                         contentAlignment = Alignment.Center) {
@@ -303,13 +314,7 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun BrowserToolbar(
-    address: TextFieldValue,
-    focused: Boolean,
-    onAddressChange: (TextFieldValue) -> Unit,
-    onFocusChange: (Boolean) -> Unit,
-    focusRequester: FocusRequester,
-    onSelectAddress: () -> Unit,
-    onSubmit: () -> Unit,
+    addressField: @Composable (Modifier) -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
@@ -321,44 +326,18 @@ private fun BrowserToolbar(
     Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-            Icon(painterResource(R.drawable.ic_back), "Page back")
+            Icon(painterResource(R.drawable.ic_back), "Page back", tint = MaterialTheme.colorScheme.onSurface)
         }
         IconButton(onClick = onForward, modifier = Modifier.size(48.dp)) {
-            Icon(painterResource(R.drawable.ic_forward), "Page forward")
+            Icon(painterResource(R.drawable.ic_forward), "Page forward", tint = MaterialTheme.colorScheme.onSurface)
         }
         IconButton(onClick = onReload, modifier = Modifier.size(48.dp)) {
-            Icon(painterResource(R.drawable.ic_reload), "Reload page")
+            Icon(painterResource(R.drawable.ic_reload), "Reload page", tint = MaterialTheme.colorScheme.onSurface)
         }
-        Surface(Modifier.weight(1f), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            BasicTextField(
-                value = address,
-                onValueChange = onAddressChange,
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
-                    .onFocusChanged { onFocusChange(it.isFocused) }
-                    .semantics { contentDescription = "Address" },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri,
-                    capitalization = KeyboardCapitalization.None),
-                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                decorationBox = { field ->
-                    Box(Modifier.fillMaxWidth().heightIn(min = 46.dp), contentAlignment = Alignment.CenterStart) {
-                        Box(Modifier.padding(horizontal = 12.dp).alpha(if (focused) 1f else 0f)) { field() }
-                        if (!focused) {
-                            val display = BrowserTabs.addressLabel(address.text)
-                            Text(display, Modifier.padding(horizontal = 12.dp), maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                            Box(Modifier.matchParentSize().clearAndSetSemantics {}
-                                .pointerInput(onSelectAddress) { detectTapGestures { onSelectAddress() } })
-                        }
-                    }
-                },
-            )
-        }
+        addressField(Modifier.weight(1f))
         Box {
             IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                Icon(painterResource(R.drawable.ic_more), "Browser menu")
+                Icon(painterResource(R.drawable.ic_more), "Browser menu", tint = MaterialTheme.colorScheme.onSurface)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(text = { Text("Share link") }, enabled = onShare != null, onClick = {
@@ -379,9 +358,79 @@ private fun BrowserToolbar(
 }
 
 @Composable
+private fun BrowserStartPage(addressField: @Composable (Modifier) -> Unit, onNavigate: (String) -> Unit) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, top = 44.dp, bottom = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Image(painterResource(R.drawable.ic_launcher_foreground), null,
+                Modifier.size(104.dp).clip(CircleShape).graphicsLayer(scaleX = 1.48f, scaleY = 1.48f))
+            addressField(Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RivetOutlinedButton(onClick = { onNavigate(BrowserUrlPolicy.GOOGLE_HOME) }) { Text("Google") }
+                RivetOutlinedButton(onClick = { onNavigate("https://www.wikipedia.org/") }) { Text("Wikipedia") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun BrowserAddressField(
+    modifier: Modifier,
+    home: Boolean,
+    address: TextFieldValue,
+    focused: Boolean,
+    onAddressChange: (TextFieldValue) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
+    focusRequester: FocusRequester,
+    onSelectAddress: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    Surface(modifier, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        BasicTextField(
+            value = address,
+            onValueChange = onAddressChange,
+            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                .onFocusChanged { onFocusChange(it.isFocused) }
+                .semantics { contentDescription = "Address" },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri,
+                capitalization = KeyboardCapitalization.None),
+            keyboardActions = KeyboardActions(onGo = { onSubmit() }),
+            decorationBox = { field ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (home) Icon(painterResource(R.drawable.ic_search), null,
+                        Modifier.padding(start = 14.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                        Box(Modifier.fillMaxWidth().alpha(if (focused) 1f else 0f)) { field() }
+                        if (!focused || address.text.isBlank() && home) {
+                            val display = if (home && address.text.isBlank()) "Address or search"
+                                else BrowserTabs.addressLabel(address.text)
+                            Text(display, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (!focused) Box(Modifier.matchParentSize().clearAndSetSemantics {}
+                            .pointerInput(onSelectAddress) { detectTapGestures { onSelectAddress() } })
+                    }
+                    if (home && address.text.isNotBlank()) {
+                        IconButton(onClick = onSubmit) { Icon(painterResource(R.drawable.ic_forward), "Go", tint = MaterialTheme.colorScheme.onSurface) }
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
 private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, url: String, handoffUrl: () -> String?,
                             onSelect: (String) -> Unit,
-                            onClose: (String) -> Unit, onNewTab: () -> Unit, onBack: () -> Unit) {
+                            onClose: (String) -> Unit, onNewTab: () -> Unit, onBack: () -> Unit,
+                            onOptions: (() -> Unit)? = null) {
     val position = rememberLazyListState()
     val activeIndex = windows.indexOfFirst { it.active }
     LaunchedEffect(activeIndex) {
@@ -392,9 +441,12 @@ private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, url: String, ha
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-            Icon(painterResource(R.drawable.ic_back), "Back to Rivet")
+            Icon(painterResource(R.drawable.ic_back), "Back to Rivet", tint = MaterialTheme.colorScheme.onSurface)
         }
-        LazyRow(Modifier.weight(1f), state = position,
+        if (windows.isEmpty() && onOptions != null) {
+            Text("New tab", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface)
+        } else LazyRow(Modifier.weight(1f), state = position,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             items(windows, key = { it.id }) { window ->
                 val title = BrowserTabs.tabTitle(window.title, window.url)
@@ -409,20 +461,25 @@ private fun BrowserTabStrip(windows: List<BrowserWindowSummary>, url: String, ha
                             verticalAlignment = Alignment.CenterVertically) {
                             val favicon = window.favicon
                             if (favicon != null) Image(favicon.asImageBitmap(), null, Modifier.size(16.dp))
-                            else Icon(painterResource(R.drawable.ic_browser), null, Modifier.size(16.dp))
+                            else Icon(painterResource(R.drawable.ic_browser), null, Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium)
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                         }
                         IconButton(onClick = { onClose(window.id) }, modifier = Modifier.size(48.dp)) {
-                            Icon(painterResource(R.drawable.ic_close), "Close ${title}", Modifier.size(14.dp))
+                            Icon(painterResource(R.drawable.ic_close), "Close $title", Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
         }
-        OpenInBrowserButton(url, iconOnly = true, currentUrl = handoffUrl)
+        if (onOptions == null) OpenInBrowserButton(url, iconOnly = true, currentUrl = handoffUrl)
         IconButton(onClick = onNewTab, modifier = Modifier.size(48.dp)) {
-            Icon(painterResource(R.drawable.ic_add), "New tab")
+            Icon(painterResource(R.drawable.ic_add), "New tab", tint = MaterialTheme.colorScheme.onSurface)
+        }
+        if (onOptions != null) IconButton(onClick = onOptions, modifier = Modifier.size(48.dp)) {
+            Icon(painterResource(R.drawable.ic_more), "Page options", tint = MaterialTheme.colorScheme.onSurface)
         }
     }
 }

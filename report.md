@@ -4,6 +4,12 @@ Chess shows the board first at phone width, with a small turn chip and a single 
 
 Exact installed parent `621cee90`: three UI regressions reproduced. Repaired UI + recovery: 19/19 focused host checks, including dark and 1.5× light native previews. No real provider, device or APK test.
 
+# H phone repair · browser new tabs · 16 December 2026
+
+The reported *You’re in control / New tab* chrome belongs to the separate companion. Both browser routes now open to a clear search field, crisp Rivet mark and direct shortcuts, without a web request until the person asks. The companion reuses the same address field above the page after navigation. A cold tab no longer has a floating Go. [Two app routes to retest and privacy boundaries](docs/qa/h-browser-home.md).
+
+Built-in ordinary browsing does not set a secure-window flag. In the companion, typing/loading and protected states keep the existing flag, and clean or settled normal browsing releases it. Neither path grants agent capture or signed-in access. Phone screenshots, the real IME/Gecko compositor and the gallery result still need the signed-pair retest.
+
 # H phone repair · companion browser · 16 December 2026
 
 Normal human browsing no longer requires an example-domain URL to take a local screenshot. The browser keeps known authentication and editing states protected. Android 13+ Recents stays disabled and Android 15+ requests protection during screen sharing. Earlier Android versions cannot distinguish all permitted recordings from screenshots. No new agent permission, login access or remote screenshot path. [Behaviour, device checks and limits](docs/qa/h-companion-phone.md).

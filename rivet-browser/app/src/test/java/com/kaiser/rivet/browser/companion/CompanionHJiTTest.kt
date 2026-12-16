@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Insets
+import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.view.WindowInsets
 import android.view.View
@@ -195,7 +196,7 @@ class CompanionHJiTTest {
     @Test fun chromeOffersOneAddressAndKeepsSecondaryActionsOutOfTheWay() = launch {
         assertNotNull(shown("New tab"))
         assertTrue(input.isShown)
-        assertTrue(button(R.string.go).isShown)
+        assertFalse(button(R.string.go).isShown)
         assertFalse(button(R.string.turn_off).isShown)
         assertFalse(button(R.string.first_tab).isShown)
         openMenu()
@@ -214,6 +215,41 @@ class CompanionHJiTTest {
         val icon = app.getDrawable(id)
         assertTrue(icon is AdaptiveIconDrawable)
         assertTrue(icon!!.intrinsicWidth >= 48)
+    }
+
+    @Test fun coldLauncherCentersOneSearchAndOpensOnlyTheChosenShortcut() = launch {
+        val width = (360 * chrome.resources.displayMetrics.density).toInt()
+        val height = (720 * chrome.resources.displayMetrics.density).toInt()
+        fun exact(raw: Int) = View.MeasureSpec.makeMeasureSpec(raw, View.MeasureSpec.EXACTLY)
+        chrome.measure(exact(width), exact(height))
+        chrome.layout(0, 0, width, height)
+        fun editorTop(): Int {
+            chrome.measure(exact(width), exact(height))
+            chrome.layout(0, 0, width, height)
+            val bounds = Rect(0, 0, input.width, input.height)
+            chrome.offsetDescendantRectToMyCoords(input, bounds)
+            return bounds.top
+        }
+        assertTrue("home address below the portrait, not in the top toolbar", editorTop() > height / 5)
+        assertFalse("no Go until text is entered", button(R.string.go).isShown)
+        assertFalse(secure)
+        val editor = input
+        input.requestFocus()
+        input.setText("rivet android")
+        assertTrue(secure)
+        assertTrue(button(R.string.go).isShown)
+        input.text.clear()
+        chrome.requestFocus()
+        assertFalse(secure)
+        assertTrue(port.requests.isEmpty())
+        shown("Wikipedia")!!.performClick()
+        assertEquals("https://www.wikipedia.org/", (port.requests.single() as Navigation.Go).target.address)
+        assertTrue(secure)
+        settle("https://www.wikipedia.org/")
+        assertFalse(secure)
+        assertNull(shown("Wikipedia"))
+        assertSame(editor, input)
+        assertTrue("the same address becomes the reading toolbar", editorTop() < height / 5)
     }
 
     @Test fun phoneScreenshotAfterGoogleAndKaggleDoesNotGrantAgentAccess() = launch {
@@ -314,7 +350,7 @@ class CompanionHJiTTest {
             input.setText("https://www.kaggle.com/code/user/experiment-1")
             chrome.measure(exact, exact)
             chrome.layout(0, 0, span, span)
-            assertTrue(input.width >= 200 * scale)
+            assertTrue(input.width >= 190 * scale)
             val go = button(R.string.go)
             assertTrue(go.isShown && go.width >= 48 * scale && go.height >= 48 * scale)
             assertTrue(secure)

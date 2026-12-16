@@ -17,6 +17,7 @@ internal class BrowserStyle(private val context: Context) {
     private val night = context.resources.configuration.uiMode and
         Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     val frame = 0xff101216.toInt()
+    val home = if (night) 0xff191e25.toInt() else 0xfff6f8fa.toInt()
     val page = if (night) 0xff191e25.toInt() else Color.WHITE
     val surface = if (night) 0xff282f39.toInt() else 0xfff0f2f5.toInt()
     val ink = if (night) 0xfff1f4f8.toInt() else 0xff191e25.toInt()

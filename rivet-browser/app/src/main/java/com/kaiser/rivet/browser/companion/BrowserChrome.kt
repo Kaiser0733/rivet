@@ -115,7 +115,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         val settled = browser.can(History.RELOAD) && !address.hasFocus() &&
             browser.address != null && address.text.toString() == browser.address
         refresh.visible(settled && !browser.loading)
-        go.visible(!settled && !browser.loading)
+        go.visible(!settled && !browser.loading && address.text.isNotBlank())
         updateCapture()
     }
 
@@ -186,17 +186,37 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             })
         })
     }
+    private val pageAddress = FrameLayout(context)
+    private val homeAddress = FrameLayout(context)
     private val newTab = ScrollView(context).apply {
+        background = style.shape(style.home, 20)
+        isFillViewport = true
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(64), 0, dp(16))
-            addView(style.portrait(), LayoutParams(dp(72), dp(72)))
-            addView(button(R.string.google) {
-                if (isShown && browser.live == null) navigate("https://www.google.com/")
-            }, LayoutParams(dp(140), LayoutParams.WRAP_CONTENT).apply { topMargin = dp(18) })
+            setPadding(dp(10), dp(54), dp(10), dp(18))
+            addView(style.portrait(), LayoutParams(dp(104), dp(104)))
+            val width = minOf(440, (resources.configuration.screenWidthDp - 36).coerceAtLeast(180))
+            addView(homeAddress, LayoutParams(dp(width), LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+            addView(homes(), LayoutParams(dp(minOf(width, 306)), LayoutParams.WRAP_CONTENT))
         })
     }
+
+    private fun homes() = row(
+        button(R.string.google) { if (browser.live == null) navigate("https://www.google.com/") },
+        button(R.string.wikipedia) { if (browser.live == null) navigate("https://www.wikipedia.org/") },
+    )
+
+    private fun home(): Boolean = browser.manual && browser.live == null && !browser.loading &&
+        browser.parkedHome == null && browser.notice in homeNotices
+
+    private fun placeAddress(onHome: Boolean) {
+        val dock = if (onHome) homeAddress else pageAddress
+        if (fence.parent === dock) return
+        (fence.parent as? FrameLayout)?.removeView(fence)
+        dock.addView(fence, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
     private val controlStrip = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(4), dp(2), dp(4), dp(4))
@@ -249,7 +269,8 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             addView(warning.apply { setPadding(dp(12), dp(4), dp(12), dp(4)) })
             fence.setPadding(dp(10), dp(10), dp(10), dp(8))
             fence.addView(addressRow)
-            addView(fence)
+            pageAddress.addView(fence)
+            addView(pageAddress)
             confirmation.setPadding(dp(12), 0, dp(12), 0)
             addView(confirmation)
             addView(permissions)
@@ -375,16 +396,16 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         priorAddress = browser.address
         selectedSlot = browser.slot
         status.setText(message(state.owner, state.checkResult, state.paused))
-        site.visible(human && browser.live == null && browser.parkedHome == null &&
-            (browser.notice == Notice.READY || browser.notice == Notice.RESTORE))
+        val onHome = home()
+        placeAddress(onHome)
+        site.visible(onHome)
         fence.refresh()
         viewport.refresh()
         fence.visible(human || browser.needsRestart)
         more.visible(human || browser.needsRestart)
         val showPage = browser.origin != null && !browser.loading && menu.visibility != VISIBLE
         viewport.visibility = if (showPage) VISIBLE else INVISIBLE
-        newTab.visible(human && browser.live == null && !browser.loading && menu.visibility != VISIBLE &&
-            browser.parkedHome == null && (browser.notice == Notice.READY || browser.notice == Notice.RESTORE))
+        newTab.visible(onHome && menu.visibility != VISIBLE)
         listOf(add, close).forEach { it.isEnabled = human }
         off.isEnabled = human || browser.needsRestart
         address.isEnabled = human && !browser.loading
@@ -472,6 +493,10 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         for (item in items) addView(item, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
             setMargins(dp(2), dp(2), dp(2), dp(2))
         })
+    }
+
+    private companion object {
+        val homeNotices = setOf(Notice.READY, Notice.RESTORE, Notice.INVALID, Notice.FAILED, Notice.CANCELLED)
     }
 
     private fun View.visible(show: Boolean) {
