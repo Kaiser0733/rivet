@@ -2202,7 +2202,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
             border = BorderStroke(1.dp, composerEdge),
         ) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val contextFitsInRow = maxWidth >= RivetLayout.contextInlineWidth
+                val contextFitsInRow = maxWidth >= RivetLayout.contextInlineWidth && LocalDensity.current.fontScale <= 1.3f
                 val compactControls = maxWidth < RivetLayout.compactComposerWidth
                 val composerInset = 4.dp
                 Column(Modifier.padding(start = composerInset, end = 6.dp, top = 6.dp, bottom = 4.dp)) {
@@ -2259,7 +2259,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                     )
                     if (contextReading == null || !contextFitsInRow) {
                         Box(Modifier.align(Alignment.End).padding(end = 6.dp)) {
-                            CurrentStateButton(contextReading, onOpenCurrentState, onOpenUsage)
+                            ComposerContextActions(contextReading, onOpenCurrentState, onOpenUsage)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2277,7 +2277,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                             selector?.invoke()
                         }
                         if (contextFitsInRow && contextReading != null) {
-                            CurrentStateButton(contextReading, onOpenCurrentState, onOpenUsage)
+                            ComposerContextActions(contextReading, onOpenCurrentState, onOpenUsage)
                         }
                         WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)
                         val showStop = streaming && draft.isBlank() && pendingText == null &&

@@ -46,7 +46,10 @@ class CurrentChatStateJiTTest {
 
     @Test fun currentStateButtonOpensOnlyTheOwnedSnapshot() = walk(withMeter = false)
 
-    @Test fun narrowContextMeterOpensOnlyTheOwnedSnapshot() = walk(withMeter = true)
+    @Test fun narrowComposerShowsAOneTapStateActionBesideTheContextMeter() = walk(withMeter = true)
+
+    @Test @Config(qualifiers = "w780dp-h360dp-land")
+    fun wideComposerShowsAOneTapStateActionBesideTheContextMeter() = walk(withMeter = true)
 
     private fun walk(withMeter: Boolean) {
         Dispatchers.setMain(Dispatchers.Unconfined)
@@ -55,9 +58,10 @@ class CurrentChatStateJiTTest {
         val config = if (withMeter) ProviderConfig("meter-fixture", ProviderType.OpenAiCompatible,
             "Meter fixture", "https://example.invalid/v1", "fixture-model") else null
         val providers = ComposerProviderFixture(app, files.newFolder(), config)
-        val openState = if (withMeter) SemanticsMatcher("the context meter's Show context and usage action") {
+        val meter = SemanticsMatcher("context and usage meter") {
             it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show context and usage"
-        } else hasText("Current state") and hasClickAction()
+        }
+        val stateButton = hasText("Current state") and hasClickAction()
         val chat = ChatViewModel(app, store, ProviderRuntimeSource {
             ProviderRuntimeResult.Failure("No linked fixture API")
         }, clientFactory = { _, _ -> error("Current state must not call a provider") })
@@ -77,27 +81,27 @@ class CurrentChatStateJiTTest {
                 mine to other
             }
             compose.setContent { ChatScreen(chat, providers.model, {}, {}, {}) }
-            compose.waitForDisplayed(compose.onNode(openState))
-            compose.onNode(openState).assertIsDisplayed().performClick()
-            if (withMeter) compose.onNode(hasText("Current state") and hasClickAction()).performClick()
+            if (withMeter) compose.waitForDisplayed(compose.onNode(meter))
+            compose.onNode(stateButton).assertIsDisplayed().performClick()
             compose.onNodeWithText("Local jobs: MY_LOCAL_JOB", substring = true).assertExists()
             compose.onNodeWithText("account: unknown", substring = true).assertExists()
             compose.onNodeWithText("OLDER_CASE", substring = true).assertDoesNotExist()
             compose.onNodeWithText("WRONG_PROJECT", substring = true).assertDoesNotExist()
             compose.onNodeWithText("Close", useUnmergedTree = true).performClick()
-            compose.onNode(openState).assertIsDisplayed()
+            compose.onNode(stateButton).assertIsDisplayed()
+            if (withMeter) {
+                compose.onNode(meter).assertIsDisplayed().performClick()
+                compose.onNodeWithText("This chat’s context").assertIsDisplayed()
+                compose.onNodeWithText("Done").performClick()
+                compose.onNode(stateButton).assertIsDisplayed()
+            }
 
             compose.runOnIdle { chat.resumeSession(other) }
             runBlocking {
                 withTimeout(10_000) { chat.uiState.first { it.currentSessionId == other && !it.projectLoading && it.ready } }
                 check(store.load(mine).messages.any { "MY_LOCAL_JOB" in it.internalContext?.content.orEmpty() })
             }
-            val stateButton = hasText("Current state") and hasClickAction()
-            val restoredAction = compose.onNode(openState or stateButton)
-            compose.waitForDisplayed(restoredAction)
-            val fromMeter = compose.onAllNodes(openState).fetchSemanticsNodes().isNotEmpty() && withMeter
-            restoredAction.assertIsDisplayed().performClick()
-            if (fromMeter) compose.onNode(stateButton).performClick()
+            compose.onNode(stateButton).assertIsDisplayed().performClick()
             compose.onNodeWithText("No state has been recorded for this chat yet.").assertExists()
             compose.onNodeWithText("MY_LOCAL_JOB", substring = true).assertDoesNotExist()
         } finally {

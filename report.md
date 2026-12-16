@@ -586,3 +586,20 @@ cause. The fixture uses the inert renderer; phone logs are needed to
 distinguish this from a native Gecko crash or Android low-memory kill.
 Retest direct cold launch while built-in is selected on the same phone.
 No APK or device actions performed here.
+## Current state in the composer
+
+The phone tester saw “Current state” briefly and then couldn't find it.
+In the integrated parent the text button was replaced as soon as the
+meter loaded; its numeric replacement opened usage instead. The composer
+now keeps a labelled **Current state** button next to the numeric meter.
+One tap opens the last recorded state for that chat and workspace.
+The meter still opens context and usage. On a narrow screen the two
+actions share a row above the send controls; on a wide screen they sit
+inline. With no meter the state button stays available.
+
+The actual composer tests fail on `e264d6d` at the visible-button
+assertion in portrait and landscape, with the no-meter control passing.
+All 5 candidate Kotlin/JUnit checks passed, including native renders
+visually checked at 360×780 and 780×360 dp and a chat switch that cannot
+reveal the first chat's state. All 148 Python checks passed. No change
+to what Rivet records, no request to any service, and no phone or APK.
