@@ -110,12 +110,12 @@ class BrowserSourceSafetyTest {
     }
 
     @Test fun pageTouchDoesNotTakeOverTheBrowser() {
-        val host = listOf(File("src/main/java/com/kaiser/rivet/ui/browser/BrowserHost.kt"),
-            File("app/src/main/java/com/kaiser/rivet/ui/browser/BrowserHost.kt")).first { it.isFile }.readText()
-        assertTrue(host.contains("setOnTouchListener"))
-        assertTrue(host.contains("MotionEvent.ACTION_DOWN"))
-        assertTrue(host.contains("view.requestFocus()"))
-        assertFalse(host.contains("setDriving"))
+        val session = source("BrowserSession.kt")
+        val touch = session.substringAfter("view.setOnTouchListener").substringBefore("view.setOnKeyListener")
+        assertTrue(touch.contains("MotionEvent.ACTION_DOWN"))
+        assertTrue(touch.contains("target.requestFocus()"))
+        assertTrue(touch.contains("onHumanPageInput(view)"))
+        assertFalse(touch.contains("takeControl()") || touch.contains("setDriving"))
     }
 
     @Test fun bannerLivesInColumnAboveHostWithOpaqueSurface() {

@@ -1,6 +1,26 @@
 package com.kaiser.rivet.browser
 
+import android.util.Log
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebView
 import kotlinx.coroutines.CompletableDeferred
+
+internal data class ObservedMainGet(val view: WebView, val url: String, val humanInput: Long)
+
+internal fun logRendererExit(detail: RenderProcessGoneDetail?, cause: String, disposition: String) {
+    val priority = when (detail?.rendererPriorityAtExit()) {
+        WebView.RENDERER_PRIORITY_WAIVED -> "waived"
+        WebView.RENDERER_PRIORITY_BOUND -> "bound"
+        WebView.RENDERER_PRIORITY_IMPORTANT -> "important"
+        else -> "unknown"
+    }
+    fun clean(value: String?, max: Int) =
+        value?.take(max)?.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "._-" }
+            ?.ifEmpty { null } ?: "unknown"
+    val provider = runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
+    Log.d("BrowserHost", "renderer_exit cause=$cause priority=$priority disposition=$disposition " +
+        "webview=${clean(provider?.packageName, 96)} version=${clean(provider?.versionName, 48)}")
+}
 
 internal data class RecoveryPage(
     val selection: BrowserSelection,

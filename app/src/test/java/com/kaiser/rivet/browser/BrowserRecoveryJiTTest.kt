@@ -70,6 +70,24 @@ class BrowserRecoveryJiTTest {
         var lastOffset = 0
         var location: String? = null
         private var scroll: View.OnScrollChangeListener? = null
+        private var touch: View.OnTouchListener? = null
+
+        override fun setOnTouchListener(listener: View.OnTouchListener?) { touch = listener }
+        fun tapPage() {
+            val event = android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+            try { touch?.onTouch(this, event) } finally { event.recycle() }
+        }
+
+        fun mainRequest(target: String, method: String = "GET") {
+            webViewClient.shouldInterceptRequest(this, object : WebResourceRequest {
+                override fun getUrl() = Uri.parse(target)
+                override fun isForMainFrame() = true
+                override fun isRedirect() = false
+                override fun hasGesture() = false
+                override fun getMethod() = method
+                override fun getRequestHeaders() = emptyMap<String, String>()
+            })
+        }
 
         override fun getUrl() = location
         override fun getContentHeight() = 50_000
@@ -80,7 +98,9 @@ class BrowserRecoveryJiTTest {
         override fun loadUrl(url: String) {
             loads += url
             location = redirect ?: url
-            webViewClient.onPageStarted(this, location, null)
+            val networkUrl = location!!.substringBefore('#')
+            webViewClient.onPageStarted(this, networkUrl, null)
+            mainRequest(networkUrl)
             if (dieLoading) gone() else webViewClient.onPageFinished(this, location)
         }
 
@@ -131,6 +151,71 @@ class BrowserRecoveryJiTTest {
         val result = tool("browser_open", """{"url":"$location","mode":"visual"}""")
         assertFalse(result.toString(), result.has("error"))
         return page
+    }
+
+    @Test fun idleHumanWatchRecoversASameGetTwiceWithoutHandingBackControl() = runTest {
+        var shown = open()
+        session.watch()
+        session.takeControl()
+        ShadowLog.clear()
+        repeat(2) { loss ->
+            if (loss == 1) session.onAppBackground()
+            shown.move(1900 + loss)
+            shown.gone(crash = loss == 1)
+            assertNull("An idle same-document restore still publishes a red banner", session.state.value.error)
+            session.onRendererReleased(shown) { session.releaseRenderer(shown) }
+            if (loss == 1) {
+                assertFalse(session.state.value.rendererVisible)
+                testScheduler.advanceTimeBy(100)
+                session.onAppForeground()
+            }
+            shown = attach("RECOVERED_$loss")
+            testScheduler.advanceTimeBy(100)
+            assertEquals(listOf(url), shown.loads)
+            assertEquals(1900 + loss, shown.lastOffset)
+            assertEquals(BrowserDriving.User, session.state.value.driving)
+            assertEquals("browser_user_driving", tool("browser_read").optString("state"))
+            assertEquals(0, shown.readCount)
+        }
+        val evidence = ShadowLog.getLogsForTag("BrowserHost").map { it.msg }
+        assertTrue(evidence.any { "cause=kill" in it && "priority=important" in it && "webview=" in it })
+        assertTrue(evidence.any { "cause=crash" in it && "priority=important" in it })
+        assertFalse(evidence.any { ("cause=crash" in it || "cause=kill" in it) && "fixture.invalid" in it })
+        session.handBack()
+        assertTrue(tool("browser_read").optString("text").contains("RECOVERED_1"))
+        assertEquals(1, shown.readCount)
+    }
+
+    @Test fun oldHostDisposalCannotTerminateEitherTheSharedOrTheNewLiveProcess() = runTest {
+        val priorProcess = Any()
+        val activeProcess = Any()
+        var process = priorProcess
+        val terminated = mutableListOf<Any>()
+        session.rendererTerminateSupported = { true }
+        session.renderProcessHandleProvider = { process to { terminated.add(it) } }
+        val prior = attach("PRIOR")
+        process = activeProcess
+        val active = open()
+        session.onRendererReleased(prior) { session.releaseRenderer(prior) }
+        assertTrue("Stale release tried to terminate a renderer", terminated.isEmpty())
+        assertTrue(tool("browser_read").optString("text").contains("OLD_STEP"))
+        assertEquals(listOf(url), active.loads)
+    }
+
+    @Test fun recoveryCommitFromADifferentDocumentCannotReplaceTheTabOrExposeText() = runTest {
+        val old = open()
+        old.gone()
+        session.onRendererReleased(old) { null }
+        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
+        val unexpected = "https://other.invalid/dashboard"
+        val fresh = attach("DO_NOT_ADOPT", redirect = unexpected)
+        assertTrue(read.await().has("error"))
+        assertEquals(url, session.state.value.url)
+        assertEquals(0, fresh.readCount)
+        assertTrue(session.state.value.teardownRequested)
+        session.onRendererReleased(fresh) { session.releaseRenderer(fresh) }
+        assertFalse(session.state.value.rendererVisible)
+        assertTrue(session.state.value.errorRetry)
     }
 
     @Test fun successfulReclaimIsSilentBeforeAndAfterRelease() = runTest {
@@ -504,10 +589,30 @@ class BrowserRecoveryJiTTest {
         assertEquals(700, fresh.lastOffset)
     }
 
-    @Test fun aHumanTakeoverSurvivesRendererLossWithoutRetryingBehindThem() = runTest {
+    @Test fun aStandaloneHumanGetFormIsNotAutomaticallySubmittedAgain() = runTest {
+        val old = attach("EDITED")
+        session.openVisual(url, userInitiated = true)
+        assertFalse(session.state.value.agentVisualActive)
+        old.tapPage()
+        old.webViewClient.onPageStarted(old, url, null)
+        old.mainRequest(url)
+        old.webViewClient.onPageFinished(old, url)
+        old.gone()
+        session.onRendererReleased(old) { null }
+        assertFalse(session.state.value.rendererVisible)
+        assertEquals(listOf(url), old.loads)
+        assertTrue(session.state.value.errorRetry)
+    }
+
+    @Test fun aHumanEditedPageIsNotRecoveredOrReadBehindThem() = runTest {
         val old = open()
         session.watch()
         session.takeControl()
+        old.tapPage()
+        // A native page gesture can launch a GET-form submission. It isn't an app-issued reload.
+        old.webViewClient.onPageStarted(old, url, null)
+        old.mainRequest(url)
+        old.webViewClient.onPageFinished(old, url)
         old.gone()
         session.onRendererReleased(old) { null }
         assertFalse(session.state.value.rendererVisible)

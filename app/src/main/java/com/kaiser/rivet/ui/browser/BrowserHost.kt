@@ -1,7 +1,10 @@
 package com.kaiser.rivet.ui.browser
 
-import android.view.MotionEvent
+import android.util.SparseArray
 import android.view.ViewGroup
+import android.view.autofill.AutofillValue
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
@@ -36,14 +39,16 @@ fun BrowserHost(
             factory = { context ->
                 val frame = FrameLayout(context)
                 try {
-                    val web = WebView(context)
-                    held.view = web
-                    web.setOnTouchListener { view, event ->
-                        if (event.actionMasked == MotionEvent.ACTION_DOWN && !view.hasFocus()) {
-                            view.requestFocus()
+                    val web = object : WebView(context) {
+                        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
+                            super.onCreateInputConnection(outAttrs)?.also { session.onHumanPageInput(this) }
+
+                        override fun autofill(values: SparseArray<AutofillValue>) {
+                            session.onHumanPageInput(this)
+                            super.autofill(values)
                         }
-                        false
                     }
+                    held.view = web
                     frame.addView(web, FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                     session.attach(web)
