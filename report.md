@@ -271,3 +271,14 @@ queue wait, exact dispatch count, cancellation and goal assertions stay.
 
 Exact `356d5e5a` product classes with only the repaired fixtures passed all
 three methods in three fresh JVMs. No app behavior or CI configuration changed.
+
+## H · isolate the narrow composer fixtures
+
+A mixed host run left another test's saved default provider in the composer
+fixtures. The screen correctly showed its clickable context meter in place
+of the no-meter text, but the fixtures kept looking for that fallback label.
+Each fixture now owns its provider DataStore and waits for the actual control
+to be displayed before tapping it. Separate 360 dp checks open and reopen
+Current state in the no-meter and seeded-meter cases. The preset chooser
+stays independently reachable. No app layout, network behavior, or test
+visibility requirement was weakened.

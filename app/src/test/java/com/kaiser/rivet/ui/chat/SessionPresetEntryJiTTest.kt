@@ -3,6 +3,8 @@ package com.kaiser.rivet.ui.chat
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -16,8 +18,6 @@ import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.CodingSessions
-import com.kaiser.rivet.ui.provider.ProvidersViewModel
-import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -41,13 +42,14 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class SessionPresetEntryJiTTest {
     @get:Rule val compose = createComposeRule()
+    @get:Rule val files = TemporaryFolder()
 
     @Test fun newChatShowsOnePickerAndDraftSelectionDoesNotSend() {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val app = RuntimeEnvironment.getApplication()
         val fixture = ProviderConfig("local-fixture", ProviderType.OpenAiCompatible, "Offline",
             "https://example.invalid/v1", "test-model")
-        val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
+        val providers = ComposerProviderFixture(app, files.newFolder())
         val store = CodingSessions(app)
         val chat = ChatViewModel(app, store, ProviderRuntimeSource {
             ProviderRuntimeResult.Ready(fixture, "not-a-provider-key")
@@ -58,12 +60,14 @@ class SessionPresetEntryJiTTest {
                     chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId != null }
                 }
             }
-            compose.setContent { ChatScreen(chat, providers, {}, {}, {}) }
+            compose.setContent { ChatScreen(chat, providers.model, {}, {}, {}) }
             compose.waitUntil(5_000) {
                 shadowOf(Looper.getMainLooper()).idle()
                 compose.onAllNodesWithContentDescription("System prompt preset").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Current state").assertIsDisplayed().performClick()
+            val currentState = compose.onNode(hasText("Current state") and hasClickAction())
+            compose.waitForDisplayed(currentState)
+            currentState.assertIsDisplayed().performClick()
             compose.onNodeWithText("No state has been recorded for this chat yet.").assertIsDisplayed()
             compose.onNodeWithText("Close", useUnmergedTree = true).performClick()
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
@@ -79,7 +83,8 @@ class SessionPresetEntryJiTTest {
         } finally {
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
-            providers.viewModelScope.cancel()
+            providers.model.viewModelScope.cancel()
+            providers.close()
             Dispatchers.resetMain()
         }
     }

@@ -1,6 +1,11 @@
 package com.kaiser.rivet.ui.chat
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -11,9 +16,9 @@ import com.kaiser.rivet.agent.RuntimeSnapshot
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
+import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.CodingSessions
-import com.kaiser.rivet.ui.provider.ProvidersViewModel
-import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -24,22 +29,35 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], qualifiers = "w360dp-h780dp")
+@LooperMode(LooperMode.Mode.PAUSED)
 class CurrentChatStateJiTTest {
     @get:Rule val compose = createComposeRule()
+    @get:Rule val files = TemporaryFolder()
 
-    @Test fun currentStateOpensTheOwnedSnapshotWithoutMakingADiscoveryCall() {
+    @Test fun currentStateButtonOpensOnlyTheOwnedSnapshot() = walk(withMeter = false)
+
+    @Test fun narrowContextMeterOpensOnlyTheOwnedSnapshot() = walk(withMeter = true)
+
+    private fun walk(withMeter: Boolean) {
+        Dispatchers.setMain(Dispatchers.Unconfined)
         val app = RuntimeEnvironment.getApplication()
         val store = CodingSessions(app)
-        val providerUi = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
-        Dispatchers.setMain(Dispatchers.Unconfined)
+        val config = if (withMeter) ProviderConfig("meter-fixture", ProviderType.OpenAiCompatible,
+            "Meter fixture", "https://example.invalid/v1", "fixture-model") else null
+        val providers = ComposerProviderFixture(app, files.newFolder(), config)
+        val openState = if (withMeter) SemanticsMatcher("the context meter's Show current state action") {
+            it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show current state"
+        } else hasText("Current state") and hasClickAction()
         val chat = ChatViewModel(app, store, ProviderRuntimeSource {
             ProviderRuntimeResult.Failure("No linked fixture API")
         }, clientFactory = { _, _ -> error("Current state must not call a provider") })
@@ -58,27 +76,30 @@ class CurrentChatStateJiTTest {
                 withTimeout(10_000) { chat.uiState.first { it.currentSessionId == mine && !it.projectLoading && it.ready } }
                 mine to other
             }
-            compose.setContent { ChatScreen(chat, providerUi, {}, {}, {}) }
-            compose.onNodeWithText("Current state").performClick()
+            compose.setContent { ChatScreen(chat, providers.model, {}, {}, {}) }
+            compose.waitForDisplayed(compose.onNode(openState))
+            compose.onNode(openState).assertIsDisplayed().performClick()
             compose.onNodeWithText("Local jobs: MY_LOCAL_JOB", substring = true).assertExists()
             compose.onNodeWithText("account: unknown", substring = true).assertExists()
             compose.onNodeWithText("OLDER_CASE", substring = true).assertDoesNotExist()
             compose.onNodeWithText("WRONG_PROJECT", substring = true).assertDoesNotExist()
             compose.onNodeWithText("Close", useUnmergedTree = true).performClick()
-            compose.onNodeWithText("Current state").assertIsDisplayed()
+            compose.onNode(openState).assertIsDisplayed()
 
             compose.runOnIdle { chat.resumeSession(other) }
             runBlocking {
                 withTimeout(10_000) { chat.uiState.first { it.currentSessionId == other && !it.projectLoading && it.ready } }
                 check(store.load(mine).messages.any { "MY_LOCAL_JOB" in it.internalContext?.content.orEmpty() })
             }
-            compose.onNodeWithText("Current state").performClick()
+            compose.waitForDisplayed(compose.onNode(openState))
+            compose.onNode(openState).assertIsDisplayed().performClick()
             compose.onNodeWithText("No state has been recorded for this chat yet.").assertExists()
             compose.onNodeWithText("MY_LOCAL_JOB", substring = true).assertDoesNotExist()
         } finally {
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
-            providerUi.viewModelScope.cancel()
+            providers.model.viewModelScope.cancel()
+            providers.close()
             Dispatchers.resetMain()
         }
     }
