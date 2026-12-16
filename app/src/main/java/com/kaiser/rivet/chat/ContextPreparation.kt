@@ -8,6 +8,8 @@ import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.ContextBudget
+import com.kaiser.rivet.agent.ContextAssessment
+import com.kaiser.rivet.agent.InputKind
 import com.kaiser.rivet.agent.ContextPlan
 import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.isHumanUserTurn
@@ -102,14 +104,19 @@ internal class ContextPreparation(
 
     // On a narrow combined window the fixed tool schemas alone can cost more than
     // half the prompt. Lower only a wire limit we can actually enforce, never a learned cap.
-    private val smallWindowOutput = config.manualContextWindowForModel()?.takeIf {
+    private val narrowWindow = config.manualContextWindowForModel()?.takeIf {
         it in 8_192..16_384 &&
             config.type in setOf(ProviderType.OpenAiCompatible, ProviderType.OpenAi)
-    }?.let { window ->
-        config.requestOutputLimit()?.takeIf { it > window / 4 }?.let { window / 4 }
     }
-    private val planning = smallWindowOutput?.let { config.withManualMaxOutputTokens(it) } ?: config
-    private val wireCap get() = when (val small = smallWindowOutput) {
+    private val configuredNarrowOutput = narrowWindow?.let { config.requestOutputLimit() }
+    private val smallWindowOutput = configuredNarrowOutput?.let { limit ->
+        val cap = requireNotNull(narrowWindow) / 4
+        cap.takeIf { limit > cap }
+    }
+    private var freshFitOutput: Int? = null
+    private val plannedOutput get() = freshFitOutput ?: smallWindowOutput
+    private val planning get() = plannedOutput?.let { config.withManualMaxOutputTokens(it) } ?: config
+    private val wireCap get() = when (val small = plannedOutput) {
         null -> outputLimitOverride
         else -> minOf(small, outputLimitOverride ?: small)
     }
@@ -199,8 +206,11 @@ internal class ContextPreparation(
             "estimated" -> TokenEstimateSource.Estimated
             else -> TokenEstimateSource.Unknown
         }
-        val budget = ContextBudget.assess(planning, attempt.beforeTokens, source, learnedPromptCap,
-            calibration, inputKind(admitted))
+        val kind = inputKind(admitted)
+        val budget = ContextBudget.assess(planning, attempt.beforeTokens, source, learnedPromptCap, calibration, kind)
+        if (!force && budget.budgetExceeded && fitFreshTurn(admitted, budget, attempt.beforeTokens, source, kind)) {
+            return expected
+        }
         if (!force && !budget.shouldCompact && !budget.budgetExceeded &&
             AgentContext.serializedBytes(admitted) < AgentSessionCodec.MAX_SERIALIZED_BYTES) return expected
         val messages = AgentContext.archiveObservations(admitted)
@@ -358,6 +368,23 @@ internal class ContextPreparation(
             throw com.kaiser.rivet.provider.ProviderError.ContextUnfit(config.model)
         }
         return expected
+    }
+
+    private fun fitFreshTurn(messages: List<AgentMessage>, budget: ContextAssessment,
+                             input: Long, source: TokenEstimateSource, kind: InputKind): Boolean {
+        if (configuredNarrowOutput == null || freshFitOutput != null || summary.isNotBlank() ||
+            messages.count { it.isHumanUserTurn } != 1 ||
+            messages.any { it.role != AgentRole.Context && !it.isHumanUserTurn }) return false
+        // There is nothing old to summarize. Keep the whole prompt and reserve less output
+        // only if this route was already sending an enforceable completion limit.
+        val used = budget.effectiveInputTokens ?: return false
+        val cap = (budget.reservedTokens - (used + budget.marginTokens - budget.allowedInputTokens + 1L))
+            .takeIf { it in 1024L until budget.reservedTokens.toLong() }?.toInt() ?: return false
+        val fitted = ContextBudget.assess(config.withManualMaxOutputTokens(cap), input, source,
+            learnedPromptCap, calibration, kind)
+        if (fitted.budgetExceeded) return false
+        freshFitOutput = cap
+        return true
     }
 
     private suspend fun commitStub(store: ContextStore, source: List<AgentMessage>, candidate: List<AgentMessage>,
