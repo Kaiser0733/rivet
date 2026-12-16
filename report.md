@@ -558,3 +558,31 @@ chrome. It now uses the theme foreground, with the disabled tint
 retained. The direct native-pixel JiT fails on the original icon and
 passes on the update; two actual dark portrait/light landscape
 BrowserSettings fallback renders also pass. No routing change.
+
+## Launcher Go: returning during a memory-pressure shutdown
+
+Settings and Android's launcher start the same qualified BrowserActivity.
+Settings probes the companion and, when switching from built-in, closes
+built-in sessions first. The companion cannot read Rivet's engine choice.
+No route change, settings dependency, or agent access was added.
+
+The earlier repair cancelled a queued *idle* shutdown on foreground
+entry, but a background trim still revoked ownership before the native
+input drain. Returning to the launcher while that drain was queued
+could therefore end the visible Activity once shutdown completed.
+Automatic idle and pressure shutdown now share a cancellable fence;
+confirmed background shutdown still frees the renderer, and explicit
+Turn off or an existing agent revocation remains immediate.
+
+Exact 14d56d3c host launcher red on API 28 and 35: expected zero
+shutdowns, got one. The test launches the actual Activity using the
+launcher flags with no Settings or bridge, taps Go, backgrounds during
+the first load, queues memory pressure, and restarts before the native
+barrier returns. Final companion suite: 177/177. The resumed fixture
+keeps the same request, no replay and no authority change.
+
+This reproduces an actual app shutdown path, not the original phone's
+cause. The fixture uses the inert renderer; phone logs are needed to
+distinguish this from a native Gecko crash or Android low-memory kill.
+Retest direct cold launch while built-in is selected on the same phone.
+No APK or device actions performed here.

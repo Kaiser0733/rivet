@@ -27,6 +27,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 import org.robolectric.annotation.Config
+import org.robolectric.android.controller.ActivityController
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28, 35], qualifiers = "w360dp-h720dp")
@@ -50,16 +51,16 @@ class BrowserLauncherJiTTest {
     private val state = BrowserProcess.State(app, control, surface)
     private val browser get() = state.browser
 
-    private fun launch(check: BrowserChrome.() -> Unit) {
+    private fun launch(check: BrowserChrome.(ActivityController<BrowserActivity>) -> Unit) {
         val field = BrowserProcess::class.java.getDeclaredField("state").apply { isAccessible = true }
         val previous = field.get(BrowserProcess)
         val intent = Intent.makeMainActivity(ComponentName(app, BrowserActivity::class.java))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         field.set(BrowserProcess, state)
         try {
             val activity = Robolectric.buildActivity(BrowserActivity::class.java, intent).setup()
             try {
-                checkNotNull(state.chrome).check()
+                checkNotNull(state.chrome).check(activity)
                 assertFalse(activity.get().isFinishing)
                 assertEquals(BrowserWire.State.DETACHED, control.state())
             } finally {
@@ -109,6 +110,17 @@ class BrowserLauncherJiTTest {
 
     @Test fun directLauncherNeedsNoRivetSelectionOrHandshake() = launch {
         go()
+        finishPage()
+    }
+
+    @Test fun launcherFirstGoSurvivesQueuedPressureWhenUserReturns() = launch { activity ->
+        go()
+        activity.pause().stop()
+        state.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_MODERATE)
+        val queued = port.barriers.single()
+        activity.restart().start().resume()
+        queued.invoke()
+        assertFalse(activity.get().isFinishing)
         finishPage()
     }
 

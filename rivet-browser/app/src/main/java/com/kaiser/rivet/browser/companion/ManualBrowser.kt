@@ -35,7 +35,9 @@ internal class ManualBrowser(
         private set
     private var media = false
     private var downloading = false
-    private var idleFence: Any? = null
+    private enum class OffReason { Idle, Pressure }
+    private class OffFence(val reason: OffReason)
+    private var offFence: OffFence? = null
 
     var changed: () -> Unit = {}
     var origin: String? = null
@@ -56,7 +58,7 @@ internal class ManualBrowser(
     val selected get() = tabs.selected
     val count get() = tabs.count
     val chrome get() = control.chrome(tabs.current)
-    val manual get() = idleFence == null && port.available && control.humanInputAllowed()
+    val manual get() = offFence == null && port.available && control.humanInputAllowed()
     val personalOnly get() = control.statusOnly
     val needsRestart get() = !port.available && port.resident && control.humanInputAllowed()
     val closing get() = chrome.owner == Owner.OFF && tabs.live != null
@@ -237,13 +239,18 @@ internal class ManualBrowser(
     }
 
     fun off(pressure: Boolean = false) {
+        if (pressure && !foreground && chrome.owner == Owner.USER) {
+            deferBackgroundOff(OffReason.Pressure)
+            return
+        }
+        offFence = null
         if (pressure) notice = Notice.PRESSURE
         control.revoke(turnOff = true)?.let(::drain)
     }
 
     fun activity(visible: Boolean) {
         foreground = visible
-        if (visible) idleFence = null
+        if (visible) offFence = null
         changed()
     }
 
@@ -263,21 +270,28 @@ internal class ManualBrowser(
     }
 
     fun remaining(): Long? {
-        if (idleFence != null || chrome.owner == Owner.OFF || (tabs.live == null && !port.resident)) return null
+        if (offFence != null || chrome.owner == Owner.OFF || (tabs.live == null && !port.resident)) return null
         return idle.remaining(foreground, chrome.owner != Owner.USER, loading, media, downloading)
     }
 
     fun checkIdle() {
         if (remaining() != 0L) return changed()
-        val ticket = Any()
-        idleFence = ticket
+        deferBackgroundOff(OffReason.Idle)
+    }
+
+    private fun deferBackgroundOff(reason: OffReason) {
+        if (offFence?.reason == reason || offFence?.reason == OffReason.Pressure) return
+        val ticket = OffFence(reason)
+        offFence = ticket
         changed()
         port.drainInput {
-            if (idleFence !== ticket) return@drainInput
-            idleFence = null
-            // A launcher re-entry can arrive while the native input barrier is queued.
-            if (remaining() == 0L) control.revoke(turnOff = true)?.let(::finishFence)
-            else changed()
+            if (offFence !== ticket) return@drainInput
+            offFence = null
+            // Keep automatic shutdown reversible until the native barrier wins the race with launcher re-entry.
+            val pressure = reason == OffReason.Pressure
+            if (foreground || !pressure && remaining() != 0L) return@drainInput changed()
+            if (pressure) notice = Notice.PRESSURE
+            control.revoke(turnOff = true)?.let(::finishFence) ?: changed()
         }
     }
 
