@@ -212,9 +212,12 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     var currentStateOpen by remember(state.currentSessionId, state.currentSessionWorkspaceId, state.projectIdentity) {
         mutableStateOf(false)
     }
+    var usageOpen by remember(state.currentSessionId) { mutableStateOf(false) }
     if (currentStateOpen) {
         val snapshot = state.currentSessionId?.let { chatViewModel.observedCurrentState(it, state.currentSessionWorkspaceId) }
-        CurrentChatStateDialog(snapshot) { currentStateOpen = false }
+        CurrentChatStateDialog(snapshot,
+            openUsage = { currentStateOpen = false; usageOpen = true },
+            close = { currentStateOpen = false })
     }
     val workers by chatViewModel.subagents.collectAsState()
     val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
@@ -267,6 +270,17 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     }
     val activeProvider = chatModel
     val contextReading = activeProvider?.let { config -> state.contextMeter?.takeIf { it.matches(config) } }
+    val cacheStream = remember(chatViewModel, state.currentSessionId) { chatViewModel.cacheReading(state.currentSessionId) }
+    val cache by key(state.currentSessionId) { cacheStream.collectAsState(initial = null) }
+    if (usageOpen) {
+        val usageStream = remember(chatViewModel, state.currentSessionId) { chatViewModel.chatUsage(state.currentSessionId) }
+        val history by usageStream.collectAsState(initial = null)
+        ChatUsageDialog(
+            usageDetails(contextReading, history),
+            onOpenState = { usageOpen = false; currentStateOpen = true },
+            onClose = { usageOpen = false },
+        )
+    }
     LaunchedEffect(activeProvider, state.currentSessionId, state.ready, state.projectLoading, state.streaming) {
         if (activeProvider != null) chatViewModel.refreshContextMeter(activeProvider)
     }
@@ -441,17 +455,17 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
                     modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
                 key(chatViewModel, state.currentSessionId) {
-                    val cache = remember { chatViewModel.cacheHitPercent(state.currentSessionId) }
-                    val percent by cache.collectAsState(initial = null)
                     val spend = SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate
-                    if (spend != null || percent != null) {
+                    if (spend != null || cache != null) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             if (spend != null) Text(spend, Modifier.weight(1f, fill = false),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            percent?.let { ChatCacheHitBar(it) }
+                            cache?.let { reading ->
+                                ChatCacheHitBar(reading.percent, reading.recordedOnly, onClick = { usageOpen = true })
+                            }
                         }
                     }
                 }
@@ -551,6 +565,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     },
                     contextReading = contextReading,
                     onOpenCurrentState = { currentStateOpen = true },
+                    onOpenUsage = { usageOpen = true },
                     onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments, onOpenChess) },
                     onCancel = chatViewModel::cancel,
                     modifier = Modifier.fillMaxWidth())
@@ -2034,6 +2049,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      presetControl: (@Composable () -> Unit)? = null,
                      contextReading: ContextMeterReading? = null,
                      onOpenCurrentState: () -> Unit,
+                     onOpenUsage: () -> Unit,
                      onSend: (String) -> Boolean,
                      onCancel: () -> Unit, modifier: Modifier = Modifier) {
     // A draft belongs to the conversation it was typed in: switching away keeps it there and
@@ -2212,7 +2228,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                     )
                     if (contextReading == null || !contextFitsInRow) {
                         Box(Modifier.align(Alignment.End).padding(end = 6.dp)) {
-                            CurrentStateButton(contextReading, onOpenCurrentState)
+                            CurrentStateButton(contextReading, onOpenCurrentState, onOpenUsage)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2230,7 +2246,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                             selector?.invoke()
                         }
                         if (contextFitsInRow && contextReading != null) {
-                            CurrentStateButton(contextReading, onOpenCurrentState)
+                            CurrentStateButton(contextReading, onOpenCurrentState, onOpenUsage)
                         }
                         WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)
                         val showStop = streaming && draft.isBlank() && pendingText == null &&

@@ -55,8 +55,8 @@ class CurrentChatStateJiTTest {
         val config = if (withMeter) ProviderConfig("meter-fixture", ProviderType.OpenAiCompatible,
             "Meter fixture", "https://example.invalid/v1", "fixture-model") else null
         val providers = ComposerProviderFixture(app, files.newFolder(), config)
-        val openState = if (withMeter) SemanticsMatcher("the context meter's Show current state action") {
-            it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show current state"
+        val openState = if (withMeter) SemanticsMatcher("the context meter's Show context and usage action") {
+            it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show context and usage"
         } else hasText("Current state") and hasClickAction()
         val chat = ChatViewModel(app, store, ProviderRuntimeSource {
             ProviderRuntimeResult.Failure("No linked fixture API")
@@ -79,6 +79,7 @@ class CurrentChatStateJiTTest {
             compose.setContent { ChatScreen(chat, providers.model, {}, {}, {}) }
             compose.waitForDisplayed(compose.onNode(openState))
             compose.onNode(openState).assertIsDisplayed().performClick()
+            if (withMeter) compose.onNode(hasText("Current state") and hasClickAction()).performClick()
             compose.onNodeWithText("Local jobs: MY_LOCAL_JOB", substring = true).assertExists()
             compose.onNodeWithText("account: unknown", substring = true).assertExists()
             compose.onNodeWithText("OLDER_CASE", substring = true).assertDoesNotExist()
@@ -91,8 +92,12 @@ class CurrentChatStateJiTTest {
                 withTimeout(10_000) { chat.uiState.first { it.currentSessionId == other && !it.projectLoading && it.ready } }
                 check(store.load(mine).messages.any { "MY_LOCAL_JOB" in it.internalContext?.content.orEmpty() })
             }
-            compose.waitForDisplayed(compose.onNode(openState))
-            compose.onNode(openState).assertIsDisplayed().performClick()
+            val stateButton = hasText("Current state") and hasClickAction()
+            val restoredAction = compose.onNode(openState or stateButton)
+            compose.waitForDisplayed(restoredAction)
+            val fromMeter = compose.onAllNodes(openState).fetchSemanticsNodes().isNotEmpty() && withMeter
+            restoredAction.assertIsDisplayed().performClick()
+            if (fromMeter) compose.onNode(stateButton).performClick()
             compose.onNodeWithText("No state has been recorded for this chat yet.").assertExists()
             compose.onNodeWithText("MY_LOCAL_JOB", substring = true).assertDoesNotExist()
         } finally {

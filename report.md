@@ -405,3 +405,43 @@ accounts, catalog returning before settings reload, malformed records
 and original worker route guards. Navigation checks: 16/16. This used
 Kotlin/JUnit and Robolectric with temporary stores and a generated AES
 key, not handset installation, hardware Keystore, live providers or an APK.
+
+# Context and recorded chat usage · 16 December 2026
+
+Tap the composer token count (or cache bar) for Context & usage. The
+dialog keeps the context estimate separate from reported usage; known
+counts are grouped under Last turn and Session totals. Missing numbers
+do not get placeholder or zero rows. The original observed Current
+state panel remains reachable. In a chat without a context meter,
+open Current state and choose Context & usage.
+
+The previous build already saved response usage by chat and turn in
+SQLite, but the footer read only a separate complete-attempt ledger.
+Older chats often have no such ledger. The upgrade reads existing
+response rows where they are, then records new responses in the same
+table. It never backfills a second set of usage rows. An old chat
+with no rows says earlier usage wasn't recorded and begins recording
+as requests return. A partially reported total covers recorded numbers
+only, rather than pretending that a missing count is zero.
+
+The plain Cache percentage still requires complete attempt coverage.
+Old sessions with gaps may instead show Recorded cache, weighted by
+input over saved responses with a valid reported pair. Compatible
+input already includes cache reads/writes. Anthropic uses the complete
+fresh/read/write split; for Gemini, don't count a cached prompt as
+the whole input when extra tool-use tokens cannot be excluded. A pair
+with missing or inconsistent figures is omitted, not reconstructed.
+No request, prompt, tools, or signed-in permissions changed.
+
+Parent-red: both actual composer UI cases fail on `14d56d3c`
+(the recorded-cache bar is absent, and opening the meter doesn't show
+usage). The host regression suite exercises a v11 SQLite fixture,
+fresh reads of the upgraded file, old and newly appended usage,
+multiple requests in a turn, helper rows, absent reports, different
+input semantics, and the unchanged full-coverage and loopback-wire
+controls.
+
+Native Android Compose rendered the dialog at 360×780 and 780×360 dp;
+reviewed both and the landscape scroll. Labels and values fit, and
+Done and Current state remain available while scrolling. This is a
+host visual review, not handset or provider/quota proof. No APK.

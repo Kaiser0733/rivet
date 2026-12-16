@@ -452,8 +452,11 @@ class ChatViewModel internal constructor(
     private val skillDiscovery = SkillDiscovery(globalSkillsRoot(app.filesDir))
     private val sessions get() = sessionStore as? CodingSessions
 
-    internal fun cacheHitPercent(id: String?) =
-        id?.let { sessions?.cacheHitPercent(it) } ?: flowOf<Int?>(null)
+    internal fun cacheReading(id: String?) =
+        id?.let { sessions?.cacheReading(it) } ?: flowOf(null)
+
+    internal fun chatUsage(id: String?) =
+        id?.let { sessions?.chatUsage(it) } ?: flowOf(null)
 
     private val subagentPoolStore = SubagentPoolStore(app)
     private val _subagentPool = MutableStateFlow(SubagentPoolState())

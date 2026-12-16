@@ -1,6 +1,8 @@
 package com.kaiser.rivet.ui.chat
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -13,11 +15,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ChatCacheHitBar(percent: Int) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun ChatCacheHitBar(percent: Int, recordedOnly: Boolean = false, onClick: (() -> Unit)? = null) {
+    val label = if (recordedOnly) "Recorded cache $percent%" else "Cache $percent%"
+    val modifier = if (onClick == null) Modifier else Modifier
+        .clickable(onClickLabel = "Show context and usage", onClick = onClick).padding(vertical = 4.dp)
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         LinearProgressIndicator(progress = { percent / 100f },
             modifier = Modifier.width(44.dp).height(3.dp))
-        Text("Cache $percent%", style = MaterialTheme.typography.bodySmall,
+        Text(label, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

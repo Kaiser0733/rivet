@@ -16,11 +16,11 @@ import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.chat.ContextMeterReading
 
 @Composable
-internal fun CurrentStateButton(reading: ContextMeterReading?, open: () -> Unit) {
+internal fun CurrentStateButton(reading: ContextMeterReading?, open: () -> Unit, openUsage: () -> Unit) {
     if (reading == null) {
         TextButton(onClick = open) { Text("Current state", style = MaterialTheme.typography.labelSmall) }
     } else {
-        Box(Modifier.clickable(onClickLabel = "Show current state", onClick = open)
+        Box(Modifier.clickable(onClickLabel = "Show context and usage", onClick = openUsage)
             .padding(horizontal = 4.dp, vertical = 8.dp)) {
             ConversationContextMeter(reading)
         }
@@ -28,7 +28,7 @@ internal fun CurrentStateButton(reading: ContextMeterReading?, open: () -> Unit)
 }
 
 @Composable
-internal fun CurrentChatStateDialog(snapshot: String?, close: () -> Unit) {
+internal fun CurrentChatStateDialog(snapshot: String?, openUsage: () -> Unit, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         title = { Text("Current state") },
@@ -40,6 +40,7 @@ internal fun CurrentChatStateDialog(snapshot: String?, close: () -> Unit) {
                     Modifier.padding(top = 12.dp))
             }
         },
+        dismissButton = { TextButton(onClick = openUsage) { Text("Context & usage") } },
         confirmButton = { TextButton(onClick = close) { Text("Close") } },
     )
 }

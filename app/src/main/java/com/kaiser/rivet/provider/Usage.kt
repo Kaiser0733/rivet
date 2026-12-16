@@ -54,3 +54,26 @@ internal fun geminiUsage(root: JsonObject): AgentUsage? {
     if (listOf(input, output, total, cache, reasoning).all { it == null }) return null
     return AgentUsage(input, output, cache, reasoning, total)
 }
+
+// Input semantics on a saved response. This never certifies the attempt ledger.
+internal fun AgentUsage.recordedCacheInput(type: ProviderType?): Long? {
+    val input = inputTokens?.takeIf { it >= 0 } ?: return null
+    val read = cacheReadTokens?.takeIf { it >= 0 } ?: return null
+    return when (type) {
+        ProviderType.Local, null -> null
+        ProviderType.Anthropic -> cacheCreationTokens?.takeIf { it >= 0 }?.let { contextInputTokens(type) }
+        ProviderType.Gemini -> input.takeIf {
+            // Gemini reports cached prompt tokens separately from extra tool-use prompt input.
+            val remaining = totalTokens?.takeIf { it >= input }?.minus(input)
+            val output = outputTokens?.takeIf { it >= 0 }
+            remaining != null && output != null && remaining >= output &&
+                remaining - output == (reasoningTokens ?: 0)
+        }
+        ProviderType.ChatGptPlan, ProviderType.OpenAi, ProviderType.OpenAiCompatible, ProviderType.OpenRouter ->
+            input.takeIf {
+                val total = totalTokens
+                val output = outputTokens
+                read <= input && (total == null || (total >= input && (output == null || total - input == output)))
+            }
+    }
+}

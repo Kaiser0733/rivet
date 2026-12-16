@@ -42,6 +42,7 @@ import com.kaiser.rivet.provider.PlanReceipt
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.contextInputTokens
+import com.kaiser.rivet.provider.recordedCacheInput
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
@@ -1129,6 +1130,8 @@ internal class CodingSessions(
                 put("cache_read_tokens", usage?.cacheReadTokens)
                 put("cache_creation_tokens", usage?.cacheCreationTokens)
                 put("context_input_tokens", contextInput)
+                // NULL identifies rows predating this column. A new unpaired response is not legacy evidence.
+                put("recorded_cache_input", usage?.recordedCacheInput(providerType) ?: -1L)
                 put("reasoning_tokens", usage?.reasoningTokens)
                 put("total_tokens", usage?.totalTokens)
                 put("base_count", requestMessages.size)
@@ -1142,6 +1145,7 @@ internal class CodingSessions(
                 put("created_at", System.currentTimeMillis())
             })
         }
+        coverageRevision.update { it + 1 }
     }
 
     private data class UsageAnchor(val input: Long, val count: Int, val prefixHash: String?,
@@ -1205,12 +1209,38 @@ internal class CodingSessions(
     // local read. A pending or unsupported attempt invalidates the whole-session claim.
     private val coverageRevision = MutableStateFlow(0L)
 
-    internal fun cacheHitPercent(id: String) = coverageRevision.map {
-        cacheCoverage(id)?.readInputPair?.let { (read, input) ->
-            // Integer division never displays 100% for a partial hit, even at Long.MAX_VALUE.
-            read.toBigInteger().multiply(100.toBigInteger()).divide(input.toBigInteger()).toInt()
+    internal fun cacheReading(id: String) = coverageRevision.map {
+        usageRead {
+            val receipt = coverage(it, id)
+            val gap = coverageGaps.marker(id) != null
+            val verified = receipt?.readInputPair?.takeUnless { gap }
+            val reading = verified?.let { (read, input) ->
+                cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = false) }
+            }
+            if (reading != null) return@usageRead reading
+            if (receipt?.gaps == 0L || (receipt == null && meta(it, coverageKey(id)) != null)) return@usageRead null
+            if ((receipt?.pendingCount ?: 0) != 0) return@usageRead null
+            it.recordedCachePair(id)?.let { (read, input) ->
+                cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = true) }
+            }
         }
     }.distinctUntilChanged()
+
+    internal fun chatUsage(id: String) = coverageRevision.map {
+        usageRead {
+            val receipt = coverage(it, id)
+            it.reportedChatUsage(id, earlierMissing = receipt == null || receipt.gaps != 0L ||
+                coverageGaps.marker(id) != null)
+        }
+    }.distinctUntilChanged()
+
+    private suspend fun <T> usageRead(block: (SQLiteDatabase) -> T): T? = try {
+        onDatabase { block(it) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
 
     private fun coverageKey(id: String) = "cache-posts-$id"
 
@@ -1911,7 +1941,7 @@ internal object InterruptedTurnRecovery {
     }
 }
 
-private const val SESSION_SCHEMA_VERSION = 11
+private const val SESSION_SCHEMA_VERSION = 12
 
 private class SessionDatabase(context: Context) :
     SQLiteOpenHelper(context, "coding-sessions.db", null, SESSION_SCHEMA_VERSION) {
@@ -1923,6 +1953,7 @@ private class SessionDatabase(context: Context) :
         createUsage(db)
         addContextUsageColumns(db)
         addMeterUsageColumn(db)
+        addRecordedCacheInput(db)
         createCompaction(db)
         addProjectionHashes(db)
         createContextAttempts(db)
@@ -1969,6 +2000,7 @@ private class SessionDatabase(context: Context) :
             db.execSQL("ALTER TABLE sessions ADD COLUMN model_id TEXT")
         }
         if (oldVersion <= 10) addTrimEvidence(db)
+        if (oldVersion <= 11) addRecordedCacheInput(db)
     }
 
     private fun addTrimEvidence(db: SQLiteDatabase) {
@@ -2011,6 +2043,9 @@ private class SessionDatabase(context: Context) :
     private fun addMeterUsageColumn(db: SQLiteDatabase) {
         db.execSQL("ALTER TABLE usage ADD COLUMN base_estimated_tokens INTEGER")
     }
+
+    private fun addRecordedCacheInput(db: SQLiteDatabase) =
+        db.execSQL("ALTER TABLE usage ADD COLUMN recorded_cache_input INTEGER")
 
     private fun createCompaction(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE active_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, payload TEXT NOT NULL)")
