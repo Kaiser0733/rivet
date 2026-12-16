@@ -25,7 +25,7 @@ class SessionPromptPresetJiTTest {
         PromptPreset.custom(null, "Apricots $suffix", "Examples", "Use apricot examples.", "Keep the final line short.")
     }
 
-    @Test fun oldChatStaysDefaultAndKeepsExplicitLegacyApply() = runBlocking<Unit> {
+    @Test fun oldChatStaysLockedOnDefaultWithoutAnySelectionRecord() = runBlocking<Unit> {
         val store = CodingSessions(app)
         val id = checkNotNull(store.load().id)
         val before = listOf(AgentMessage.user("A previous request."), AgentMessage.assistant("Prior answer."))
@@ -33,9 +33,6 @@ class SessionPromptPresetJiTTest {
         assertEquals(PromptPresetSession(null, locked = true), store.promptPresetSession(id))
         assertFalse(store.selectPromptPreset(id, custom))
         assertEquals(UserPromptChoice.Defaults, store.userPrompt(id))
-        val explicit = UserPromptChoice.edited(UserPromptMode.Custom, "Legacy settings choice.")
-        store.setUserPrompt(id, explicit)
-        assertEquals(explicit, store.userPrompt(id))
         assertEquals(before, store.load(id).messages)
         assertEquals(0, selectedEvents(id))
     }
@@ -69,21 +66,14 @@ class SessionPromptPresetJiTTest {
     @Test fun editingAndDeletingLibraryEntryNeverChangeTheFrozenWireOrReopenChoice() = runBlocking<Unit> {
         val store = CodingSessions(app)
         val library = PromptPresetStore(app)
-        val global = UserPromptChoice.edited(UserPromptMode.Custom, "This is the global persona.")
-        val defaults = UserPromptStore(app)
-        val priorDefault = defaults.choice.first()
-        val id = try {
-            defaults.save(global)
-            checkNotNull(store.create(null).id)
-        } finally { defaults.save(priorDefault) }
+        val id = checkNotNull(store.create(null).id)
         library.save(custom, null)
-        assertEquals(global, store.userPrompt(id))
+        assertEquals(UserPromptChoice.Defaults, store.userPrompt(id))
         assertTrue(store.selectPromptPreset(id, custom))
         val choice = store.promptForAdmission(id).choice
         assertTrue(store.selectPromptPreset(id, custom))
         assertEquals(1, selectedEvents(id))
         assertEquals(custom.choice(), choice)
-        assertFalse(runCatching { store.setUserPrompt(id, global) }.isSuccess)
         store.lockPromptPresetForRequest(id, choice)
         store.lockPromptPresetForRequest(id, choice)
         val changed = PromptPreset.custom(custom.id, custom.name, "", "Different body.", "")

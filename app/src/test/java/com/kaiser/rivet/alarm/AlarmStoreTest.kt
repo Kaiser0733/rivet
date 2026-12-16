@@ -8,8 +8,7 @@ import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
-import com.kaiser.rivet.storage.UserPromptChoice
-import com.kaiser.rivet.storage.UserPromptMode
+import com.kaiser.rivet.storage.BuiltInPrompts
 import java.util.UUID
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -103,7 +102,7 @@ class AlarmStoreTest {
         }
         checkRevoked { db.setModelSelection(it, SessionModelSelection("fixture", "changed")) }
         checkRevoked { db.setWorkspace(it, "content://changed/project") }
-        checkRevoked { db.setUserPrompt(it, UserPromptChoice(UserPromptMode.Blank)) }
+        checkRevoked { assertTrue(db.selectPromptPreset(it, BuiltInPrompts.entries.first())) }
         checkRevoked { db.clear(it) }
         checkRevoked { db.delete(it) }
     }

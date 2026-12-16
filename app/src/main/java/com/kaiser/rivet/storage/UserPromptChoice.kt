@@ -1,16 +1,9 @@
 package com.kaiser.rivet.storage
 
-import android.content.Context
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-
-private val Context.userPromptData by preferencesDataStore("user-prompt")
 
 @Serializable
 internal enum class UserPromptMode { Defaults, Blank, Custom }
@@ -53,19 +46,5 @@ internal data class UserPromptChoice(
         }
 
         fun decode(raw: String): UserPromptChoice = Json.decodeFromString(serializer(), raw)
-    }
-}
-
-/** The draft is not stored. A successful save changes only the default for new chats. */
-internal class UserPromptStore(context: Context) {
-    private val data = context.applicationContext.userPromptData
-    private val key = stringPreferencesKey("default-choice")
-    val choice = data.data.map { values ->
-        values[key]?.let(UserPromptChoice::decode) ?: UserPromptChoice.Defaults
-    }
-
-    suspend fun save(choice: UserPromptChoice) {
-        require(choice.presetRevision == null)
-        data.edit { it[key] = choice.encoded() }
     }
 }

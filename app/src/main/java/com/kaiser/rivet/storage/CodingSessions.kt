@@ -50,7 +50,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -218,19 +217,6 @@ internal class CodingSessions(
         userPrompt(db, id)
     }
 
-    suspend fun setUserPrompt(id: String, choice: UserPromptChoice) = onDatabase { db ->
-        check(header(db, id).id == id)
-        db.beginTransaction()
-        try {
-            require(choice.presetRevision == null)
-            check(preset(db, id) == null) { "A session preset already replaces the default prompt here." }
-            writeUserPrompt(db, id, choice)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-    }
-
     suspend fun promptForAdmission(id: String): PromptAdmission = onDatabase { db ->
         header(db, id)
         PromptAdmission(userPrompt(db, id), !presetLocked(db, id))
@@ -302,19 +288,6 @@ internal class CodingSessions(
         val choice = UserPromptChoice.decode(checkNotNull(meta(db, "user-prompt-revision/$revision")))
         check(choice.revision() == revision)
         return choice
-    }
-
-    private fun writeUserPrompt(db: SQLiteDatabase, id: String, choice: UserPromptChoice) {
-        val key = "user-prompt-session/$id"
-        val old = meta(db, key)
-        val revision = choice.revision()
-        if (old == revision && meta(db, "user-prompt-revision/$revision") == choice.encoded()) return
-        // A given text is held once even when many conversations use it. Live and paused
-        // runs keep their session ref; Apply is barred until that work is finished/stopped.
-        if (old != null) AlarmStore.revoke(db, id)
-        putMeta(db, "user-prompt-revision/$revision", choice.encoded())
-        putMeta(db, key, revision)
-        discardUnusedUserPrompt(db, old)
     }
 
     private fun discardUnusedUserPrompt(db: SQLiteDatabase, revision: String?) {
@@ -641,7 +614,6 @@ internal class CodingSessions(
             require(row != null && row.kind == StarterBrief.KIND && row.workspaceId == workspaceId)
         }
         val title = starterTitle ?: "New session"
-        val defaultPrompt = UserPromptStore(context).choice.first()
         if (reuseEmpty && starterBrief == null) {
             val binding = if (workspaceId == null) "workspace_id IS NULL" else "workspace_id=?"
             val empty = db.rawQuery(
@@ -652,7 +624,7 @@ internal class CodingSessions(
                 workspaceId?.let { arrayOf(it) },
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
             if (empty != null && !presetLocked(db, empty) && preset(db, empty) == null &&
-                runCatching { userPrompt(db, empty) }.getOrNull() == defaultPrompt) {
+                runCatching { userPrompt(db, empty) }.getOrNull() == UserPromptChoice.Defaults) {
                 AlarmStore.revoke(db, empty)
                 setActive(db, empty)
                 return@onDatabase AgentSession(emptyList(), id = empty, title = title, workspaceId = workspaceId)
@@ -663,7 +635,6 @@ internal class CodingSessions(
         try {
             insertSession(db, id, title, workspaceId, false)
             startCoverage(db, id)
-            writeUserPrompt(db, id, defaultPrompt)
             putMeta(db, "prompt-preset-open/$id", "1")
             if (starterBrief == null) {
                 putMeta(db, "auto_title-$id", "eligible")
@@ -794,9 +765,6 @@ internal class CodingSessions(
     suspend fun delete(id: String): AgentSession = delete(id, liveSessionId = null)
 
     suspend fun delete(id: String, liveSessionId: String?): AgentSession = onDatabase { db ->
-        val newPrompt = try { UserPromptStore(context).choice.first() }
-        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Exception) { null }
         val oldGap = runCatching { coverageGaps.marker(id) }.getOrNull()
         db.beginTransaction()
         try {
@@ -825,7 +793,6 @@ internal class CodingSessions(
             } ?: UUID.randomUUID().toString().also {
                 insertSession(db, it, "New session", null, false)
                 startCoverage(db, it)
-                newPrompt?.let { choice -> writeUserPrompt(db, it, choice) }
                 putMeta(db, "prompt-preset-open/$it", "1")
                 putMeta(db, "auto_title-$it", "eligible")
             }

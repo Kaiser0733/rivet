@@ -53,22 +53,24 @@ See [behavior and device retest](docs/qa/h-entry-report-fixes.md).
 
 # Session prompt presets · 16 December 2026
 
-New chats have a small composer chooser for Default, four built-ins and the
-owner’s saved templates. The first eligible provider request freezes the
-exact choice. Edits and deletion affect future picks, not sessions that
-already chose a revision. The old Default path is unchanged; Settings
-doesn’t offer to overwrite a session preset. Workers inherit the same
-revision under the existing recipient guard. [Behaviour and reference](docs/qa/session-prompt-presets.md).
+The new-chat picker is the only prompt editor. Use **Manage presets** to
+create and edit templates. Old chats retain their exact instructions and
+the first provider attempt locks each new choice. The old Settings editor,
+provider shortcut and direct session override are gone. A saved global
+custom prompt becomes an optional preset, never the default for a new chat.
+[Behaviour, upgrade and cache checks](docs/qa/session-prompt-presets.md).
 
-The actual app composer picker JiT fails on parent `1ce08f27` (no chooser)
-and passes at 360 dp here. The parent and candidate loopback requests for
-legacy Default and legacy Custom matched byte for byte. Candidate wire tests
-cover a rejected first request, selection/dispatch races, a different model,
-reopen, real manual compaction, and worker recipient/revision preservation.
-Repository Python checks: 147/147.
+Parent `14d56d3c`: the Settings route and visible entry, missing Manage
+action, and automatic global inheritance failed four of seven focused
+checks. The source guard also failed. The locked Default and matched
+loopback fixtures were controls, not regressions. The candidate passed
+41/41 focused host checks and 151/151 Python checks.
+All six matched HTTP body witnesses were identical across the two builds.
 
-No APK, handset, live provider, quota or measured cache-hit claim. The
-loopback parity checks verify prompt shape and bytes, not billed savings.
+Used an Android host mirror without terminal NDK compilation and a Kotlin
+overlay for the final UI and fixtures. No full Gradle or lint verdict,
+handset, live provider, cache-rate, cost, signing or packaging claim.
+The combined branch still needs its own CI and review.
 
 # H phone repair · chess scene · 16 December 2026
 

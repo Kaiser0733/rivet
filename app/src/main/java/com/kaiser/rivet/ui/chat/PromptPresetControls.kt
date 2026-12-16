@@ -5,14 +5,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +41,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.kaiser.rivet.R
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.storage.BuiltInPrompts
@@ -56,9 +63,11 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
     var custom by remember { mutableStateOf(emptyList<PromptPreset>()) }
     var problem by remember(sessionId) { mutableStateOf<String?>(null) }
     var writing by remember(sessionId) { mutableStateOf(false) }
+    var managing by remember(sessionId) { mutableStateOf(false) }
     var editing by remember(sessionId) { mutableStateOf<PresetEdit?>(null) }
 
-    LaunchedEffect(library, sessionId) {
+    LaunchedEffect(library, sessionId, choosing) {
+        if (!choosing) return@LaunchedEffect
         try { library.custom.collect { custom = it } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { problem = "Rivet couldn't open the preset library." }
@@ -94,6 +103,7 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
     LaunchedEffect(busy, locked) {
         if (busy || locked) {
             choosing = false
+            managing = false
             editing = null
         }
     }
@@ -112,11 +122,29 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
             finally { writing = false }
         }
     }
-    if (editing == null) {
-        PresetPicker(selected, custom, problem, writing, ::change,
-            onEdit = { editing = PresetEdit(it); problem = null }, onDismiss = { if (!writing) choosing = false })
-    } else {
-        PresetEditor(editing?.preset, library, onDone = { editing = null })
+    var saving by remember { mutableStateOf(false) }
+    fun back() {
+        if (!writing && !saving) when {
+            editing != null -> editing = null
+            managing -> managing = false
+            else -> choosing = false
+        }
+    }
+    Dialog(onDismissRequest = ::back, properties = DialogProperties(
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+    )) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().clickable(onClickLabel = "Back", onClick = ::back))
+            Surface(Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 420.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                when {
+                    editing != null -> PresetEditor(editing?.preset, library, saving, { saving = it }, onDone = { editing = null })
+                    managing -> PresetManager(custom, onEdit = { editing = PresetEdit(it) }, onDone = { managing = false })
+                    else -> PresetPicker(selected, custom, problem, writing, ::change, onManage = { managing = true })
+                }
+            }
+        }
     }
 }
 
@@ -124,37 +152,54 @@ private data class PresetEdit(val preset: PromptPreset?)
 
 @Composable
 private fun PresetPicker(chosen: PromptPreset?, custom: List<PromptPreset>, problem: String?, writing: Boolean,
-                         onPick: (PromptPreset?) -> Unit, onEdit: (PromptPreset?) -> Unit, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 540.dp).padding(12.dp)) {
-                item {
-                    Text("System prompt preset", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
-                    Text("A preset replaces the optional default prompt for this chat only. Tools and approvals stay the same.",
-                        Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    problem?.let {
-                        Text(it, Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
+                         onPick: (PromptPreset?) -> Unit, onManage: () -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).padding(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Presets", Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = onManage, enabled = !writing) { Text("Manage presets") }
+        }
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            item {
+                Text("Choose before the first message. Tools and approvals stay the same.",
+                    Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                problem?.let {
+                    Text(it, Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
                 }
-                item {
-                    PresetOption("Default", "Keep this chat’s saved system prompt.", chosen == null, writing) { onPick(null) }
-                    PresetGroupLabel("Built-in")
-                }
-                items(BuiltInPrompts.entries, key = { it.id }) { preset ->
-                    PresetOption(preset.name, preset.description, chosen?.id == preset.id, writing) { onPick(preset) }
-                }
+                PresetOption("Default", "Use this chat’s original instructions.", chosen == null, writing) { onPick(null) }
+                PresetGroupLabel("Built-in")
+            }
+            items(BuiltInPrompts.entries, key = { it.id }) { preset ->
+                PresetOption(preset.name, preset.description, chosen == preset, writing) { onPick(preset) }
+            }
+            if (custom.isNotEmpty() || chosen?.id?.startsWith("custom-") == true) {
                 item { PresetGroupLabel("Your presets") }
-                items(custom, key = { it.id }) { preset ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            PresetOption(preset.name, preset.description, chosen?.id == preset.id, writing) { onPick(preset) }
-                        }
-                        TextButton(onClick = { onEdit(preset) }, enabled = !writing) { Text("Edit", maxLines = 1) }
-                    }
+            }
+            if (chosen != null && chosen.id.startsWith("custom-") && chosen !in custom) {
+                item { PresetOption(chosen.name, "Saved version for this chat.", true, true) {} }
+            }
+            items(custom, key = { it.id }) { preset ->
+                PresetOption(preset.name, preset.description, chosen == preset, writing) { onPick(preset) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetManager(custom: List<PromptPreset>, onEdit: (PromptPreset?) -> Unit, onDone: () -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Your presets", Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = onDone) { Text("Done") }
+        }
+        TextButton(onClick = { onEdit(null) }) { Text("Add a preset") }
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            items(custom, key = { it.id }) { preset ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(preset.name, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = { onEdit(preset) }) { Text("Edit") }
                 }
-                item { TextButton(onClick = { onEdit(null) }, enabled = !writing) { Text("Add a preset") } }
             }
         }
     }
@@ -183,64 +228,55 @@ private fun PresetOption(name: String, description: String, selected: Boolean, w
 }
 
 @Composable
-private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, onDone: () -> Unit) {
+private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, saving: Boolean,
+                         setSaving: (Boolean) -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(original?.name.orEmpty()) }
     var description by remember { mutableStateOf(original?.description.orEmpty()) }
     var prefix by remember { mutableStateOf(original?.prefix.orEmpty()) }
     var suffix by remember { mutableStateOf(original?.suffix.orEmpty()) }
     var problem by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
     fun write(operation: suspend () -> Unit) {
         scope.launch {
             if (saving) return@launch
-            saving = true
+            setSaving(true)
             try { operation(); onDone() }
             catch (e: CancellationException) { throw e }
             catch (e: IllegalArgumentException) {
                 problem = e.message?.takeIf { it.endsWith('.') } ?: "Check the name and prompt length."
             }
             catch (_: Exception) { problem = "Rivet couldn't update this preset." }
-            finally { saving = false; delete = false }
+            finally { setSaving(false); delete = false }
         }
     }
-    AlertDialog(onDismissRequest = { if (!saving) onDone() },
-        title = { Text(if (original == null) "New preset" else "Edit preset") },
-        text = {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    Text("Changes apply to future picks, not chats already using this preset.",
-                        style = MaterialTheme.typography.bodySmall)
-                    problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-                item {
-                    OutlinedTextField(name, { if (it.length <= 48) name = it },
-                        label = { Text("Name") }, singleLine = true)
-                }
-                item {
-                    OutlinedTextField(description, { if (it.length <= 150) description = it },
-                        label = { Text("Description (optional)") }, singleLine = true)
-                }
-                item {
-                    OutlinedTextField(prefix, { if (it.length + suffix.length <= UserPromptChoice.MAX_BYTES) prefix = it },
-                        label = { Text("Prompt") }, minLines = 3, maxLines = 6)
-                }
-                item {
-                    OutlinedTextField(suffix, { if (it.length + prefix.length <= UserPromptChoice.MAX_BYTES) suffix = it },
-                        label = { Text("Closing instructions (optional)") }, maxLines = 3)
-                }
-                if (original != null) item {
-                    TextButton(onClick = { delete = true }, enabled = !saving) { Text("Delete preset") }
-                }
+    Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).padding(16.dp)) {
+        Text(if (original == null) "New preset" else "Edit preset",
+            Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Only future picks change. Keep keys out: the model and its workers see these instructions.",
+                style = MaterialTheme.typography.bodySmall)
+            problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            OutlinedTextField(name, { if (it.length <= 48) name = it },
+                modifier = Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
+            OutlinedTextField(prefix, { if (it.length + suffix.length <= UserPromptChoice.MAX_BYTES) prefix = it },
+                modifier = Modifier.fillMaxWidth(), label = { Text("Prompt") }, minLines = 3, maxLines = 6)
+            OutlinedTextField(description, { if (it.length <= 150) description = it },
+                modifier = Modifier.fillMaxWidth(), label = { Text("Description (optional)") }, singleLine = true)
+            OutlinedTextField(suffix, { if (it.length + prefix.length <= UserPromptChoice.MAX_BYTES) suffix = it },
+                modifier = Modifier.fillMaxWidth(), label = { Text("Closing instructions (optional)") }, maxLines = 3)
+            if (original != null) {
+                TextButton(onClick = { delete = true }, enabled = !saving) { Text("Delete preset") }
             }
-        },
-        confirmButton = {
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDone, enabled = !saving) { Text("Cancel") }
             TextButton(onClick = {
                 write { library.save(PromptPreset.custom(original?.id, name, description, prefix, suffix), original?.revision()) }
             }, enabled = !saving && name.isNotBlank() && (prefix.isNotBlank() || suffix.isNotBlank())) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDone, enabled = !saving) { Text("Cancel") } })
+        }
+    }
     if (delete && original != null) AlertDialog(onDismissRequest = { if (!saving) delete = false },
         title = { Text("Delete this preset?") },
         text = { Text("Chats using this preset keep their saved version.") },

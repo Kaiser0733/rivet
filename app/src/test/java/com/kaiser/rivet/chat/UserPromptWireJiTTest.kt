@@ -13,6 +13,8 @@ import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.provider.providerClient
 import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.storage.PromptPreset
+import com.kaiser.rivet.storage.PromptPresetStore
 import com.kaiser.rivet.storage.SessionModelSelection
 import com.kaiser.rivet.storage.UserPromptChoice
 import com.kaiser.rivet.storage.UserPromptMode
@@ -88,16 +90,19 @@ class UserPromptWireJiTTest {
             chat.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
         }
 
+        val library = PromptPresetStore(app)
+        val preset = PromptPreset.custom(null, "Stop " + sessionId.take(8), "", exact, "")
+        library.save(preset, null)
         var chat = open()
         try {
             await(chat) { it.ready && !it.projectLoading && it.currentSessionId == sessionId }
-            assertNull(chat.applyUserPrompt(sessionId, custom))
+            assertNull(chat.selectPromptPreset(sessionId, preset))
             assertTrue(chat.send("Give one example."))
             val (requestA, _) = withTimeout(8_000) { requests.receive() }
             assertEquals(first.model, requestA.model)
             assertEquals(1, occurrences(requestA.system))
             assertNotNull("The running turn must keep its own applied choice",
-                chat.applyUserPrompt(sessionId, UserPromptChoice.Blank))
+                chat.selectPromptPreset(sessionId, null))
 
             chat.stop()
             await(chat) { !it.streaming }
@@ -112,7 +117,7 @@ class UserPromptWireJiTTest {
             shut(chat)
             chat = open()
             await(chat) { it.ready && !it.projectLoading && it.currentSessionId == sessionId }
-            assertEquals(custom, chat.loadUserPrompt(sessionId))
+            assertEquals(preset.choice(), sessions.userPrompt(sessionId))
             assertTrue(chat.send("Last example."))
             val (requestC, finishC) = withTimeout(8_000) { requests.receive() }
             assertEquals(second.model, requestC.model)
@@ -123,6 +128,7 @@ class UserPromptWireJiTTest {
             await(chat) { !it.streaming }
         } finally {
             shut(chat)
+            library.remove(preset.id, preset.revision())
             Dispatchers.resetMain()
         }
     }

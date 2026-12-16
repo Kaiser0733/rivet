@@ -1,0 +1,126 @@
+package com.kaiser.rivet.ui.chat
+
+import android.os.Looper
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.chat.ChatViewModel
+import com.kaiser.rivet.chat.ProviderRuntimeResult
+import com.kaiser.rivet.chat.ProviderRuntimeSource
+import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.storage.PromptPresetStore
+import com.kaiser.rivet.ui.RivetTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], qualifiers = "w360dp-h720dp")
+@LooperMode(LooperMode.Mode.PAUSED)
+class PresetManagementJiTTest {
+    @get:Rule val compose = createComposeRule()
+    private val app = RuntimeEnvironment.getApplication()
+    private val store = CodingSessions(app)
+    private val library = PromptPresetStore(app)
+
+    private fun withPicker(legacy: Boolean = false, test: (String) -> Unit) {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val id = runBlocking {
+            val id = checkNotNull(store.load().id)
+            if (legacy) store.save(listOf(AgentMessage.user("Earlier turn")), false, id)
+            id
+        }
+        val chat = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("Offline") },
+            { _, _ -> error("Preset management must not send a request") })
+        try {
+            runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
+            compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
+            test(id)
+        } finally {
+            chat.viewModelScope.cancel()
+            chat.runRegistry.scope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun waitForText(label: String) = compose.waitUntil(8_000) {
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test fun oldChatShowsLockedDefaultAndNoPicker() = withPicker(legacy = true) {
+        waitForText("Default · Locked")
+        compose.onNodeWithContentDescription("System prompt preset").assertDoesNotExist()
+        compose.onNodeWithText("Default · Locked").assertIsDisplayed()
+    }
+
+    @Test fun manageFromChipCreatesAndEditsWithoutSendingOrAutoSelecting() = withPicker { id ->
+        val name = "Apricot " + id.take(6)
+        val prompt = "Use apricots."
+        fun field(label: String) = compose.onNode(hasSetTextAction() and hasText(label))
+        fun item(label: String) = compose.onNodeWithText(label)
+        try {
+            compose.waitUntil(8_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                runCatching { compose.onNodeWithContentDescription("System prompt preset").assertIsDisplayed().assertIsEnabled() }.isSuccess
+            }
+            compose.onNodeWithContentDescription("System prompt preset").performClick()
+            item("Built-in").assertIsDisplayed()
+            item("Manage presets").assertIsDisplayed().performClick()
+            item("Add a preset").performClick()
+            item("Cancel").performClick()
+            item("Add a preset").performClick()
+            field("Name").performTextInput(name)
+            field("Prompt").performTextInput(prompt)
+            item("Save").performClick()
+            waitForText(name)
+            compose.onNode(hasText("Edit") and hasAnySibling(hasText(name))).performClick()
+            field("Prompt").performTextReplacement("Use cherries.")
+            item("Save").performClick()
+            waitForText("Done")
+            waitForText(name)
+            item("Done").performClick()
+            assertEquals(null, runBlocking { store.promptPresetSession(id).preset })
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(name))
+            item(name).performScrollTo().performClick()
+            compose.waitUntil(8_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                compose.onAllNodesWithText("Manage presets").fetchSemanticsNodes().isEmpty()
+            }
+            assertEquals("Use cherries.", runBlocking { store.userPrompt(id).text })
+            assertTrue(runBlocking { store.load(id).messages.isEmpty() })
+        } finally {
+            runBlocking { library.custom.first().find { it.name == name }?.let { library.remove(it.id, it.revision()) } }
+        }
+    }
+}

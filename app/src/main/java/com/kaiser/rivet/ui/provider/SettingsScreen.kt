@@ -101,7 +101,7 @@ import kotlinx.coroutines.launch
 
 internal enum class SettingsSection {
     Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills, Plugins,
-    Updates, About, Usage, EditMemory, Browser, BrowserMemory, UserPrompt,
+    Updates, About, Usage, EditMemory, Browser, BrowserMemory,
     Credentials,
 }
 
@@ -134,7 +134,7 @@ fun SettingsScreen(
     onSaveSpendPrice: (Double?) -> Unit = {},
     onOpenModels: () -> Unit = {},
     onSendFeedback: () -> Unit = {},
-    userPromptChat: com.kaiser.rivet.chat.ChatViewModel? = null,
+    chat: com.kaiser.rivet.chat.ChatViewModel? = null,
 ) {
     val state by viewModel.listState.collectAsState()
     val subagentState by viewModel.subagentPoolState.collectAsState()
@@ -229,8 +229,7 @@ fun SettingsScreen(
                         onDelete = { provider -> deleteTarget = provider },
                         onNewProvider = onNewProvider,
                         setup = {
-                            ProviderSetup(viewModel, onOpenModels, showActions = active == null,
-                                onOpenUserPrompt = { section = SettingsSection.UserPrompt })
+                            ProviderSetup(viewModel, onOpenModels, showActions = active == null)
                         },
                         onOpenGitHub = { section = SettingsSection.GitHub },
                     )
@@ -240,7 +239,7 @@ fun SettingsScreen(
                         onThemeChange = onThemeChange,
                         appearanceError = appearanceError,
                     )
-                    SettingsSection.Browser -> BrowserDetail(userPromptChat)
+                    SettingsSection.Browser -> BrowserDetail(chat)
                     SettingsSection.BrowserMemory -> BrowserMemoryDetail(browserLimit) { limit ->
                         browserMemory.setLimit(limit)
                         browserLimit = limit
@@ -269,16 +268,6 @@ fun SettingsScreen(
                         subagentSummary = subagentSummary(subagentState, state.configs),
                         onOpenSubagents = { section = SettingsSection.Subagents },
                     )
-                    SettingsSection.UserPrompt -> {
-                        val chat = userPromptChat
-                        val state = chat?.uiState?.collectAsState()?.value
-                        UserPromptSettings(
-                            sessionId = state?.currentSessionId,
-                            canApply = state?.currentSessionId?.let { chat?.canApplyUserPrompt(it) } == true,
-                            loadForChat = { chat?.loadUserPrompt(it) },
-                            applyToChat = { id, choice -> if (chat == null) "No open chat." else chat.applyUserPrompt(id, choice) },
-                        )
-                    }
                     SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { section = SettingsSection.PhoneAddOn })
                     SettingsSection.PhoneAddOn -> PhoneAddOnDetail()
                     SettingsSection.Credentials -> CredentialSettings()
@@ -309,8 +298,8 @@ fun SettingsScreen(
                         onConnected = { section = SettingsSection.GitHub },
                     )
                     SettingsSection.Plugins -> PluginSettings(
-                        projectForChat = { userPromptChat?.pluginProject() },
-                        onRevoked = { id, scope -> userPromptChat?.onPackRevoked(id, scope) },
+                        projectForChat = { chat?.pluginProject() },
+                        onRevoked = { id, scope -> chat?.onPackRevoked(id, scope) },
                     )
                     SettingsSection.Skills -> SkillsSettings(
                         catalog = skillCatalog,
@@ -318,7 +307,7 @@ fun SettingsScreen(
                         onSelect = { selectedSkill = it },
                         onLoadFiles = onLoadSkillFiles,
                         onInstall = onInstallSkill,
-                        workspaceId = userPromptChat?.uiState?.collectAsState()?.value?.projectIdentity,
+                        workspaceId = chat?.uiState?.collectAsState()?.value?.projectIdentity,
                         onPreferenceChanged = onRefreshSkills,
                     )
                     SettingsSection.Usage -> DetailScroll {
@@ -368,7 +357,6 @@ internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.Updates -> "Updates"
     SettingsSection.About -> "About"
     SettingsSection.Usage -> "Conversation usage"
-    SettingsSection.UserPrompt -> "System prompt"
 }
 
 @Composable
@@ -394,8 +382,6 @@ private fun SectionList(
                     { onSelect(SettingsSection.Agent) }, true)
                 SectionListItem(R.drawable.ic_phone_access, SettingsSection.Phone.title(), "",
                     { onSelect(SettingsSection.Phone) }, true)
-                SectionListItem(R.drawable.ic_tools, stringResource(R.string.user_prompt_title), "",
-                    { onSelect(SettingsSection.UserPrompt) }, true)
                 SectionListItem(R.drawable.ic_skills, SettingsSection.Skills.title(), skillSummary,
                     { onSelect(SettingsSection.Skills) }, true)
                 SectionListItem(R.drawable.ic_tools, SettingsSection.Plugins.title(), "Local packs",

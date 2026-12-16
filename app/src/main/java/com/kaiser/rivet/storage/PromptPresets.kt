@@ -1,9 +1,12 @@
 package com.kaiser.rivet.storage
 
 import android.content.Context
+import androidx.datastore.core.DataMigration
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.kaiser.rivet.agent.InternalContext
 import java.text.Normalizer
 import java.util.Locale
@@ -16,7 +19,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-private val Context.promptPresetData by preferencesDataStore("prompt-presets")
+private val Context.legacyPromptData by preferencesDataStore("user-prompt")
+private val Context.promptPresetData by preferencesDataStore(
+    "prompt-presets", produceMigrations = { listOf(SavedPromptMigration(it)) },
+)
+private val customPresets = stringPreferencesKey("custom-presets")
+
 private fun nameKey(name: String) = Normalizer.normalize(name.trim(), Normalizer.Form.NFKC)
     .lowercase(Locale.ROOT)
 
@@ -86,8 +94,7 @@ internal class PromptPresetChanged : IllegalArgumentException("The preset change
 internal class PromptPresetStore(context: Context) {
     private companion object { val edits = Mutex() }
     private val data = context.applicationContext.promptPresetData
-    private val key = stringPreferencesKey("custom-presets")
-    val custom = data.data.map { decode(it[key]) }
+    val custom = data.data.map { decodePresets(it[customPresets]) }
 
     // A stale picker must not adopt a template edited or deleted before the tap.
     // Once selected, the chat holds its own snapshot and doesn't read the registry again.
@@ -103,14 +110,14 @@ internal class PromptPresetStore(context: Context) {
         require(preset.id.startsWith("custom-"))
         preset.choice()
         data.edit { values ->
-            val entries = decode(values[key])
+            val entries = decodePresets(values[customPresets])
             val old = entries.firstOrNull { it.id == preset.id }
             require(old?.revision() == replacingRevision) { "The preset changed. Open it again." }
             val name = nameKey(preset.name)
             require(name !in BuiltInPrompts.reserved &&
                 entries.none { it.id != preset.id && nameKey(it.name) == name }) { "That preset name is already used." }
             require(old != null || entries.size < 24) { "Keep up to 24 custom presets." }
-            values[key] = Json.encodeToString(if (old == null) entries + preset else
+            values[customPresets] = Json.encodeToString(if (old == null) entries + preset else
                 entries.map { if (it.id == preset.id) preset else it })
         }
         Unit
@@ -118,21 +125,58 @@ internal class PromptPresetStore(context: Context) {
 
     suspend fun remove(id: String, expectedRevision: String) = edits.withLock {
         data.edit { values ->
-            val entries = decode(values[key])
+            val entries = decodePresets(values[customPresets])
             require(entries.any { it.id == id && it.revision() == expectedRevision }) {
                 "The preset changed. Open it again."
             }
-            values[key] = Json.encodeToString(entries.filterNot { it.id == id })
+            values[customPresets] = Json.encodeToString(entries.filterNot { it.id == id })
         }
         Unit
     }
+}
 
-    private fun decode(raw: String?): List<PromptPreset> = raw?.let {
-        Json.decodeFromString<List<PromptPreset>>(it).also { entries ->
-            require(entries.size <= 24 && entries.all { entry -> entry.id.startsWith("custom-") })
-            require(entries.map { entry -> entry.id }.distinct().size == entries.size)
-            val keys = entries.map { entry -> nameKey(entry.name) }
-            require(keys.distinct().size == keys.size && keys.none { name -> name in BuiltInPrompts.reserved })
+private fun decodePresets(raw: String?): List<PromptPreset> = raw?.let {
+    Json.decodeFromString<List<PromptPreset>>(it).also { entries ->
+        // A full library has room for one imported prompt.
+        require(entries.size <= 25 && entries.all { entry -> entry.id.startsWith("custom-") })
+        require(entries.map { entry -> entry.id }.distinct().size == entries.size)
+        val keys = entries.map { entry -> nameKey(entry.name) }
+        require(keys.distinct().size == keys.size && keys.none { name -> name in BuiltInPrompts.reserved })
+    }
+}.orEmpty()
+
+// Only a deliberate pick can send the previous global prompt in a new chat.
+private class SavedPromptMigration(private val context: Context) : DataMigration<Preferences> {
+    private val source = stringPreferencesKey("default-choice")
+    private var original: String? = null
+
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean {
+        if (!context.preferencesDataStoreFile("user-prompt").exists()) return false
+        original = try { context.legacyPromptData.data.first()[source] }
+        catch (_: java.io.IOException) { null }
+        return original != null
+    }
+
+    override suspend fun migrate(currentData: Preferences): Preferences {
+        val saved = try { UserPromptChoice.decode(checkNotNull(original)) }
+        catch (_: IllegalArgumentException) {
+            original = null
+            return currentData
         }
-    }.orEmpty()
+        if (saved.mode != UserPromptMode.Custom || saved.text.isBlank()) return currentData
+        val entries = decodePresets(currentData[customPresets])
+        if (entries.any { it.choice().text == saved.text }) return currentData
+        val names = entries.map { nameKey(it.name) }.toSet()
+        val name = generateSequence(1) { it + 1 }
+            .map { if (it == 1) "Saved prompt" else "Saved prompt $it" }.first { nameKey(it) !in names }
+        val imported = PromptPreset.custom(null, name, "", saved.text, "")
+        return currentData.toMutablePreferences().apply {
+            this[customPresets] = Json.encodeToString(entries + imported)
+        }
+    }
+
+    override suspend fun cleanUp() {
+        val saved = original ?: return
+        context.legacyPromptData.edit { if (it[source] == saved) it.remove(source) }
+    }
 }

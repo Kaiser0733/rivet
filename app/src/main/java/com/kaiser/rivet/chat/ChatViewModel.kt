@@ -2191,12 +2191,10 @@ class ChatViewModel internal constructor(
     private suspend fun SessionRun.promptChoice(): UserPromptChoice =
         value.currentSessionId?.let { id -> sessions?.userPrompt(id) } ?: UserPromptChoice.Defaults
 
-    internal suspend fun loadUserPrompt(id: String): UserPromptChoice? = sessions?.userPrompt(id)
-
     internal suspend fun promptPresetSession(id: String): PromptPresetSession? = sessions?.promptPresetSession(id)
 
     internal suspend fun selectPromptPreset(id: String, preset: PromptPreset?): String? {
-        if (!canApplyUserPrompt(id)) return "Wait for this chat to be idle before picking a preset."
+        if (!canSelectPromptPreset(id)) return "Wait for this chat to be idle before picking a preset."
         val owner = selectedState
         val store = sessions ?: return "No saved chat is open."
         promptWrites += owner
@@ -2218,7 +2216,7 @@ class ChatViewModel internal constructor(
         finally { promptWrites -= owner }
     }
 
-    internal fun canApplyUserPrompt(id: String): Boolean {
+    private fun canSelectPromptPreset(id: String): Boolean {
         val owner = selectedState
         val state = owner.value
         return state.currentSessionId == id && state.ready && !state.projectLoading && !state.streaming &&
@@ -2228,27 +2226,6 @@ class ChatViewModel internal constructor(
             owner.currentRun?.resumable != true && !owner.goalIgnitionPending && !owner.inGoalRound &&
             owner.workers.value.none { it.state in setOf(RunPhase.Running, RunPhase.Paused, RunPhase.Queued) } &&
             owner !in promptWrites
-    }
-
-    internal suspend fun applyUserPrompt(id: String, choice: UserPromptChoice): String? {
-        if (!canApplyUserPrompt(id)) return "Finish or stop pending work before applying the prompt."
-        val owner = selectedState
-        val store = sessions ?: return "No saved chat is open."
-        promptWrites += owner
-        return try {
-            if (store.promptPresetSession(id).preset != null) {
-                "This chat uses a preset. The default system prompt cannot replace it."
-            } else if (choice.mode == UserPromptMode.Custom &&
-                SecretRedactor.redact(choice.text, secrets.sensitiveValues()) != choice.text) {
-                "Remove keys or other credentials before using this prompt."
-            } else {
-                store.setUserPrompt(id, choice)
-                owner.update { it.copy(contextMeter = null, notice = "The next turn starts a fresh prompt.") }
-                null
-            }
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { "Rivet couldn't save this chat's prompt." }
-        finally { promptWrites -= owner }
     }
 
     private fun coordinatorRequest(

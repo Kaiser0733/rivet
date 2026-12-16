@@ -19,13 +19,15 @@ class MainUiJiTTest(unittest.TestCase):
         self.assertNotIn('setWorkspace', clear)
         self.assertNotIn('release', clear)
 
-    def test_system_prompt_save_and_apply_are_separate_and_in_order(self):
-        prompt = (UI / 'provider/UserPromptSettings.kt').read_text()
-        self.assertIn('val dirty =', prompt)
-        self.assertIn('!dirty && canApply', prompt)
-        self.assertLess(prompt.index('store.save(next)'), prompt.index('applyToChat(sessionId, confirmed)'))
-        self.assertIn('R.string.user_prompt_custom', prompt)
-        self.assertIn('R.string.user_prompt_current', prompt)
+    def test_only_the_preset_picker_can_change_prompts(self):
+        self.assertFalse((UI / 'provider/UserPromptSettings.kt').exists())
+        for source in (UI / 'provider/SettingsScreen.kt', UI / 'provider/ProviderSetup.kt',
+                       UI / 'RivetApp.kt', SRC / 'chat/ChatViewModel.kt', SRC / 'storage/CodingSessions.kt'):
+            with self.subTest(source=source.name):
+                self.assertNotRegex(source.read_text(), r'UserPromptSettings|SettingsSection\.UserPrompt|'
+                                    r'user_prompt_title|onOpenUserPrompt|applyUserPrompt\(|'
+                                    r'setUserPrompt\(|UserPromptStore\(')
+        self.assertNotIn('name="user_prompt_', (MAIN / 'res/values/strings.xml').read_text())
 
     def test_credentials_help_discloses_offline_limits(self):
         screen = (UI / 'provider/CredentialSettings.kt').read_text()

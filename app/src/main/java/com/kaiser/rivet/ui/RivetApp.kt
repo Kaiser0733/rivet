@@ -455,7 +455,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                     val conversation by chatViewModel.uiState.collectAsState()
                                     val skillCatalog by chatViewModel.skillCatalog.collectAsState()
                                     SettingsScreen(
-                                        userPromptChat = chatViewModel,
+                                        chat = chatViewModel,
                                         conversationUsage = conversation.usage,
                                         skillCatalog = skillCatalog,
                                         memoryLines = conversation.memoryLines,
