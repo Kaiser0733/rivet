@@ -75,6 +75,17 @@ internal object RecoveryUrl {
 
     private val credentialParameter = Regex("""(?i)(^|[?&;])(code|session|key|ticket|secret|api[-_]?key)=""")
 
+    // Only documented, static public surfaces can be retried inside the shared WebView profile.
+    fun publicDocument(url: String): Boolean = allowed(url) && runCatching {
+        val page = java.net.URI(url)
+        page.scheme == "https" && page.port == -1 && page.rawQuery == null && when (page.host.lowercase(java.util.Locale.ROOT)) {
+            "example.com", "example.org", "example.net" -> true
+            "docs.python.org" -> page.path.startsWith("/3/")
+            "www.rfc-editor.org" -> page.path.startsWith("/rfc/")
+            else -> false
+        }
+    }.getOrDefault(false)
+
     fun allowed(url: String): Boolean = runCatching {
         if (BrowserOpenPreflight.normalize(url) != url) return false
         val uri = java.net.URI(url)

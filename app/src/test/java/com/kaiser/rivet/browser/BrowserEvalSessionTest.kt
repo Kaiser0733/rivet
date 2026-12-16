@@ -52,6 +52,7 @@ class BrowserEvalSessionTest {
         // width/height are frame fields; pin them after attach, as the paint test does.
         view.right = 720
         view.bottom = 1480
+        view.loadUrl(url)
         view.webViewClient.onPageFinished(view, url)
         session.rendererLayoutTimeoutMs = 100
         session.loadInteraction = { }
@@ -151,6 +152,8 @@ class BrowserEvalSessionTest {
         val destination = "https://other.example/"
         val (session, view) = readySession(start)
         session.evalScript = { _, _ ->
+            view.loadUrl(destination)
+            view.webViewClient.onPageStarted(view, destination, null)
             view.webViewClient.onPageFinished(view, destination)
             "null"
         }

@@ -527,6 +527,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                     modifier = Modifier.fillMaxSize()
                         .then(if (browserState.visible) Modifier.pageEntry(progress, offset) else Modifier)
                         .zIndex(if (browserState.visible) 2f else -1f),
+                    browserSettings = { com.kaiser.rivet.ui.provider.BrowserDetail(chatViewModel) },
                     hostContent = { hostModifier -> BrowserHost(chatViewModel.browser, hostModifier) },
                 )
             }

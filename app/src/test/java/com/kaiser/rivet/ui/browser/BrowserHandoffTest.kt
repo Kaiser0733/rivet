@@ -7,6 +7,7 @@ import android.webkit.WebView
 import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.Intent
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -98,11 +99,28 @@ class BrowserHandoffTest {
         val state = mutableBrowserState()
         state.value = state.value.copy(visible = true, url = url, pageReady = true)
         val before = state.value
-        show { BrowserScreen(session, onClose = { error("Unexpected navigation") }, hostContent = {}) }
+        show { BrowserScreen(session, onClose = { error("Unexpected navigation") }, browserSettings = null, hostContent = {}) }
         compose.onNodeWithContentDescription(label).performClick()
         compose.runOnIdle {
             assertDefaultBrowserIntent(url)
             assertEquals(before, state.value)
+        }
+    }
+
+    @Test fun rendererFailureOffersSettingsWithoutLaunchingOrTransferringPage() {
+        val state = mutableBrowserState()
+        state.value = state.value.copy(visible = true, url = "https://private.example/unfinished",
+            error = "The page renderer stopped.", errorRetry = true)
+        show {
+            BrowserScreen(session, onClose = { error("Unexpected navigation") },
+                browserSettings = { Text("Browser engine choice") }, hostContent = {})
+        }
+        compose.onNodeWithText("Browser engine choice").assertDoesNotExist()
+        compose.onNodeWithText("Browser settings").performClick()
+        compose.onNodeWithText("Browser engine choice").assertExists()
+        compose.runOnIdle {
+            assertEquals("https://private.example/unfinished", session.state.value.url)
+            assertTrue(launched.isEmpty())
         }
     }
 
@@ -129,7 +147,7 @@ class BrowserHandoffTest {
         val view = attachPage(first) { live }
         try {
             session.watch()
-            show { BrowserScreen(session, onClose = { error("Unexpected navigation") }, hostContent = {}) }
+            show { BrowserScreen(session, onClose = { error("Unexpected navigation") }, browserSettings = null, hostContent = {}) }
             for (path in listOf("/results", "/sort?order=recent#last")) {
                 compose.runOnIdle {
                     live = first + path

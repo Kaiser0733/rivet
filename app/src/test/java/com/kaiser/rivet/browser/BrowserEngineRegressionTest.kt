@@ -67,6 +67,7 @@ class BrowserEngineRegressionTest {
         override fun getUrl(): String? = location
         override fun getTitle(): String = "Test page"
         override fun stopLoading() { stops++ }
+        override fun postVisualStateCallback(requestId: Long, callback: VisualStateCallback) = callback.onComplete(requestId)
         override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {
             if (!hangJs) callback?.onReceiveValue(JSONObject.quote("""{"nodes":1,"canvas":false}"""))
         }

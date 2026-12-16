@@ -597,7 +597,7 @@ class BrowserTools private constructor(
         visionSupport: () -> VisionSupport,
     ): AgentToolResult {
         try {
-            val shot = session.screenshot()
+            val shot = session.screenshot(runId)
             val attachment = VisionCapability.shotAttachment(visionSupport(), shot.path)
             return value(call, buildJsonObject {
                 put("path", shot.path)

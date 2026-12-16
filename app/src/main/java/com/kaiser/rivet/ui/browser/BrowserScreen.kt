@@ -114,6 +114,7 @@ import kotlinx.coroutines.launch
 fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                   onCloseSession: () -> Unit = { session.endSession() },
                   modifier: Modifier = Modifier,
+                  browserSettings: (@Composable () -> Unit)? = null,
                   hostContent: @Composable (Modifier) -> Unit = { BrowserHost(session, it) }) {
     val state by session.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -169,8 +170,10 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
         )
     }
     var pageOptions by remember { mutableStateOf(false) }
+    var recoverySettings by remember { mutableStateOf(false) }
     val goBack: () -> Unit = {
-        if (pageOptions) pageOptions = false
+        if (recoverySettings) recoverySettings = false
+        else if (pageOptions) pageOptions = false
         else scope.launch {
             try { session.back(userInitiated = true) }
             catch (error: BrowserFailure) {
@@ -185,7 +188,7 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
         .dismissOnEscape(state.visible, dismiss = goBack).then(
         if (state.visible) Modifier.background(MaterialTheme.colorScheme.surface).navigationBarsPadding()
         else Modifier)) {
-        if (state.visible && !pageOptions) {
+        if (state.visible && !pageOptions && !recoverySettings) {
             Column(Modifier.fillMaxWidth().statusBarsPadding()) {
                 UtilityColumns(
                     stackedGap = 0.dp,
@@ -267,6 +270,11 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                                     TextButton(onClick = session::dismissError) { Text("Dismiss") }
                                 }
                             }
+                            if (state.errorRetry && browserSettings != null) {
+                                TextButton(onClick = { clearUrlFocus(); recoverySettings = true }) {
+                                    Text("Browser settings")
+                                }
+                            }
                             state.notice?.let {
                                 Text(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -286,7 +294,18 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
         }
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             hostContent(Modifier.fillMaxSize())
-            if (state.visible && !pageOptions) {
+            if (state.visible && recoverySettings && browserSettings != null) {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                        RivetPageHeader("Browser settings") { recoverySettings = false }
+                        Text("You can open the page yourself in Rivet Browser. Its login and unfinished forms stay separate.",
+                            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall)
+                        browserSettings()
+                    }
+                }
+            }
+            if (state.visible && !pageOptions && !recoverySettings) {
                 if (state.readerMode) {
                     ReaderPane(state.readerText, state.title, Modifier.fillMaxSize()) { url ->
                         scope.launch { runCatching { session.openVisual(url, userInitiated = true) } }

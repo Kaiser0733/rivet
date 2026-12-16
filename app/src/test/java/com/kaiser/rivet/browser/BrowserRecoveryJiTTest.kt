@@ -42,7 +42,7 @@ class BrowserRecoveryJiTTest {
     private lateinit var app: Application
     private lateinit var session: BrowserSession
     private lateinit var tools: BrowserTools
-    private val url = "https://fixture.invalid/code/team/run/logs?scriptVersionId=8#output"
+    private val url = "https://example.com/logs#output"
 
     @Before fun start() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -64,11 +64,30 @@ class BrowserRecoveryJiTTest {
     private inner class Page(val content: String, val redirect: String? = null, val dieLoading: Boolean = false) : WebView(app) {
         val loads = mutableListOf<String>()
         var readCount = 0
+        var reloads = 0
+        override fun reload() { reloads++ }
         var crashDuringRead = false
         var hydrating = false
         var interruptedActions = 0
         var lastOffset = 0
         var location: String? = null
+        var holdNavigation = false
+        var holdFrame = false
+        var frameRequests = 0
+        private var visual: (() -> Unit)? = null
+
+        fun completeFrame() { visual?.invoke() }
+
+        override fun postVisualStateCallback(requestId: Long, callback: VisualStateCallback) {
+            frameRequests++
+            visual = { callback.onComplete(requestId) }
+            if (!holdFrame) completeFrame()
+        }
+
+        fun completePage(url: String) {
+            location = url
+            webViewClient.onPageFinished(this, location)
+        }
         private var scroll: View.OnScrollChangeListener? = null
         private var touch: View.OnTouchListener? = null
 
@@ -101,12 +120,14 @@ class BrowserRecoveryJiTTest {
             val networkUrl = location!!.substringBefore('#')
             webViewClient.onPageStarted(this, networkUrl, null)
             mainRequest(networkUrl)
-            if (dieLoading) gone() else webViewClient.onPageFinished(this, location)
+            if (dieLoading) gone() else if (!holdNavigation) completePage(location!!)
         }
 
         override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {
             if (callback == null) return
             when {
+                script == "document.readyState" -> callback.onReceiveValue(JSONObject.quote("interactive"))
+                "var __src = " in script && "42" in script -> callback.onReceiveValue(JSONObject.quote("""{"ok":true,"value":42}"""))
                 "outerHTML" in script -> {
                     readCount++
                     if (crashDuringRead) {
@@ -151,6 +172,97 @@ class BrowserRecoveryJiTTest {
         val result = tool("browser_open", """{"url":"$location","mode":"visual"}""")
         assertFalse(result.toString(), result.has("error"))
         return page
+    }
+
+    @Test fun memoryDietDoesNotReplayANativePost() = runTest {
+        val page = open()
+        session.watch()
+        page.mainRequest(url, method = "POST")
+        Shadow.extract<ShadowActivityManager>(app.getSystemService(ActivityManager::class.java)!!)
+            .setMemoryInfo(ActivityManager.MemoryInfo().apply { availMem = 600L shl 20 })
+        session.refreshBudget()
+        assertEquals(BrowserTier.StrictDiet, session.state.value.tier)
+        assertEquals(0, page.reloads)
+        assertEquals(listOf(url), page.loads)
+    }
+
+    @Test fun aLateFinishCannotCompleteAnotherAppNavigation() = runTest {
+        val page = open()
+        val destination = "https://example.org/three"
+        page.holdNavigation = true
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_open",
+            """{"url":"$destination","mode":"visual"}""") }
+        page.webViewClient.onPageFinished(page, url)
+        testScheduler.runCurrent()
+        assertFalse(opening.isCompleted)
+        assertEquals(destination, session.state.value.url)
+        assertFalse(session.state.value.pageReady)
+        page.completePage(destination)
+        assertFalse(opening.await().has("error"))
+        assertEquals(listOf(url, destination), page.loads)
+    }
+
+    @Test fun aCommittedUsableDocumentDoesNotNeedTheLastSubresourceToFinish() = runTest {
+        val page = attach("LOGS").apply { holdNavigation = true }
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_open",
+            """{"url":"$url","mode":"visual"}""") }
+        page.location = url
+        page.webViewClient.onPageCommitVisible(page, url)
+        testScheduler.advanceTimeBy(100)
+        assertTrue("Usable DOM was not admitted", opening.isCompleted)
+        assertFalse(opening.await().has("error"))
+        assertEquals(listOf(url), page.loads)
+    }
+
+    @Test fun screenshotsTakeTheReplacementFrameWithoutReopeningTheOldView() = runTest {
+        val old = open()
+        old.gone()
+        session.onRendererReleased(old) { null }
+        val shot = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_shot") }
+        val fresh = attach("CURRENT")
+        testScheduler.advanceTimeBy(100)
+        assertFalse(shot.await().toString(), shot.await().has("error"))
+        assertTrue(File(shot.await().getString("path")).isFile)
+        assertEquals(1, fresh.frameRequests)
+        assertEquals(0, old.frameRequests)
+        assertEquals(listOf(url), fresh.loads)
+    }
+
+    @Test fun screenshotsWaitForTheSelectedDocumentAndItsFrame() = runTest {
+        val page = open()
+        page.holdFrame = true
+        val shot = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_shot") }
+        testScheduler.runCurrent()
+        assertFalse(shot.isCompleted)
+        assertEquals(1, page.frameRequests)
+        page.completeFrame()
+        assertFalse(shot.await().has("error"))
+    }
+
+    @Test fun agentScriptThatReturnedMakesTheDocumentUnsafeToReplay() = runTest {
+        val page = open()
+        val result = tool("browser_eval", """{"expression":"42"}""")
+        assertFalse(result.toString(), result.has("error"))
+        page.gone()
+        session.onRendererReleased(page) { null }
+        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
+        testScheduler.runCurrent()
+        assertTrue("A completed model mutation started a new renderer", read.isCompleted)
+        assertTrue(read.await().has("error"))
+        assertFalse(session.state.value.rendererVisible)
+        assertEquals(listOf(url), page.loads)
+    }
+
+    @Test fun publicLookingCredentialedPagePreservesItsCookieButDoesNotReplay() = runTest {
+        val page = open()
+        session.watch()
+        CookieManager.getInstance().setCookie(url, "fixture=retained")
+        page.gone()
+        session.onRendererReleased(page) { null }
+        assertFalse(session.state.value.rendererVisible)
+        assertTrue(tool("browser_read").has("error"))
+        assertTrue(CookieManager.getInstance().getCookie(url).orEmpty().contains("fixture=retained"))
+        assertEquals(listOf(url), page.loads)
     }
 
     @Test fun idleHumanWatchRecoversASameGetTwiceWithoutHandingBackControl() = runTest {
@@ -400,11 +512,10 @@ class BrowserRecoveryJiTTest {
         assertTrue(evidence.none { "fixture.invalid" in it || "scriptVersion" in it })
     }
 
-    @Test fun visibleKillRestoresPositionCookiesAndASecondCrashWithoutClosing() = runTest {
+    @Test fun visibleKillRestoresPositionAndASecondCrashWithoutClosing() = runTest {
         val old = open()
         session.watch()
         val window = session.state.value.activeWindowId
-        CookieManager.getInstance().setCookie(url, "fixture=retained")
         old.move(1812)
         old.gone()
         session.onRendererReleased(old) { null }
@@ -415,7 +526,6 @@ class BrowserRecoveryJiTTest {
         assertEquals(1812, next.lastOffset)
         assertEquals(window, session.state.value.activeWindowId)
         assertTrue(session.state.value.agentVisualActive)
-        assertTrue(CookieManager.getInstance().getCookie(url).orEmpty().contains("fixture=retained"))
         assertTrue(tool("browser_read").optString("text").contains("NEXT_STEP"))
         next.move(2951)
         next.gone(crash = true)
@@ -502,11 +612,10 @@ class BrowserRecoveryJiTTest {
         val error = runCatching { session.eval("window.SIDE_EFFECT = true") }.exceptionOrNull()
         assertEquals("browser_renderer_died", (error as? BrowserFailure)?.code)
         session.onRendererReleased(old) { null }
-        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
-        val fresh = attach("CHECK_OUTCOME")
-        assertTrue(read.await().optString("text").contains("CHECK_OUTCOME"))
+        assertTrue(tool("browser_read").has("error"))
+        assertFalse(session.state.value.rendererVisible)
         assertEquals(1, old.interruptedActions)
-        assertEquals(0, fresh.interruptedActions)
+        assertEquals(listOf(url), old.loads)
     }
 
     @Test fun anotherLossDuringRestartDoesNotLaunchMoreAttempts() = runTest {

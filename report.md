@@ -539,3 +539,13 @@ fixture had timed out once in the mixed suite. Other checks: 107/107 loop,
 journal, action-boundary and retry controls; 9/9 idle tests on rerun. Existing
 Robolectric database close warnings were observed. Combined CI and review
 are separate gates.
+
+## Built-in WebView lifecycle · Dec 16
+
+Reviewed the renderer lifecycle against Android and Chromium documentation
+before making changes. Navigation, extraction and screenshots follow the
+selected document; clean anonymous tabs have bounded automatic recovery.
+Private or uncertain pages are not replayed and can reach Browser settings
+without transferring the page. Host: 103 passed, seven matching regressions
+red on the parent. No affected-device or live Kaggle claim. See
+[review and device walk](docs/qa/builtin-webview-deep-review.md).
