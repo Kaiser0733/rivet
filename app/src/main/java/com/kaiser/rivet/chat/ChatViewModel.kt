@@ -2263,6 +2263,14 @@ class ChatViewModel internal constructor(
         return coordinatorRequest(config, workspaceId, refreshed, PromptComposition.build(config, hasWorkspace, tools, choice))
     }
 
+    internal fun observedCurrentState(chat: String, workspace: String?): String? {
+        val owner = selectedState
+        val state = owner.value
+        if (state.currentSessionId != chat || state.currentSessionWorkspaceId != workspace ||
+            !state.ready || state.projectLoading) return null
+        return RuntimeSnapshot.lastRecorded(owner.activeMessages, workspace)
+    }
+
     private fun readContextMeter(config: ProviderConfig, request: AgentRequest): ContextMeterReading =
         contextReadingForRequest(config, request)
 

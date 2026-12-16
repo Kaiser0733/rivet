@@ -80,6 +80,15 @@ internal object RuntimeSnapshot {
             digest = InternalContext.digest(text)).event())
     }
 
+    fun lastRecorded(rows: List<AgentMessage>, workspace: String?): String? {
+        if (rows.lastOrNull { it.isHumanUserTurn }?.composerProjectScope == ComposerProjectScope.ChatOnly) return null
+        val start = MovedProjectHistory.boundary(rows, workspace) + 1
+        return rows.subList(start, rows.size).asReversed().firstNotNullOfOrNull { row ->
+            row.validatedContext()?.takeIf { it.kind == KIND && it.workspaceId == workspace &&
+                it.content.startsWith(INTRO) }?.content
+        }
+    }
+
     // Require an admitted receipt and a live owner match. Never infer a job from prose
     // or expose process labels, browser paths, titles or account names.
     fun live(facts: Facts, currentTurn: List<AgentMessage>, active: List<ManagedProcessInfo>,

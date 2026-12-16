@@ -209,6 +209,13 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                onOpenWorker: ((String) -> Unit)? = null,
                onOpenChess: () -> Unit = {}) {
     val state by chatViewModel.uiState.collectAsState()
+    var currentStateOpen by remember(state.currentSessionId, state.currentSessionWorkspaceId, state.projectIdentity) {
+        mutableStateOf(false)
+    }
+    if (currentStateOpen) {
+        val snapshot = state.currentSessionId?.let { chatViewModel.observedCurrentState(it, state.currentSessionWorkspaceId) }
+        CurrentChatStateDialog(snapshot) { currentStateOpen = false }
+    }
     val workers by chatViewModel.subagents.collectAsState()
     val storageAdvisory by chatViewModel.storageAdvisory.collectAsState()
     val pickerSkills by chatViewModel.pickerSkills.collectAsState()
@@ -540,6 +547,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     onOpenProjects = onOpenProjects,
                     selector = modelSelector,
                     contextReading = contextReading,
+                    onOpenCurrentState = { currentStateOpen = true },
                     onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments, onOpenChess) },
                     onCancel = chatViewModel::cancel,
                     modifier = Modifier.fillMaxWidth())
@@ -2021,6 +2029,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      onOpenProjects: () -> Unit,
                      selector: (@Composable () -> Unit)? = null,
                      contextReading: ContextMeterReading? = null,
+                     onOpenCurrentState: () -> Unit,
                      onSend: (String) -> Boolean,
                      onCancel: () -> Unit, modifier: Modifier = Modifier) {
     // A draft belongs to the conversation it was typed in: switching away keeps it there and
@@ -2196,8 +2205,10 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                         ),
                     )
-                    if (!contextFitsInRow && contextReading != null) {
-                        ConversationContextMeter(contextReading, Modifier.align(Alignment.End).padding(end = 6.dp))
+                    if (contextReading == null || !contextFitsInRow) {
+                        Box(Modifier.align(Alignment.End).padding(end = 6.dp)) {
+                            CurrentStateButton(contextReading, onOpenCurrentState)
+                        }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box {
@@ -2214,7 +2225,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                             selector?.invoke()
                         }
                         if (contextFitsInRow && contextReading != null) {
-                            ConversationContextMeter(contextReading, Modifier.padding(horizontal = 4.dp))
+                            CurrentStateButton(contextReading, onOpenCurrentState)
                         }
                         WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)
                         val showStop = streaming && draft.isBlank() && pendingText == null &&

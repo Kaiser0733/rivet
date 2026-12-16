@@ -223,3 +223,9 @@ Exact main `1ce08f27` overlay: 7/53 parent failures; final candidate 80/80 host 
 The app can now admit a fresh 16k request that fits intact when an already-supported completion limit is reduced. No summary request, clipped user text, removed tools or invented model capacity; truly oversized prompts still refuse. Existing thresholds don't change. The 32k phone sample was below the trigger; the report confirms another 16k auto-compaction worked.
 
 Exact source overlay: 1/2 parent, 56/56 candidate including actual trigger crossing. The phone report provides no full failed request or output reserve; this is the local near-fit failure, not a diagnosis of the 8,515 meter sample. [Behaviour](docs/qa/h-compaction.md#fresh-send-against-a-low-manual-window).
+
+## H phone audit · current state view · 16 December 2026
+
+Tap the composer context meter, or **Current state** when the meter is absent. The dialog reads the most recent recorded account-safe observation from the selected chat's canonical history, not from the visible message page, and labels it as recorded. No model call, external polling, synthesized data, permission change or prefix edit. Chat and workspace switches cannot carry over the dialog.
+
+Exact-main Compose parent red: action missing. Candidate 9/9 including same-chat latest observation, wrong workspace and older observation exclusions, chat switch, meter, footer and autonomy controls. [Walk](docs/qa/h-context-cache.md#open-the-last-recorded-state). Host only.
