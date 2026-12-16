@@ -67,17 +67,17 @@ class ApiOpponentTest {
                     ProviderType.Gemini -> {
                         assertEquals("fixture-key", request.getHeader("x-goog-api-key"))
                         assertEquals("/v1beta/models/demo:streamGenerateContent?alt=sse", request.path)
-                        assertTrue(body.contains("\"maxOutputTokens\":64"))
+                        assertTrue(body.contains("\"maxOutputTokens\":$REPLY_CAP"))
                     }
                     ProviderType.Anthropic -> {
                         assertEquals("fixture-key", request.getHeader("x-api-key"))
                         assertEquals("/v1/messages", request.path)
-                        assertTrue(body.contains("\"max_tokens\":64"))
+                        assertTrue(body.contains("\"max_tokens\":$REPLY_CAP"))
                     }
                     else -> {
                         assertEquals("Bearer fixture-key", request.getHeader("Authorization"))
                         assertEquals("/chat/completions", request.path)
-                        assertTrue(body.contains("\"max_completion_tokens\":64"))
+                        assertTrue(body.contains("\"max_completion_tokens\":$REPLY_CAP"))
                     }
                 }
                 assertTrue(body.length < 2048)

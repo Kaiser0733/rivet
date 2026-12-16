@@ -282,3 +282,53 @@ to be displayed before tapping it. Separate 360 dp checks open and reopen
 Current state in the no-meter and seeded-meter cases. The preset chooser
 stays independently reachable. No app layout, network behavior, or test
 visibility requirement was weakened.
+
+## H · first Black reply, after 1.e3 or 1.e4
+
+The installed b40beb08 and follow-up b52ffe3b shared a 64-output-token
+budget, a 64 KiB stream ceiling, an SSE-only transport and a delta-only
+Chat Completions decoder. "No move received." was the exception path,
+not the illegal-move notice. A valid final message could be discarded
+before the chess engine saw it. A length stop also lost its cause there.
+The phone capture doesn't identify the provider response or HTTP status.
+
+- For a chess POST only, accept a complete Chat Completions JSON response
+  (64 KiB maximum) or an event stream (512 KiB total, 128 KiB per line).
+  Decode either one complete message or streamed deltas, never both.
+  Require a normal stop and a single legal UCI move. A board-detail request
+  still awaits a separate tap. Never play hidden text, prose, multiple
+  choices, partial output, refusals or tool calls.
+- Show the per-call output limit before sending and pin it to the chosen
+  route and price. Allow up to 1,024 tokens including reasoning, respecting
+  lower model/user limits. Keep 64 for direct GPT-4/3.5 and trusted
+  Anthropic metadata explicitly ruling out thinking. The extra headroom
+  can cost more; it is a mitigation, not proof of phone-side truncation.
+- Request low effort only on the documented direct Muse and DeepSeek
+  routes. Send the DeepSeek Chat Completions limit as max_tokens. See
+  [Meta parameters](https://dev.meta.ai/docs/protocols/chat-completions),
+  [Meta reasoning](https://dev.meta.ai/docs/reasoning) and
+  [DeepSeek parameters](https://api-docs.deepseek.com/api/create-chat-completion/).
+- No unsolicited POST, fallback or resend. A visible legal move advances
+  once to White. A failure leaves the same Black position with a safe
+  explanation, Retry and Switch API. Change the limit after choosing and
+  the user must reselect before that request can leave the app. No raw
+  provider messages in the UI. Existing stop, timeout, reopen and stale
+  response guards still apply. Normal chat stays stream-only.
+
+Evidence: an initial host Gradle parent run on b52ffe3b failed 6/7 tests.
+With expanded cases the two JiT classes, compiled against the six changed
+production files from b52ffe3b as an overlay on the host test classpath,
+failed 8/12 on the parent and passed 12/12 on the patch. The loopback
+tests walk the real view model, stored route, adapter and board for a
+complete JSON e7e5, streamed message, long stream, token cutoff, invalid
+or ambiguous replies, explicit retry and a 37-token user cap. Normal
+chat still rejected non-stream JSON. No external provider was called.
+
+Final host gate: 428/428 tests passed (59 classes, zero skips):
+`:app:testDebugUnitTest`, selecting `com.kaiser.rivet.chess.*`,
+`com.kaiser.rivet.ui.chess.*`, `com.kaiser.rivet.ui.ChessEntryJiTTest`
+and `com.kaiser.rivet.provider.*`. Includes one-shot, redirect, stale
+route, stop, timeout, retry, switch and restore controls. The host
+checkout used offline repository filters and omitted the emulator NDK
+build for JVM tests only. Neither change is in the patch. No live phone,
+real API response, paid call, APK, production build, CI or hb verification.

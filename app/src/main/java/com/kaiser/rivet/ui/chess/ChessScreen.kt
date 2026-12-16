@@ -55,7 +55,6 @@ import com.kaiser.rivet.chess.Position
 import com.kaiser.rivet.chess.ChessAccount
 import com.kaiser.rivet.chess.MAX_API_MOVES
 import com.kaiser.rivet.chess.Opponent
-import com.kaiser.rivet.chess.REPLY_CAP
 import com.kaiser.rivet.chess.validModelId
 import com.kaiser.rivet.ui.RivetOutlinedButton
 import com.kaiser.rivet.ui.RivetPageHeader
@@ -211,7 +210,8 @@ private fun GamePanel(state: ChessState, opponent: Opponent, model: ChessViewMod
                 }
                 val sending = state.canAsk || state.asking
                 if (sending) {
-                    Text("${opponent.rate}. Each request may be billed.", style = MaterialTheme.typography.bodySmall,
+                    Text("${opponent.rate}. Up to ${opponent.outputLimit} output tokens including reasoning. " +
+                        "Each request may be billed.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 when {
@@ -233,7 +233,7 @@ private fun GamePanel(state: ChessState, opponent: Opponent, model: ChessViewMod
                 }
                 AnimatedVisibility(visible = details) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${board.requests}/$MAX_API_MOVES requests · Up to $REPLY_CAP output tokens per call.",
+                        Text("${board.requests}/$MAX_API_MOVES requests",
                             style = MaterialTheme.typography.bodySmall)
                         if (!sending) Text(opponent.rate, style = MaterialTheme.typography.bodySmall)
                         Text("Fees and shared quota can apply even if stopped.",

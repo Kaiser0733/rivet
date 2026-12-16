@@ -363,6 +363,7 @@ internal suspend fun OkHttpClient.sseWithProgress(
     request: Request,
     progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
     clockMillis: () -> Long = ::monotonicMillis,
+    allowJson: Boolean = false,
     onEvent: (String) -> Boolean,
 ): Boolean = coroutineScope {
     requireCurrentAction()
@@ -388,7 +389,7 @@ internal suspend fun OkHttpClient.sseWithProgress(
         if (terminal.compareAndSet(false, true)) throw ProviderError.Timeout("progress")
     }
     try {
-        call.readEvents(limit, terminal, progressDeadlineMs, clockMillis) { payload ->
+        call.readEvents(limit, terminal, progressDeadlineMs, clockMillis, allowJson) { payload ->
             onEvent(payload).also { if (it) progress.set(monotonicMillis()) }
         }
     } finally {
@@ -401,6 +402,7 @@ private suspend fun Call.readEvents(
     terminal: AtomicBoolean,
     progressDeadlineMs: Long,
     clockMillis: () -> Long,
+    allowJson: Boolean,
     onEvent: (String) -> Boolean,
 ): Boolean {
     val call = this
@@ -420,6 +422,12 @@ private suspend fun Call.readEvents(
                 response.use {
                     try {
                         if (!it.isSuccessful) throw httpError(it.code, it.errorText(), it.header("Retry-After"))
+                        if (allowJson && it.body?.contentType()?.subtype == "json") {
+                            val body = it.readBoundedBody(minOf(limit, 64 * 1024)) ?: throw ProviderError.EmptyResponse
+                            if (!terminal.get()) onEvent(body)
+                            if (terminal.compareAndSet(false, true)) cont.resume(true)
+                            return
+                        }
                         requireEventStream(it)
                         val source = it.body?.source() ?: throw ProviderError.InvalidResponse("no body")
                         var completed = false

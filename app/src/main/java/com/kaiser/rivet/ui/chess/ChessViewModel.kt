@@ -10,6 +10,7 @@ import com.kaiser.rivet.chess.ChessGame
 import com.kaiser.rivet.chess.MAX_API_MOVES
 import com.kaiser.rivet.chess.Move
 import com.kaiser.rivet.chess.Opponent
+import com.kaiser.rivet.provider.ProviderError
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -182,8 +183,8 @@ internal class ChessViewModel internal constructor(
                 withContext(Dispatchers.IO) { task { revision.get() == id } }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                start.copy(notice = if (sending) "No move received." else "Couldn't load the game.")
+            } catch (e: Exception) {
+                start.copy(notice = if (sending) e.moveFailure() else "Couldn't load the game.")
             }
             if (revision.get() != id) return@launch
             deadline?.cancel()
@@ -224,4 +225,23 @@ internal class ChessViewModel internal constructor(
         current.value = old.copy(busy = false, selected = null, promotion = emptyList(),
             notice = if (old.asking) notice else old.notice)
     }
+}
+
+// A provider's message may echo credentials, request text or private reasoning.
+private fun Exception.moveFailure(): String = when (this) {
+    is ProviderError.IncompleteGeneration -> if (isLengthCut) "The model hit its output limit before finishing."
+        else "The reply ended before the move was complete."
+    is ProviderError.OutputLimitExceeded -> "The API rejected the output limit."
+    is ProviderError.ResponseTooLarge -> "The reply was too large for a chess move."
+    is ProviderError.InvalidResponse -> "Unexpected reply format. No legal move received."
+    ProviderError.EmptyResponse -> "The model sent an empty reply."
+    is ProviderError.Unauthorized, is ProviderError.Forbidden -> "Access denied. Check the API key and model access."
+    is ProviderError.ModelNotFound -> "This model isn't available. Switch API."
+    is ProviderError.RateLimited, is ProviderError.ResourceExhausted -> "API rate limit reached. Wait or switch API."
+    is ProviderError.UsageLimit -> "API usage limit reached. Switch API or wait for a reset."
+    is ProviderError.Network -> "Connection failed. Check your network."
+    is ProviderError.Timeout -> "The request timed out."
+    is ProviderError.Server -> "API server error (HTTP $status)."
+    is ProviderError -> "The API couldn't complete this request. Check the model and settings."
+    else -> "Couldn't finish the chess request. Retry or switch API."
 }

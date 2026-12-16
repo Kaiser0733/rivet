@@ -51,6 +51,16 @@ class ChessPhoneUiJiTTest {
         assertEquals(0, fixture.server.requestCount)
     }
 
+    @Test fun firstMoveBudgetIsVisibleBeforeAnyPaidRequest() = openChess { fixture, model ->
+        selectFixture()
+        awaitUi { model.state.value.opponent != null }
+        compose.onNodeWithContentDescription("e2 · White pawn").performClick()
+        compose.onNodeWithContentDescription("e4 · empty").performClick()
+        awaitUi { model.state.value.canAsk }
+        compose.onNodeWithText("Up to 1024 output tokens", substring = true).performScrollTo().assertIsDisplayed()
+        assertEquals(0, fixture.server.requestCount)
+    }
+
     @Test fun boardIsFirstAndRequestTermsRemainReachableWithLargerText() = openChess(large = true) { fixture, model ->
         selectFixture()
         awaitUi { model.state.value.opponent != null }

@@ -10,17 +10,20 @@ import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
+import com.kaiser.rivet.provider.RequestPurpose
 import com.kaiser.rivet.provider.SingleReply
 import com.kaiser.rivet.provider.inActionScope
 import com.kaiser.rivet.provider.providerClient
 import com.kaiser.rivet.provider.requestOutputLimit
 import com.kaiser.rivet.provider.resolvedMaxOutputTokens
+import com.kaiser.rivet.provider.trustedAnthropicModelMetadata
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-internal const val REPLY_CAP = 64
-private const val STREAM_CAP = 64 * 1024
+internal const val REPLY_CAP = 1024
+private const val STREAM_CAP = 512 * 1024
 
 internal data class ChessAccount(val pin: ComposerRoutePin, val label: String, val models: List<String>)
 
@@ -29,6 +32,7 @@ internal data class Opponent(
     val typed: Boolean,
     val label: String,
     val rate: String,
+    val outputLimit: Int,
 )
 
 internal data class MoveReply(val move: Move?, val notice: String, val query: BoardCommand? = null)
@@ -52,19 +56,36 @@ private fun ProviderConfig.rate(): String {
     return "Est. $${price.inputPerMillionUsd} in / $${price.outputPerMillionUsd} out per 1M tokens"
 }
 
-internal fun ChessGame.request(config: ProviderConfig) = request(config, null)
+private fun ProviderConfig.moveBudget(): Int {
+    // A completion cap pays for hidden thinking before the first visible square.
+    val plain = trustedAnthropicModelMetadata()?.thinkingSupported == false ||
+        EndpointCatalog.scope(this) == "openai" && (model.startsWith("gpt-4") || model.startsWith("gpt-3.5"))
+    val ceiling = if (plain) 64 else REPLY_CAP
+    return minOf(ceiling, requestOutputLimit() ?: ceiling, resolvedMaxOutputTokens() ?: ceiling)
+}
 
-internal fun ChessGame.request(config: ProviderConfig, query: BoardCommand?): AgentRequest {
+private fun ProviderConfig.moveEffort(): ReasoningLevel {
+    if (type != ProviderType.OpenAiCompatible) return ReasoningLevel.Default
+    val url = baseUrl.trim().toHttpUrlOrNull() ?: return ReasoningLevel.Default
+    val meta = url.isHttps && url.host == "api.meta.ai" && url.port == 443 &&
+        url.encodedPath.trimEnd('/').removeSuffix("/chat/completions") == "/v1" &&
+        (model.startsWith("muse-ember-") || model.startsWith("muse-spark-") || model.startsWith("muse-wonder-"))
+    val deepSeek = EndpointCatalog.scope(this) == "deepseek" && !url.encodedPath.startsWith("/anthropic") &&
+        (model == "deepseek-flash" || model == "deepseek-v4-pro")
+    return if (meta || deepSeek) ReasoningLevel.Low else ReasoningLevel.Default
+}
+
+internal fun ChessGame.request(config: ProviderConfig, query: BoardCommand? = null): AgentRequest {
     check(!position.white && result == null)
     val input = BoardCommands(position).input(query) +
         "\nMoves: " + moves.joinToString(" ") { it.uci }
-    val cap = minOf(REPLY_CAP, config.requestOutputLimit() ?: REPLY_CAP, config.resolvedMaxOutputTokens() ?: REPLY_CAP)
     return AgentRequest(config.model, listOf(AgentMessage.user(input)),
         "Play Black. Threats = your attacked squares with a piece, including attacks by pinned pieces. " +
             "Check for mate, captures and replies. Return one Legal UCI move only. " +
             "If needed, request one detail instead: ?fen (pieces), ?legal (checks), ?captures (recaptures), " +
             "?threats (moves from attacked squares). After a detail, move only.",
-        ReasoningLevel.Default, tools = emptyList(), outputLimitOverride = cap, replayReasoning = false)
+        config.moveEffort(), tools = emptyList(), outputLimitOverride = config.moveBudget(), replayReasoning = false,
+        purpose = RequestPurpose.Chess)
 }
 
 internal class ApiOpponent(
@@ -86,13 +107,14 @@ internal class ApiOpponent(
         val typed = model !in account.models
         val config = source.pinnedApiConfig(route, typed) ?: return null
         if (config.apiLabel(route) != account.label) return null
-        return Opponent(route, typed, account.label, config.rate())
+        return Opponent(route, typed, account.label, config.rate(), config.moveBudget())
     }
 
     suspend fun ask(opponent: Opponent, game: ChessGame, query: BoardCommand? = null, live: () -> Boolean): MoveReply {
-        val changed = MoveReply(null, "API or rate changed. Choose an opponent again.")
-        val (route, typed, label, rate) = opponent
-        fun current(config: ProviderConfig) = config.apiLabel(route) == label && config.rate() == rate
+        val changed = MoveReply(null, "API, rate or limit changed. Choose an opponent again.")
+        val (route, typed, label, rate, outputLimit) = opponent
+        fun current(config: ProviderConfig) = config.apiLabel(route) == label && config.rate() == rate &&
+            config.moveBudget() == outputLimit
         val authority = ActionAuthority(live, { source.pinnedApiConfig(route, typed)?.let(::current) == true })
         if (!live()) return changed
         val ready = source.loadPinnedApi(route, typed) ?: return changed
@@ -104,6 +126,7 @@ internal class ApiOpponent(
         }
         if (!authority.isLive()) return changed
         if (response.toolCalls.isNotEmpty()) return MoveReply(null, "No legal move received.")
+        if (response.text.isBlank()) return MoveReply(null, "The model sent an empty reply.")
         val move = game.reply(response.text)
         val detail = if (query == null) BoardCommand.parse(response.text) else null
         if (move == null && detail == null) return MoveReply(null, "No legal move received.")

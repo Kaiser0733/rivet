@@ -9,7 +9,9 @@ import com.kaiser.rivet.agent.AgentToolCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -165,11 +167,12 @@ internal class OpenAiCompatibleClient(
             }
         } else source to emptyMap()
         val scope = EndpointCatalog.scope(config)
+        val chess = request.purpose == RequestPurpose.Chess
         val body = buildJsonObject {
             put("model", request.model)
             put("stream", true)
             (request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let {
-                put("max_completion_tokens", it)
+                put(if (chess && scope == "deepseek") "max_tokens" else "max_completion_tokens", it)
             }
             if (config.type == ProviderType.OpenAi || config.type == ProviderType.OpenRouter ||
                 scope == "river" || scope == "openrouter") {
@@ -204,6 +207,7 @@ internal class OpenAiCompatibleClient(
         val stream = OpenAiAgentStream(
             onReasoning = onReasoning,
             onDelta = onDelta,
+            chess = chess,
             documentedCacheWrites = config.type == ProviderType.OpenRouter || scope == "openrouter",
             billingScope = scope,
             model = request.model,
@@ -214,7 +218,7 @@ internal class OpenAiCompatibleClient(
             stream.facts = facts
             val completed = try {
                 withFinalUsage({ stream.finalUsage }) {
-                    transport.sseWithProgress(httpRequest, onEvent = stream::acceptProgress)
+                    transport.sseWithProgress(httpRequest, allowJson = chess, onEvent = stream::acceptProgress)
                 }
             } catch (e: ProviderError) {
                 if (e.billedUsage != null) throw e
@@ -303,6 +307,7 @@ internal class OpenAiAgentStream(
     private val model: String = "",
     private val provider: String = "openai",
     private val billingScope: String? = null,
+    private val chess: Boolean = false,
 ) {
     private data class Pending(
         var id: String? = null,
@@ -314,6 +319,7 @@ internal class OpenAiAgentStream(
     private val tools = sortedMapOf<Int, Pending>()
     private var usage: com.kaiser.rivet.agent.AgentUsage? = null
     private var finishReason: String? = null
+    private var sawChoice = false
     internal val finalUsage get() = usage?.takeIf { finishReason != null || it.reportedCostUsd != null }
 
     fun accept(payload: String) {
@@ -326,19 +332,28 @@ internal class OpenAiAgentStream(
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
         facts?.accept(root)
         openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
-        root["error"]?.let { error ->
+        root["error"]?.takeUnless { chess && it == JsonNull }?.let { error ->
             root.quotaFailure()?.let { throw it }
             val message = error.obj()?.get("message")?.str()
                 ?: throw ProviderError.InvalidResponse("invalid stream error")
             throw providerMessage(message, error.obj()?.get("code")?.str())
         }
-        val choice = root["choices"]?.arr()?.firstOrNull()?.obj() ?: return false
+        val choices = root["choices"]?.arr() ?: return false
+        val choice = choices.firstOrNull()?.obj()
+        if (choice == null) {
+            if (chess && choices.isNotEmpty()) throw ProviderError.InvalidResponse("invalid chess choice")
+            return false
+        }
+        val delta = if (chess) {
+            if (choices.size != 1 || finishReason != null) throw ProviderError.InvalidResponse("ambiguous chess reply")
+            moveContent(choice).also { sawChoice = true }
+        } else choice["delta"]?.obj()
         var progress = false
         choice["finish_reason"]?.str()?.let {
             progress = finishReason != it
             finishReason = it
         }
-        val delta = choice["delta"]?.obj() ?: return progress
+        if (delta == null) return progress
         (delta["reasoning_content"]?.str()?.takeIf { it.isNotEmpty() }
             ?: delta["reasoning"]?.str()?.takeIf { it.isNotEmpty() })?.let { value ->
             if (value.isNotBlank()) progress = true
@@ -369,6 +384,31 @@ internal class OpenAiAgentStream(
             }
         }
         return progress
+    }
+
+    private fun JsonObject.field(key: String) = get(key)?.takeUnless { it == JsonNull }
+
+    // Some gateways return a complete message on the original stream request.
+    private fun moveContent(choice: JsonObject): JsonObject? {
+        val index = choice["index"]
+        if (index != null && (index as? JsonPrimitive)?.intOrNull != 0) {
+            throw ProviderError.InvalidResponse("unexpected chess choice")
+        }
+        val message = choice.field("message")
+        val delta = choice.field("delta")
+        if (message != null && (sawChoice || delta != null || choice["finish_reason"]?.str() == null)) {
+            throw ProviderError.InvalidResponse("mixed chess reply")
+        }
+        val value = message ?: delta ?: return null
+        val part = value.obj() ?: throw ProviderError.InvalidResponse("invalid chess content")
+        if (part.field("role")?.let { it.str() != "assistant" } == true ||
+            part.field("content")?.let { it.str() == null } == true ||
+            part.field("refusal")?.let { it.str()?.isBlank() != true } == true ||
+            part.field("function_call") != null ||
+            part.field("tool_calls")?.let { it.arr()?.isEmpty() != true } == true) {
+            throw ProviderError.InvalidResponse("not a chess answer")
+        }
+        return part
     }
 
     fun response(completed: Boolean = true): AgentResponse = withFinalUsage({ finalUsage }) {
