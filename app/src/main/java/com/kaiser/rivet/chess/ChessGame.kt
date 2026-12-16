@@ -1,10 +1,9 @@
 package com.kaiser.rivet.chess
 
-internal const val MAX_API_MOVES = 100
-
 internal class ChessGame(
     val position: Position = Position(),
     val moves: List<Move> = emptyList(),
+    val transcript: ChessTranscript? = null,
     private val appearances: Map<String, Int> = mapOf(position.repetitionKey to 1),
 ) {
     val result: String? = when {
@@ -16,15 +15,18 @@ internal class ChessGame(
         position.insufficientMaterial() -> "Draw · Not enough material"
         position.quietPlies >= 100 -> "Draw · 50 moves"
         appearances[position.repetitionKey] == 3 -> "Draw · Threefold repetition"
-        moves.size >= 2 * MAX_API_MOVES -> "Draw · Move limit"
         else -> null
     }
 
-    fun play(move: Move): ChessGame {
+    fun withTranscript(line: ChessTranscript) = ChessGame(position, moves, line, appearances)
+
+    fun withoutTranscript() = if (transcript == null) this else ChessGame(position, moves, null, appearances)
+
+    fun play(move: Move, line: ChessTranscript? = transcript): ChessGame {
         check(result == null)
         val next = position.play(move)
         val key = next.repetitionKey
-        return ChessGame(next, moves + move, appearances + (key to (appearances.getOrDefault(key, 0) + 1)))
+        return ChessGame(next, moves + move, line, appearances + (key to (appearances.getOrDefault(key, 0) + 1)))
     }
 
     fun reply(text: String): Move? {

@@ -49,12 +49,11 @@ class ChessViewModelTest {
 
     private suspend fun black(api: ApiOpponent, saved: SavedStateHandle = SavedStateHandle(),
                               timeout: Long = 20_000): ChessViewModel {
+        saved["board"] = "0:0:e2e4"
         val game = ChessViewModel(saved, api, timeout).also { games.add(it) }
         game.open()
         game.choose(game.idle().accounts.single(), "demo")
         game.idle()
-        game.tap(12)
-        game.tap(28)
         assertTrue(game.idle().canAsk)
         return game
     }
@@ -112,6 +111,7 @@ class ChessViewModelTest {
                 game.stop()
                 assertEquals(1, game.idle().board.attempts)
                 game.newGame()
+                game.setUiPermit { false }
                 game.tap(12)
                 game.tap(28)
                 game.idle()

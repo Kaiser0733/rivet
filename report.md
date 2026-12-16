@@ -456,3 +456,12 @@ Native Android Compose rendered the dialog at 360×780 and 780×360 dp;
 reviewed both and the landscape scroll. Labels and values fit, and
 Done and Current state remain available while scrolling. This is a
 host visual review, not handset or provider/quota proof. No APK.
+
+## Chess turns · Dec 16
+
+White moves start the opponent turn. Cancel, switch, retry and reopen
+preserve the position. Chess now appends native board checks and optional
+PNG receipts to a stable history. The matched parent failed 8/8; this
+lane passed 47/47 focused host tests with the paired renderer. See
+[wire and recovery evidence](docs/qa/h-chess-turns.md) for scope and
+limits. No live provider, handset, cache billing, or full app run here.

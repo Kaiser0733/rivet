@@ -55,11 +55,10 @@ class ChessRecoveryJiTTest {
 
     private suspend fun black(api: ApiOpponent, saved: SavedStateHandle = SavedStateHandle(),
                               timeout: Long = 20_000, d4: Boolean = false): ChessViewModel {
+        saved["board"] = "0:0:" + if (d4) "d2d4" else "e2e4"
         val game = ChessViewModel(saved, api, timeout).also { games.add(it) }
         game.open()
         select(game, "game")
-        game.tap(if (d4) 11 else 12)
-        game.tap(if (d4) 27 else 28)
         assertTrue(game.idle().canAsk)
         return game
     }
@@ -86,7 +85,7 @@ class ChessRecoveryJiTTest {
             game.tap(12)
             game.tap(28)
             repeat(2) { attempt ->
-                val failed = send(game)
+                val failed = if (attempt == 0) game.idle() else send(game)
                 assertEquals(attempt + 2, failed.board.requests)
                 assertEquals(listOf("d2d4", "d7d5", "e2e4"), failed.moves())
                 assertEquals(attempt + 2, f.server.requestCount)
@@ -114,8 +113,7 @@ class ChessRecoveryJiTTest {
                 checkNotNull(f.server.takeRequest(5, SECONDS))
                 game.tap(6)
                 game.tap(21)
-                val position = game.idle()
-                game.ask(position) { true }
+                val position = game.state.value
                 checkNotNull(f.server.takeRequest(5, SECONDS))
                 game.changeOpponent()
                 assertNull(game.idle().opponent)
@@ -126,8 +124,8 @@ class ChessRecoveryJiTTest {
                 val done = send(game)
                 val body = checkNotNull(other.takeRequest(5, SECONDS)).body.readUtf8()
                 assertTrue(body, "Moves: e2e4 e7e5 g1f3" in body)
-                assertTrue(body, position.board.game.position.fen in body)
-                assertFalse(body, "tools" in body || "stored-header" in body)
+                assertTrue(body, "chess_position" in body && "Legal:" in body)
+                assertFalse(body, "run_command" in body || "stored-header" in body)
                 assertEquals(position.moves() + "b8c6", done.moves())
                 assertEquals(3, done.board.requests)
                 assertEquals(1, other.requestCount)
@@ -163,7 +161,7 @@ class ChessRecoveryJiTTest {
         }
     }
 
-    @Test fun hardGameBudgetDoesNotResetWhenTheAppReopens() = runBlocking<Unit> {
+    @Test fun oldHundredthAttemptDoesNotTerminateAPlayablePosition() = runBlocking<Unit> {
         ChessFixture().use { f ->
             f.save()
             val saved = SavedStateHandle(mapOf("board" to "99:99:e2e4"))
@@ -172,13 +170,14 @@ class ChessRecoveryJiTTest {
             select(game, "game")
             f.server.enqueue(moveResponse(""))
             val done = send(game)
-            assertEquals("Game request limit reached", done.board.end)
+            assertNull(done.board.end)
+            assertTrue(done.canAsk)
             assertEquals(listOf("e2e4"), done.moves())
             assertEquals(100, done.board.requests)
             assertEquals("100:100:e2e4", Board.restore(done.board.encode())?.encode())
-            game.ask(done) { true }
-            game.changeOpponent()
-            assertEquals(1, f.server.requestCount)
+            f.server.enqueue(moveResponse())
+            assertEquals(listOf("e2e4", "e7e5"), send(game).moves())
+            assertEquals(2, f.server.requestCount)
         }
     }
 

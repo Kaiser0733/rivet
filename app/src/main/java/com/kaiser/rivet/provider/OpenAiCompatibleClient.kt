@@ -94,13 +94,13 @@ internal class OpenAiCompatibleClient(
             stream(request, source, if (support == VisionSupport.Unknown) VisionSupport.Supported else support,
                 onReasoning, onDelta, imageCap)
         } catch (e: ImageInputRejected) {
-            if (!learnable) throw e.providerError
+            if (request.purpose == RequestPurpose.Chess || !learnable) throw e.providerError
             observeVision(request.model, false)
             val note = VisionCapability.CANNOT_VIEW_IMAGES
             val withoutImages = stream(request, source, VisionSupport.Unsupported(note), onReasoning, onDelta).reply
             return withoutImages.copy(text = listOf(note, withoutImages.text).filter(String::isNotBlank).joinToString("\n\n"))
         } catch (e: ImageInputCountRejected) {
-            if (e.imageCount <= VisionCapability.RETRY_IMAGE_LIMIT) throw e.providerError
+            if (request.purpose == RequestPurpose.Chess || e.imageCount <= VisionCapability.RETRY_IMAGE_LIMIT) throw e.providerError
             val retry = try {
                 stream(request, source,
                     if (support == VisionSupport.Unknown) VisionSupport.Supported else support,
@@ -161,7 +161,9 @@ internal class OpenAiCompatibleClient(
         onDelta: (String) -> Unit,
         videoFrameLimit: Int? = null,
     ): ImageResponse {
-        val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
+        val (messages, images) = if (request.purpose == RequestPurpose.Chess) {
+            source to request.chessImages
+        } else if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
                 ProviderVisionAttachments.prepare(source, support, videoFrameLimit = videoFrameLimit)
             }
@@ -171,7 +173,8 @@ internal class OpenAiCompatibleClient(
         val body = buildJsonObject {
             put("model", request.model)
             put("stream", true)
-            (request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let {
+            (if (chess) request.outputLimitOverride
+                else request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let {
                 put(if (chess && scope == "deepseek") "max_tokens" else "max_completion_tokens", it)
             }
             if (config.type == ProviderType.OpenAi || config.type == ProviderType.OpenRouter ||
@@ -202,7 +205,7 @@ internal class OpenAiCompatibleClient(
             }
         }
         val httpRequest = base(Endpoints.openAiChat(config.baseUrl))
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .post(request.wireBody(body).toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = OpenAiAgentStream(
             onReasoning = onReasoning,
@@ -363,10 +366,11 @@ internal class OpenAiAgentStream(
             if (value.isNotBlank()) progress = true
             text.append(value); onDelta(value)
         }
-        delta["tool_calls"]?.arr()?.forEach { element ->
+        delta["tool_calls"]?.arr()?.forEachIndexed { ordinal, element ->
             val value = element.obj() ?: throw ProviderError.InvalidResponse("invalid tool delta")
-            val index = value["index"]?.jsonPrimitive?.intOrNull
-                ?: throw ProviderError.InvalidResponse("tool index missing")
+            val index = if (chess && choice["message"]?.obj() != null && "index" !in value) ordinal
+                else value["index"]?.jsonPrimitive?.intOrNull
+                    ?: throw ProviderError.InvalidResponse("tool index missing")
             val pending = tools.getOrPut(index) { Pending() }
             value["id"]?.str()?.takeIf { it.isNotBlank() }?.let {
                 if (pending.id != it) progress = true
@@ -405,7 +409,7 @@ internal class OpenAiAgentStream(
             part.field("content")?.let { it.str() == null } == true ||
             part.field("refusal")?.let { it.str()?.isBlank() != true } == true ||
             part.field("function_call") != null ||
-            part.field("tool_calls")?.let { it.arr()?.isEmpty() != true } == true) {
+            part.field("tool_calls")?.arr() == null && part.field("tool_calls") != null) {
             throw ProviderError.InvalidResponse("not a chess answer")
         }
         return part

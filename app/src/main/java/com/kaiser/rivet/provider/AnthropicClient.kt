@@ -108,14 +108,16 @@ internal class AnthropicClient(
         onDelta: (String) -> Unit,
     ): AgentResponse {
         val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
-        val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
+        val (messages, images) = if (request.purpose == RequestPurpose.Chess) {
+            source to request.chessImages
+        } else if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
             }
         } else source to emptyMap()
         val body = requestBody(request.copy(messages = messages), images)
         val httpRequest = base(Endpoints.anthropicChat(config.baseUrl))
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .post(request.wireBody(body).toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = AnthropicAgentStream(onReasoning, onDelta, request.model)
         val shot = BrowserShotDelivery.attached(messages, images)

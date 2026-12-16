@@ -1,13 +1,15 @@
 package com.kaiser.rivet.ui.chess
 
+import android.content.SharedPreferences
+import android.os.SystemClock
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.chess.ApiOpponent
-import com.kaiser.rivet.chess.BoardCommand
 import com.kaiser.rivet.chess.ChessAccount
 import com.kaiser.rivet.chess.ChessGame
-import com.kaiser.rivet.chess.MAX_API_MOVES
+import com.kaiser.rivet.chess.ChessTranscript
 import com.kaiser.rivet.chess.Move
 import com.kaiser.rivet.chess.Opponent
 import com.kaiser.rivet.provider.ProviderError
@@ -16,39 +18,41 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 
 internal data class Board(
     val game: ChessGame = ChessGame(),
     val requests: Int = 0,
     val attempts: Int = 0,
+    val resigned: Boolean = false,
 ) {
-    val end = game.result ?: when {
-        requests >= MAX_API_MOVES -> "Game request limit reached"
-        else -> null
-    }
+    val end = if (resigned) "You resigned" else game.result
 
-    fun encode() = "$requests:$attempts:" + game.moves.joinToString(" ") { it.uci }
+    fun encode() = (if (resigned) "R:" else "") +
+        "$requests:$attempts:" + game.moves.joinToString(" ") { it.uci }
 
     companion object {
         fun restore(saved: String): Board? = runCatching {
-            require(saved.length <= 1300)
-            val (count, tries, moves) = saved.split(':', limit = 3)
+            require(saved.length <= 100_000)
+            val (count, tries, moves) = saved.removePrefix("R:").split(':', limit = 3)
             val requests = count.toInt()
             val attempts = tries.toInt()
             val line = if (moves.isEmpty()) emptyList() else moves.split(' ')
-            require(line.size <= 2 * MAX_API_MOVES && requests in 0..MAX_API_MOVES)
+            require(requests in 0 until Int.MAX_VALUE && line.size <= 16_000)
             require(attempts in 0..requests && (line.size % 2 == 1 || attempts == 0))
             val completed = line.size / 2
-            require(requests >= completed + attempts && (completed > 0 || requests == attempts))
+            require(requests - attempts >= completed && (completed > 0 || requests == attempts))
             val game = line.fold(ChessGame()) { game, move ->
                 game.play(game.position.legal.single { it.uci == move })
             }
-            Board(game, requests, attempts)
+            Board(game, requests, attempts, saved.startsWith("R:"))
         }.getOrNull()
     }
 }
@@ -61,10 +65,10 @@ internal data class ChessState(
     val promotion: List<Move> = emptyList(),
     val busy: Boolean = false,
     val notice: String? = null,
-    val query: BoardCommand? = null,
+    val thinkingSince: Long? = null,
 ) {
     val playing get() = opponent != null && board.end == null
-    val asking get() = busy && opponent != null && !board.game.position.white
+    val asking get() = thinkingSince != null
     val canAsk get() = !busy && playing && !board.game.position.white
     val canSwitch get() = opponent != null && board.end == null && (!busy || asking)
 }
@@ -72,7 +76,8 @@ internal data class ChessState(
 internal class ChessViewModel internal constructor(
     private val saved: SavedStateHandle,
     private val api: ApiOpponent,
-    private val timeout: Long = 20_000,
+    private val timeout: Long? = null,
+    private val archive: SharedPreferences? = null,
 ) : ViewModel() {
     private val current = MutableStateFlow(ChessState())
     val state = current.asStateFlow()
@@ -81,11 +86,19 @@ internal class ChessViewModel internal constructor(
     private var operation: Job? = null
     private var deadline: Job? = null
 
+    @Volatile private var uiPermit: () -> Boolean = { true }
+
+    fun setUiPermit(allowed: () -> Boolean) {
+        uiPermit = allowed
+    }
+
     fun open() {
         val old = current.value
         if (old.busy || old.opponent != null) return
-        val pending = if (loaded) null else saved.get<String>("board")
+        val handle = saved.get<String>("board")
+        val first = !loaded
         work(old) {
+            val pending = if (first) handle ?: archive?.getString("board", null) else null
             val restored = pending?.let(Board::restore)
             val accounts = try {
                 api.accounts()
@@ -94,13 +107,34 @@ internal class ChessViewModel internal constructor(
             } catch (_: Exception) {
                 null
             }
-            old.copy(board = restored ?: old.board, accounts = accounts.orEmpty(), notice = when {
+            val opponent = if (restored != null && accounts != null && pending == archive?.getString("board", null)) {
+                restoreSeat(accounts)
+            } else null
+            val record = if (opponent != null) archive?.getString("line", null) else null
+            val line = if (restored != null && opponent != null && record != null) {
+                ChessTranscript.restore(opponent, restored.game.moves, record)
+            } else null
+            val board = if (line != null && restored != null) {
+                restored.copy(game = restored.game.withTranscript(line))
+            } else restored ?: old.board
+            old.copy(board = board, accounts = accounts.orEmpty(), opponent = opponent, notice = when {
                 accounts == null -> "Couldn't load the saved APIs."
                 pending == null -> old.notice
                 restored == null -> "The saved game was invalid. Starting fresh."
-                restored.requests > 0 -> "Restored. Past requests may have been billed."
+                record != null && line == null -> "Board restored. The model history starts fresh."
+                restored.requests > 0 && opponent == null -> "Game restored."
                 else -> null
             })
+        }
+    }
+
+    private suspend fun restoreSeat(accounts: List<ChessAccount>): Opponent? {
+        val seat = archive?.getString("opponent", null) ?: return null
+        val route = runCatching { Json.decodeFromString(ComposerRoutePin.serializer(), seat) }.getOrNull() ?: return null
+        val account = accounts.singleOrNull { it.pin.copy(modelId = route.modelId) == route } ?: return null
+        if (route.modelId !in account.models && archive.getBoolean("typed", false) != true) return null
+        return api.choose(account, route.modelId)?.takeIf {
+            it.route == route && it.rate == archive.getString("rate", null)
         }
     }
 
@@ -118,9 +152,18 @@ internal class ChessViewModel internal constructor(
         val old = current.value
         if (!old.canSwitch) return
         retireOperation()
-        current.value = old.copy(opponent = null, busy = false, selected = null, promotion = emptyList(),
-            notice = if (old.asking) "Request stopped. It may have been billed." else null, query = null)
+        save(old.copy(opponent = null, busy = false, selected = null, promotion = emptyList(),
+            board = old.board.copy(game = old.board.game.withoutTranscript()),
+            notice = if (old.asking) "Move cancelled." else null, thinkingSince = null))
         open()
+    }
+
+    fun resign() {
+        val old = current.value
+        if (!old.playing || old.busy && !old.asking) return
+        retireOperation()
+        save(old.copy(board = old.board.copy(resigned = true, game = old.board.game.withoutTranscript()),
+            busy = false, selected = null, promotion = emptyList(), thinkingSince = null, notice = null))
     }
 
     fun newGame() {
@@ -148,27 +191,30 @@ internal class ChessViewModel internal constructor(
         else if (!old.busy && move in old.promotion) play(old, move)
     }
 
+    // Only a committed White move starts a turn. Rebinding a screen never posts.
     private fun play(old: ChessState, move: Move) {
-        val start = old.copy(selected = null, promotion = emptyList(), notice = null)
-        work(start) {
-            start.copy(board = start.board.copy(game = start.board.game.play(move)))
-        }
+        val next = old.copy(board = old.board.copy(game = old.board.game.play(move)),
+            selected = null, promotion = emptyList(), notice = null)
+        if (next.canAsk && uiPermit()) send(next) { true } else save(next)
     }
 
     fun ask(confirmed: ChessState, allowed: () -> Boolean) {
-        val opponent = confirmed.opponent ?: return
-        if (current.value !== confirmed || !confirmed.canAsk || !allowed()) return
+        if (current.value !== confirmed || !confirmed.canAsk || !uiPermit() || !allowed()) return
+        send(confirmed, allowed)
+    }
+
+    private fun send(confirmed: ChessState, allowed: () -> Boolean) {
+        val opponent = checkNotNull(confirmed.opponent)
         val board = confirmed.board
         val reserved = confirmed.copy(board = board.copy(requests = board.requests + 1, attempts = board.attempts + 1),
-            notice = null, query = null)
+            notice = null)
         work(reserved, sending = true) { live ->
-            val reply = api.ask(opponent, board.game, confirmed.query) { live() && allowed() }
+            val reply = api.ask(opponent, board.game) { live() && uiPermit() && allowed() }
             when {
-                !allowed() -> reserved.copy(notice = "Move stopped.")
-                reply.query != null && reserved.board.end == null -> reserved.copy(notice = reply.notice, query = reply.query)
+                !uiPermit() || !allowed() -> reserved.copy(notice = "Move cancelled.")
                 reply.move == null -> reserved.copy(notice = reply.notice)
-                else -> reserved.copy(board = reserved.board.copy(game = board.game.play(reply.move), attempts = 0),
-                    notice = reply.notice)
+                else -> reserved.copy(board = reserved.board.copy(
+                    game = board.game.play(reply.move, reply.transcript), attempts = 0))
             }
         }
     }
@@ -176,13 +222,14 @@ internal class ChessViewModel internal constructor(
     private fun work(start: ChessState, sending: Boolean = false,
                      task: suspend (() -> Boolean) -> ChessState) {
         val id = revision.incrementAndGet()
-        current.value = start.copy(busy = true)
-        if (sending) saved["board"] = start.board.encode()
+        current.value = start.copy(busy = true, thinkingSince = if (sending) SystemClock.elapsedRealtime() else null)
+        if (sending) persist(start)
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val next = try {
                 withContext(Dispatchers.IO) { task { revision.get() == id } }
-            } catch (e: CancellationException) {
-                throw e
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                start.copy(notice = if (sending) "Move cancelled." else "Couldn’t load the game.")
             } catch (e: Exception) {
                 start.copy(notice = if (sending) e.moveFailure() else "Couldn't load the game.")
             }
@@ -193,7 +240,7 @@ internal class ChessViewModel internal constructor(
             save(next)
         }
         operation = job
-        if (sending) deadline = viewModelScope.launch {
+        if (sending && timeout != null) deadline = viewModelScope.launch {
             delay(timeout)
             if (revision.get() == id) {
                 // The board must become usable even if a transport is late to cancel.
@@ -205,8 +252,20 @@ internal class ChessViewModel internal constructor(
 
     private fun save(next: ChessState) {
         loaded = true
-        saved["board"] = next.board.encode()
+        persist(next)
         current.value = next
+    }
+
+    private fun persist(state: ChessState) {
+        val moves = state.board.encode()
+        saved["board"] = moves
+        val player = state.opponent
+        archive?.edit()?.putString("board", moves)
+            ?.putString("line", state.board.game.transcript?.let { it.record.orEmpty() })
+            ?.putString("opponent", player?.let { Json.encodeToString(ComposerRoutePin.serializer(), it.route) })
+            ?.putBoolean("typed", player?.typed == true)
+            ?.putString("rate", player?.rate)
+            ?.apply()
     }
 
     private fun retireOperation() {
@@ -222,26 +281,23 @@ internal class ChessViewModel internal constructor(
     private fun stopRequest(notice: String) {
         val old = current.value
         retireOperation()
-        current.value = old.copy(busy = false, selected = null, promotion = emptyList(),
+        current.value = old.copy(busy = false, selected = null, promotion = emptyList(), thinkingSince = null,
             notice = if (old.asking) notice else old.notice)
     }
 }
 
 // A provider's message may echo credentials, request text or private reasoning.
 private fun Exception.moveFailure(): String = when (this) {
-    is ProviderError.IncompleteGeneration -> if (isLengthCut) "The model hit its output limit before finishing."
-        else "The reply ended before the move was complete."
-    is ProviderError.OutputLimitExceeded -> "The API rejected the output limit."
-    is ProviderError.ResponseTooLarge -> "The reply was too large for a chess move."
-    is ProviderError.InvalidResponse -> "Unexpected reply format. No legal move received."
+    is ProviderError.IncompleteGeneration -> "The reply ended before the move was complete."
+    is ProviderError.ResponseTooLarge -> "The reply was too large."
+    is ProviderError.InvalidResponse -> "The reply format didn't contain a legal move."
     ProviderError.EmptyResponse -> "The model sent an empty reply."
-    is ProviderError.Unauthorized, is ProviderError.Forbidden -> "Access denied. Check the API key and model access."
-    is ProviderError.ModelNotFound -> "This model isn't available. Switch API."
-    is ProviderError.RateLimited, is ProviderError.ResourceExhausted -> "API rate limit reached. Wait or switch API."
-    is ProviderError.UsageLimit -> "API usage limit reached. Switch API or wait for a reset."
-    is ProviderError.Network -> "Connection failed. Check your network."
+    is ProviderError.Unauthorized, is ProviderError.Forbidden -> "Check the API key and model access."
+    is ProviderError.ModelNotFound -> "This model isn’t available."
+    is ProviderError.RateLimited, is ProviderError.ResourceExhausted -> "The provider’s rate limit was reached."
+    is ProviderError.UsageLimit -> "The provider’s usage limit was reached."
+    is ProviderError.Network -> "The connection was lost."
     is ProviderError.Timeout -> "The request timed out."
-    is ProviderError.Server -> "API server error (HTTP $status)."
-    is ProviderError -> "The API couldn't complete this request. Check the model and settings."
-    else -> "Couldn't finish the chess request. Retry or switch API."
+    is ProviderError.Server -> "The provider is unavailable."
+    else -> "The model couldn’t complete this move."
 }

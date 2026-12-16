@@ -6,6 +6,8 @@ import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.local.LocalProviderClient
 import com.kaiser.rivet.local.LocalRuntime
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 
 @Serializable
 data class ModelInfo(
@@ -38,7 +40,18 @@ data class AgentRequest(
     val localWirePrepared: Boolean = false,
     val localExactPrompt: Boolean = false,
     val purpose: RequestPurpose = RequestPurpose.Conversation,
+    /** Ephemeral, board-only PNGs. The chat attachment paths are never consulted. */
+    internal val chessImages: Map<String, EncodedImage> = emptyMap(),
 )
+
+// Chess grows only at the end, including across exchanges that return a board image.
+internal fun AgentRequest.wireBody(fields: JsonObject, history: String = "messages"): JsonObject {
+    if (purpose != RequestPurpose.Chess) return fields
+    return buildJsonObject {
+        fields.forEach { (key, value) -> if (key != history) put(key, value) }
+        put(history, fields.getValue(history))
+    }
+}
 
 interface ProviderClient {
     suspend fun listModels(): List<ModelInfo>

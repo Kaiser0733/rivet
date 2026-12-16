@@ -4,7 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chess.ChessFixture
 import com.kaiser.rivet.chess.moveResponse
-import com.kaiser.rivet.chess.request
+import com.kaiser.rivet.chess.chessRequest
 import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.RequestPurpose
@@ -25,6 +25,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -45,13 +46,12 @@ class ChessFirstMoveJiTTest {
                         test: suspend ChessFixture.(ChessViewModel) -> Unit) = runBlocking<Unit> {
         ChessFixture().use { fixture ->
             fixture.save(fixture.config.copy(model = model))
-            val board = ChessViewModel(SavedStateHandle(), fixture.api)
+            val uci = if (to == 20) "e2e3" else "e2e4"
+            val board = ChessViewModel(SavedStateHandle(mapOf("board" to "0:0:$uci")), fixture.api)
             try {
                 board.open()
                 board.choose(board.idle().accounts.single(), model)
                 checkNotNull(board.idle().opponent)
-                board.tap(12)
-                board.tap(to)
                 assertTrue(board.idle().canAsk)
                 fixture.test(board)
             } finally {
@@ -85,7 +85,7 @@ class ChessFirstMoveJiTTest {
         assertEquals("/chat/completions", wire.path)
         val body = wire.body.readUtf8()
         assertTrue("Moves: e2e3" in body && "Legal:" in body && "muse-ember-1.0" in body)
-        assertFalse("tools" in body || "reasoning_effort" in body)
+        assertTrue("chess_position" in body && "reasoning_effort" !in body)
     }
 
     @Test fun oneCompleteMessageCanAlsoArriveInAnEventStream() = opening { board ->
@@ -98,11 +98,11 @@ class ChessFirstMoveJiTTest {
         assertEquals(1, server.requestCount)
     }
 
-    @Test fun cappedReasoningModelCanFinish() = opening { board ->
+    @Test fun reasoningModelDoesNotGetAnArtificialCeiling() = opening { board ->
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = request.body.readUtf8()
-                if ("\"max_completion_tokens\":1024" !in body) {
+                if ("max_completion_tokens" in body || "max_tokens" in body) {
                     return stream("""{"choices":[{"delta":{},"finish_reason":"length"}]}""")
                 }
                 return moveResponse("e7e5")
@@ -138,9 +138,9 @@ class ChessFirstMoveJiTTest {
 
     @Test fun errorsAreDistinctAndNeverPlayPartialHiddenOrToolOutput() = opening { board ->
         val cases = listOf(
-            stream("""{"choices":[{"delta":{"content":"e7e5"},"finish_reason":"length"}]}""") to "output limit",
+            stream("""{"choices":[{"delta":{"content":"e7e5"},"finish_reason":"length"}]}""") to "before the move",
             complete("", extra = ""","reasoning_content":"e7e5"""") to "empty",
-            complete("e7e5", extra = ""","tool_calls":[{}]""") to "legal move",
+            complete("e7e5", extra = ""","tool_calls":[{}]""") to "before the move",
             complete("e7e5", extra = ""","refusal":"private"""") to "legal move",
             stream("""{"choices":[{"delta":{"content":"e7e5","role":"user"},"finish_reason":"stop"}]}""") to "format",
             stream("""{"choices":[{"index":0,"delta":{"content":"e7"}}]}""",
@@ -148,7 +148,7 @@ class ChessFirstMoveJiTTest {
             stream("""{"choices":[{"delta":{"content":"e7"}}]}""",
                 """{"choices":[{"message":{"content":"e5"},"finish_reason":"stop"}]}""") to "format",
             stream("""{"choices":[{"delta":{"content":"e7e5","tool_calls":{}},"finish_reason":"stop"}]}""") to "format",
-            complete("e7e5", reason = "length") to "output limit",
+            complete("e7e5", reason = "length") to "before the move",
             moveResponse("e7e5 or c7c5") to "legal move",
             stream("bad data") to "format",
             MockResponse().setResponseCode(401).setBody("""{"error":{"message":"private"}}""") to "key",
@@ -166,31 +166,28 @@ class ChessFirstMoveJiTTest {
         }
     }
 
-    @Test fun lowerCapAndDirectEffortStayBoundToTheSelectedRoute() = opening { board ->
+    @Test fun routeEffortIsHonouredAndChangesRequireFreshSelection() = opening { board ->
         val game = board.idle().board.game
         val meta = config.copy(baseUrl = "https://api.meta.ai/v1", model = "muse-ember-1.0")
-        assertEquals(ReasoningLevel.Low, game.request(meta).reasoning)
-        assertEquals(ReasoningLevel.Default, game.request(meta.copy(baseUrl = "https://api.meta.ai.example/v1")).reasoning)
-        assertEquals(ReasoningLevel.Default, game.request(meta.copy(model = "muse-unknown")).reasoning)
-        assertEquals(ReasoningLevel.Low, game.request(meta.copy(
-            baseUrl = "https://api.deepseek.com", model = "deepseek-flash")).reasoning)
-        assertEquals(64, game.request(config.copy(baseUrl = "https://api.openai.com/v1", model = "gpt-4o")).outputLimitOverride)
-        val small = config.copy(model = "muse-ember-1.0").withManualMaxOutputTokens(37)
-        assertEquals(37, game.request(small).outputLimitOverride)
-        store.save(small)
+        assertEquals(ReasoningLevel.Default, game.chessRequest(meta).reasoning)
+        assertEquals(ReasoningLevel.High, game.chessRequest(meta.copy(reasoning = ReasoningLevel.High)).reasoning)
+        assertNull(game.chessRequest(config.copy(baseUrl = "https://api.openai.com/v1", model = "gpt-4o")).outputLimitOverride)
+        val changed = config.copy(model = "muse-ember-1.0", reasoning = ReasoningLevel.High)
+        assertNull(game.chessRequest(changed.withManualMaxOutputTokens(37)).outputLimitOverride)
+        store.save(changed)
         server.enqueue(moveResponse())
         assertTrue(board.askOnce().notice.orEmpty().contains("changed"))
         assertEquals(0, server.requestCount)
         board.changeOpponent()
-        board.choose(board.idle().accounts.single(), small.model)
+        board.choose(board.idle().accounts.single(), changed.model)
         assertEquals("e7e5", board.askOnce().board.game.moves.last().uci)
-        assertTrue("\"max_completion_tokens\":37" in server.takeRequest().body.readUtf8())
+        assertTrue("\"reasoning_effort\":\"high\"" in server.takeRequest().body.readUtf8())
         assertEquals(1, server.requestCount)
     }
 
     @Test fun ordinaryConversationStillRequiresAnEventStream() = opening { board ->
         server.enqueue(complete("e7e5"))
-        val request = board.idle().board.game.request(config)
+        val request = board.idle().board.game.chessRequest(config)
             .copy(purpose = RequestPurpose.Conversation)
         val error = runCatching { providerClient(config, "fixture-key").streamAgent(request, onDelta = {}) }
             .exceptionOrNull()

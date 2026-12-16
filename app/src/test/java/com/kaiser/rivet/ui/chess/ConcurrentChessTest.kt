@@ -98,8 +98,8 @@ class ConcurrentChessTest {
                     assertEquals("stored-header", post.getHeader("X-Account"))
                     assertEquals("Bearer fixture-key", post.getHeader("Authorization"))
                     val json = post.body.readUtf8()
-                    assertTrue("FEN:" in json && "Legal:" in json)
-                    assertFalse(listOf("chat-only", "NOTEBOOK", "chat-one", "chat-two", "tools").any { it in json })
+                    assertTrue("chess_position" in json && "Legal:" in json)
+                    assertFalse(listOf("chat-only", "NOTEBOOK", "chat-one", "chat-two", "run_command").any { it in json })
                 }
                 try {
                     withTimeout(25_000) {
@@ -116,7 +116,7 @@ class ConcurrentChessTest {
                         select(board)
                         board.tap(12)
                         board.tap(28)
-                        val review = board.state.first { it.canAsk }
+                        val review = board.state.first { it.asking }
                         board.ask(review) { true }
                         board.ask(review) { true }
                         verifyMove()

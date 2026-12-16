@@ -102,7 +102,9 @@ internal class GeminiClient(
         onDelta: (String) -> Unit,
     ): AgentResponse {
         val source = wireMessages(request.messages)
-        val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
+        val (messages, images) = if (request.purpose == RequestPurpose.Chess) {
+            source to request.chessImages
+        } else if (ProviderVisionAttachments.needsPreparation(source)) {
             withContext(Dispatchers.IO) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
             }
@@ -167,14 +169,15 @@ internal class GeminiClient(
                     }) }
                 }) })
             })
-            (request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let { maxOutput ->
+            (if (request.purpose == RequestPurpose.Chess) request.outputLimitOverride
+                else request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let { maxOutput ->
                 put("generationConfig", buildJsonObject {
                     put("maxOutputTokens", maxOutput)
                 })
             }
         }
         val httpRequest = base(Endpoints.geminiChat(config.baseUrl, request.model))
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .post(request.wireBody(body, "contents").toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = GeminiAgentStream(onReasoning, onDelta, request.model)
         val shot = BrowserShotDelivery.attached(media.messages, images)
