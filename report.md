@@ -369,3 +369,39 @@ route, stop, timeout, retry, switch and restore controls. The host
 checkout used offline repository filters and omitted the emulator NDK
 build for JVM tests only. Neither change is in the patch. No live phone,
 real API response, paid call, APK, production build, CI or hb verification.
+
+# Subagent selections · 16 December 2026
+
+The old `subagents` DataStore survives an update. What failed on
+`14d56d3c` was the read: it filtered both the pool and the fixed choice
+by the provider's one chat default. A selected catalog model could
+disappear on reopen. The next settings edit could save that filtered
+list and erase the other picks. No APK-version reset was necessary to
+reproduce this. The owner's previous file was not inspected.
+
+In Settings → Subagents, pick a non-default model and a fixed model.
+After a restart or install-over, expect both in their respective modes.
+Remove the provider or omit the model from a complete catalog: the choice
+stays under Unavailable, can't run and survives edits to other choices.
+Only Remove forgets that missing pick; selecting a different fixed model
+replaces the fixed choice. Restore the model or reconnect the same account
+and it is selected again. A failed or truncated list can't prove removal.
+A broken settings record reports an error instead of saving an empty list.
+
+Existing UUIDs retain their selections. Before a cloud pick can follow a
+new provider UUID, a device-keyed tag must verify the provider type,
+endpoint, headers and exact API credential or OAuth subject, client and
+scopes. Only a unique match can reconnect. No credential or unkeyed
+fingerprint goes in the selection file. An unverified replacement, key
+rotation or a legacy provider gone before migration can require a new
+pick. No recovery of rows already erased by the old build. Running jobs
+keep their original route checks.
+
+All five SubagentSelectionUpgradeJiTTest cases failed by assertion on
+the exact parent, including a previous-format DataStore file reopened
+under a fresh scope. Candidate host overlay: 46/46 in eight JVM classes,
+including the 360 dp Compose walk, absent/re-added provider, duplicate
+accounts, catalog returning before settings reload, malformed records
+and original worker route guards. Navigation checks: 16/16. This used
+Kotlin/JUnit and Robolectric with temporary stores and a generated AES
+key, not handset installation, hardware Keystore, live providers or an APK.

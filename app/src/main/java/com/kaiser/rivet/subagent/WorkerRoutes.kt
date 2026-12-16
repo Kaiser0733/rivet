@@ -25,7 +25,9 @@ internal class WorkerRoutes(private val services: RunServices) {
     private fun activeModel(configId: String, model: String): PoolEntry? {
         val pool = services.poolState()
         val active = if (pool.allowAgentChoice) pool.entries else listOfNotNull(pool.fixed)
-        return active.firstOrNull { it.configId == configId && it.model == model }
+        return active.firstOrNull {
+            it.configId == configId && it.model == model && !it.recipientUnavailable && !it.catalogMissing
+        }
     }
 
     // A catalog entry can select a model other than the provider's current default.
@@ -33,7 +35,8 @@ internal class WorkerRoutes(private val services: RunServices) {
         val pin = entry.assignedRoute ?: return false
         if (!PromptComposition.sameProvider(entry.config, loaded)) return false
         val live = SubagentPool.resolveConfig(entry.entry, loaded) ?: return false
-        return live.model !in live.unavailableModels && source.composerRoutePin(live) == pin
+        return entry.entry.recipient?.let { source.confirmsWorker(live, it) } != false &&
+            source.composerRoutePin(live) == pin
     }
 
     suspend fun current(config: ProviderConfig, pin: ComposerRoutePin): Boolean {
@@ -47,7 +50,8 @@ internal class WorkerRoutes(private val services: RunServices) {
         val allowed = if (parent == null) PoolEntry(config.id, config.model)
             else activeModel(config.id, config.model) ?: return false
         val live = SubagentPool.resolveConfig(allowed, provider) ?: return false
-        return live.model !in live.unavailableModels && PromptComposition.sameProvider(config, live) &&
+        return allowed.recipient?.let { source.confirmsWorker(live, it) } != false &&
+            PromptComposition.sameProvider(config, live) &&
             source.composerRoutePin(live) == pin && services.customPromptCanUse(config)
     }
 

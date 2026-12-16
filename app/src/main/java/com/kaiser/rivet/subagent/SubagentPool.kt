@@ -9,6 +9,12 @@ import com.kaiser.rivet.provider.footerWindow
 import com.kaiser.rivet.provider.withModelId
 import java.util.Locale
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+
+@Serializable
+data class RecipientSeal(val encoded: String) {
+    override fun toString() = "RecipientSeal(redacted)"
+}
 
 /** One configured model the user has authorised for subagents. */
 @Serializable
@@ -17,6 +23,9 @@ data class PoolEntry(
     val model: String,
     val catalogEndpoint: String? = null,
     val modelContextLimit: ModelContextLimit? = null,
+    val recipient: RecipientSeal? = null,
+    val catalogMissing: Boolean = false,
+    @Transient val recipientUnavailable: Boolean = false,
 )
 
 /**
@@ -73,11 +82,13 @@ sealed interface PoolValidation {
 object SubagentPool {
     const val OFF_LINE =
         "Subagents are off: no models are ticked in Settings → Subagents."
+    const val UNAVAILABLE =
+        "Subagents are off: the saved models are unavailable. Check Settings → Subagents."
     const val FIXED_OFF_LINE =
         "Subagents are off: choose a fixed subagent model in Settings → Subagents."
 
     fun resolve(state: SubagentPoolState, configs: List<ProviderConfig>): ResolvedPool {
-        val byId = configs.associateBy { it.id }
+        val byId = configs.groupBy { it.id }.mapValues { it.value.singleOrNull() }
         val resolved = mutableListOf<ResolvedPoolEntry>()
         for (poolEntry in state.entries) {
             val config = resolveConfig(poolEntry, byId[poolEntry.configId]) ?: continue
@@ -99,6 +110,8 @@ object SubagentPool {
             )
         }
         val offLine = when {
+            state.allowAgentChoice && resolved.isEmpty() && state.entries.isNotEmpty() -> UNAVAILABLE
+            !state.allowAgentChoice && fixed == null && state.fixed != null -> UNAVAILABLE
             state.allowAgentChoice && resolved.isEmpty() -> OFF_LINE
             !state.allowAgentChoice && fixed == null -> FIXED_OFF_LINE
             else -> null
@@ -107,7 +120,8 @@ object SubagentPool {
     }
 
     internal fun resolveConfig(entry: PoolEntry, config: ProviderConfig?): ProviderConfig? {
-        if (config == null) return null
+        if (config == null || config.id != entry.configId || entry.model.isBlank() || entry.catalogMissing ||
+            entry.recipientUnavailable || entry.model in config.unavailableModels) return null
         if (entry.catalogEndpoint == null) return config.takeIf { it.model == entry.model }
         if (config.type == ProviderType.Local || config.baseUrl != entry.catalogEndpoint) return null
         val selected = if (config.model == entry.model) config else config.withModelId(entry.model)

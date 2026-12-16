@@ -282,6 +282,7 @@ fun SettingsScreen(
                             onAllowAgentChoice = viewModel::setSubagentAllowAgentChoice,
                             onToggleModel = { viewModel.toggleSubagentModel(it, fromCatalog = true) },
                             onFixedModel = { viewModel.setFixedSubagentModel(it, fromCatalog = true) },
+                            onForget = viewModel::forgetSubagentModel,
                         )
                     }
                     SettingsSection.GitHub -> GitHubDetail(

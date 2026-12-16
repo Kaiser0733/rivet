@@ -129,6 +129,15 @@ class ProvidersViewModel private constructor(
             } catch (error: Exception) {
                 WorkerModelCatalog(emptyList(), editorError(error))
             }
+            if (catalog.error == null) {
+                try {
+                    subagentStore.refreshCatalog(config, catalog.models)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    _subagentPoolError.value = "Rivet couldn't update model availability."
+                }
+            }
             _workerModelCatalogs.update { it + (config.id to catalog) }
         }
     }
@@ -137,8 +146,6 @@ class ProvidersViewModel private constructor(
     private val pendingSubagentSaves = AtomicInteger(0)
     @Volatile
     private var persistedSubagentPool = SubagentPoolState()
-    @Volatile
-    private var persistedPoolLoaded = false
 
     private val editorRequests = ProviderEditorRequests(viewModelScope)
     private var chatGptSession: ChatGptSignInSession? = null
@@ -168,7 +175,6 @@ class ProvidersViewModel private constructor(
             try {
                 subagentStore.state.collect { persisted ->
                     persistedSubagentPool = persisted
-                    persistedPoolLoaded = true
                     if (pendingSubagentSaves.get() == 0) {
                         _subagentPoolState.value = persisted
                     }
@@ -176,23 +182,13 @@ class ProvidersViewModel private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Keep the conservative empty pool; the page still shows the toggle.
+                _subagentPoolError.value = "Rivet couldn't read the saved subagent choices."
             }
         }
         viewModelScope.launch {
             for (transform in subagentPoolUpdates) {
                 try {
-                    if (!persistedPoolLoaded) {
-                        try {
-                            persistedSubagentPool = subagentStore.load()
-                            persistedPoolLoaded = true
-                        } catch (_: Exception) {
-                            // Fall back to current baseline if initial load fails.
-                        }
-                    }
-                    val next = transform(persistedSubagentPool)
-                    subagentStore.save(next)
-                    persistedSubagentPool = next
+                    persistedSubagentPool = subagentStore.update(transform)
                     _subagentPoolError.value = null
                 } catch (e: CancellationException) {
                     throw e
@@ -256,7 +252,10 @@ class ProvidersViewModel private constructor(
     fun toggleSubagentModel(config: ProviderConfig, fromCatalog: Boolean = false) {
         val entry = workerPoolEntry(config, fromCatalog)
         updateSubagentPool { state ->
-            val remaining = state.entries.filterNot { it.configId == entry.configId && it.model == entry.model }
+            val remaining = state.entries.filterNot {
+                it.configId == entry.configId && it.model == entry.model && !it.recipientUnavailable &&
+                    (it.catalogEndpoint == null || it.catalogEndpoint == config.baseUrl)
+            }
             state.copy(entries = if (remaining.size < state.entries.size) remaining else remaining + entry)
         }
     }
@@ -264,6 +263,13 @@ class ProvidersViewModel private constructor(
     fun setFixedSubagentModel(config: ProviderConfig, fromCatalog: Boolean = false) {
         updateSubagentPool { state ->
             state.copy(fixed = workerPoolEntry(config, fromCatalog))
+        }
+    }
+
+    internal fun forgetSubagentModel(entry: PoolEntry) {
+        updateSubagentPool { state ->
+            if (state.allowAgentChoice) state.copy(entries = state.entries - entry)
+            else state.copy(fixed = state.fixed?.takeUnless { it == entry })
         }
     }
 

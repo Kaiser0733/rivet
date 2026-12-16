@@ -20,6 +20,8 @@ class SecretStore internal constructor(context: Context, private val keyProvider
 
     internal constructor(context: Context, testKey: SecretKey) : this(context, { testKey })
 
+    internal val workerRecipients = WorkerRecipients(this, keyProvider)
+
     private val prefs = context.applicationContext.getSharedPreferences(
         PREFS_NAME,
         Context.MODE_PRIVATE,

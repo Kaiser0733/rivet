@@ -23,6 +23,7 @@ import com.kaiser.rivet.runtime.CheckpointFailure
 import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.storage.ProviderStore
 import com.kaiser.rivet.storage.SecretStore
+import com.kaiser.rivet.subagent.RecipientSeal
 import com.kaiser.rivet.workspace.ExternalDeleteFailure
 
 internal fun undoFailureMessage(error: Throwable?): String = when {
@@ -72,6 +73,7 @@ internal fun interface ProviderRuntimeSource {
 
     suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =
         (load(selection) as? ProviderRuntimeResult.Ready)?.config
+    fun confirmsWorker(config: ProviderConfig, seal: RecipientSeal): Boolean = false
     fun composerRoutePin(config: ProviderConfig): ComposerRoutePin? = pin(config, "injected route")
 }
 
@@ -205,6 +207,9 @@ internal class StoredProviderRuntimeSource(
 
     override suspend fun attachmentConfig(selection: SessionModelSelection?): ProviderConfig? =
         selectedConfig(selection)
+
+    override fun confirmsWorker(config: ProviderConfig, seal: RecipientSeal): Boolean =
+        secrets.workerRecipients.matches(config, seal)
 
     override fun composerRoutePin(config: ProviderConfig): ComposerRoutePin? {
         val account = when (config.type) {

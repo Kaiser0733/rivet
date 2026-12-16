@@ -41,12 +41,10 @@ class SubagentsSettingsTest {
             PoolEntry("deleted", "alpha-1"),
         ))
 
-        assertEquals(2, droppedSubagentPicks(state, configs))
-        assertEquals("2 saved picks no longer match their provider's model",
-            droppedSubagentNotice(2))
-        assertEquals("1 saved pick no longer matches its provider's model",
-            droppedSubagentNotice(1))
-        assertEquals(null, droppedSubagentNotice(0))
+        assertEquals(state.entries.drop(1), unavailablePicks(state, configs))
+        assertEquals("1 model · 2 unavailable", subagentSummary(state, configs))
+        assertEquals("1 unavailable", subagentSummary(
+            state.copy(allowAgentChoice = false, fixed = state.entries.last()), configs))
     }
 
     @Test fun rowsGroupLocalModelsFirstAndReflectTheTickState() {

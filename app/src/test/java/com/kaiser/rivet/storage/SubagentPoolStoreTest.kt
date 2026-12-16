@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import com.kaiser.rivet.subagent.SubagentPool
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.robolectric.RobolectricTestRunner
@@ -64,7 +65,7 @@ class SubagentPoolStoreTest {
     }
 
     @Test
-    fun staleConfigsAndChangedModelsAreFilteredAtReadWithoutRewritingTheStore() = runBlocking {
+    fun missingChoicesAreRetainedButNeverRunnableUntilRestored() = runBlocking {
         val configs = MutableStateFlow(listOf(config("c1", "model-1"), config("c2", "model-2")))
         withStore(configs) { store ->
             store.save(SubagentPoolState(
@@ -75,20 +76,20 @@ class SubagentPoolStoreTest {
                 ),
                 fixed = PoolEntry("c2", "model-2"),
             ))
-            assertEquals(listOf(PoolEntry("c1", "model-1"), PoolEntry("c2", "model-2")),
-                store.state.first().entries)
+            val saved = store.load()
+            assertEquals(3, saved.entries.size)
+            assertEquals(2, SubagentPool.resolve(saved, configs.value).entries.size)
 
-            // Removed provider and changed model are both stale; toggle choice survives.
             configs.value = listOf(config("c2", "model-3"))
-            val filtered = store.state.first()
-            assertEquals(emptyList<PoolEntry>(), filtered.entries)
-            assertNull(filtered.fixed)
-            assertEquals(true, filtered.allowAgentChoice)
+            assertEquals(saved, store.load())
+            val missing = SubagentPool.resolve(store.load(), configs.value)
+            assertEquals(0, missing.entries.size)
+            assertNull(missing.fixed)
 
-            // The stale rows were not erased: restoring the exact config makes them live again.
             configs.value = listOf(config("c1", "model-1"), config("c2", "model-2"))
-            assertEquals(listOf(PoolEntry("c1", "model-1"), PoolEntry("c2", "model-2")),
-                store.state.first().entries)
+            val restored = SubagentPool.resolve(store.load(), configs.value)
+            assertEquals(saved.entries.take(2), restored.entries.map { it.entry })
+            assertEquals(saved.fixed, restored.fixed?.entry)
         }
     }
 

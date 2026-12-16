@@ -31,6 +31,7 @@ class ProviderStore(
     private val secrets: SecretStore = SecretStore(context),
     private val dataStore: DataStore<Preferences> = context.providerData,
 ) {
+    internal val workerRecipients get() = secrets.workerRecipients
     private val json = Json { ignoreUnknownKeys = true }
 
     // Stable keys: renaming either of these silently orphans stored
