@@ -249,7 +249,13 @@ private fun TurnControl(state: ChessState, model: ChessViewModel, approval: Bool
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).semantics { if (!state.asking) liveRegion = LiveRegionMode.Polite }) {
             if (state.asking) ThinkingClock(state.thinkingSince)
-            else Text(status, style = MaterialTheme.typography.bodyMedium)
+            else Column {
+                Text(status, style = MaterialTheme.typography.bodyMedium)
+                if (position.white && board.end == null) state.notice?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         when {
             state.asking -> TextButton(onClick = model::stop) { Text("Cancel") }

@@ -36,6 +36,10 @@ per-move request and cost card, not the API or approval rules for normal chat.
   ChessPhoneUiJiTTest, ChessScreenTest, ChessLayoutJiTTest, ScoreSheetTest
   and ChessBoardPngTest cover the interaction paths above, including one
   loopback request while resizing twice, and decoded e2/e4 board pixels.
+- The resize check also caught a 2 dp board shift before the Cancel row
+  got a stable minimum height. A later restore-caption check failed on the
+  screen without the caption and passed with a seeded White-to-move
+  notice and zero requests. This UI fixture does not cover the store.
 - Native Robolectric API 35 renders were compared with the supplied board
   reference. The square board fills the short axis on a 720×1440 phone,
   1600×780 landscape phone, 720×1080 tablet and 960×640 landscape tablet.

@@ -41,6 +41,31 @@ class ChessLayoutJiTTest {
         ready()
     }
 
+    @Test fun aRestoredBoardCanShowAHistoryNoticeOnWhitesTurnWithoutPosting() {
+        ChessFixture().use { f ->
+            val opponent = runBlocking { f.save(); f.select() }
+            val model = ChessViewModel(SavedStateHandle(), f.api)
+            val notice = "Board restored. The model history starts fresh."
+            val state = ChessState(opponent = opponent, accounts = runBlocking { f.api.accounts() },
+                notice = notice)
+            try {
+                compose.setContent {
+                    RivetTheme {
+                        Box(Modifier.requiredSize(360.dp, 750.dp)) {
+                            ChessMatch(state, opponent, model, "Back to chat", false, {}, {})
+                        }
+                    }
+                }
+                compose.onNodeWithText("White to move").assertIsDisplayed()
+                compose.onNodeWithText(notice).assertIsDisplayed()
+                compose.onNodeWithText("Retry").assertDoesNotExist()
+                assertEquals(0, f.server.requestCount)
+            } finally {
+                model.viewModelScope.coroutineContext[Job]?.cancel()
+            }
+        }
+    }
+
     @Test fun resizeKeepsTheSameThinkingTurnAndBoardAcrossBothLayouts() {
         ChessFixture().use { f ->
             runBlocking { f.save() }
