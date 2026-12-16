@@ -6,6 +6,8 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,7 +38,9 @@ internal fun OpenInBrowserButton(url: String, iconOnly: Boolean = false, current
         }
     }
     if (iconOnly) {
-        IconButton(onClick = open, enabled = enabled) {
+        val ink = MaterialTheme.colorScheme.onSurface
+        IconButton(onClick = open, enabled = enabled,
+            colors = IconButtonDefaults.iconButtonColors(contentColor = ink, disabledContentColor = ink.copy(alpha = 0.38f))) {
             Icon(painterResource(R.drawable.ic_open_external), "Open in my browser")
         }
     } else {

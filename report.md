@@ -549,3 +549,12 @@ Private or uncertain pages are not replayed and can reach Browser settings
 without transferring the page. Host: 103 passed, seven matching regressions
 red on the parent. No affected-device or live Kaggle claim. See
 [review and device walk](docs/qa/builtin-webview-deep-review.md).
+
+## Built-in browser toolbar contrast
+
+The external-browser icon previously inherited an unset environment
+foreground color in the built-in surface, drawing black on dark
+chrome. It now uses the theme foreground, with the disabled tint
+retained. The direct native-pixel JiT fails on the original icon and
+passes on the update; two actual dark portrait/light landscape
+BrowserSettings fallback renders also pass. No routing change.
