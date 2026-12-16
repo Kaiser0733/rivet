@@ -1,3 +1,11 @@
+# H phone repair · companion browser · 16 December 2026
+
+Normal human browsing no longer requires an example-domain URL to take a local screenshot. The browser keeps known authentication and editing states protected. Android 13+ Recents stays disabled and Android 15+ requests protection during screen sharing. Earlier Android versions cannot distinguish all permitted recordings from screenshots. No new agent permission, login access or remote screenshot path. [Behaviour, device checks and limits](docs/qa/h-companion-phone.md).
+
+The new tab uses the existing Rivet portrait, one address field, a direct Google shortcut and a smaller overflow menu. The blue Take over and Hand back controls only appear for real control states, not in the personal status-only profile. Cookie storage and engine choice are unchanged.
+
+Host: the same 50 focused checks had 12 failures on `b40beb08`, none here. The inert companion passed 167/167 debug, 167/167 release, 27/27 Python checks and both merged-manifest/resource checks. I inspected native Android chrome renders at 360 dp, light, dark and 1.5× text. No real Gecko, handset, hardware screenshot, screen recording, login, cookie, APK, signing or release test.
+
 # H alarm tools · 15 December 2026
 
 The wake path removed browser and Termux tools, filtered out process inspection, and could wait for review in a hidden chat. It now offers a separate cookie-free public text reader for the built-in browser, keeps project commands and process reads under the chat's existing authority, and returns a review-needed result when the owner is offscreen. Alarm receipts count model requests and responses separately from a saved answer and record a delivered stop reason.

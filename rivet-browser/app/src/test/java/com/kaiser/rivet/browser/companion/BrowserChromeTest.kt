@@ -2,6 +2,7 @@ package com.kaiser.rivet.browser.companion
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -122,6 +123,32 @@ class BrowserChromeTest {
         assertSame(oldVisit, port.active)
         assertEquals(1, port.requests.size)
         assertEquals(1, port.opened)
+    }
+
+    @Test fun watchActionIsWithinThumbReachAndHandBackSharesTheHeader() {
+        val page = watch()
+        val density = activity.resources.displayMetrics.density
+        fun px(dp: Int) = (density * dp).toInt()
+        fun exact(dp: Int) = View.MeasureSpec.makeMeasureSpec(px(dp), View.MeasureSpec.EXACTLY)
+        fun bounds(id: Int): Rect {
+            screen.measure(exact(360), exact(800))
+            screen.layout(0, 0, px(360), px(800))
+            val target = button(id)
+            assertTrue(target.isShown)
+            assertTrue(target.height >= px(48))
+            return Rect(0, 0, target.width, target.height).apply {
+                screen.offsetDescendantRectToMyCoords(target, this)
+            }
+        }
+        assertTrue("reach Take over below the page", bounds(R.string.take).top >= px(600))
+        button(R.string.take).performClick()
+        port.barriers.single().invoke()
+        assertTrue("Hand back above the address", bounds(R.string.hand_back).bottom <= px(80))
+        assertTrue(button(R.string.stop_work).isShown)
+        button(R.string.hand_back).performClick()
+        port.snapshots.single().invoke(page)
+        assertTrue(bounds(R.string.take).top >= px(600))
+        assertEquals(1, port.requests.size)
     }
 
     @Test fun stopWinsOverAnOutstandingSnapshotAndLeavesManualHistoryIntact() {

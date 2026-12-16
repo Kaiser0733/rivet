@@ -5,11 +5,8 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.text.Editable
 import android.text.InputType
-import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
@@ -19,7 +16,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -28,14 +24,10 @@ import com.kaiser.rivet.browser.companion.control.BrowserControl.Owner
 import com.kaiser.rivet.browser.companion.engine.Navigation.History
 
 internal class BrowserChrome(context: Context, private val browser: ManualBrowser) : LinearLayout(context) {
-    private val ink = 0xff17191d.toInt()
-    private val blue = 0xff0667cd.toInt()
-    private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
-    private fun pill(color: Int, radius: Int = 20) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
-    }
-
+    private val style = BrowserStyle(context)
+    private fun dp(n: Int) = style.dp(n)
+    private val ink = style.ink
+    private var editingPage = false
     private var attached = true
     private var resumed = false
     private val window = (context as? Activity)?.window
@@ -45,9 +37,15 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         updateCapture()
     }
 
+    fun keyboard(visible: Boolean) {
+        if (visible == editingPage) return
+        editingPage = visible
+        updateCapture()
+    }
+
     private fun updateCapture() {
         val safe = attached && resumed && permissions.childCount == 0 && transfers.childCount == 0 &&
-            !address.hasFocus() && UserCapture.allowed(browser, address.text.toString())
+            !editingPage && pending == null && !address.hasFocus() && UserCapture.allowed(browser, address.text.toString())
         val target = window ?: return
         val guarded = target.attributes.flags and FLAG_SECURE != 0
         if (safe == guarded) {
@@ -56,22 +54,21 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     }
 
     private val status = TextView(context).apply {
-        textSize = 14f
+        gravity = Gravity.CENTER
+        textSize = 16f
         setTypeface(typeface, Typeface.BOLD)
         setTextColor(Color.WHITE)
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val site = TextView(context).apply {
-        isSaveEnabled = false
-        setTextColor(0xffc4c8d0.toInt())
+        setText(R.string.new_tab)
+        setTextColor(0xffb3bac5.toInt())
+        gravity = Gravity.CENTER
         textSize = 12f
-        textDirection = TEXT_DIRECTION_LTR
-        setSingleLine()
-        ellipsize = TextUtils.TruncateAt.START
-        setTextIsSelectable(true)
     }
     private val warning = TextView(context).apply {
         setText(R.string.save_layout_failed)
+        setTextColor(ink)
         visibility = GONE
     }
     val viewport = HumanInputFence(context) { attached && browser.manual && browser.origin != null && !browser.loading }
@@ -83,7 +80,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private fun newAddress(): EditText = EditText(context).apply {
         setHint(R.string.address)
         setTextColor(ink)
-        setHintTextColor(0xff555c66.toInt())
+        setHintTextColor(style.muted)
         background = null
         setPadding(dp(14), 0, dp(6), 0)
         textSize = 16f
@@ -91,11 +88,11 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         isSingleLine = true
         isSaveEnabled = false
         setSelectAllOnFocus(true)
-        setOnFocusChangeListener { _, _ -> updateCapture() }
+        setOnFocusChangeListener { _, _ -> addressChanged() }
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) = updateCapture()
+            override fun afterTextChanged(s: Editable?) = addressChanged()
         })
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -106,15 +103,29 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             true
         }
     }
-    private val go = button(R.string.go, primary = true) { navigate(address.text.toString()) }
+    private val go = button(R.string.go, primary = true) { navigate(address.text.toString()) }.apply {
+        background = style.action(style.blue, 18, 6)
+        setPadding(dp(18), 0, dp(18), 0)
+    }
+    private val refresh = style.icon(R.string.reload) {
+        if (attached && !menu.isShown && !address.hasFocus()) browser.history(History.RELOAD)
+    }
+
+    private fun addressChanged() {
+        val settled = browser.can(History.RELOAD) && !address.hasFocus() &&
+            browser.address != null && address.text.toString() == browser.address
+        refresh.visible(settled && !browser.loading)
+        go.visible(!settled && !browser.loading)
+        updateCapture()
+    }
+
     private val cancel = button(R.string.cancel_load) { browser.cancelLoad() }
     private val addressRow = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
-        background = pill(0xfff1f3f6.toInt(), 28)
-        val inset = dp(4)
-        setPadding(inset, inset, inset, inset)
+        background = style.shape(style.surface, 24)
         addView(address, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(go)
+        addView(refresh)
         addView(cancel)
     }
     private val off = button(R.string.turn_off) {
@@ -135,25 +146,35 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private val reload = button(R.string.reload) { browser.history(History.RELOAD) }
     private val take = button(R.string.take, true, browser::take)
     private val give = button(R.string.hand_back, true, browser::handBack)
-    private val stop = button(R.string.stop_work, action = browser::stop)
+    private val stop = button(R.string.stop_work, action = browser::stop).apply {
+        setTextColor(0xffd0d6df.toInt())
+        background = style.action(style.frame)
+    }
     private var selectedSlot = browser.slot
     private var priorNotice: Notice? = null
     private var priorAddress: String? = null
-    private val more = button(R.string.more_symbol) { menu(!menu.isShown) }.apply {
-        contentDescription = context.getString(R.string.more)
-        setTextColor(Color.WHITE)
-        textSize = 20f
-        background = RippleDrawable(ColorStateList.valueOf(0x33ffffff), pill(0xff303138.toInt(), 24), null)
+    private val hide = style.icon(R.string.close_browser) {
+        if (attached) (context as? Activity)?.moveTaskToBack(true)
+    }
+    private val more = style.icon(R.string.more) {
+        if (attached && (browser.manual || browser.needsRestart)) menu(!menu.isShown)
     }
     private val menu: ScrollView = ScrollView(context).apply {
         visibility = GONE
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = pill(0xfff1f3f6.toInt(), 22)
-            addView(row(tabs[0], tabs[1]))
+            background = style.shape(style.page, 24)
+            addView(row(tabs[0], tabs[1]).apply {
+                background = style.shape(style.surface, 26)
+            })
+            for (item in listOf(add, close, back, forward, reload, off)) {
+                item.background = style.action(style.page)
+            }
             addView(row(add, close))
             addView(row(back, forward, reload))
+            addView(View(context).apply { setBackgroundColor(style.surface) },
+                LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
             addView(row(off))
             val id = context.getString(R.string.test_build_id)
             if (id.isNotBlank()) addView(TextView(context).apply {
@@ -165,70 +186,91 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             })
         })
     }
-    private val home = LinearLayout(context).apply {
-        orientation = VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
-        setPadding(0, dp(58), 0, dp(12))
-        addView(ImageView(context).apply {
-            setImageResource(R.mipmap.browser_launcher)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LayoutParams(dp(74), dp(74)))
-        addView(TextView(context).apply {
-            gravity = Gravity.CENTER
-            textSize = 21f
-            setTextColor(ink)
-            setTypeface(typeface, Typeface.BOLD)
-            setText(R.string.new_tab)
-            setPadding(0, dp(14), 0, dp(14))
+    private val newTab = ScrollView(context).apply {
+        addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(64), 0, dp(16))
+            addView(style.portrait(), LayoutParams(dp(72), dp(72)))
+            addView(button(R.string.google) {
+                if (isShown && browser.live == null) navigate("https://www.google.com/")
+            }, LayoutParams(dp(140), LayoutParams.WRAP_CONTENT).apply { topMargin = dp(18) })
         })
-        addView(button(R.string.google) {
-            if (isShown && browser.live == null) navigate("https://www.google.com/")
-        }, LayoutParams(dp(144), LayoutParams.WRAP_CONTENT))
     }
-    private val newTab = ScrollView(context).apply { addView(home) }
     private val controlStrip = LinearLayout(context).apply {
-        orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(16), dp(6), dp(8), dp(6))
-        setBackgroundColor(0xff101114.toInt())
+        setPadding(dp(4), dp(2), dp(4), dp(4))
+        setBackgroundColor(style.frame)
+        addView(hide, LayoutParams(dp(48), dp(48)))
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             addView(status)
             addView(site)
         }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        addView(take)
         addView(give)
-        addView(more, LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) })
+        addView(more, LayoutParams(dp(48), dp(48)))
+    }
+
+    private val watchLabel = TextView(context).apply {
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        setTypeface(typeface, Typeface.BOLD)
+    }
+    private val watchControls = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(18), dp(5), dp(5), dp(5))
+        background = style.shape(0xff272b31.toInt(), 29)
+        addView(watchLabel, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(take)
     }
 
     init {
         orientation = VERTICAL
         isFocusableInTouchMode = true
         val promptGuard = object : OnHierarchyChangeListener {
-            override fun onChildViewAdded(parent: View, child: View) = updateCapture()
+            override fun onChildViewAdded(parent: View, child: View) {
+                updateCapture()
+                if (child is TextView) {
+                    child.setTextColor(ink)
+                    child.setPadding(dp(12), dp(4), dp(12), dp(4))
+                }
+            }
+
             override fun onChildViewRemoved(parent: View, child: View) = updateCapture()
         }
         permissions.setOnHierarchyChangeListener(promptGuard)
         transfers.setOnHierarchyChangeListener(promptGuard)
-        setBackgroundColor(Color.WHITE)
+        setBackgroundColor(style.frame)
         addView(controlStrip)
-        warning.setPadding(dp(12), dp(4), dp(12), dp(4))
-        addView(warning)
-        fence.setPadding(dp(10), dp(10), dp(10), dp(8))
-        fence.addView(addressRow)
-        addView(fence)
-        addView(row(stop))
-        confirmation.setPadding(dp(12), 0, dp(12), 0)
-        addView(confirmation)
-        addView(permissions)
-        addView(transfers)
-        addView(FrameLayout(context).apply {
-            addView(newTab)
-            addView(viewport)
-            addView(menu, FrameLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(10), 0, dp(10), dp(8)) })
-        }, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = style.shape(style.page, 20)
+            clipToOutline = true
+            addView(warning.apply { setPadding(dp(12), dp(4), dp(12), dp(4)) })
+            fence.setPadding(dp(10), dp(10), dp(10), dp(8))
+            fence.addView(addressRow)
+            addView(fence)
+            confirmation.setPadding(dp(12), 0, dp(12), 0)
+            addView(confirmation)
+            addView(permissions)
+            addView(transfers)
+            addView(FrameLayout(context).apply {
+                addView(newTab)
+                addView(viewport)
+                addView(menu, FrameLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(dp(8), 0, dp(8), dp(8)) })
+            }, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            setMargins(dp(5), 0, dp(5), dp(5))
+        })
+        addView(watchControls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(12), dp(2), dp(12), dp(8))
+        })
+        addView(stop, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(8)
+        })
         browser.changed = ::render
         render()
     }
@@ -258,9 +300,10 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         cancelLeave()
         val ticket = Any()
         pending = ticket
+        updateCapture()
         val visit = browser.live
         val page = browser.address
-        confirmation.addView(TextView(context).apply { setText(R.string.before_leaving) })
+        confirmation.addView(TextView(context).apply { setTextColor(ink); setText(R.string.before_leaving) })
         confirmation.addView(row(
             button(R.string.stay) { cancelLeave() },
             button(R.string.leave) {
@@ -274,6 +317,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private fun cancelLeave() {
         pending = null
         confirmation.removeAllViews()
+        updateCapture()
     }
 
     private fun navigate(text: String) {
@@ -302,7 +346,6 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         updateCapture()
         cancelLeave()
         address.text.clear()
-        site.text = ""
         fence.refresh()
         viewport.refresh()
     }
@@ -332,8 +375,8 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         priorAddress = browser.address
         selectedSlot = browser.slot
         status.setText(message(state.owner, state.checkResult, state.paused))
-        site.text = browser.origin.takeIf { human }.orEmpty()
-        site.visible(site.text.isNotEmpty())
+        site.visible(human && browser.live == null && browser.parkedHome == null &&
+            (browser.notice == Notice.READY || browser.notice == Notice.RESTORE))
         fence.refresh()
         viewport.refresh()
         fence.visible(human || browser.needsRestart)
@@ -346,19 +389,22 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         off.isEnabled = human || browser.needsRestart
         address.isEnabled = human && !browser.loading
         go.isEnabled = address.isEnabled
-        go.visible(!browser.loading)
+        addressChanged()
         cancel.visible(browser.loading)
         cancel.isEnabled = human && browser.loading
         tabs.forEachIndexed { index, button ->
             button.visible(index < browser.count)
             button.isSelected = index == browser.selected
             button.isEnabled = human && !button.isSelected
-            button.setTextColor(if (button.isSelected) blue else ink)
+            button.setTextColor(if (button.isSelected) style.accent else ink)
+            button.background = style.action(if (button.isSelected) style.page else style.surface)
         }
         back.isEnabled = browser.can(History.BACK)
         forward.isEnabled = browser.can(History.FORWARD)
         reload.isEnabled = browser.can(History.RELOAD)
-        take.visible(state.owner == Owner.AGENT || state.owner == Owner.HAND_BACK)
+        watchLabel.setText(if (state.owner == Owner.HAND_BACK) R.string.paused else R.string.browsing)
+        watchControls.visible(state.owner == Owner.AGENT || state.owner == Owner.HAND_BACK)
+        take.visible(watchControls.visibility == VISIBLE)
         stop.visible(state.paused)
         give.visible(state.canResume && human)
         updateCapture()
@@ -375,7 +421,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             unresolved -> R.string.uncertain
             owner == Owner.AGENT -> R.string.watch
             browser.needsRestart -> R.string.restart
-            notice == Notice.PRIVATE -> R.string.private_page
+            notice == Notice.PRIVATE && browser.address == null -> R.string.private_page
             notice == Notice.PRESSURE -> R.string.pressure
             notice == Notice.HELD -> R.string.held
             notice == Notice.FULL -> R.string.full
@@ -412,11 +458,11 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
             intArrayOf(0xff78808b.toInt(), if (primary) Color.WHITE else ink)
         ))
-        val fill = if (primary) blue else 0xffebeff4.toInt()
-        background = RippleDrawable(ColorStateList.valueOf(0x260066cc), pill(fill, 24), null)
+        if (primary) setTypeface(typeface, Typeface.BOLD)
+        background = style.action(if (primary) style.blue else style.surface)
         setOnClickListener {
             if (!attached || !isEnabled) return@setOnClickListener
-            if (label != R.string.more_symbol && menu.isShown) menu(false)
+            if (menu.isShown) menu(false)
             action()
         }
     }

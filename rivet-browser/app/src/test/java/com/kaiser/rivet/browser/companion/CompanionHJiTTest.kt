@@ -4,7 +4,9 @@ import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Insets
 import android.graphics.drawable.AdaptiveIconDrawable
+import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
@@ -23,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -35,6 +38,7 @@ class CompanionHJiTTest {
     private var shutdowns = 0
 
     private inner class Launch {
+        lateinit var controller: ActivityController<BrowserActivity>
         val port = InertPort()
         val control = BrowserControl(statusOnly = true)
         val state = BrowserProcess.State(app, control, object : BrowserSurface, ManualBrowserPort by port {
@@ -91,6 +95,7 @@ class CompanionHJiTTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val activity = Robolectric.buildActivity(BrowserActivity::class.java, intent).setup()
             try {
+                entry.controller = activity
                 entry.check()
                 requests += entry.port.requests
                 assertEquals(BrowserWire.State.DETACHED, entry.control.state())
@@ -209,5 +214,137 @@ class CompanionHJiTTest {
         val icon = app.getDrawable(id)
         assertTrue(icon is AdaptiveIconDrawable)
         assertTrue(icon!!.intrinsicWidth >= 48)
+    }
+
+    @Test fun phoneScreenshotAfterGoogleAndKaggleDoesNotGrantAgentAccess() = launch {
+        assertFalse(secure)
+        shown("Google")!!.performClick()
+        assertTrue(secure)
+        settle("https://www.google.com/")
+        assertFalse("Google home", secure)
+        for (url in listOf(
+            "https://www.google.com/search?q=coffee+beans",
+            "https://www.kaggle.com/code/user/model/logs?scriptVersionId=592",
+            "https://developer.android.com/reference/android/view/View"
+        )) {
+            send(url, ime = true)
+            assertTrue(secure)
+            settle(url)
+            assertFalse(url, secure)
+            assertFalse(button(R.string.hand_back).isShown)
+            assertFalse(button(R.string.take).isShown)
+            assertEquals(BrowserWire.State.DETACHED, control.state())
+            assertTrue(port.snapshots.isEmpty())
+        }
+        assertEquals(4, port.requests.size)
+    }
+
+    @Test fun privateRedirectAndSystemPanelsReguardBeforeReturnToTheSamePage() = launch {
+        val url = "https://www.kaggle.com/datasets"
+        send(url)
+        settle(url)
+        assertFalse(secure)
+        browser.blocked(checkNotNull(port.active), ManualBrowser.Notice.DENIED)
+        assertFalse("a permission refusal did not replace the page", secure)
+        browser.blocked(checkNotNull(port.active), ManualBrowser.Notice.POPUP)
+        assertFalse("a rejected popup did not replace the page", secure)
+        chrome.transfers.addView(TextView(activity))
+        assertTrue(secure)
+        chrome.transfers.removeAllViews()
+        assertFalse(secure)
+        chrome.permissions.addView(TextView(activity))
+        assertTrue(secure)
+        chrome.permissions.removeAllViews()
+        assertFalse(secure)
+        input.requestFocus()
+        assertTrue(secure)
+        for (secret in listOf(
+            "https://accounts.google.com/v3/signin/identifier",
+            "https://www.kaggle.com/account/login",
+            "https://www.kaggle.com/oauth/callback?code=private",
+            "https://www.kaggle.com/%6Cogin",
+            "https://www.kaggle.com/#access_token=private",
+            "https://www.kaggle.com/?token=private",
+            "https://www.kaggle.com/%256Cogin",
+            "https://www.kaggle.com/?samlresponse=private"
+        )) {
+            send(url)
+            settle(secret)
+            assertTrue(secret, secure)
+        }
+        send(url)
+        settle(url)
+        controller.pause().stop()
+        assertTrue(secure)
+        controller.restart().start().resume()
+        assertFalse(secure)
+        controller.recreate()
+        assertFalse(secure)
+        assertEquals(url, input.text.toString())
+        assertEquals(10, port.requests.size)
+    }
+
+    @Config(sdk = [35])
+    @Test fun currentAndroidProtectsScreenSharingAndThePageKeyboardSeparately() = launch {
+        assertFalse(secure)
+        assertEquals(View.CONTENT_SENSITIVITY_SENSITIVE, chrome.contentSensitivity)
+        send("kaggle.com")
+        settle("https://www.kaggle.com/")
+        assertFalse(secure)
+        fun ime(visible: Boolean) {
+            chrome.dispatchApplyWindowInsets(WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, if (visible) 400 else 0))
+                .setVisible(WindowInsets.Type.ime(), visible)
+                .build())
+        }
+        ime(true)
+        assertTrue(secure)
+        ime(false)
+        assertFalse(secure)
+    }
+
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-night-xhdpi")
+    @Test fun largeTypeShortWindowStillLeavesAnEditableAddressAndNamedActions() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        launch {
+            val scale = chrome.resources.displayMetrics.density
+            val span = (360 * scale).toInt()
+            val exact = View.MeasureSpec.makeMeasureSpec(span, View.MeasureSpec.EXACTLY)
+            input.requestFocus()
+            input.setText("https://www.kaggle.com/code/user/experiment-1")
+            chrome.measure(exact, exact)
+            chrome.layout(0, 0, span, span)
+            assertTrue(input.width >= 200 * scale)
+            val go = button(R.string.go)
+            assertTrue(go.isShown && go.width >= 48 * scale && go.height >= 48 * scale)
+            assertTrue(secure)
+            for (name in listOf("Close browser", "More")) {
+                val action = chrome.walk().singleOrNull { it.contentDescription == name && it.isShown }
+                assertNotNull(name, action)
+                assertTrue(action!!.width >= 48 * scale && action.height >= 48 * scale)
+            }
+            go.performClick()
+            settle("https://www.kaggle.com/code/user/experiment-1")
+            assertFalse(secure)
+            assertEquals(1, port.requests.size)
+        }
+    }
+
+    @Test fun phoneChromeKeepsControlsCompactAndShowsOneSiteWhileReading() = launch {
+        val close = chrome.walk().singleOrNull { it.contentDescription == "Close browser" }
+        assertNotNull("close without discarding the tab", close)
+        assertTrue(close!!.isShown)
+        assertNotNull(shown("New tab"))
+        assertNotNull(shown("Google"))
+        assertTrue(input.isShown)
+        send("kaggle.com")
+        settle("https://www.kaggle.com/")
+        assertNull(shown("Only you can see this page"))
+        assertFalse(button(R.string.go).isShown)
+        assertNotNull(chrome.walk().singleOrNull { it.contentDescription == "Reload" && it.isShown })
+        assertTrue(input.requestFocus())
+        assertTrue(button(R.string.go).isShown)
+        assertEquals(1, port.requests.size)
+        assertFalse(button(R.string.turn_off).isShown)
     }
 }

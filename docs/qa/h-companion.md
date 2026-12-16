@@ -1,5 +1,8 @@
 # H · Rivet Browser
 
+> Historical H behaviour up to b40beb08. The [phone repair](h-companion-phone.md)
+> supersedes the narrow screenshot list and control layout described below.
+
 ## Behaviour brief (before edits)
 
 Based on the phone FAIL and references 08–10. A dark, quiet control strip sits above a

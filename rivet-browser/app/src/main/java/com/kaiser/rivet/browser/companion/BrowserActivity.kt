@@ -2,6 +2,7 @@ package com.kaiser.rivet.browser.companion
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -24,11 +25,24 @@ internal class BrowserActivity : Activity() {
             chrome.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         }
         if (Build.VERSION.SDK_INT >= 35) {
+            // Keep MediaProjection separate from a local hardware screenshot.
+            chrome.contentSensitivity = View.CONTENT_SENSITIVITY_SENSITIVE
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
             chrome.setOnApplyWindowInsetsListener { view, insets ->
-                val mask = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
-                val safe = insets.getInsets(mask)
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-                WindowInsets.CONSUMED
+                chrome.keyboard(insets.isVisible(WindowInsets.Type.ime()))
+                if (Build.VERSION.SDK_INT >= 35) {
+                    val mask = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
+                    val safe = insets.getInsets(mask)
+                    view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                    WindowInsets.CONSUMED
+                } else view.onApplyWindowInsets(insets)
+            }
+        } else {
+            val frame = Rect()
+            chrome.viewTreeObserver.addOnGlobalLayoutListener {
+                chrome.getWindowVisibleDisplayFrame(frame)
+                chrome.keyboard(chrome.rootView.height - frame.bottom > 100 * resources.displayMetrics.density)
             }
         }
         setContentView(chrome)

@@ -4,7 +4,8 @@
     <bool name="browser_bridge_enabled">false</bool>
     <string name="address">Address or search</string>
     <string name="more">More</string>
-    <string name="more_symbol" translatable="false">⋯</string>
+    <string name="close_browser">Close browser</string>
+    <string name="browsing">Rivet is browsing</string>
     <string name="google" translatable="false">Google</string>
     <string name="go">Go</string>
     <string name="first_tab">Tab 1</string>
@@ -24,7 +25,7 @@
     <string name="revoking">Taking control…</string>
     <string name="handing_back">Giving control back…</string>
     <string name="uncertain">Check the site before trying again. The last action may have gone through.</string>
-    <string name="watch">Rivet is browsing · Watch only</string>
+    <string name="watch">Watch only</string>
     <string name="private_page">Only you can see this page</string>
     <string name="full">Two tabs open. Close one first.</string>
     <string name="invalid">Enter an HTTPS address or search words.</string>
@@ -34,7 +35,7 @@
     <string name="unavailable">Browser engine unavailable. Browsing is off.</string>
     <string name="restart">Browser engine unavailable. Choose More → Turn off, then reopen Rivet Browser.</string>
     <string name="stopped">Stopped</string>
-    <string name="paused">You have control · Rivet paused</string>
+    <string name="paused">Rivet paused</string>
     <string name="ready">You’re in control</string>
     <string name="parked">Tab paused. Tap Go to load the home page again.</string>
     <string name="blocked">Request blocked. Only secure websites can open here.</string>

@@ -174,7 +174,7 @@ class BrowserLauncherJiTTest {
         assertEquals(1, port.requests.size)
     }
 
-    @Test fun onlyCommittedNonAccountDocumentsCanLeavePersonalCaptureProtection() = launch {
+    @Test fun settledManualPagesAllowCaptureButAccountTransitionsStayGuarded() = launch {
         fun guarded() = (context as BrowserActivity).window.attributes.flags and
             android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
         for ((url, capture) in listOf(
@@ -183,7 +183,7 @@ class BrowserLauncherJiTTest {
             "https://example.com.evil.example/" to false,
             "https://example.org:8443/" to false,
             "https://docs.python.org/3/library/json.html?account=1" to false,
-            "https://www.google.com/" to false,
+            "https://www.google.com/" to true,
             "https://accounts.google.com/signin" to false
         )) {
             browser.go(url)
