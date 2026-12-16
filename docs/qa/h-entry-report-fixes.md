@@ -46,3 +46,9 @@ as well as the existing app ID, code, hash, permission, and signer checks.
 No production Gradle or workflow was edited. The approved test artifacts do
 not exist yet. Code 46 and matching owner certificate are needed for the
 pending same-code install-over; verify on the device, never uninstall first.
+
+Use manual install-over of the signed test pair; do not use Check for updates
+for a suffixed test badge. Rivet's launch check runs in the background.
+Its error state does not open the update reminder or block the chat: only
+an available release does. Verify launch still reaches chat on the signed
+phone build and confirms both App info badges and preserved data.

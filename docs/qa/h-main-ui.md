@@ -34,7 +34,11 @@ embed the same literal expected names from the already pinned product SHA;
 do not load verification code from candidate APKs or derive the ID from the
 signer job. Package IDs, certificate and production app versions do not change.
 
-The SHA must be the already pinned immutable commit, not an event ref, a user-supplied branch or a guessed revision. Either nonzero exit stops staging. Keep the existing clean-tree and identity checks. Confirm the literal label on both compiled resources, and on Settings → About and Browser → More. The version used by Updates is untouched.
+The SHA must be the already pinned immutable commit, not an event ref, a user-supplied branch or a guessed revision. Either nonzero exit stops staging. Keep the existing clean-tree and identity checks. Confirm the literal label on both compiled resources, and on Settings → About and Browser → More. For this test pair, install the verified APKs manually over the existing apps.
+The production updater's strict numeric parser may report an error on the
+test-only suffix under Check for updates. At normal launch that error is not
+a dialog: the launch reminder only displays a compatible release result.
+Production builds and their updater are unchanged.
 
 ## What to check in the combined build
 
