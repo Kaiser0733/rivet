@@ -34,6 +34,7 @@ class CacheObservationTest {
     @Test fun directAdapterAndEndpointNotDisplayNameOrModelEstablishTheFormat() {
         assertEquals(OpenAiChat, route(ProviderType.OpenAi))
         assertEquals(OpenAiChat, route(ProviderType.OpenAiCompatible, "https://API.OPENAI.COM:443/v1/chat/completions/"))
+        assertEquals(OpenAiChat, route(ProviderType.OpenAiCompatible, "https://api.river.ai/v1", "deepseek-ai/DeepSeek-V4.1-Flash"))
         assertEquals(OpenAiResponses, route(ProviderType.ChatGptPlan))
         assertEquals(DeepSeekChat, route(ProviderType.OpenAiCompatible, "https://api.deepseek.com"))
         assertEquals(DeepSeekChat, route(ProviderType.OpenAiCompatible, "https://api.deepseek.com/v1"))
@@ -48,7 +49,8 @@ class CacheObservationTest {
             "https://user@api.openai.com/v1", "https://api.openai.com:444/v1", "https://api.openai.com.evil.test/v1",
             "https://api.openai.com/gateway/v1", "https://api.openai.com/V1", "https://api.openai.com/%761",
             "https://api.deepseek.com/anthropic", "https://generativelanguage.googleapis.com/v1beta/openai",
-            "https://gateway.example/openai/v1", "not a URL",
+            "https://api.river.ai.example/v1", "https://api.river.ai/proxy/v1",
+            "https://api.river.ai/v1?scope=sample", "https://gateway.example/openai/v1", "not a URL",
         ).forEach { assertEquals(it, CacheRoute.Unsupported, route(ProviderType.OpenAiCompatible, it, "gpt-6.3-astra")) }
         assertEquals(CacheRoute.Unsupported, route(ProviderType.OpenRouter))
         assertEquals(CacheRoute.Unsupported, route(ProviderType.Local))

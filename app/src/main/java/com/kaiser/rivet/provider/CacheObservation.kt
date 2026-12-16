@@ -39,7 +39,7 @@ internal fun cacheRoute(config: ProviderConfig): CacheRoute {
     }
     if (url.rawQuery != null) return CacheRoute.Unsupported
     return when (host + url.rawPath) {
-        "api.openai.com/v1/chat/completions" -> CacheRoute.OpenAiChat
+        "api.openai.com/v1/chat/completions", "api.river.ai/v1/chat/completions" -> CacheRoute.OpenAiChat
         "api.deepseek.com/chat/completions", "api.deepseek.com/v1/chat/completions" -> CacheRoute.DeepSeekChat
         "api.anthropic.com/v1/messages" -> CacheRoute.Anthropic
         else -> CacheRoute.Unsupported

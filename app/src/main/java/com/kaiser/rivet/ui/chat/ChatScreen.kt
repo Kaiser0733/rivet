@@ -451,8 +451,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                             if (spend != null) Text(spend, Modifier.weight(1f, fill = false),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            percent?.let { Text("Cache $it%", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            percent?.let { ChatCacheHitBar(it) }
                         }
                     }
                 }

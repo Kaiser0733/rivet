@@ -229,3 +229,9 @@ Exact source overlay: 1/2 parent, 56/56 candidate including actual trigger cross
 Tap the composer context meter, or **Current state** when the meter is absent. The dialog reads the most recent recorded account-safe observation from the selected chat's canonical history, not from the visible message page, and labels it as recorded. No model call, external polling, synthesized data, permission change or prefix edit. Chat and workspace switches cannot carry over the dialog.
 
 Exact-main Compose parent red: action missing. Candidate 9/9 including same-chat latest observation, wrong workspace and older observation exclusions, chat switch, meter, footer and autonomy controls. [Walk](docs/qa/h-context-cache.md#open-the-last-recorded-state). Host only.
+
+## Chat cache hit bar · 16 December 2026
+
+The per-chat ledger previously classified the phone's River Chat Completions route as unsupported even when its response reported cached tokens. The exact route now uses River's documented input total and cached subset. The footer shows a compact bar and percentage only with complete attributable coverage. A true 0 stays 0; unknown, pending, interrupted or legacy gaps remain hidden. No calls, cost change or guessed percentages. [River contract and fixture](docs/qa/h-context-cache.md#cache-bar-on-river-chat-completions).
+
+Parent classifier and exact-route fixture fail on 1ce08f27 cache source; candidate 29/29 host checks. The TLS loopback keeps the River origin identity and sees exactly three posts: 0% from 0/40, 96% after 960/960, then no percent when usage is missing. No live River traffic, provider quota check or APK was used.
