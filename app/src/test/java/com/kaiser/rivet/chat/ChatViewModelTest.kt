@@ -67,6 +67,7 @@ import com.kaiser.rivet.storage.AgentSessionPersistence
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitCancellation
@@ -4140,6 +4141,7 @@ class ChatViewModelTest {
         val other = sessions.create(null).id!!
         sessions.select(first)
         val release = CompletableDeferred<Unit>()
+        val entered = Channel<Unit>(Channel.UNLIMITED)
         var requests = 0
         val provider = object : ProviderClient {
             override suspend fun listModels(): List<ModelInfo> = emptyList()
@@ -4147,6 +4149,7 @@ class ChatViewModelTest {
             override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                 onDelta: (String) -> Unit): AgentResponse {
                 requests++
+                check(entered.trySend(Unit).isSuccess)
                 release.await()
                 return AgentResponse(text = "first done")
             }
@@ -4157,7 +4160,8 @@ class ChatViewModelTest {
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "") }, { _, _ -> provider })
         await(viewModel) { it.ready && it.currentSessionId == first }
         viewModel.send("First local")
-        await(viewModel) { it.streaming && requests >= 1 }
+        withTimeout(5_000) { entered.receive() }
+        assertTrue(viewModel.uiState.value.streaming)
 
         viewModel.resumeSession(other)
         await(viewModel) { it.currentSessionId == other }
@@ -4183,6 +4187,7 @@ class ChatViewModelTest {
         val other = sessions.create(null).id!!
         sessions.select(first)
         val releaseFirst = CompletableDeferred<Unit>()
+        val entered = Channel<Unit>(Channel.UNLIMITED)
         var requests = 0
         val requested = mutableListOf<String>()
         val provider = object : ProviderClient {
@@ -4191,6 +4196,7 @@ class ChatViewModelTest {
             override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                 onDelta: (String) -> Unit): AgentResponse {
                 requests++
+                check(entered.trySend(Unit).isSuccess)
                 val last = request.messages.lastOrNull { it.isHumanUserTurn }?.text.orEmpty()
                 requested += last
                 if (last.contains("First")) releaseFirst.await()
@@ -4205,7 +4211,8 @@ class ChatViewModelTest {
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "") }, { _, _ -> provider })
         await(viewModel) { it.ready && it.currentSessionId == first }
         viewModel.send("First local")
-        await(viewModel) { it.streaming && requests >= 1 }
+        withTimeout(5_000) { entered.receive() }
+        assertTrue(viewModel.uiState.value.streaming)
 
         viewModel.resumeSession(other)
         await(viewModel) { it.currentSessionId == other }
@@ -4214,7 +4221,7 @@ class ChatViewModelTest {
         assertEquals(1, requests)
 
         releaseFirst.complete(Unit)
-        await(viewModel) { requests >= 2 }
+        withTimeout(5_000) { entered.receive() }
         val done = await(viewModel) { !it.streaming }
         assertEquals("second done", done.messages.lastOrNull()?.text)
         assertEquals("the queued turn starts once: $requested", 1, requested.count { it.contains("Second") })
@@ -4467,13 +4474,20 @@ class ChatViewModelTest {
 
     @Test fun settingAGoalWhileATurnRunsWaitsForThatTurn() = runBlocking {
         val gate = CompletableDeferred<Unit>()
+        val firstRequest = CompletableDeferred<Unit>()
         var calls = 0
         val provider = QueueProvider(ArrayDeque(listOf(
             AgentResponse(text = "First turn"), AgentResponse(text = "Round one"),
-        ))) { if (++calls == 1) gate.await() }
+        ))) {
+            if (++calls == 1) {
+                firstRequest.complete(Unit)
+                gate.await()
+            }
+        }
         val viewModel = idleGoalViewModel(provider)
         viewModel.send("Start work")
-        await(viewModel) { it.streaming && provider.requests.size == 1 }
+        withTimeout(5_000) { firstRequest.await() }
+        assertTrue(viewModel.uiState.value.streaming)
 
         viewModel.send("/goal --rounds 1 Ship the docs")
         await(viewModel) { it.goal != null && it.commandAckCount == 1L }

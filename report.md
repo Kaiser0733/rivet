@@ -258,3 +258,16 @@ Parent classifier and exact-route fixture fail on 1ce08f27 cache source; candida
 ## H · matched request bytes
 
 The original River path and candidate serialized all nine matched fixture bodies identically, including unchanged and appended clock observations, repeated/reopened requests and the post-compaction head. 4/4 on each baseline/candidate K2 host overlay; actual app-owned head/continuation assertions stayed in place. Switching on River receipt attribution and the footer bar sends no new bytes or calls. [Repository procedure and live-unmeasured threshold](docs/qa/h-context-cache.md#matched-river-wire-gate-and-live-follow-up).
+
+## H · unit waits on actual fake-provider entry
+
+Three old ChatViewModel tests waited for a Flow emission whose predicate also
+read a plain provider counter. The preset lookup adds a suspension before the
+fake enters; incrementing a counter does not emit UI state. On frozen
+`356d5e5a` all three timed out in the broad run and two timed out when isolated;
+the same isolated methods passed on exact main. The fixture now waits for the
+provider's entry signal and checks streaming separately. The five-second bound,
+queue wait, exact dispatch count, cancellation and goal assertions stay.
+
+Exact `356d5e5a` product classes with only the repaired fixtures passed all
+three methods in three fresh JVMs. No app behavior or CI configuration changed.
