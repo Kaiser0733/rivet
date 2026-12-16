@@ -56,8 +56,8 @@ class ChessScreenTest {
                     }
                 }
                 awaitUi { model.state.value.accounts.isNotEmpty() }
-                tap("Chess API ·")
-                tap("demo")
+                tap("Chess API")
+                tap("Demo")
                 awaitUi { model.state.value.opponent != null }
                 square("e2 · White pawn").performScrollTo().performClick()
                 square("e4 · empty").performClick()
@@ -118,7 +118,7 @@ class ChessScreenTest {
         label("Review approval").performClick()
         compose.waitForIdle()
         compose.runOnIdle { approval.value = false; visible.value = true }
-        label("Retry once").performScrollTo().assertIsDisplayed()
+        label("Retry move").performScrollTo().assertIsDisplayed()
         assertTrue(model.state.value.canAsk)
         assertEquals(1, model.state.value.board.attempts)
         assertEquals(1, f.server.requestCount)

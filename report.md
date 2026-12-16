@@ -1,3 +1,9 @@
+# H phone repair · chess scene · 16 December 2026
+
+Chess shows the board first at phone width, with a small turn chip and a single action for a model move. Fees remain visible before sending; request limits and position details are folded. Provider and model labels omit endpoint identity and distinguish matching names, without changing the selected route. Switch API during a request retains the board and leaves an explicit retry. [Behaviour and host evidence](docs/qa/h-chess-phone-ui.md).
+
+Exact installed parent `621cee90`: three UI regressions reproduced. Repaired UI + recovery: 19/19 focused host checks, including dark and 1.5× light native previews. No real provider, device or APK test.
+
 # H phone repair · companion browser · 16 December 2026
 
 Normal human browsing no longer requires an example-domain URL to take a local screenshot. The browser keeps known authentication and editing states protected. Android 13+ Recents stays disabled and Android 15+ requests protection during screen sharing. Earlier Android versions cannot distinguish all permitted recordings from screenshots. No new agent permission, login access or remote screenshot path. [Behaviour, device checks and limits](docs/qa/h-companion-phone.md).

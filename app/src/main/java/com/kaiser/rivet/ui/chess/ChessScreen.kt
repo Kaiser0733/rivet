@@ -3,6 +3,9 @@ package com.kaiser.rivet.ui.chess
 import android.app.Application
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,11 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -38,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.createSavedStateHandle
@@ -57,7 +60,6 @@ import com.kaiser.rivet.chess.validModelId
 import com.kaiser.rivet.ui.RivetOutlinedButton
 import com.kaiser.rivet.ui.RivetPageHeader
 import com.kaiser.rivet.ui.UtilityRow
-import com.kaiser.rivet.ui.chat.displaySafeText
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
@@ -112,100 +114,141 @@ internal fun ChessScreen(model: ChessViewModel, running: Boolean, approval: Bool
 private fun OpponentPicker(state: ChessState, model: ChessViewModel) {
     var expanded by remember(state.accounts) { mutableStateOf<ChessAccount?>(null) }
     var query by remember(expanded) { mutableStateOf("") }
-    LazyColumn(Modifier.widthIn(max = 520.dp).fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Text("Choose an opponent", style = MaterialTheme.typography.titleLarge) }
-        item { Text("You play White. Your opponent sees only this position and its moves. You choose when to send.",
-            style = MaterialTheme.typography.bodyMedium) }
+    val titles = remember(state.accounts) { chessAccountTitles(state.accounts) }
+    LazyColumn(Modifier.widthIn(max = 600.dp).fillMaxWidth(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Choose an opponent", style = MaterialTheme.typography.titleLarge)
+                Text("You play White. Rivet sends the position only when you ask for a move.", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         state.notice?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
         if (state.busy) item { Text("Loading saved APIs…") }
         else if (state.accounts.isEmpty()) item {
             Text("Add an API key in Settings to play. ChatGPT plans and local models aren't used here.")
             RivetOutlinedButton(onClick = model::open) { Text("Refresh") }
         }
-        else for (account in state.accounts) {
+        else for ((index, account) in state.accounts.withIndex()) {
+            val open = expanded == account
             item {
-                UtilityRow(R.drawable.ic_models, displaySafeText(account.label),
-                    if (expanded == account) "Hide models" else "Choose model",
-                    trailingIcon = if (expanded == account) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right,
-                    onClick = { expanded = if (expanded == account) null else account })
+                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                    val count = account.models.size
+                    UtilityRow(R.drawable.ic_models, titles[index],
+                        when {
+                            open -> "Hide models"
+                            count == 0 -> "Enter a model ID"
+                            count == 1 -> "1 saved model"
+                            else -> "$count saved models"
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp), divider = false,
+                        enabled = !state.busy,
+                        trailingIcon = if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right,
+                        onClick = { expanded = if (open) null else account })
+                }
             }
-            if (expanded != account) continue
+            if (!open) continue
             item {
                 OutlinedTextField(query, onValueChange = { if (it.length <= 200) query = it },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search or enter a model ID") })
             }
             if (validModelId(query) && query !in account.models) item {
-                RivetOutlinedButton(onClick = { model.choose(account, query) }) { Text("Use $query") }
+                RivetOutlinedButton(onClick = { model.choose(account, query) }, enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth()) { Text("Use entered ID") }
             }
-            items(account.models.filter { it.contains(query, ignoreCase = true) }) { id ->
-                RivetOutlinedButton(onClick = { model.choose(account, id) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(id)
-                }
+            val models = chessModelTitles(account.models)
+            val matching = account.models.withIndex().filter { (i, id) ->
+                id.contains(query, ignoreCase = true) || models[i].contains(query, ignoreCase = true)
+            }
+            itemsIndexed(matching) { _, (i, id) ->
+                RivetOutlinedButton(onClick = { model.choose(account, id) }, enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth()) { Text(models[i]) }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GamePanel(state: ChessState, opponent: Opponent, model: ChessViewModel,
                       approval: Boolean, ask: () -> Unit) {
     val board = state.board
     val position = board.game.position
     var reset by remember { mutableStateOf(false) }
-    Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-        .padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var inspect by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
+    val (modelTitle, providerTitle) = remember(opponent, state.accounts) { chessOpponentTitle(opponent, state.accounts) }
+    Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+        .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val status = when {
             state.asking -> "Waiting for Black"
             board.end != null -> board.end
-            position.white -> if (position.check) "You're in check" else "Your move · White"
+            position.white -> if (position.check) "You're in check" else "White to move"
             position.check -> "Black is in check"
             else -> "Black to move"
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(status, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Text("Move ${position.ply / 2 + 1}", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(12.dp)) {
+                Text("Move ${position.ply / 2 + 1}", Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Box(Modifier.padding(4.dp)) { ChessBoard(state, model::tap) }
         }
-        state.notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(opponent.route.modelId, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${board.requests}/$MAX_API_MOVES requests", style = MaterialTheme.typography.labelMedium)
-        }
-        Text("${displaySafeText(opponent.label)} · ${opponent.rate}", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (state.canAsk || state.asking || board.attempts != 0) {
-            Text("1 API call · up to $REPLY_CAP output tokens. Fees and shared quota can apply even if stopped.",
-                style = MaterialTheme.typography.bodySmall)
-        }
-        when {
-            state.asking -> RivetOutlinedButton(onClick = model::stop, modifier = Modifier.fillMaxWidth()) {
-                Text("Stop chess request")
+        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Black · $modelTitle", style = MaterialTheme.typography.titleSmall)
+                Text(providerTitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                state.notice?.let { notice ->
+                    Text(notice, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                val sending = state.canAsk || state.asking
+                if (sending) {
+                    Text("${opponent.rate}. Each request may be billed.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                when {
+                    state.asking -> RivetOutlinedButton(onClick = model::stop, modifier = Modifier.fillMaxWidth()) {
+                        Text("Stop chess request")
+                    }
+                    state.canAsk -> Button(onClick = ask, enabled = !approval, modifier = Modifier.fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)) {
+                        Text(when {
+                            approval -> "Task approval pending"
+                            state.query != null -> "Send ${state.query.query.drop(1)} · New API call"
+                            board.attempts > 0 -> "Retry move · New API call"
+                            else -> "Ask for one move"
+                        })
+                    }
+                }
+                TextButton(onClick = { details = !details }) {
+                    Text(if (details) "Hide request details" else "Request details")
+                }
+                AnimatedVisibility(visible = details) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${board.requests}/$MAX_API_MOVES requests · Up to $REPLY_CAP output tokens per call.",
+                            style = MaterialTheme.typography.bodySmall)
+                        if (!sending) Text(opponent.rate, style = MaterialTheme.typography.bodySmall)
+                        Text("Fees and shared quota can apply even if stopped.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                HorizontalDivider()
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RivetOutlinedButton(onClick = { inspect = !inspect }) {
+                        Text(if (inspect) "Hide position" else "Position")
+                    }
+                    RivetOutlinedButton(onClick = model::changeOpponent, enabled = state.canSwitch) { Text("Switch API") }
+                    TextButton(onClick = { reset = true }, enabled = !state.busy) { Text("New game") }
+                }
             }
-            state.canAsk -> Button(onClick = ask, enabled = !approval, modifier = Modifier.fillMaxWidth()) {
-                Text(when {
-                    approval -> "Task approval pending"
-                    state.query != null -> "Send ${state.query.query.drop(1)} · New API call"
-                    board.attempts > 0 -> "Retry once · New API call"
-                    else -> "Ask for one move"
-                })
-            }
-        }
-        var inspect by remember { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { inspect = !inspect }) { Text(if (inspect) "Hide position" else "Position") }
-            TextButton(onClick = model::changeOpponent, enabled = !state.busy && board.end == null) {
-                Text("Switch API")
-            }
-            TextButton(onClick = { reset = true }, enabled = !state.busy) { Text("New game") }
         }
         AnimatedVisibility(visible = inspect) { PositionDetails(position) }
     }
