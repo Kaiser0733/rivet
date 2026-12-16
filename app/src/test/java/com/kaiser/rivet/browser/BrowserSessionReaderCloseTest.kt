@@ -91,7 +91,10 @@ class BrowserSessionReaderCloseTest {
         session.newWindow()
         session.attach(webView)
         val closingId = session.state.value.activeWindowId!!
-        webView.webViewClient.onPageFinished(webView, "https://second.example/article")
+        val article = "https://second.example/article"
+        webView.loadUrl(article)
+        webView.webViewClient.onPageStarted(webView, article, null)
+        webView.webViewClient.onPageFinished(webView, article)
 
         session.showReader()
         assertEquals(View.INVISIBLE, webView.visibility)

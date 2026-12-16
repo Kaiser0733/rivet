@@ -100,7 +100,10 @@ class BrowserSessionBudgetSamplingTest {
 
         val samplesBeforeFinish = samples.get()
         pssBytes.set(40L * 1024 * 1024 + 150L * 1024 * 1024)
-        webView.webViewClient.onPageFinished(webView, "https://example.com/heavy")
+        val url = "https://example.com/heavy"
+        webView.loadUrl(url)
+        webView.webViewClient.onPageStarted(webView, url, null)
+        webView.webViewClient.onPageFinished(webView, url)
 
         val tightened = withTimeout(2_500) {
             session.state.first {
@@ -133,7 +136,10 @@ class BrowserSessionBudgetSamplingTest {
             while (samples.get() < 1) delay(20)
         }
 
-        webView.webViewClient.onPageFinished(webView, "https://example.com/async-decode")
+        val url = "https://example.com/async-decode"
+        webView.loadUrl(url)
+        webView.webViewClient.onPageStarted(webView, url, null)
+        webView.webViewClient.onPageFinished(webView, url)
         withTimeout(2_000) {
             while (samples.get() < 2) delay(20)
         }

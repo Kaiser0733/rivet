@@ -159,8 +159,8 @@ class BrowserSourceSafetyTest {
         assertFalse(closeWindowBody.contains("loadSnapshotState(view, it)"))
         // Restore is deferred: the surviving tab is loaded first, the snapshot follows
         // in onPageFinished rather than being evaluated against the outgoing page.
-        assertTrue(closeWindowBody.indexOf("pendingSnapshotRestore =") <
-            closeWindowBody.indexOf("view.loadUrl(activeUrl)"))
+        val load = closeWindowBody.indexOf("beginGet(view, activeUrl)")
+        assertTrue(load > closeWindowBody.indexOf("pendingSnapshotRestore ="))
 
         val screen = listOf(File("src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt"),
             File("app/src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt")).first { it.isFile }.readText()

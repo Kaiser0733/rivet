@@ -2,8 +2,10 @@ package com.kaiser.rivet.browser
 
 import android.app.ActivityManager
 import android.app.Application
+import android.net.Uri
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import com.kaiser.rivet.agent.AgentToolCall
 import java.util.concurrent.CountDownLatch
@@ -148,7 +150,8 @@ class KidRendererJiTTest {
         availableMemory(600)
         session.refreshBudget()
         assertEquals(BrowserTier.StrictDiet, session.state.value.tier)
-        assertEquals(1, view.reloads)
+        assertEquals("A diet change must not repeat a navigation", 0, view.reloads)
+        assertEquals("image/png", view.webViewClient.shouldInterceptRequest(view, imageRequest())?.mimeType)
         val preview = "http://127.0.0.1:9000/fixture"
         assertFalse(open(preview).has("error"))
         session.awaitPendingWorkForTest()
@@ -156,7 +159,17 @@ class KidRendererJiTTest {
         session.refreshBudget()
         assertEquals(BrowserTier.Normal, session.state.value.tier)
         assertFalse(session.state.value.teardownRequested)
-        assertEquals(1, view.reloads)
+        assertEquals(0, view.reloads)
+        assertNull(view.webViewClient.shouldInterceptRequest(view, imageRequest()))
+    }
+
+    private fun imageRequest() = object : WebResourceRequest {
+        override fun getUrl() = Uri.parse("https://example.test/chart.png")
+        override fun isForMainFrame() = false
+        override fun isRedirect() = false
+        override fun hasGesture() = false
+        override fun getMethod() = "GET"
+        override fun getRequestHeaders() = mapOf("Accept" to "image/png")
     }
 
     @Test fun recoveryAfterFreeingMemoryReopensTheSameUrlOnce() = runTest {

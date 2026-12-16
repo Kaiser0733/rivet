@@ -669,3 +669,13 @@ public-text read and one harmless project command, verify Ask pauses
 without dispatch and Resume needs the existing review; verify a
 private/dynamic browser page is not opened by the wake. No private
 URLs, credentials, remote submits, APK, or quota tests.
+
+## Combined WebView host checks
+
+The original ae28eca browser fixtures reproduced all five combined failures
+in 29 host tests. The budget and Reader-close fixtures now deliver a load
+and matching WebView URL before the finish callback. The snapshot source
+check follows the fenced navigation helper. The diet test checks real image
+interception and the loopback exemption with zero native reloads. Corrected
+fixtures and neighboring renderer, Eval and Handoff suites passed 96/96.
+Production is unchanged. No phone, private site, or APK tested here.
