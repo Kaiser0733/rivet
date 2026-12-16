@@ -16,6 +16,25 @@ stage/sign instructions are separate. No signer/production version changes,
 APK, install-over, live providers, network run, Native Gecko or phone verdict.
 See [behavior and device retest](docs/qa/h-entry-report-fixes.md).
 
+# Session prompt presets · 16 December 2026
+
+New chats have a small composer chooser for Default, four built-ins and the
+owner’s saved templates. The first eligible provider request freezes the
+exact choice. Edits and deletion affect future picks, not sessions that
+already chose a revision. The old Default path is unchanged; Settings
+doesn’t offer to overwrite a session preset. Workers inherit the same
+revision under the existing recipient guard. [Behaviour and reference](docs/qa/session-prompt-presets.md).
+
+The actual app composer picker JiT fails on parent `1ce08f27` (no chooser)
+and passes at 360 dp here. The parent and candidate loopback requests for
+legacy Default and legacy Custom matched byte for byte. Candidate wire tests
+cover a rejected first request, selection/dispatch races, a different model,
+reopen, real manual compaction, and worker recipient/revision preservation.
+Repository Python checks: 147/147.
+
+No APK, handset, live provider, quota or measured cache-hit claim. The
+loopback parity checks verify prompt shape and bytes, not billed savings.
+
 # H phone repair · chess scene · 16 December 2026
 
 Chess shows the board first at phone width, with a small turn chip and a single action for a model move. Fees remain visible before sending; request limits and position details are folded. Provider and model labels omit endpoint identity and distinguish matching names, without changing the selected route. Switch API during a request retains the board and leaves an explicit retry. [Behaviour and host evidence](docs/qa/h-chess-phone-ui.md).

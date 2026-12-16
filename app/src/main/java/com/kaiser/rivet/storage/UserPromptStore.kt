@@ -17,9 +17,14 @@ internal enum class UserPromptMode { Defaults, Blank, Custom }
 
 /** Blank is a saved preference; absence is the only implicit Defaults. */
 @Serializable
-internal data class UserPromptChoice(val mode: UserPromptMode, val text: String = "") {
+internal data class UserPromptChoice(
+    val mode: UserPromptMode,
+    val text: String = "",
+    val presetRevision: String? = null,
+) {
     init {
         require((mode == UserPromptMode.Custom) == text.isNotEmpty())
+        require(presetRevision == null || presetRevision.matches(Regex("[a-f0-9]{64}")))
         require(text.length <= MAX_BYTES && '\u0000' !in text &&
             StandardCharsets.UTF_8.newEncoder().canEncode(text) &&
             text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
@@ -27,7 +32,10 @@ internal data class UserPromptChoice(val mode: UserPromptMode, val text: String 
 
     // This is a local content key, not a grant. Do not log it or the personal text.
     fun revision(): String = MessageDigest.getInstance("SHA-256")
-        .digest(("rivet-user-prompt/v1:" + mode.name + ":" + text).toByteArray(Charsets.UTF_8))
+        .digest(when (presetRevision) {
+            null -> "rivet-user-prompt/v1:${mode.name}:$text"
+            else -> "rivet-user-prompt/preset-v1:$presetRevision:${mode.name}:$text"
+        }.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
 
     fun encoded(): String = Json.encodeToString(serializer(), this)
@@ -57,6 +65,7 @@ internal class UserPromptStore(context: Context) {
     }
 
     suspend fun save(choice: UserPromptChoice) {
+        require(choice.presetRevision == null)
         data.edit { it[key] = choice.encoded() }
     }
 }

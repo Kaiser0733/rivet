@@ -16,6 +16,7 @@ internal const val SKILL_INVOCATION_KIND = "skill_invocation"
 
 /** Advisory warning when the same tool call repeats; copied from dsh-repeat-tool-reminder. */
 internal const val REPEAT_REMINDER_KIND = "repeat_reminder"
+internal const val PRESET_SELECTED_KIND = "agent-preset/selected"
 
 /** App-observed data in event order; never a system instruction or authorization. */
 @Serializable
@@ -38,7 +39,7 @@ data class InternalContext(
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
                 CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND, MemoryProposalDeclined.KIND,
                 StarterBrief.KIND, REPEAT_REMINDER_KIND, TimeContext.KIND, ArchiveRecall.KIND, MovedProjectHistory.FENCE,
-                TurnContext.ENVIRONMENT_KIND, TurnContext.DELEGATED_KIND) ||
+                TurnContext.ENVIRONMENT_KIND, TurnContext.DELEGATED_KIND, PRESET_SELECTED_KIND) ||
             content.toByteArray(Charsets.UTF_8).size > MAX_CONTENT_BYTES ||
             digest != (if (kind == "project_snapshot") digest(encodeFiles(projectFiles)) else digest(content)) || order !in 0..255 ||
             workspaceId?.length?.let { it > 8192 } == true) return false
@@ -49,7 +50,7 @@ data class InternalContext(
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
                 CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND, MemoryProposalDeclined.KIND,
                 REPEAT_REMINDER_KIND, RuntimeSnapshot.KIND, SKILL_CATALOG_KIND, SKILL_INVOCATION_KIND, TimeContext.KIND,
-                ArchiveRecall.KIND, TurnContext.ENVIRONMENT_KIND) && workspaceId == null) return false
+                ArchiveRecall.KIND, TurnContext.ENVIRONMENT_KIND, PRESET_SELECTED_KIND) && workspaceId == null) return false
         if (removed && content.isNotEmpty()) return false
         if (kind == "project_snapshot") {
             if (projectFiles.size > ProjectInstructions.MAX_FILES || content.isNotEmpty() ||
@@ -259,7 +260,7 @@ private fun InternalContext.toNativeMessage(): AgentMessage {
 
 private fun InternalContext.localOnly() =
     CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND || kind == MovedProjectHistory.FENCE ||
-        kind == RunContext.KIND
+        kind == RunContext.KIND || kind == PRESET_SELECTED_KIND
 
 private fun AgentMessage.nativeCopy(): AgentMessage? {
     if (internalContext != null) return null

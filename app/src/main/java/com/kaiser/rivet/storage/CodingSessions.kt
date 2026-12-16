@@ -4,6 +4,7 @@ import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.CompactionNotice
+import com.kaiser.rivet.agent.PRESET_SELECTED_KIND
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.resourceDigest
 import com.kaiser.rivet.agent.canonicalAppend
@@ -221,6 +222,8 @@ internal class CodingSessions(
         check(header(db, id).id == id)
         db.beginTransaction()
         try {
+            require(choice.presetRevision == null)
+            check(preset(db, id) == null) { "A session preset already replaces the default prompt here." }
             writeUserPrompt(db, id, choice)
             db.setTransactionSuccessful()
         } finally {
@@ -228,7 +231,73 @@ internal class CodingSessions(
         }
     }
 
+    suspend fun promptForAdmission(id: String): PromptAdmission = onDatabase { db ->
+        header(db, id)
+        PromptAdmission(userPrompt(db, id), !presetLocked(db, id))
+    }
+
+    suspend fun promptPresetSession(id: String): PromptPresetSession = onDatabase { db ->
+        header(db, id)
+        PromptPresetSession(preset(db, id), presetLocked(db, id))
+    }
+
+    suspend fun selectPromptPreset(id: String, selection: PromptPreset?): Boolean = onDatabase { db ->
+        header(db, id)
+        db.beginTransaction()
+        try {
+            val queued = db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1", arrayOf(id))
+                .use { it.moveToFirst() }
+            if (presetLocked(db, id) || queued) return@onDatabase false
+            if (preset(db, id) == selection) return@onDatabase true
+            if (selection == null) db.delete("metadata", "key=?", arrayOf("prompt-preset/$id"))
+            else {
+                selection.choice()
+                putMeta(db, "prompt-preset/$id", selection.encode())
+            }
+            putMeta(db, "prompt-preset-open/$id", "1")
+            val note = buildJsonObject {
+                put("id", JsonPrimitive(selection?.id ?: "default"))
+                selection?.let { put("revision", JsonPrimitive(it.revision())) }
+            }.toString()
+            insertTranscriptNotice(db, id, InternalContext(
+                kind = PRESET_SELECTED_KIND, content = note, digest = InternalContext.digest(note),
+            ).event())
+            AlarmStore.revoke(db, id)
+            db.setTransactionSuccessful()
+            true
+        } finally { db.endTransaction() }
+    }
+
+    // Lock the snapshot after verifying the request was built from the committed selection.
+    suspend fun lockPromptPresetForRequest(id: String, expected: UserPromptChoice) = onDatabase { db ->
+        header(db, id)
+        db.beginTransaction()
+        try {
+            check(userPrompt(db, id) == expected) { "The session prompt changed before the request." }
+            if (meta(db, "prompt-preset-lock/$id") == null) {
+                putMeta(db, "prompt-preset-lock/$id", preset(db, id)?.revision() ?: "default")
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    private fun preset(db: SQLiteDatabase, id: String) = meta(db, "prompt-preset/$id")?.let(PromptPreset::decode)
+
+    private fun presetLocked(db: SQLiteDatabase, id: String): Boolean {
+        if (meta(db, "prompt-preset-lock/$id") != null) return true
+        if (meta(db, "prompt-preset-open/$id") != null) return false
+        // No preset metadata exists on previous versions. Any old active history stays on Default.
+        return db.rawQuery("SELECT 1 FROM active_events WHERE session_id=? LIMIT 1", arrayOf(id))
+            .use { it.moveToFirst() }
+    }
+
     private fun userPrompt(db: SQLiteDatabase, id: String): UserPromptChoice {
+        val preset = preset(db, id)
+        val locked = meta(db, "prompt-preset-lock/$id")
+        if (locked != null && (locked != "default" || preset != null)) {
+            check(preset?.revision() == locked) { "The preset revision could not be verified." }
+        }
+        if (preset != null) return preset.choice()
         val revision = meta(db, "user-prompt-session/$id") ?: return UserPromptChoice.Defaults
         val choice = UserPromptChoice.decode(checkNotNull(meta(db, "user-prompt-revision/$revision")))
         check(choice.revision() == revision)
@@ -582,7 +651,8 @@ internal class CodingSessions(
                     "ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                 workspaceId?.let { arrayOf(it) },
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-            if (empty != null && runCatching { userPrompt(db, empty) }.getOrNull() == defaultPrompt) {
+            if (empty != null && !presetLocked(db, empty) && preset(db, empty) == null &&
+                runCatching { userPrompt(db, empty) }.getOrNull() == defaultPrompt) {
                 AlarmStore.revoke(db, empty)
                 setActive(db, empty)
                 return@onDatabase AgentSession(emptyList(), id = empty, title = title, workspaceId = workspaceId)
@@ -594,6 +664,7 @@ internal class CodingSessions(
             insertSession(db, id, title, workspaceId, false)
             startCoverage(db, id)
             writeUserPrompt(db, id, defaultPrompt)
+            putMeta(db, "prompt-preset-open/$id", "1")
             if (starterBrief == null) {
                 putMeta(db, "auto_title-$id", "eligible")
             } else {
@@ -742,6 +813,8 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf(trimmedPrefixKey(id)))
             val promptKey = "user-prompt-session/$id"
             val oldPrompt = meta(db, promptKey)
+            db.delete("metadata", "key IN (?, ?, ?)",
+                arrayOf("prompt-preset/$id", "prompt-preset-open/$id", "prompt-preset-lock/$id"))
             db.delete("metadata", "key=?", arrayOf(promptKey))
             discardUnusedUserPrompt(db, oldPrompt)
             if (db.delete("sessions", "id=?", arrayOf(id)) != 1) throw IllegalArgumentException("Unknown session")
@@ -753,6 +826,7 @@ internal class CodingSessions(
                 insertSession(db, it, "New session", null, false)
                 startCoverage(db, it)
                 newPrompt?.let { choice -> writeUserPrompt(db, it, choice) }
+                putMeta(db, "prompt-preset-open/$it", "1")
                 putMeta(db, "auto_title-$it", "eligible")
             }
             if (activeId(db) == id) setActive(db, next)

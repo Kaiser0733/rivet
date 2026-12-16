@@ -125,6 +125,11 @@ import com.kaiser.rivet.agent.ComposedPrompt
 import com.kaiser.rivet.agent.ComposerProjectScope
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.isHumanUserTurn
+import com.kaiser.rivet.storage.PromptAdmission
+import com.kaiser.rivet.storage.PromptPreset
+import com.kaiser.rivet.storage.PromptPresetChanged
+import com.kaiser.rivet.storage.PromptPresetSession
+import com.kaiser.rivet.storage.PromptPresetStore
 import com.kaiser.rivet.storage.UserPromptChoice
 import com.kaiser.rivet.storage.UserPromptMode
 import com.kaiser.rivet.agent.RuntimeSnapshot
@@ -2188,6 +2193,31 @@ class ChatViewModel internal constructor(
 
     internal suspend fun loadUserPrompt(id: String): UserPromptChoice? = sessions?.userPrompt(id)
 
+    internal suspend fun promptPresetSession(id: String): PromptPresetSession? = sessions?.promptPresetSession(id)
+
+    internal suspend fun selectPromptPreset(id: String, preset: PromptPreset?): String? {
+        if (!canApplyUserPrompt(id)) return "Wait for this chat to be idle before picking a preset."
+        val owner = selectedState
+        val store = sessions ?: return "No saved chat is open."
+        promptWrites += owner
+        return try {
+            val choice = preset?.choice()
+            if (choice != null && SecretRedactor.redact(choice.text, secrets.sensitiveValues()) != choice.text) {
+                "Remove keys or other credentials from this preset."
+            } else if (!PromptPresetStore(getApplication<Application>()).withCurrent(preset) {
+                    store.selectPromptPreset(id, preset)
+                }) {
+                "The prompt is locked for this chat. Start a new one to change it."
+            } else {
+                owner.update { it.copy(contextMeter = null) }
+                null
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: PromptPresetChanged) { e.message }
+        catch (_: Exception) { "Rivet couldn't save this chat's preset." }
+        finally { promptWrites -= owner }
+    }
+
     internal fun canApplyUserPrompt(id: String): Boolean {
         val owner = selectedState
         val state = owner.value
@@ -2206,7 +2236,9 @@ class ChatViewModel internal constructor(
         val store = sessions ?: return "No saved chat is open."
         promptWrites += owner
         return try {
-            if (choice.mode == UserPromptMode.Custom &&
+            if (store.promptPresetSession(id).preset != null) {
+                "This chat uses a preset. The default system prompt cannot replace it."
+            } else if (choice.mode == UserPromptMode.Custom &&
                 SecretRedactor.redact(choice.text, secrets.sensitiveValues()) != choice.text) {
                 "Remove keys or other credentials before using this prompt."
             } else {
@@ -3400,11 +3432,15 @@ class ChatViewModel internal constructor(
                         wasInterrupted)
                     return@admit
                 }
-                val choice = try { owner.promptChoice() } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) {
-                        failBeforeStart("This chat's prompt couldn't be loaded. Repair it in Settings.", wasInterrupted)
-                        return@admit
-                    }
+                val promptAdmission = try {
+                    sessionId?.let { sessions?.promptForAdmission(it) }
+                        ?: PromptAdmission(UserPromptChoice.Defaults, false)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    failBeforeStart("This chat's prompt couldn't be loaded. Repair it in Settings.", wasInterrupted)
+                    return@admit
+                }
+                val choice = promptAdmission.choice
                 val promptSecrets = if (alarm?.probe == true) emptyList() else secrets.sensitiveValues().toList()
                 if (choice.mode == UserPromptMode.Custom && SecretRedactor.redact(choice.text, promptSecrets) != choice.text) {
                     failBeforeStart("Remove keys or other credentials from this chat's system prompt.", wasInterrupted)
@@ -4231,6 +4267,7 @@ class ChatViewModel internal constructor(
                     val presentationHistory = PresentationHistory { path ->
                         sessionId?.let { turnSupport("presented file version") { sessions?.presentedHash(it, path) } }
                     }
+                    var promptLocked = !promptAdmission.needsPresetLock
                     val loop = AgentLoop(
                         actionAuthority = actionAuthority,
                         allowRequestRetry = alarm == null,
@@ -4263,6 +4300,10 @@ class ChatViewModel internal constructor(
                                         owner.update { it.copy(streamingReasoning = preview) }
                                     }
                                 }
+                            }
+                            if (!promptLocked && alarm == null && sessionId != null) {
+                                sessions?.lockPromptPresetForRequest(sessionId, choice)
+                                promptLocked = true
                             }
                             runtimePhase?.log("model request start")
                             requestStarted = true

@@ -21,6 +21,7 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.runtime.CheckpointBackend
 import com.kaiser.rivet.runtime.RunCheckpointGate
+import com.kaiser.rivet.storage.PromptPreset
 import com.kaiser.rivet.storage.UserPromptChoice
 import com.kaiser.rivet.storage.UserPromptMode
 import java.util.concurrent.atomic.AtomicInteger
@@ -96,6 +97,20 @@ class WorkerRouteJiTTest {
 
     @Test fun anUntickedWorkerCannotResume() = restore { pool = SubagentPoolState() }
     @Test fun aChangedPromptRevisionRequiresANewAssignment() = restore { choice = UserPromptChoice.Blank }
+    @Test fun aWorkerUsesTheExactParentPresetBeforeAndAfterResume() {
+        val preset = PromptPreset.custom("custom-worker", "Fixture", "", "Use one apricot example.", "Be brief.")
+        restore(preset.choice(), allowed = true) {}
+        assertEquals(1, wires.map { it.system }.distinct().size)
+        assertTrue(wires.all { it.system.split(preset.prefix).size == 2 && preset.suffix in it.system })
+    }
+
+    @Test fun aDifferentRevisionCannotInheritAnExistingWorkersAssignment() {
+        val old = PromptPreset.custom("custom-worker", "Fixture", "", "Exact same prompt.", "")
+        val updated = old.copy(description = "A different registered revision.")
+        assertEquals(old.choice().text, updated.choice().text)
+        restore(old.choice()) { choice = updated.choice() }
+    }
+
     @Test fun sameRecipientResumesAfterReopen() = restore(allowed = true) {}
     @Test fun anEffortChangeAloneKeepsTheRecipient() = restore(allowed = true) {
         provider = original.copy(reasoning = com.kaiser.rivet.provider.ReasoningLevel.Low)

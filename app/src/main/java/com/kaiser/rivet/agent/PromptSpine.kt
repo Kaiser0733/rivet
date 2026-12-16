@@ -25,7 +25,7 @@ internal object PromptSpine {
         append(if (!compactLocal) CORE else if (workspace) COMPACT_PROJECT else COMPACT_CHAT)
         if (!workspace && !compactLocal) append(" No project is bound.")
         when (choice.mode) {
-            UserPromptMode.Defaults -> if (profile == PromptProfile.Guided) {
+            UserPromptMode.Defaults -> if (profile == PromptProfile.Guided || choice.presetRevision != null) {
                 if (!compactLocal) append("\n\n").append(GUIDED)
                 else if (workspace) append(" Check exit status.")
             } else Unit

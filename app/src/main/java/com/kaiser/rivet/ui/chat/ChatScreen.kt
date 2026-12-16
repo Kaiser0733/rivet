@@ -545,6 +545,10 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         ?.takeIf { it.startsWith('/') },
                     onOpenProjects = onOpenProjects,
                     selector = modelSelector,
+                    presetControl = {
+                        PromptPresetControls(chatViewModel, state.currentSessionId,
+                            state.streaming || state.compacting || state.queuedMessageCount > 0)
+                    },
                     contextReading = contextReading,
                     onOpenCurrentState = { currentStateOpen = true },
                     onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments, onOpenChess) },
@@ -2027,6 +2031,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                      folderName: String?, folderPath: String?,
                      onOpenProjects: () -> Unit,
                      selector: (@Composable () -> Unit)? = null,
+                     presetControl: (@Composable () -> Unit)? = null,
                      contextReading: ContextMeterReading? = null,
                      onOpenCurrentState: () -> Unit,
                      onSend: (String) -> Boolean,
@@ -2154,6 +2159,7 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
                 val compactControls = maxWidth < RivetLayout.compactComposerWidth
                 val composerInset = 4.dp
                 Column(Modifier.padding(start = composerInset, end = 6.dp, top = 6.dp, bottom = 4.dp)) {
+                    presetControl?.invoke()
                     if (attachments.isNotEmpty()) {
                         ComposerAttachmentStrip(attachments, sessionId, !streaming, onDropAttachment)
                     }

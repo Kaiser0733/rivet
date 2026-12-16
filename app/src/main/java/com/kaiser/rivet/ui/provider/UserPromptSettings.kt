@@ -152,11 +152,17 @@ internal fun UserPromptSettings(
             }) { Text(stringResource(R.string.provider_cancel)) }
         }
         if (sessionId != null) {
-            val currentLabel = applied?.mode?.let { stringResource(it.label()) }
-                ?: stringResource(R.string.user_prompt_unknown)
+            val usesPreset = applied?.presetRevision != null
+            val currentLabel = if (usesPreset) "Session preset" else
+                applied?.mode?.let { stringResource(it.label()) } ?: stringResource(R.string.user_prompt_unknown)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(stringResource(R.string.user_prompt_current, currentLabel), Modifier.padding(top = 16.dp, bottom = 4.dp),
                 style = MaterialTheme.typography.titleSmall)
+            if (usesPreset) {
+                Text("This chat uses a preset. Changes to the default don’t replace it.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                return@DetailScroll
+            }
             if (saved == null || saved == applied) return@DetailScroll
             Text(if (dirty) "Save or cancel your edits first." else stringResource(R.string.user_prompt_apply_hint),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
