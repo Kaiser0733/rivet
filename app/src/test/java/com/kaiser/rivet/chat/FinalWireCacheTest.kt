@@ -7,6 +7,7 @@ import com.kaiser.rivet.storage.AgentSessionCodec
 import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
 import java.io.File
+import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -33,11 +34,13 @@ import org.robolectric.annotation.Config
 class FinalWireCacheTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val plan = route(ProviderType.ChatGptPlan, "gpt-6.3-astra")
+    private val river = route(ProviderType.OpenAiCompatible, "deepseek-ai/DeepSeek-V4.1-Flash", "https://api.river.ai/v1")
     private val routes = listOf(
         plan, plan.copy(baseUrl = "https://proxy.invalid/v1"),
         route(ProviderType.OpenAi, "gpt-4o"),
         route(ProviderType.OpenAiCompatible, "deepseek-chat", "https://api.deepseek.com/v1"),
         route(ProviderType.OpenAiCompatible, "custom", "https://proxy.invalid/v1"),
+        river,
         route(ProviderType.OpenRouter, "provider/model"),
         route(ProviderType.Anthropic, "claude-sonnet-4"),
         route(ProviderType.Gemini, "gemini-2.5-flash"),
@@ -53,6 +56,10 @@ class FinalWireCacheTest {
         val fixture = Interceptor { chain ->
             val request = chain.request()
             check(request.method == "POST")
+            if (request.url.host == "api.river.ai") {
+                check(request.url.encodedPath == "/v1/chat/completions")
+                check(request.header("Authorization") == "Bearer fixture-only")
+            }
             val body = Buffer()
             requireNotNull(request.body).writeTo(body)
             bodies += body.readUtf8()
@@ -133,9 +140,32 @@ class FinalWireCacheTest {
             if (route.type == ProviderType.Gemini) {
                 assertTrue(after.items.single { "sig_B" in it }.contains("call_rivet_1"))
             }
-            assertTrue(route.model, after.raw == send(route, reopened).raw)
+            val repeated = send(route, reopened)
+            assertTrue(route.model, after.raw == repeated.raw)
             assertTrue(route.model, after.raw == withContext(ModelRetry) { send(route, reopened) }.raw)
+            if (route == river) {
+                fingerprints("river-repeat", before, after, repeated)
+            }
         }
+    }
+
+    @Test fun aNewObservedTimeNeverRewritesTheAlreadySentRiverPrefix() = runBlocking {
+        val facts = RuntimeSnapshot.Facts(null, emptyList(), AutonomyMode.Ask, false)
+        fun observation(value: RuntimeSnapshot.Facts, at: String): AgentMessage {
+            val text = RuntimeSnapshot.render(value, Instant.parse(at))
+            return InternalContext(kind = RuntimeSnapshot.KIND, content = text,
+                digest = InternalContext.digest(text)).event()
+        }
+        val before = listOf(AgentMessage.user("Inspect"), observation(facts, "2026-12-16T10:00:00Z"))
+        val first = send(river, before)
+        assertTrue(RuntimeSnapshot.updates(before, null, facts).isEmpty())
+        val unchanged = send(river, before)
+        assertEquals(first.raw, unchanged.raw)
+        val after = before + AgentMessage.assistant("Done") + AgentMessage.user("Inspect again") +
+            observation(facts.copy(jobs = listOf("verified fixture")), "2026-12-16T10:04:00Z")
+        val changed = send(river, after)
+        first.prefixOf(changed, "River clock")
+        fingerprints("river-clock", first, unchanged, changed)
     }
 
     @Test fun transientScreenshotsAndNewPhotosChangeOnlyTheMediaBoundary() = runBlocking {
@@ -211,7 +241,16 @@ class FinalWireCacheTest {
             assertTrue(route.model, "current_fact" in reset.raw && "recent_receipt" in reset.raw)
             assertFalse(route.model, "old_fact" in reset.raw)
             assertTrue(route.model, reset.raw == send(route, restored.messages).raw)
-            reset.prefixOf(send(route, following), route.model)
+            val appended = send(route, following)
+            reset.prefixOf(appended, route.model)
+            if (route == river) fingerprints("river-compact", prior, reset, appended)
+        }
+    }
+
+    private fun fingerprints(group: String, vararg requests: Wire) {
+        requests.forEachIndexed { index, request ->
+            println("MATCHED_WIRE $group/${index + 1} bytes=${request.raw.toByteArray(Charsets.UTF_8).size} " +
+                "sha256=${InternalContext.digest(request.raw)}")
         }
     }
 }

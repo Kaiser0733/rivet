@@ -235,3 +235,7 @@ Exact-main Compose parent red: action missing. Candidate 9/9 including same-chat
 The per-chat ledger previously classified the phone's River Chat Completions route as unsupported even when its response reported cached tokens. The exact route now uses River's documented input total and cached subset. The footer shows a compact bar and percentage only with complete attributable coverage. A true 0 stays 0; unknown, pending, interrupted or legacy gaps remain hidden. No calls, cost change or guessed percentages. [River contract and fixture](docs/qa/h-context-cache.md#cache-bar-on-river-chat-completions).
 
 Parent classifier and exact-route fixture fail on 1ce08f27 cache source; candidate 29/29 host checks. The TLS loopback keeps the River origin identity and sees exactly three posts: 0% from 0/40, 96% after 960/960, then no percent when usage is missing. No live River traffic, provider quota check or APK was used.
+
+## H · matched request bytes
+
+The original River path and candidate serialized all nine matched fixture bodies identically, including unchanged and appended clock observations, repeated/reopened requests and the post-compaction head. 4/4 on each baseline/candidate K2 host overlay; actual app-owned head/continuation assertions stayed in place. Switching on River receipt attribution and the footer bar sends no new bytes or calls. [Repository procedure and live-unmeasured threshold](docs/qa/h-context-cache.md#matched-river-wire-gate-and-live-follow-up).
