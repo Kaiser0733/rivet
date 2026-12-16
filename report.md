@@ -465,3 +465,77 @@ PNG receipts to a stable history. The matched parent failed 8/8; this
 lane passed 47/47 focused host tests with the paired renderer. See
 [wire and recovery evidence](docs/qa/h-chess-turns.md) for scope and
 limits. No live provider, handset, cache billing, or full app run here.
+
+### 16 December · turn continuity and alarm receipts (parent 14d56d3cc2e9)
+
+**What the phone establishes.** The exact Dismiss-only sentence was emitted by
+`chat/ChatViewModel.kt:4729` in the non-provider Exception catch. At :5133
+`stableFailure` then dropped Retry for an alarm. A typed provider timeout or
+quota error normally took a different catch. The old `alarm/AlarmBudget.kt`
+threw an untyped check failure before request seven or after the thirteenth
+tool call, before executing that response's tools. Either can produce the
+reported surface. A raw socket timeout reproduces the exact text as well.
+Five visible activity groups aren't a count of requests. No device exception
+or saved receipt came with the screenshot, so the precise throw at 17:47
+is unresolved. The separate eight-minute wrapper at
+`alarm/AndroidAlarmScheduler.kt:240` was cancellation, not proof of this error.
+
+For an unreplaced slot, six calls and six returns without a saved reply
+are consistent with the request guard. Count individual tool calls to test
+the other guard. A call without a return suggests an unanswered request;
+`stop=timeout` or `stop=android-…` distinguishes cancellation. The old UI had
+no direct receipt viewer or export; `AlarmTool.kt` exposes it to the same
+scoped model through list_alarms, not through Dismiss. Don't repeat an
+evaluation to get evidence.
+
+**Walk.** A claimed wake appends one validated observation before inference.
+The chat shows Alarm, local landing time and the original note, never a
+second human instruction or consent. Old events have no invented time.
+Another wake appends a new event. Stop, 503, or interrupted Android work
+leaves a receipt. Details shows app-owned failure type, HTTP status where
+known, and call counts without provider bodies. A foreground Resume rechecks
+the chat, goal, route, access, account, prompt, autonomy, queue and exact
+durable event before atomically reclaiming that wake. It continues with
+the saved tool results and same wake ID. Two taps cannot make two claims.
+A second failure still offers Resume. A success, changed scope, later turn
+or revoked permission cannot start the old wake. Do not replay unknown
+effects. Retrying may incur a new charge. Human Stop offers explicit Resume
+without resending the original prompt as a new message.
+
+**Boundaries audited.** No foreground step ceiling was in AgentLoop. Removed
+the independent wake request, action and eight-minute limits and the default
+ten-minute absolute SSE deadline on otherwise progressing replies. OpenRouter
+planning reserve no longer fabricates a wire cap. Anthropic uses the published
+maximum rather than a default answer budget when available. Its required
+max_tokens still needs a fallback without metadata. Explicit user choices,
+small combined-window fit, provider feedback and local memory limits remain.
+Independent input limits don't throttle an advertised output maximum.
+
+Android may stop a job; no wake is promised after force-stop. No automatic
+retry of a claimed wake, no second alarm or new permission. Repeated attempts
+to arm alarms from a wake, unresolved writes and repeated denied actions
+retain guards. So do one-shot admission, scope checks, approvals, user goal
+rounds, local deadlines, command limits, idle detection, and bounded memory
+(128 KiB SSE line, 16 MiB reply, 24 KiB tool excerpt). Normal transient retry
+backoff is bounded to avoid unbounded requests; ambiguous timeouts are not
+automatically resent. Alarm Resume does not enable an authenticated browser.
+
+**Checks.** Against the parent, a nine-request, sixteen-tool wake ended
+Unknown; a socket timeout showed the screenshot sentence; repeat 503 had
+no Resume; typed alarm rows were missing; Stop could not resume; OpenRouter
+invented 12,000 tokens and Anthropic sent 8,192 instead of 48,000. The
+stream fixture recorded a 600-second absolute deadline. Cold host and
+subsecond idle tests also showed timing noise, not counted as regression
+evidence. Kotlin host overlays use SDK 28 Robolectric, fake providers and
+loopback only. Matching serialized message prefixes and a captured OpenAI
+POST check alarm appends; the actual permitted tools can differ on a wake.
+This is not a billed cache measurement. Native MessageList renders inspected
+at 360×720 dark and 720×360 light, including the Details sheet and dismissal.
+No phone, real provider, remote evaluation, CI, signed-in access or APK.
+
+The isolated cold-reopen fixture passed six consecutive runs after removing
+overlap between the old, cold and reopened runtimes; an earlier overlapping
+fixture had timed out once in the mixed suite. Other checks: 107/107 loop,
+journal, action-boundary and retry controls; 9/9 idle tests on rerun. Existing
+Robolectric database close warnings were observed. Combined CI and review
+are separate gates.

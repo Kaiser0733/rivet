@@ -1,5 +1,9 @@
 package com.kaiser.rivet.provider
 
+import com.kaiser.rivet.alarm.AlarmTicket
+import com.kaiser.rivet.alarm.AlarmPermit
+import com.kaiser.rivet.agent.AutonomyMode
+import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentLoop
 import com.kaiser.rivet.agent.AgentApprovalRequest
@@ -17,6 +21,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -117,8 +122,30 @@ class OpenAiCompatibleClientTest {
         assertTrue(manualBody.contains("\"max_completion_tokens\":4096"))
     }
 
-    @Test fun trustedOpenRouterOutputReserveMatchesTheSentCompletionCap() = runTest {
-        for ((capacity, outputLimit) in listOf(4096 to null, 16384 to null, 100000 to null, 16384 to 500)) {
+    @Test fun landingAnAlarmAppendsWithoutRewritingTheSentPrefix() = runTest {
+        val selected = config()
+        val client = OpenAiCompatibleClient(selected, "key")
+        val start = listOf(AgentMessage.user("Check my run"), AgentMessage.assistant("Alarm saved."))
+        val wake = AlarmTicket(AlarmPermit("chat", ComposerRoutePin("p", "m", "k"), null, "p", AutonomyMode.Ask),
+            10_000L, "UTC", "See current step", "scope", null, null).event(13_000L)
+        suspend fun body(history: List<AgentMessage>): String {
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n" +
+                    "data: [DONE]\n\n"))
+            client.streamAgent(AgentRequest(selected.model, history, "Stable rules.", ReasoningLevel.Default,
+                listOf(AgentToolDefinition("status", "Observe progress", buildJsonObject {})))) {}
+            return server.takeRequest().body.readUtf8()
+        }
+        val before = body(start)
+        val after = body(start + wake)
+        val end = "],\"tools\":"
+        assertTrue(before.contains(end) && after.contains("See current step"))
+        assertTrue(after.startsWith(before.substringBefore(end) + ","))
+        assertEquals(before.substringAfter(end), after.substringAfter(end))
+    }
+
+    @Test fun openRouterSendsOnlyPublishedLimitsNotThePlanningReserve() = runTest {
+        for ((capacity, outputLimit) in listOf(4096 to null, 16384 to null, 100000 to null, 16384 to 500, 256000 to 48000)) {
             val base = config(ProviderType.OpenRouter)
             val selected = base.copy(modelContextLimit = ModelContextLimit(base.model, base.baseUrl, capacity, outputLimit))
             val reserve = com.kaiser.rivet.agent.ContextBudget.assess(selected, null,
@@ -128,7 +155,12 @@ class OpenAiCompatibleClientTest {
                     "data: [DONE]\n\n"))
             OpenAiCompatibleClient(selected, "key").streamAgent(
                 AgentRequest(selected.model, emptyList(), "", ReasoningLevel.Default, emptyList())) {}
-            assertTrue(server.takeRequest().body.readUtf8().contains("\"max_completion_tokens\":$reserve"))
+            val wire = server.takeRequest().body.readUtf8()
+            if (outputLimit == null) assertFalse(wire.contains("max_completion_tokens"))
+            else {
+                assertEquals(outputLimit, reserve)
+                assertTrue(wire.contains("\"max_completion_tokens\":$reserve"))
+            }
         }
     }
 

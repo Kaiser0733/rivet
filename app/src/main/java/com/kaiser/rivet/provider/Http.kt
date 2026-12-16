@@ -374,6 +374,9 @@ internal suspend fun OkHttpClient.sseWithProgress(
     val isolated = reply != null || context[SingleAttempt] != null
     val call = if (request.body != null) SingleAttempt.call(this@sseWithProgress, request, isolated)
         else newCall(request)
+    // Do not cut off a healthy stream at the shared client's absolute deadline.
+    // The watchdog below still catches stalled headers, sockets and empty keep-alives.
+    if (callTimeoutMillis == http.callTimeoutMillis) call.timeout().clearTimeout()
     // The read loop alone cannot notice missing headers, a silent socket or a
     // partial line. Race it with one cancellable timer, not a timer per token.
     val terminal = AtomicBoolean(false)

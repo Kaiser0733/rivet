@@ -75,6 +75,7 @@ class AgentActivityProjection {
             AgentRole.Tool -> null
             AgentRole.Context -> message.validatedContext()?.let { context ->
                 when {
+                    context.kind == com.kaiser.rivet.alarm.ALARM_CONTEXT -> AgentConversationItem.Message(message)
                     context.kind == MemoryProposalDeclined.KIND ->
                         AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE)
                     CompactionNotice.isNotice(context.kind) ->

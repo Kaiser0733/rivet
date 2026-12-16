@@ -2,6 +2,7 @@ package com.kaiser.rivet.alarm
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AutonomyMode
@@ -161,6 +162,11 @@ class AlarmDeliveryTest {
             assertEquals(selected, db.load().id)
             assertTrue(db.load().messages.isEmpty())
             val wake = calls.last()
+            val before = calls[1].messages
+            val codec = kotlinx.serialization.builtins.ListSerializer(AgentMessage.serializer())
+            val json = kotlinx.serialization.json.Json
+            assertArrayEquals(json.encodeToString(codec, before).toByteArray(),
+                json.encodeToString(codec, wake.messages.take(before.size)).toByteArray())
             assertEquals("small-model", wake.model)
             assertEquals(1, wake.messages.count { it.isHumanUserTurn })
             assertEquals(1, wake.messages.count { it.provenance == MessageProvenance.Observation &&
@@ -301,7 +307,7 @@ class AlarmDeliveryTest {
             saved.takeLast(3).map { it.text })
     }
 
-    @Test fun stopDuringAHeavyReplyRevokesTheClaimAndIgnoresLateCallbacks() = fixture {
+    @Test fun stopDuringAHeavyReplyBlocksAutomaticReplayButAllowsExplicitResume() = fixture {
         ticket = ticket.makeDue(db)
         val sending = CompletableDeferred<Unit>()
         reply = { sending.complete(Unit); awaitCancellation() }
@@ -315,9 +321,15 @@ class AlarmDeliveryTest {
         assertEquals(3, calls.size)
         assertFalse(vm.uiState.value.streaming)
         assertFalse(vm.retryInterruptedTurn())
+        val row = vm.uiState.value
+        assertEquals("ResumeAlarm", row.errorAction?.name)
+        reply = { AgentResponse("Explicitly resumed.") }
+        vm.retryVisibleFailure(row)
+        vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Explicitly resumed." }
+        assertEquals(4, calls.size)
     }
 
-    @Test fun serverErrorWithRetryAfterDoesNotSendAnotherRequestOrOfferHumanRetry() = fixture {
+    @Test fun serverErrorWithRetryAfterDoesNotSendAnotherRequestOrReplayHumanPrompt() = fixture {
         ticket = ticket.makeDue(db)
         reply = { throw ProviderError.Server(503, retryAfterMs = 0) }
         assertFalse(run())
@@ -362,16 +374,129 @@ class AlarmDeliveryTest {
         assertEquals(2, calls.size)
     }
 
-    @Test fun coldJobNeverArmsAnotherAlarmOrGetsAHiddenSeventhRequest() = fixture {
+    @Test fun coldWakeTimeoutReopensWithReceiptAndResumesOnlyOnTap() = fixture {
+        ticket = ticket.makeDue(db)
+        val cold = SessionRunRegistry(app)
+        vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+        registry.scope.coroutineContext[Job]?.cancelAndJoin()
+        reply = { throw ProviderError.Timeout() }
+        try {
+            assertFalse(run(runs = cold))
+            assertFalse(run(runs = cold))
+        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+        val reopened = SessionRunRegistry(app)
+        try {
+            val chat = ChatViewModel(app, reopened.sessions, source, { _, _ -> this }, runRegistry = reopened)
+            try {
+                suspend fun awaitPhase(phase: String, ready: (com.kaiser.rivet.chat.ChatUiState) -> Boolean) =
+                    kotlinx.coroutines.withTimeoutOrNull(10_000) { chat.uiState.first { ready(it) } }
+                        ?: error("$phase: calls=" + calls.size + " phase=" + alarms.read(ticket.session)?.phase +
+                            " ready=" + chat.uiState.value.ready + " error=" + chat.uiState.value.error +
+                            " action=" + chat.uiState.value.errorAction + " streaming=" + chat.uiState.value.streaming)
+                val row = awaitPhase("open") { it.ready && !it.projectLoading && it.error != null }
+                assertEquals("ResumeAlarm", row.errorAction?.name)
+                assertTrue("calls=1 returned=0" in row.errorDetails.orEmpty())
+                assertEquals(3, calls.size)
+                reply = { AgentResponse("Saved after reopening.") }
+                chat.retryVisibleFailure(row)
+                awaitPhase("resume") { !it.streaming && it.messages.lastOrNull()?.text == "Saved after reopening." }
+                assertEquals(4, calls.size)
+                assertEquals(1, db.load(ticket.session).messages.count { it.internalContext?.kind == ALARM_CONTEXT })
+            } finally { chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
+        } finally {
+            reopened.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test fun progressingWakePassesSixRequestsAndTwelveActions() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = {
+            if (calls.size > 10) AgentResponse("All checks complete.") else AgentResponse(toolCalls =
+                listOf("a", "b").map { key -> AgentToolCall("$key-${calls.size}", "browser_status", "{}") })
+        }
+        assertFalse(run())
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        assertEquals(11, calls.size)
+        assertEquals(16, calls.last().messages.flatMap { it.toolResults }.count { it.callId.contains("-") })
+        assertEquals("All checks complete.", db.load(ticket.session).messages.last().text)
+    }
+
+    @Test fun wakeFailureCanBeResumedTwiceWithoutDuplicatingAnEventOrToolResult() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { when (calls.size) {
+            3 -> AgentResponse(toolCalls = listOf(AgentToolCall("seen", "browser_status", "{}")))
+            4, 5 -> throw ProviderError.Server(503, detail = "test-key", retryAfterMs = 0)
+            else -> AgentResponse("Done.")
+        } }
+        assertFalse(run())
+        repeat(2) { attempt ->
+            val shown = vm.uiState.value
+            assertTrue(shown.error.orEmpty(), "503" in shown.error.orEmpty())
+            assertFalse("test-key" in shown.error.orEmpty() + shown.errorDetails.orEmpty())
+            assertNotNull(shown.errorDetails)
+            assertEquals("ResumeAlarm", shown.errorAction?.name)
+            assertFalse(run())
+            assertEquals(4 + attempt, calls.size)
+            vm.retryVisibleFailure(shown)
+            vm.retryVisibleFailure(shown)
+            vm.uiState.first { !it.streaming && calls.size >= 5 + attempt }
+            registry.activeRuns.first { it.isEmpty() }
+            assertEquals(5 + attempt, calls.size)
+            val resume = calls.last()
+            assertEquals(1, resume.messages.count { it.provenance == MessageProvenance.Observation && "AI alarm" in it.text })
+            assertEquals(1, resume.messages.flatMap { it.toolResults }.count { it.callId == "seen" })
+            assertTrue(resume.tools.none { it.name == AlarmTool.NAME || it.name == "phone_shot" })
+        }
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        val restored = db.load(ticket.session).messages
+        assertEquals(1, restored.count { it.internalContext?.kind == ALARM_CONTEXT })
+        assertEquals("Done.", restored.last().text)
+    }
+
+    @Test fun rawTimeoutDoesNotBecomeUnexplainedDismissOnlyFailure() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { throw java.net.SocketTimeoutException("untrusted body test-key") }
+        assertFalse(run())
+        val failure = vm.uiState.value
+        assertTrue(failure.error.orEmpty(), "time" in failure.error.orEmpty())
+        assertTrue("SocketTimeoutException" in failure.errorDetails.orEmpty())
+        assertFalse("untrusted body" in failure.error.orEmpty() + failure.errorDetails.orEmpty())
+        assertEquals("ResumeAlarm", failure.errorAction?.name)
+        config = config.copy(baseUrl = "https://another.invalid/v1")
+        vm.retryVisibleFailure(failure)
+        vm.uiState.first { !it.streaming && it.error != failure.error }
+        registry.activeRuns.first { it.isEmpty() }
+        assertEquals(3, calls.size)
+    }
+
+    @Test fun secondWakeAppendsAnotherTypedEventAndBothSurviveReopen() = fixture {
+        ticket = ticket.makeDue(db)
+        assertFalse(run())
+        val first = db.load(ticket.session).messages
+        val next = ticket.copy(id = java.util.UUID.randomUUID().toString(), due = System.currentTimeMillis() + 60_000,
+            message = "Second wake.")
+        assertNull(alarms.arm(next))
+        ticket = next.makeDue(db)
+        assertFalse(run())
+        val restored = db.transcriptBefore(ticket.session).messages
+        val events = restored.filter { it.internalContext?.kind == ALARM_CONTEXT }
+        assertEquals(2, events.size)
+        assertTrue("Check the notebook" in events[0].internalContext!!.content)
+        assertTrue("Second wake." in events[1].internalContext!!.content)
+        assertEquals(first, db.load(ticket.session).messages.take(first.size))
+        assertEquals(1, restored.count { it.isHumanUserTurn })
+    }
+
+    @Test fun coldJobNeverLoopsOnRearmingAnAlarmItCannotUse() = fixture {
         ticket = ticket.makeDue(db)
         reply = { AgentResponse(toolCalls = listOf(AgentToolCall("again-${calls.size}", AlarmTool.NAME,
             """{"time":"1hr","message":"keep going"}"""))) }
         assertFalse(run())
-        assertEquals(2 + MAX_WAKE_REQUESTS, calls.size)
+        assertEquals(4, calls.size)
         assertTrue(alarms.pending().isEmpty())
         val results = db.load(ticket.session).messages.dropWhile { it.internalContext?.kind != ALARM_CONTEXT }
             .flatMap { it.toolResults }
-        assertEquals(MAX_WAKE_REQUESTS, results.size)
+        assertEquals(1, results.size)
         assertTrue(results.toString(), results.all { it.name == AlarmTool.NAME && it.summary.startsWith("Stopped") })
         assertTrue(results.first().error)
     }
@@ -416,6 +541,9 @@ class AlarmDeliveryTest {
         assertFalse(run())
         assertFalse(vm.retryInterruptedTurn())
         assertEquals(3, calls.size)
+        val state = vm.uiState.value
+        assertEquals("ResumeAlarm", state.errorAction?.name)
+        assertTrue("stop=cancelled" in state.errorDetails.orEmpty())
     }
 
     @Test fun firstAutomaticGoalRoundMayReserveOnlyTheFollowingRound() = fixture(newGoalRounds = 2) {

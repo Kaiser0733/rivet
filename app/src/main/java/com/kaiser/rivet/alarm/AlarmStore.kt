@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
+import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.storage.CodingSessions
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,6 +95,31 @@ internal class AlarmStore(
     }
 
     suspend fun read(session: String) = sessions.readAlarmDatabase { slot(it, session) }
+
+    // Foreground Resume can reclaim the very same unfinished turn, never queue a fresh alarm.
+    suspend fun reclaim(expected: AlarmSlot, messages: List<AgentMessage>): Boolean =
+        sessions.withAlarmDatabase { db ->
+            val ticket = expected.ticket ?: return@withAlarmDatabase false
+            val eventId = expected.receipt.claimEventId ?: return@withAlarmDatabase false
+            val index = messages.indexOfLast { it.role == AgentRole.User || it.internalContext?.kind == ALARM_CONTEXT }
+            val wake = messages.getOrNull(index) ?: return@withAlarmDatabase false
+            if (ticket.probe || expected.phase != AlarmPhase.Unknown || expected.receipt.replyEventId != null ||
+                slot(db, ticket.session) != expected || !matches(db, ticket.permit) ||
+                wake.validatedContext()?.kind != ALARM_CONTEXT ||
+                messages.drop(index + 1).any { it.role == AgentRole.Assistant && !it.interrupted &&
+                    it.toolCalls.isEmpty() && it.text.isNotBlank() }) return@withAlarmDatabase false
+            val matchesTail = db.rawQuery(
+                "SELECT 1 FROM events WHERE session_id=? AND id=? AND payload=? " +
+                    "AND id=(SELECT id FROM events WHERE session_id=? ORDER BY id DESC LIMIT 1 OFFSET ?) " +
+                    "AND NOT EXISTS (SELECT 1 FROM composer_inbox WHERE session_id=?)",
+                arrayOf(ticket.session, eventId.toString(), Json.encodeToString(AgentMessage.serializer(), wake),
+                    ticket.session, (messages.lastIndex - index).toString(), ticket.session),
+            ).use { it.moveToFirst() }
+            if (!matchesTail) return@withAlarmDatabase false
+            write(db, expected.copy(phase = AlarmPhase.Claimed, updated = System.currentTimeMillis(),
+                process = process, result = "Resumed from chat.", receipt = expected.receipt.copy(stop = null)))
+            true
+        }
 
     suspend fun trial() = sessions.withAlarmDatabase { db -> get(db, TRIAL)?.let { slot(db, it) } }
 

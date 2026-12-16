@@ -39,6 +39,21 @@ class ThinkingIdleJiTTest {
         }
     }
 
+    @Test fun progressingStreamHasAnIdleWatchdogNotATenMinuteLifetime() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(stream().setBody("data: [DONE]\n"))
+            server.start()
+            val lifetime = java.util.concurrent.atomic.AtomicLong(-1)
+            val client = http.newBuilder().addInterceptor { chain ->
+                lifetime.set(chain.call().timeout().timeoutNanos())
+                chain.proceed(chain.request())
+            }.build()
+            client.sse(post(server)) {}
+            assertEquals(0L, lifetime.get())
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun thinkingWithoutResponseHeadersExpires() =
         idle(stream().setBody("data: [DONE]\n").setHeadersDelay(2, SECONDS))
 

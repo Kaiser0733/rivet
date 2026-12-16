@@ -89,7 +89,7 @@ class AnthropicClientTest {
     }
 
     @Test
-    fun smallListedAdaptiveWindowBoundsActualMaxTokensByQuarterItsInputLimit() = runTest {
+    fun independentInputWindowDoesNotThrottleThePublishedOutputMaximum() = runTest {
         server.enqueue(MockResponse().setBody(
             """{"data":[{"id":"claude-small-adaptive","max_input_tokens":4096,"max_tokens":128000,"capabilities":{"thinking":{"supported":true,"types":{"adaptive":{"supported":true}}}}}]}""",
         ))
@@ -97,14 +97,15 @@ class AnthropicClientTest {
         server.takeRequest()
         val selected = config().selectListedModel(listed).copy(reasoning = ReasoningLevel.High)
 
-        assertEquals(1_024, anthropicOutputCeiling(selected))
+        assertEquals(LimitSemantics.InputOnly, selected.resolveLimits().input.semantics)
+        assertEquals(128_000, anthropicOutputCeiling(selected))
         server.enqueue(MockResponse().setBody(finished("end_turn")))
         AnthropicClient(selected, "key").streamAgent(
             AgentRequest(selected.model, emptyList(), "", ReasoningLevel.High, emptyList()),
         ) {}
 
         val body = server.takeRequest().body.readUtf8()
-        assertTrue(body.contains("\"max_tokens\":1024"))
+        assertTrue(body.contains("\"max_tokens\":128000"))
         assertTrue(body.contains("\"thinking\":{\"type\":\"adaptive\"}"))
     }
 
@@ -252,7 +253,7 @@ class AnthropicClientTest {
     }
 
     @Test
-    fun olderModelUsesManualThinkingBudget() = runTest {
+    fun manualThinkingKeepsItsBudgetAndUsesTheProviderOutputMaximum() = runTest {
         server.enqueue(MockResponse().setBody(finished("end_turn")))
         val cfg = withThinking(config("claude-haiku-4-5-20251001"), adaptive = false)
         AnthropicClient(cfg, "key").streamAgent(
@@ -261,7 +262,7 @@ class AnthropicClientTest {
         val body = server.takeRequest().body.readUtf8()
         assertTrue(body.contains("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":32768}"))
         assertTrue(!body.contains("output_config"))
-        assertTrue(body.contains("\"max_tokens\":40960"))
+        assertTrue(body.contains("\"max_tokens\":64000"))
     }
 
     @Test

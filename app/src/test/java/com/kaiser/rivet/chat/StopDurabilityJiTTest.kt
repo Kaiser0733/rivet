@@ -51,14 +51,15 @@ class StopDurabilityJiTTest {
         Dispatchers.resetMain()
     }
 
-    private suspend fun open(text: String): ChatViewModel {
+    private suspend fun open(text: String, resume: Boolean = false): ChatViewModel {
         val config = ProviderConfig("test", ProviderType.Anthropic, "Test", "https://example.invalid", "claude-x")
         val provider = object : ProviderClient {
             override suspend fun listModels() = emptyList<ModelInfo>()
             override suspend fun testConnection() = TestResult(true, "Fixture")
             override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                              onDelta: (String) -> Unit): AgentResponse {
-                check(calls.incrementAndGet() == 1)
+                if (calls.incrementAndGet() == 2 && resume) return AgentResponse("Continued.")
+                check(calls.get() == 1)
                 try {
                     onReasoning(note)
                     if (text.isNotEmpty()) onDelta(text)
@@ -159,6 +160,26 @@ class StopDurabilityJiTTest {
 
     private fun <T> database(block: (android.database.sqlite.SQLiteDatabase) -> T) =
         app.openOrCreateDatabase("coding-sessions.db", Context.MODE_PRIVATE, null).use(block)
+
+    @Test fun deliberateResumeAfterStopKeepsOnePromptAndMakesOneMoreRequest() = runBlocking<Unit> {
+        val vm = open("Working", resume = true)
+        assertTrue(vm.send("Continue"))
+        withTimeout(15_000) {
+            reached.await()
+            vm.stop()
+            release.complete(Unit)
+            vm.runRegistry.activeRuns.first { it.isEmpty() }
+            val shown = vm.uiState.value
+            assertEquals("ResumeStopped", shown.errorAction?.name)
+            assertFalse(shown.interruptedTurn)
+            assertEquals(1, calls.get())
+            vm.retryVisibleFailure(shown)
+            vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Continued." }
+            vm.retryVisibleFailure(shown)
+            assertEquals(2, calls.get())
+            assertEquals(1, store.load(id).messages.count { it.text == "Continue" })
+        }
+    }
 
     @Test fun pendingSaveDoesNotReadAsThinkingOrLoseAnApproval() {
         assertEquals("Waiting for approval", liveStatusLabel("Stopping…", false, false, true))

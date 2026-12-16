@@ -5,6 +5,7 @@ import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.InternalContext
+import com.kaiser.rivet.agent.validatedContext
 import java.time.Instant
 import java.time.LocalTime
 import java.time.OffsetDateTime
@@ -12,11 +13,26 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 
 internal const val ALARM_CONTEXT = "model_alarm"
 internal const val DAY = 86_400_000L
-internal const val MAX_WAKE_REQUESTS = 6
+private const val NOTE = "Model's own note: "
+private const val LANDED = "Landed at: "
+
+internal data class AlarmBubble(val time: String?, val text: String)
+
+internal fun AgentMessage.alarmBubble(): AlarmBubble? {
+    val event = validatedContext()?.takeIf { it.kind == ALARM_CONTEXT } ?: return null
+    val note = event.content.substringAfter("\n$NOTE", "")
+    val text = runCatching { Json.decodeFromString<String>(note) }.getOrNull() ?: return null
+    val time = event.content.lineSequence().firstOrNull { it.startsWith(LANDED) }
+        ?.removePrefix(LANDED)?.toLongOrNull()?.let {
+            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+        }
+    return AlarmBubble(time, text)
+}
 
 @Serializable
 internal data class AlarmPermit(
@@ -49,10 +65,10 @@ internal data class AlarmTicket(
 
     fun event(at: Long): AgentMessage {
         val delay = ((at - due) / 1000).coerceAtLeast(0)
-        val text = "AI alarm · $timeLabel · ${delay}s late\n" +
+        val text = "AI alarm · $timeLabel · ${delay}s late\n$LANDED$at\n" +
             "If browser tools are available, only public HTTPS text works here. " +
             "No existing tabs or cookies. Report any action needing foreground review.\n" +
-            "Model's own note: ${JsonPrimitive(message)}"
+            "$NOTE${JsonPrimitive(message)}"
         return InternalContext(kind = ALARM_CONTEXT, workspaceId = permit.workspace,
             content = text, digest = InternalContext.digest(text)).event()
     }

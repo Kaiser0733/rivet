@@ -475,9 +475,13 @@ internal fun anthropicOutputCeiling(config: ProviderConfig): Int {
         else -> DEFAULT_OUTPUT_TOKENS
     }
     val outputLimit = config.resolvedMaxOutputTokens()
-    val inputWindowOutputCap = config.trustedInputLimitTokens()?.let { maxOf(1, it / 4) }
-    val actualMaximum = listOfNotNull(outputLimit, inputWindowOutputCap).minOrNull()
-    return actualMaximum?.let { minOf(legacyCeiling, it) } ?: legacyCeiling
+    // The Messages API requires max_tokens. Fall back only when there is no trusted maximum.
+    val requested = config.requestOutputLimit() ?: minOf(legacyCeiling, outputLimit ?: legacyCeiling)
+    val limits = config.resolveLimits()
+    // A tight combined window must have room for both tool schemas and history.
+    if (!limits.windowKnown || limits.input.semantics == LimitSemantics.InputOnly) return requested
+    val window = limits.input.tokens
+    return if (requested > window / 2) maxOf(1, window / 4) else requested
 }
 
 // Manual budgets leave the existing 8K response allowance when possible and

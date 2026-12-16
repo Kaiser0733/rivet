@@ -237,8 +237,7 @@ internal suspend fun runAlarm(
     suspend fun deliver(): Boolean {
         val vm = runner(ticket)
         try {
-            val retry = withTimeoutOrNull(8 * 60_000L) { vm.resumeAlarm(ticket, network) }
-                ?: (alarms.read(ticket.session)?.pending == ticket)
+            val retry = vm.resumeAlarm(ticket, network)
             if (!retry) withContext(Dispatchers.IO) {
                 AndroidAlarmScheduler(app).cancel(ticket, includeJob = fromTimer)
             }

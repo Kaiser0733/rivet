@@ -182,6 +182,7 @@ import com.kaiser.rivet.agent.AgentToolLifecycleStage
 import com.kaiser.rivet.chat.ChatUiState
 import com.kaiser.rivet.chat.transcriptKey
 import com.kaiser.rivet.chat.ChatErrorAction
+import com.kaiser.rivet.alarm.alarmBubble
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProjectBindingState
 import com.kaiser.rivet.chat.PROJECT_ACCESS_LOST_MESSAGE
@@ -715,7 +716,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     val turnItems = remember(timeline) {
         timeline.map { entry ->
             val isUser = entry.item is AgentConversationItem.Message &&
-                entry.item.message.role == AgentRole.User
+                (entry.item.message.role == AgentRole.User || entry.item.message.alarmBubble() != null)
             val isAnswer = entry.item is AgentConversationItem.Message &&
                 entry.item.message.role == AgentRole.Assistant
             val isProcess = entry.item is AgentConversationItem.Activity
@@ -732,7 +733,15 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         segmentTurnItems(
             items = turnItems,
             isStreaming = streaming,
-            turnDurationsMs = state.turnDurationsMs,
+            turnDurationsMs = buildMap {
+                var human = 0
+                var visual = 0
+                for (row in turnItems) if (row.isUser) {
+                    val item = row.data.item as AgentConversationItem.Message
+                    if (item.message.role == AgentRole.User) state.turnDurationsMs[human++]?.let { put(visual, it) }
+                    visual++
+                }
+            },
             isInterruptedTurn = state.interruptedTurn,
             hasError = state.error != null,
         )
@@ -954,13 +963,20 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     if (showActivity) state.activity?.let { activity ->
                         rows.item { Text(activity, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
-                    state.notice?.let { notice -> rows.item { Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+                    state.notice?.let { notice -> rows.item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(notice, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (state.error == null && state.errorAction == ChatErrorAction.ResumeStopped)
+                                TextButton(onClick = onRetryTurn) { Text("Resume") }
+                        }
+                    } }
                     state.error?.let { error -> rows.item {
                         ErrorRow(error, onDismissError,
                             when (state.errorAction) {
                                 ChatErrorAction.OpenSettings -> "Open Settings"
                                 ChatErrorAction.ReviewFolder -> "Open Projects"
                                 ChatErrorAction.RetryProjectChanges -> "Try again"
+                                ChatErrorAction.ResumeAlarm, ChatErrorAction.ResumeStopped -> "Resume"
                                 ChatErrorAction.RetryTurn -> "Retry"
                                 ChatErrorAction.ShowDetails, null -> null
                             },
@@ -968,9 +984,10 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                                 ChatErrorAction.OpenSettings -> onOpenSettings
                                 ChatErrorAction.ReviewFolder -> onReviewFolder
                                 ChatErrorAction.RetryProjectChanges -> onRetryProjectChanges
+                                ChatErrorAction.ResumeAlarm, ChatErrorAction.ResumeStopped,
                                 ChatErrorAction.RetryTurn -> onRetryTurn
                                 ChatErrorAction.ShowDetails, null -> null
-                            }, details = state.errorDetails.takeIf { state.errorAction == ChatErrorAction.ShowDetails },
+                            }, details = state.errorDetails,
                             blockedReason = commandBusyReason(state.commandRunning), onDiscard = onDiscardProjectChanges.takeIf {
                                 state.errorAction == ChatErrorAction.RetryProjectChanges && !state.streaming &&
                                     !state.projectLoading && !state.recoveringProjectChanges && !state.undoing &&
@@ -1490,10 +1507,11 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
             ReasoningRow(shownReasoning, streaming = false, id = "thinking-$messageKey",
                 interrupted = message.interrupted)
         }
+        val alarm = remember(message) { message.alarmBubble() }
         val goalRound = message.goalRound
         if (goalRound != null) {
             GoalRoundRow(goalRound, messageKey)
-        } else if (message.role == AgentRole.User) {
+        } else if (message.role == AgentRole.User || alarm != null) {
             val display = remember(message) { message.userDisplay() }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
@@ -1503,7 +1521,11 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (display.text.isNotBlank()) Text(display.text, style = MaterialTheme.typography.bodyMedium)
+                        if (alarm != null) {
+                            Text(alarm.time?.let { "Alarm · $it" } ?: "Alarm",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(displaySafeText(alarm.text), style = MaterialTheme.typography.bodyMedium)
+                        } else if (display.text.isNotBlank()) Text(display.text, style = MaterialTheme.typography.bodyMedium)
                         display.videos.forEach { VideoAttachmentContent(it, Modifier.fillMaxWidth()) }
                         display.images.forEach { path ->
                             BrowserImage(ChatMarkdownBlock.Image("Shared image", path),

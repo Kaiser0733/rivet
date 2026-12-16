@@ -261,16 +261,12 @@ internal fun ProviderConfig.openRouterOutputCeiling(targetModel: String = model)
     if (type != ProviderType.OpenRouter) return null
     val known = trustedInputLimitTokens(targetModel) ?: return null
     val planned = minOf(known, maxOf(2048, minOf(12_000, known / 3)))
-    val cap = modelContextLimit?.takeIf { it.model == targetModel && it.baseUrl == baseUrl }
-        ?.maxOutputTokens?.takeIf { it > 0 }
-    return minOf(planned, cap ?: planned)
+    // This estimate reserves fit room only. Do not send it as a generation limit.
+    return requestOutputLimit(targetModel)?.coerceAtMost(maxOf(1, known / 2)) ?: planned
 }
 
 /** The value to put on the wire, gated by where it came from. */
 internal fun ProviderConfig.requestOutputLimit(targetModel: String = model): Int? {
-    if (type == ProviderType.OpenRouter && manualMaxOutputForModel(targetModel) == null) {
-        return openRouterOutputCeiling(targetModel)
-    }
     val output = resolveLimits(targetModel).output ?: return null
     val trusted = output.source == LimitSource.Manual ||
         output.source == LimitSource.Provider ||
