@@ -1,5 +1,6 @@
 package com.kaiser.rivet.ui.chess
 
+import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -23,22 +24,31 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
+@LooperMode(LooperMode.Mode.PAUSED)
 @Config(sdk = [28], qualifiers = "w360dp-h720dp")
 class ChessScreenTest {
     @get:Rule val compose = createComposeRule()
 
     private val visible = mutableStateOf(true)
     private val approval = mutableStateOf(false)
-
     private fun label(text: String) = compose.onNodeWithText(text, substring = true)
-    private fun tap(text: String) = label(text).performScrollTo().performClick()
+    private fun tap(text: String) = label(text).assertIsDisplayed().performClick()
     private fun square(text: String) = compose.onNodeWithContentDescription(text)
+    private fun menu() = square("Game options").performClick()
+    private fun play() {
+        square("e2 · White pawn").performClick()
+        square("e4 · empty").performClick()
+    }
 
     private fun awaitUi(ready: () -> Boolean) {
         compose.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
             compose.waitForIdle()
             ready()
         }
@@ -47,7 +57,7 @@ class ChessScreenTest {
     private fun withGame(block: (ChessFixture, ChessViewModel) -> Unit) {
         ChessFixture().use { fixture ->
             runBlocking { fixture.save() }
-            val model = ChessViewModel(SavedStateHandle(), fixture.api)
+            val model = ChessViewModel(SavedStateHandle(), fixture.api, timeout = 30_000)
             try {
                 compose.setContent {
                     if (visible.value) RivetTheme {
@@ -57,12 +67,8 @@ class ChessScreenTest {
                 }
                 awaitUi { model.state.value.accounts.isNotEmpty() }
                 tap("Chess API")
-                tap("Demo")
+                label("Demo").performScrollTo().performClick()
                 awaitUi { model.state.value.opponent != null }
-                square("e2 · White pawn").performScrollTo().performClick()
-                square("e4 · empty").performClick()
-                awaitUi { model.state.value.canAsk }
-                label("Price unknown").performScrollTo().assertIsDisplayed()
                 assertEquals(0, fixture.server.requestCount)
                 block(fixture, model)
             } finally {
@@ -73,54 +79,69 @@ class ChessScreenTest {
         }
     }
 
-    @Test fun localBoardCommandsAndModelRequestNeverTriggerAnUnconfirmedPost() = withGame { f, model ->
+    @Test fun inspectLocallyThenPlayAndReopenWithoutSendingAgain() = withGame { f, model ->
+        menu()
         tap("Position")
-        label("FEN:").performScrollTo().assertIsDisplayed()
-        label("Legal:").performScrollTo().assertIsDisplayed()
-        label("Captures:").performScrollTo().assertIsDisplayed()
-        label("Threats:").performScrollTo().assertIsDisplayed()
+        for (line in listOf("FEN:", "Legal:", "Captures:", "Threats:")) {
+            label(line).performScrollTo().assertIsDisplayed()
+        }
         assertEquals(0, f.server.requestCount)
-        f.server.enqueue(moveResponse("?threats"))
-        tap("Ask for one move")
-        awaitUi { !model.state.value.busy && model.state.value.board.attempts == 1 }
-        assertEquals(1, f.server.requestCount)
-        assertEquals(1, model.state.value.board.game.moves.size)
+        tap("Done")
         f.server.enqueue(moveResponse())
-        tap("Send threats")
+        play()
         awaitUi { model.state.value.board.game.moves.size == 2 }
-        assertEquals(2, f.server.requestCount)
-        assertTrue(f.server.takeRequest().body.readUtf8().contains("Threats:"))
-        assertTrue(f.server.takeRequest().body.readUtf8().contains("?threats:"))
-    }
-
-    @Test fun onlyAnExplicitApiMovePostsAndReopeningPreservesTheBoard() = withGame { f, model ->
-        f.server.enqueue(moveResponse())
-        tap("Ask for one move")
-        awaitUi { model.state.value.board.game.moves.size == 2 }
-        square("e5 · Black pawn").performScrollTo().assertIsDisplayed()
-        label("Return to task").performClick()
+        square("e5 · Black pawn").assertIsDisplayed()
+        tap("Return to task")
         compose.waitForIdle()
         compose.runOnIdle { visible.value = true }
         square("e5 · Black pawn").assertIsDisplayed()
         assertEquals(1, f.server.requestCount)
+        menu()
         tap("New game")
-        label("Start over").performClick()
+        tap("Start over")
         square("e2 · White pawn").assertIsDisplayed()
         assertEquals(1, f.server.requestCount)
     }
 
-    @Test fun approvalCancelsOnlyTheGameAndRequiresAnotherTapAfterReturning() = withGame { f, model ->
+    @Test fun approvalPausesTheGameAndDoesNotPostOnReturn() = withGame { f, model ->
         f.server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        tap("Ask for one move")
+        play()
         awaitUi { f.server.requestCount == 1 }
         compose.runOnIdle { approval.value = true }
         awaitUi { !model.state.value.busy }
-        label("Review approval").performClick()
+        tap("Review approval")
         compose.waitForIdle()
         compose.runOnIdle { approval.value = false; visible.value = true }
-        label("Retry move").performScrollTo().assertIsDisplayed()
+        label("Retry").assertIsDisplayed()
         assertTrue(model.state.value.canAsk)
         assertEquals(1, model.state.value.board.attempts)
         assertEquals(1, f.server.requestCount)
+    }
+
+    @Test fun timeoutKeepsThePositionAndRetryPlaysOnce() = withGame { f, model ->
+        f.server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        play()
+        awaitUi { f.server.requestCount == 1 }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
+        awaitUi { model.state.value.canAsk }
+        label("timed out").assertIsDisplayed()
+        square("e4 · White pawn").assertIsDisplayed()
+        f.server.enqueue(moveResponse())
+        tap("Retry")
+        awaitUi { model.state.value.board.game.moves.size == 2 }
+        assertEquals(listOf("e2e4", "e7e5"), model.state.value.board.game.moves.map { it.uci })
+        assertEquals(2, f.server.requestCount)
+    }
+
+    @Test fun resignClosesTheGameAndNewGameClearsItsResult() = withGame { f, model ->
+        menu()
+        tap("Resign")
+        compose.onNodeWithText("Resign").performClick()
+        awaitUi { !model.state.value.playing }
+        label("resigned").assertIsDisplayed()
+        tap("New game")
+        tap("Start over")
+        label("White to move").assertIsDisplayed()
+        assertEquals(0, f.server.requestCount)
     }
 }

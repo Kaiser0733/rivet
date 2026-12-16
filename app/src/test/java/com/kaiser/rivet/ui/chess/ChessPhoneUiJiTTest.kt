@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,12 +17,13 @@ import androidx.compose.ui.unit.Density
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chess.ChessFixture
+import com.kaiser.rivet.chess.moveResponse
 import com.kaiser.rivet.provider.ModelInfo
 import com.kaiser.rivet.ui.RivetTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Rule
@@ -51,51 +53,73 @@ class ChessPhoneUiJiTTest {
         assertEquals(0, fixture.server.requestCount)
     }
 
-    @Test fun firstMoveBudgetIsVisibleBeforeAnyPaidRequest() = openChess { fixture, model ->
+    @Test fun pickingOnceStartsExactlyOneReplyAfterWhiteMoves() = openChess { fixture, model ->
+        fixture.server.enqueue(moveResponse())
+        compose.onNodeWithText("automatically", substring = true).assertIsDisplayed()
         selectFixture()
         awaitUi { model.state.value.opponent != null }
-        compose.onNodeWithContentDescription("e2 · White pawn").performClick()
-        compose.onNodeWithContentDescription("e4 · empty").performClick()
-        awaitUi { model.state.value.canAsk }
-        compose.onNodeWithText("Up to 1024 output tokens", substring = true).performScrollTo().assertIsDisplayed()
         assertEquals(0, fixture.server.requestCount)
+        whiteMove()
+        compose.onNodeWithText("Ask for one move").assertDoesNotExist()
+        compose.onNodeWithText("output tokens", substring = true).assertDoesNotExist()
+        awaitUi { model.state.value.board.game.moves.size == 2 }
+        compose.onNodeWithContentDescription("e5 · Black pawn").assertIsDisplayed()
+        assertEquals(1, fixture.server.requestCount)
     }
 
-    @Test fun boardIsFirstAndRequestTermsRemainReachableWithLargerText() = openChess(large = true) { fixture, model ->
+    @Test fun largerTextLeavesTheBoardAndControlsReachable() = openChess(large = true) { fixture, model ->
         selectFixture()
         awaitUi { model.state.value.opponent != null }
         compose.onNodeWithText("White to move").assertIsDisplayed()
-        compose.onNodeWithContentDescription("e2 · White pawn").assertIsDisplayed().performClick()
-        compose.onNodeWithContentDescription("e4 · empty").assertIsDisplayed().performClick()
-        awaitUi { model.state.value.canAsk }
-        compose.onNodeWithText("Ask for one move").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Request details").performScrollTo().performClick()
-        compose.onNodeWithText("Price unknown", substring = true).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("0/100 requests", substring = true).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Position", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("You").assertIsDisplayed()
+        val bounds = compose.onNodeWithTag("chess.board").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(bounds.width, bounds.height, 1f)
+        assertTrue(bounds.width > 0)
+        compose.onNodeWithContentDescription("a8 · Black rook").assertIsDisplayed()
+        compose.onNodeWithContentDescription("h1 · White rook").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Move list").performClick()
+        compose.onNodeWithText("Play your first move as White.").assertIsDisplayed()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithContentDescription("Game options").performClick()
+        compose.onNodeWithText("Position").performClick()
         compose.onNodeWithText("Legal:", substring = true).performScrollTo().assertIsDisplayed()
-        assertFalse(model.state.value.asking)
         assertEquals(0, fixture.server.requestCount)
     }
 
-    @Test fun switchCancelsWaitingInTheRealScreenAndRequiresANewTap() = openChess { fixture, model ->
-        fun tap(text: String) = compose.onNodeWithText(text).performScrollTo().performClick()
+    @Test fun switchStopsThePreviousTurnWithoutSendingItTwice() = openChess { fixture, model ->
         selectFixture()
         awaitUi { model.state.value.opponent != null }
-        compose.onNodeWithContentDescription("e2 · White pawn").performClick()
-        compose.onNodeWithContentDescription("e4 · empty").performClick()
-        awaitUi { model.state.value.canAsk }
         fixture.server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        tap("Ask for one move")
+        whiteMove()
         awaitUi { fixture.server.requestCount == 1 }
-        val swap = compose.onNodeWithText("Switch API").performScrollTo().assertIsEnabled()
-        swap.performClick()
+        compose.onNodeWithText("Thinking · ", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Game options").performClick()
+        compose.onNodeWithText("Switch opponent").assertIsEnabled().performClick()
         awaitUi { !model.state.value.busy && model.state.value.opponent == null }
         selectFixture()
         awaitUi { model.state.value.canAsk }
-        compose.onNodeWithContentDescription("e4 · White pawn").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Retry move · New API call").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("e4 · White pawn").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
         assertEquals(1, fixture.server.requestCount)
+    }
+
+    @Test fun cancelStopsTheClockAndLeavesTheMoveInPlace() = openChess { fixture, model ->
+        selectFixture()
+        awaitUi { model.state.value.opponent != null }
+        fixture.server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        whiteMove()
+        awaitUi { fixture.server.requestCount == 1 }
+        compose.onNodeWithText("Cancel").performClick()
+        awaitUi { model.state.value.canAsk }
+        compose.onNodeWithText("Thinking · ", substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("e4 · White pawn").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        assertEquals(1, fixture.server.requestCount)
+    }
+
+    private fun whiteMove() {
+        compose.onNodeWithContentDescription("e2 · White pawn").performClick()
+        compose.onNodeWithContentDescription("e4 · empty").performClick()
     }
 
     private fun awaitUi(ready: () -> Boolean) = compose.waitUntil(10_000) {

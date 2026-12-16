@@ -72,6 +72,17 @@ overlay for the final UI and fixtures. No full Gradle or lint verdict,
 handset, live provider, cache-rate, cost, signing or packaging claim.
 The combined branch still needs its own CI and review.
 
+# Full-board chess · 16 December 2026
+
+Choose the model once. White's legal move starts Black's turn; Cancel,
+Retry and Switch opponent keep the board. The player bars show captures
+and material. The board and the model's board-only PNG share original
+piece artwork. This supersedes the manual request card described below.
+
+[UI walk, parent failures and rendered layouts](docs/qa/h-chess-board.md).
+Tested with the matching turn implementation on the host, not on a phone
+or a live API.
+
 # H phone repair · chess scene · 16 December 2026
 
 Chess shows the board first at phone width, with a small turn chip and a single action for a model move. Fees remain visible before sending; request limits and position details are folded. Provider and model labels omit endpoint identity and distinguish matching names, without changing the selected route. Switch API during a request retains the board and leaves an explicit retry. [Behaviour and host evidence](docs/qa/h-chess-phone-ui.md).
