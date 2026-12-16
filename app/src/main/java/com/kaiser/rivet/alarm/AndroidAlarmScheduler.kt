@@ -49,6 +49,8 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
 
     override fun schedule(ticket: AlarmTicket, replace: Boolean) = register(ticket, replace) != null
 
+    override fun refreshSignal(ticket: AlarmTicket, replace: Boolean) = register(ticket, replace)
+
     private fun register(ticket: AlarmTicket, replace: Boolean): AlarmSignal? {
         val delay = (ticket.due - System.currentTimeMillis()).coerceAtLeast(0)
         val accepted = runCatching {

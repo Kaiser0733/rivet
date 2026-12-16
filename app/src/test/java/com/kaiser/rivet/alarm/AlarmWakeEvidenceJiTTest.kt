@@ -74,6 +74,23 @@ class AlarmWakeEvidenceJiTTest {
         withTimeout(5_000) { while ("timer+" !in list(ticket.permit)) delay(10) }
     }
 
+    @Test fun reconciledAlarmReportsTheGrantItActuallyUsedNotItsInitialFallback() = alarmProcessFixture {
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        val ticket = pending()
+        assertEquals(AlarmSignal.Inexact, store.read(ticket.session)?.receipt?.signal)
+        assertTrue(list(ticket.permit), "armed=Inexact" in list(ticket.permit))
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        store.reconcile()
+        assertEquals(ticket, store.read(ticket.session)?.pending)
+        assertEquals(ticket.jobId, jobs.single().id)
+        assertEquals(AlarmSignal.Exact, store.read(ticket.session)?.receipt?.signal)
+        assertTrue(list(ticket.permit), "armed=Exact" in list(ticket.permit))
+        ticket.makeDue(db)
+        store.reconcile()
+        assertEquals("Delivering must not overwrite the arm mode.", AlarmSignal.Exact,
+            store.read(ticket.session)?.receipt?.signal)
+    }
+
     @Test fun expeditedQuotaFailureLeavesTheOriginalJobAndOfflineWakeUnclaimed() = alarmProcessFixture {
         val ticket = pending().makeDue(db, 1_000)
         val scheduler = Shadow.extract<ShadowJobScheduler>(app.getSystemService(JobScheduler::class.java))

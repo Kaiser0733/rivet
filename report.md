@@ -540,6 +540,7 @@ journal, action-boundary and retry controls; 9/9 idle tests on rerun. Existing
 Robolectric database close warnings were observed. Combined CI and review
 are separate gates.
 
+
 ## Built-in WebView lifecycle · Dec 16
 
 Reviewed the renderer lifecycle against Android and Chromium documentation
@@ -586,6 +587,7 @@ cause. The fixture uses the inert renderer; phone logs are needed to
 distinguish this from a native Gecko crash or Android low-memory kill.
 Retest direct cold launch while built-in is selected on the same phone.
 No APK or device actions performed here.
+
 ## Current state in the composer
 
 The phone tester saw “Current state” briefly and then couldn't find it.
@@ -603,3 +605,67 @@ All 5 candidate Kotlin/JUnit checks passed, including native renders
 visually checked at 360×780 and 780×360 dp and a chat switch that cannot
 reveal the first chat's state. All 148 Python checks passed. No change
 to what Rivet records, no request to any service, and no phone or APK.
+
+### 16 December · alarm tool and Recents device follow-up
+
+**Observed on SM-A035F, Android 13.** On 14d56d3c the local alarm check
+reported Exact. With Home, the first receiver callback was +44s and
+the saved reply 752ms later. After a Recents swipe it was +140s and
+the saved reply 2,391ms later. The existing callback stamp is taken
+at receiver entry, before database work or model setup. Neither the
+provider nor the reply pipeline can account for those +140s. The phone
+report does not show whether the OS deferred the broadcast, started
+Rivet late, or how much cold startup preceded the callback. Process ID
+was absent immediately after swipe; that alone does not establish the
+package was force-stopped.
+
+Rivet requests `RTC_WAKEUP` with `setExactAndAllowWhileIdle` when Android
+allows it, otherwise an inexact timer, with a persistent JobScheduler
+fallback. It already requests the same job expedited from the timer
+receiver where eligible; it does not call the provider from the
+receiver. The reconciler now records the mode it actually registered
+after an exact-alarm grant or clock change, instead of stale initial
+mode. It keeps that mode once the deadline arrives. set_alarm names
+exact, approximate or job-only delivery rather than implying each is
+equivalent. A permission-grant fixture checks inexact → exact,
+same ticket, same fallback job, and no replacement past due.
+
+[Android's AlarmManager documentation](https://developer.android.com/reference/android/app/AlarmManager#setExactAndAllowWhileIdle(int,%20long,%20android.app.PendingIntent))
+explicitly allows throttled delivery even for that exact-while-idle API.
+[Android 13's battery restrictions](https://developer.android.com/about/versions/13/behavior-changes-all#battery-resource-utilization)
+can also block alarms or jobs; [Samsung documents deep sleep](https://www.samsung.com/us/support/answer/ANS10003442/)
+as blocking app background activity. These are possible influences, not
+diagnoses of this handset. Home or Recents removal can work with a
+persistent ticket; neither guarantees two minutes. A Settings Force
+Stop is different: do not promise wake until the app is relaunched,
+and [Android 15 also cancels PendingIntents](https://developer.android.com/about/versions/15/behavior-changes-all#stopped-state).
+No alarm-clock API masquerade, forced exemptions, or extra wake
+loop. The +140s outcome remains a failed timing target; no changed
+clock, extended threshold or host test turns it into a phone pass.
+
+**Offscreen tools.** Scope-bound read_file/list_processes, built-in
+public text (no cookies; no live tabs), and Basic Mode's permitted
+project commands retain their normal dispatch. A tool requiring an
+approval that Rivet can't display now persists a paired "not run"
+result, then stops before a follow-up POST and offers Resume in the
+chat. A swipe/timer/startup never presses Resume. Reopen and tap:
+the same wake continues, with completed results intact and fresh
+native review if the model still needs the action. A denied Termux
+never executes. Existing fresh review for Termux is not bypassed even
+with YOLO; review granted elsewhere never covers a wake's external
+command. The existing interactive built-in foreground browser is
+untouched. A wake, including its explicit Resume, does not inherit
+the signed-in WebView or get companion control. Interactive or
+private pages require the human to open them separately; the tool
+does not instruct the model to find another access path.
+
+**Device gate.** On the same SM-A035F, use separate Home and
+Recents-swipe runs, capture actual permission/arm mode, standby/battery
+state, target, broadcast/first process startup if available, job,
+claim, and saved-reply timestamps. Wait out the window without
+reopening. Record callback late separately from reply late. Do not
+treat a force-stop run as a supported wake. Separately: permit one
+public-text read and one harmless project command, verify Ask pauses
+without dispatch and Resume needs the existing review; verify a
+private/dynamic browser page is not opened by the wake. No private
+URLs, credentials, remote submits, APK, or quota tests.

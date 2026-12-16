@@ -208,24 +208,54 @@ class AlarmDeliveryTest {
         } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
     }
 
-    @Test fun coldTermuxRequestNeedsVisibleApprovalAndDoesNotHangTheWake() = fixture {
+    @Test fun offscreenTermuxPausesWithResumeAndASecondSystemCallbackDoesNotSend() = fixture {
         ticket = ticket.makeDue(db)
-        val cold = SessionRunRegistry(app)
+        reply = {
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(
+                AgentToolCall("terminal", "termux_command", """{"command":"pwd"}"""),
+            )) else AgentResponse("The terminal is unavailable.")
+        }
+        assertFalse(run())
+        assertNull(registry.approvals.pending.value)
+        assertTrue(calls[2].tools.none { it.name == "termux_command" })
+        val result = db.load(ticket.session).messages.flatMap { it.toolResults }.single { it.callId == "terminal" }
+        assertTrue(result.content, result.error && "alarm_review_required" in result.content)
+        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+        val blocked = vm.uiState.value
+        assertEquals("ResumeAlarm", blocked.errorAction?.name)
+        assertTrue(blocked.errorDetails.orEmpty(), "AlarmApprovalDeferred" in blocked.errorDetails.orEmpty())
+        assertFalse(run())
+        assertEquals(3, calls.size)
+        val foreground = app as com.kaiser.rivet.RivetApplication
         try {
+            foreground.phoneCapture.rivetResumed = true
             reply = {
-                if (calls.size == 3) AgentResponse(toolCalls = listOf(
-                    AgentToolCall("terminal", "termux_command", """{"command":"pwd"}"""),
-                )) else AgentResponse("Check from the open chat.")
+                if (calls.size == 4) AgentResponse(toolCalls = listOf(
+                    AgentToolCall("terminal-after-review", "termux_command", """{"command":"pwd"}"""),
+                )) else AgentResponse("No command ran.")
             }
-            assertFalse(run(runs = cold))
-            assertNull(cold.approvals.pending.value)
-            assertTrue(calls[2].tools.none { it.name == "termux_command" })
-            val result = calls.last().messages.flatMap { it.toolResults }.single { it.callId == "terminal" }
-            assertTrue(result.content, result.error && "alarm_review_required" in result.content)
-            assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
-            assertFalse(run(runs = cold))
+            vm.retryVisibleFailure(blocked)
+            val approval = vm.uiState.first { it.pendingApproval != null }.pendingApproval!!
+            assertTrue(calls.last().tools.any { it.name == "termux_command" })
+            assertEquals("terminal-after-review", approval.call.id)
             assertEquals(4, calls.size)
-        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+            vm.deny(approval.approvalToken)
+            vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "No command ran." }
+            assertEquals(5, calls.size)
+            val rows = db.load(ticket.session).messages
+            assertEquals(1, rows.count { it.internalContext?.kind == ALARM_CONTEXT })
+            val denied = rows.flatMap { it.toolResults }.single { it.callId == "terminal-after-review" }
+            assertTrue(denied.content, denied.error && "denied" in denied.content)
+        } finally {
+            foreground.phoneCapture.rivetResumed = false
+        }
+    }
+
+    @Test fun modelKnowsWhenAndroidAcceptedTheExactTimer() = fixture {
+        val saved = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmSignal.Exact, saved.receipt.signal)
+        val result = db.load(ticket.session).messages.flatMap { it.toolResults }.single { it.callId == "wake" }
+        assertTrue(result.content, "Exact timer requested. Android can still delay it while idle." in result.content)
     }
 
     @Test fun interruptedFollowUpDistinguishesAToolResponseFromASavedAnswer() = fixture {

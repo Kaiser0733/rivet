@@ -14,6 +14,10 @@ import kotlinx.serialization.json.Json
 internal interface AlarmScheduler {
     fun schedule(ticket: AlarmTicket, replace: Boolean = false): Boolean
     fun register(ticket: AlarmTicket): AlarmSignal? = if (schedule(ticket)) AlarmSignal.JobOnly else null
+    fun refreshSignal(ticket: AlarmTicket, replace: Boolean): AlarmSignal? {
+        schedule(ticket, replace)
+        return null
+    }
     fun cancel(ticket: AlarmTicket, includeJob: Boolean = true)
 }
 
@@ -239,8 +243,13 @@ internal class AlarmStore(
                             else "Rivet closed after starting. The request may have been billed. No retry."))
                 }
                 val ticket = row.pending ?: continue
-                if (matches(db, ticket.permit)) scheduler.schedule(ticket, clockChanged)
-                else {
+                if (matches(db, ticket.permit)) {
+                    val beforeDue = System.currentTimeMillis() < ticket.due
+                    val signal = scheduler.refreshSignal(ticket, clockChanged)
+                    if (beforeDue && signal != null && signal != row.receipt.signal && System.currentTimeMillis() < ticket.due) {
+                        write(db, row.copy(receipt = row.receipt.copy(signal = signal)))
+                    }
+                } else {
                     revoke(db, ticket.session)
                     scheduler.cancel(ticket)
                 }

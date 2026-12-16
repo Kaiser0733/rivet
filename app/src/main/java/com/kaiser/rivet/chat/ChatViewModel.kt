@@ -3875,6 +3875,7 @@ class ChatViewModel internal constructor(
                 val effectsVerified = !retryingInterrupted || if (usesProjectJournal) {
                     currentSessionRun()?.ownsActionJournal == true
                 } else localReceipts?.ownsActionJournal == true
+                var wakeNeedsReview = false
                 val actionAuthority = ActionAuthority(ownsLiveRun, ::dataScopeIsCurrent,
                     canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true,
                     unavailableToolCode = { name ->
@@ -3883,7 +3884,8 @@ class ChatViewModel internal constructor(
                                 "browser_manual_only"
                             alarm?.probe == false && (name in BrowserTools.NAMES || name == "open_url" ||
                                 name == "phone_shot") -> "browser_foreground_required"
-                            alarm?.probe == false && name == "termux_command" -> "alarm_review_required"
+                            alarm?.probe == false && !chatOnly && snapshot.config.type != ProviderType.Local &&
+                                name == "termux_command" -> "alarm_review_required".also { wakeNeedsReview = true }
                             else -> "unknown_tool"
                         }
                     })
@@ -4412,6 +4414,7 @@ class ChatViewModel internal constructor(
                         advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
                             PromptComposition.profile(snapshot.config) == PromptProfile.Guided,
                         requestModel = request@{ messages, _, onText ->
+                            if (wakeNeedsReview) throw AlarmApprovalDeferred()
                             if (recalledAnswer != null) {
                                 val goal = owner.value.goal.ownedBy(sessionId)
                                     ?.takeIf { ArchiveRecall.asksForGoal(prompt) }?.statusLine()
@@ -4575,6 +4578,7 @@ class ChatViewModel internal constructor(
                         },
                         requestApproval = { request ->
                             if (alarm != null && !canReviewAlarm()) {
+                                wakeNeedsReview = true
                                 throw com.kaiser.rivet.agent.ApprovalUnavailable("alarm_review_required")
                             }
                             val projectName = current.projectName?.takeIf { request.call.name == "remember" }

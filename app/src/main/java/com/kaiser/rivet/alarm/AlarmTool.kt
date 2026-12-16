@@ -110,8 +110,9 @@ internal class AlarmTool(
                 if (reason != null) reply(reason)
                 else {
                     onArmed()
+                    val delivery = alarms.read(permit.session)?.takeIf { it.ticket == ticket }?.receipt?.signal
                     AgentToolResult(call.id, call.name,
-                        "Alarm ${ticket.id} saved for ${ticket.timeLabel}. Android may delay it. Finish this turn to wait.",
+                        "Alarm ${ticket.id} saved for ${ticket.timeLabel}. ${alarmTimingAdvice(delivery)} Finish this turn to wait.",
                         summary = "Alarm saved")
                 }
             }

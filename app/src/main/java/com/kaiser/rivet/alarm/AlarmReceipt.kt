@@ -4,6 +4,13 @@ import kotlinx.serialization.Serializable
 
 internal enum class AlarmSignal { Exact, Inexact, JobOnly }
 
+internal fun alarmTimingAdvice(signal: AlarmSignal?): String = when (signal) {
+    AlarmSignal.Exact -> "Exact timer requested. Android can still delay it while idle."
+    AlarmSignal.Inexact -> "Android only scheduled an approximate timer. Check Alarms & reminders in Android settings if timing matters."
+    AlarmSignal.JobOnly -> "No timer was set. Android will try the saved background job when it can."
+    null -> "Android controls when it can wake."
+}
+
 @Serializable
 internal data class AlarmReceipt(
     val signal: AlarmSignal? = null,

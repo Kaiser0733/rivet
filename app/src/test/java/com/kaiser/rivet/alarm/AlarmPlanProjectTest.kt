@@ -372,8 +372,8 @@ class AlarmPlanProjectTest {
             }
             val receipt = checkNotNull(AlarmStore(app, cold.sessions).read(id))
             if (checkingShell) {
-                assertEquals(5, host.requestCount)
-                assertEquals(AlarmPhase.Completed, receipt.phase)
+                assertEquals(if (case == Scenario.Shell) 4 else 5, host.requestCount)
+                assertEquals(if (case == Scenario.Shell) AlarmPhase.Unknown else AlarmPhase.Completed, receipt.phase)
                 val results = cold.sessions.load(id).messages.flatMap { it.toolResults }.associateBy { it.callId }
                 val inspect = results.getValue(if (case == Scenario.RoutineShell) "public" else "inspect")
                 val shell = results.getValue("shell")

@@ -8,6 +8,8 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
+internal class AlarmApprovalDeferred : Exception()
+
 internal data class TurnFailure(val text: String, val details: String)
 
 // Only typed, app-owned fields may reach a durable receipt or the copyable details view.
@@ -21,6 +23,7 @@ internal fun turnFailure(error: Throwable, alarm: Boolean): TurnFailure {
         is ProviderError.InvalidResponse -> "The provider returned an unreadable response."
         is ProviderError.ModelNotFound -> "The selected model is not available from this provider."
         is ProviderError -> error.text()
+        is AlarmApprovalDeferred -> "This alarm paused before a tool that needs your approval. Resume to review it."
         is RepeatedAlarmRequest -> "The model kept trying to schedule an alarm during a wake. That action needs a normal chat."
         is SocketTimeoutException -> "The connection timed out. Check progress before resuming."
         is UnknownHostException -> "The server address could not be resolved. Check your connection."
@@ -34,7 +37,7 @@ internal fun turnFailure(error: Throwable, alarm: Boolean): TurnFailure {
     val stage = when {
         error is ProviderError -> "Provider"
         error is SQLiteException -> "Chat storage"
-        error is RepeatedAlarmRequest -> "Alarm tools"
+        error is RepeatedAlarmRequest || error is AlarmApprovalDeferred -> "Alarm tools"
         else -> "Turn execution"
     }
     val code = (error as? ProviderError.Server)?.let { " · HTTP ${it.status}" }.orEmpty()
