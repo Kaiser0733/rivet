@@ -7,7 +7,7 @@ Inputs: phone verdict on 8f3e960e and marked screenshots 01, 02, 04–07. The **
 | 01, new or existing chat | Sidebar, title / autonomy and New Chat stay. No alarm or Tools control in the header. | Keep the approval gate, composer, transcript and pending work. No hidden tap area. |
 | 02, drawer | Browser then Chess with its own knight. Either Chess or /chess opens the board. Back returns to chat. | Tools remains a peer; its terminal and workers return to Tools. No Chess button inside Tools. |
 | Projects, folder selected (also missing grant) | Clear working folder opens a new unbound chat. The previous conversation remains with its original folder. Reopen the app: the unbound selection persists. | Hide if unbound. Block while another folder change, restore or undo owns the view. Never move history, revoke access or redirect a running command. |
-| Settings / About, More in companion | Staged test pair shows the same source label; unstaged builds have no test label. | No version or signing changes. Empty labels add no row. Only the packaging step supplies identity. |
+| Settings / About, More in companion | Staged test pair shares one source ID in About/More, with distinct Android version names. Unstaged builds have no test label. | No version or signing changes. Empty labels add no row. Only the packaging step supplies identity. |
 | 04, system prompt | Select a mode; only Custom reveals text. Save targets new chats. An existing chat shows what it uses and can explicitly apply a saved difference. | No silent current-chat changes, no applying unsaved drafts or changing a running turn. Keep safety and secret warnings. |
 | 05, credentials | Offline status stays visible. Expand How to use for the demo. Review, approve once or cancel. | No live key, no real request. Backgrounding must still cancel a pending review. |
 | 06, providers | Active identity visible; expand connection actions, saved providers or add options independently. Empty state still permits setup. | No deletion on expand. Keep GitHub separate, local models managed from Models, errors readable even when collapsed. |
@@ -21,10 +21,18 @@ Flow walk: test narrow/light and dark, large text, reduced motion, repeated open
 In the disposable stage checkout only, after verifying the exact source and before either Gradle invocation:
 
     (cd rivet && python3 -IB docs/qa/h-test-label.py apply "$verified_source_sha")
+    (cd rivet && python3 -IB docs/qa/h-test-label.py manifest-gradle "$verified_source_sha") > "$RUNNER_TEMP/owner.gradle"
 
 After building both, before the existing clean-tree check:
 
     (cd rivet && python3 -IB docs/qa/h-test-label.py restore "$verified_source_sha")
+
+Use the generated init script for both existing owner-stage builds only. Check the
+exact APK metadata for each app: code 46 with `2.2.0-h.<sha12>-rivet` or
+`2.2.0-h.<sha12>-browser`, respectively. For the independent signer check,
+embed the same literal expected names from the already pinned product SHA;
+do not load verification code from candidate APKs or derive the ID from the
+signer job. Package IDs, certificate and production app versions do not change.
 
 The SHA must be the already pinned immutable commit, not an event ref, a user-supplied branch or a guessed revision. Either nonzero exit stops staging. Keep the existing clean-tree and identity checks. Confirm the literal label on both compiled resources, and on Settings → About and Browser → More. The version used by Updates is untouched.
 

@@ -3,11 +3,15 @@ package com.kaiser.rivet.ui.provider
 import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AutonomyMode
@@ -58,7 +62,8 @@ class ChatModelVisibilityJiTTest {
         ready()
     }
 
-    private fun withProviders(configured: Boolean = true, content: (ProvidersViewModel) -> Unit) {
+    private fun withProviders(configured: Boolean = true, other: ProviderConfig = beta,
+                              content: (ProvidersViewModel) -> Unit) {
         val app = RuntimeEnvironment.getApplication()
         val key = SecretKeySpec(ByteArray(32), "AES")
         val storage = SupervisorJob()
@@ -71,7 +76,7 @@ class ChatModelVisibilityJiTTest {
             runBlocking {
                 if (configured) {
                     store.save(alpha)
-                    store.save(beta)
+                    store.save(other)
                     store.setActive(alpha.id)
                 }
             }
@@ -81,7 +86,7 @@ class ChatModelVisibilityJiTTest {
                 if (configured) {
                     awaitUi {
                         providers.listState.value.run {
-                            loadError != null || activeId == alpha.id && configs == listOf(alpha, beta)
+                            loadError != null || activeId == alpha.id && configs == listOf(alpha, other)
                         }
                     }
                     assertNull(providers.listState.value.loadError)
@@ -117,8 +122,60 @@ class ChatModelVisibilityJiTTest {
         compose.onNodeWithText("Fetch models").assertDoesNotExist()
         compose.onNodeWithText("Other fixture").assertDoesNotExist()
         compose.onNodeWithText("Second model").assertIsDisplayed()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
         compose.onNodeWithText("third").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(SessionModelSelection("b", "third"), selected) }
+    }
+
+    @Test fun tappingProviderHeadersOnlyTogglesSelectedModels() = withProviders { providers ->
+        var selected: SessionModelSelection? = null
+        var dismissed = 0
+        compose.setContent {
+            ModelSheet(providers, alpha.id, alpha.model, { selected = it }, { dismissed++ }, {})
+        }
+        compose.onNodeWithText("Model").performClick()
+        compose.onNodeWithText("Second model").assertIsDisplayed()
+        compose.onNodeWithText("third").assertDoesNotExist()
+        compose.onNodeWithText("Alpha").performClick()
+        compose.onNodeWithText("Second model").assertDoesNotExist()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        compose.onNodeWithText("third").assertIsDisplayed()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        compose.onNodeWithText("third").assertDoesNotExist()
+        compose.runOnIdle {
+            assertNull(selected)
+            assertEquals(alpha.id, providers.listState.value.activeId)
+            assertEquals(0, dismissed)
+        }
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        compose.onNodeWithText("third").performClick()
+        compose.runOnIdle {
+            assertEquals(SessionModelSelection(beta.id, "third"), selected)
+            assertEquals(1, dismissed)
+        }
+    }
+
+    @Test fun searchCanRevealSelectedMatchesButDoesNotOpenTheProviderLater() {
+        val known = (1..4).associate { "extra-$it" to ModelInfo("extra-$it", "Extra $it") }
+        val other = beta.copy(rememberedModels = known + ("private" to ModelInfo("private", "Private model")),
+            chatModelIds = known.keys)
+        withProviders(other = other) { providers ->
+            var selected: SessionModelSelection? = null
+            compose.setContent { ModelSheet(providers, alpha.id, alpha.model, { selected = it }, {}, {}) }
+            compose.onNodeWithText("Model").performClick()
+            compose.onNodeWithText("third").assertDoesNotExist()
+            val search = compose.onNode(hasSetTextAction())
+            search.performTextInput("third")
+            compose.onNode(hasText("third") and !hasSetTextAction()).assertIsDisplayed()
+            search.performTextClearance()
+            compose.onNodeWithText("third").assertDoesNotExist()
+            search.performTextInput("private")
+            compose.onNodeWithText("Private model").assertDoesNotExist()
+            compose.runOnIdle {
+                assertNull(selected)
+                assertEquals(alpha.id, providers.listState.value.activeId)
+            }
+        }
     }
 
     @Test fun modelEditorHasAClosedConnectionAndOffersSavedExtrasOffline() = withProviders { providers ->

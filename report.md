@@ -1,3 +1,21 @@
+# H phone report follow-up · launcher/control/build/picker
+
+Compared the tester's b40beb08 report with exact current main `1ce08f27`.
+The launcher now wins against stale idle work before or during its drain.
+A stopped Gecko runtime leaves a clear shell unless Turn off was requested.
+More explains disabled handoff for personal browsing; the authorized host
+fixture's real controls and the shipped status-only policy stay separate.
+The chat picker folds providers without changing the active account or chat
+model; search only reveals selected models and preserves the prior folds.
+
+The owner-test staging helper emits distinct manifest badges for the two
+apps, using the same exact source ID and still code 46. An actual AGP
+manifest-only test produced both expected version names; both ordinary
+debug fixtures retained their original package/version. The metadata-only
+stage/sign instructions are separate. No signer/production version changes,
+APK, install-over, live providers, network run, Native Gecko or phone verdict.
+See [behavior and device retest](docs/qa/h-entry-report-fixes.md).
+
 # H phone repair · chess scene · 16 December 2026
 
 Chess shows the board first at phone width, with a small turn chip and a single action for a model move. Fees remain visible before sending; request limits and position details are folded. Provider and model labels omit endpoint identity and distinguish matching names, without changing the selected route. Switch API during a request retains the board and leaves an explicit retry. [Behaviour and host evidence](docs/qa/h-chess-phone-ui.md).

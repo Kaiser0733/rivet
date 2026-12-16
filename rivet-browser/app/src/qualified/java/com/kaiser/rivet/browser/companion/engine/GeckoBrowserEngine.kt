@@ -115,8 +115,8 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     }
 
     private fun runtimeStopped() {
-        if (closing || !foreground || chrome == null) return finishProcess()
-        // Gecko invalidates all sessions on shutdown. Keep the visible shell, never replay a load.
+        if (closing) return finishProcess()
+        // Gecko cannot restart in this process. Keep the shell even if Android is reattaching the activity.
         failed = true
         runtime = null
         val old = pane

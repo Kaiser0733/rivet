@@ -3,7 +3,7 @@ package com.kaiser.rivet.browser.companion.control
 import com.kaiser.rivet.browser.ipc.BrowserWire.State
 import java.util.UUID
 
-internal class BrowserControl(private val statusOnly: Boolean = false) {
+internal class BrowserControl(val statusOnly: Boolean = false) {
     enum class Owner { OFF, USER, HAND_BACK, AGENT, REVOKING }
 
     class Chrome(

@@ -35,6 +35,7 @@ internal class ManualBrowser(
         private set
     private var media = false
     private var downloading = false
+    private var idleFence: Any? = null
 
     var changed: () -> Unit = {}
     var origin: String? = null
@@ -55,7 +56,8 @@ internal class ManualBrowser(
     val selected get() = tabs.selected
     val count get() = tabs.count
     val chrome get() = control.chrome(tabs.current)
-    val manual get() = port.available && control.humanInputAllowed()
+    val manual get() = idleFence == null && port.available && control.humanInputAllowed()
+    val personalOnly get() = control.statusOnly
     val needsRestart get() = !port.available && port.resident && control.humanInputAllowed()
     val closing get() = chrome.owner == Owner.OFF && tabs.live != null
 
@@ -222,14 +224,16 @@ internal class ManualBrowser(
 
     private fun drain(ticket: Revocation) {
         changed()
-        port.drainInput {
-            if (!control.fenced(ticket)) return@drainInput
-            if (ticket.turnOff) {
-                forgetView()
-                if (!tabs.release()) notice = Notice.BUSY
-            }
-            changed()
+        port.drainInput { finishFence(ticket) }
+    }
+
+    private fun finishFence(ticket: Revocation) {
+        if (!control.fenced(ticket)) return
+        if (ticket.turnOff) {
+            forgetView()
+            if (!tabs.release()) notice = Notice.BUSY
         }
+        changed()
     }
 
     fun off(pressure: Boolean = false) {
@@ -239,6 +243,7 @@ internal class ManualBrowser(
 
     fun activity(visible: Boolean) {
         foreground = visible
+        if (visible) idleFence = null
         changed()
     }
 
@@ -258,12 +263,22 @@ internal class ManualBrowser(
     }
 
     fun remaining(): Long? {
-        if (chrome.owner == Owner.OFF || (tabs.live == null && !port.resident)) return null
+        if (idleFence != null || chrome.owner == Owner.OFF || (tabs.live == null && !port.resident)) return null
         return idle.remaining(foreground, chrome.owner != Owner.USER, loading, media, downloading)
     }
 
     fun checkIdle() {
-        if (remaining() == 0L) off() else changed()
+        if (remaining() != 0L) return changed()
+        val ticket = Any()
+        idleFence = ticket
+        changed()
+        port.drainInput {
+            if (idleFence !== ticket) return@drainInput
+            idleFence = null
+            // A launcher re-entry can arrive while the native input barrier is queued.
+            if (remaining() == 0L) control.revoke(turnOff = true)?.let(::finishFence)
+            else changed()
+        }
     }
 
     private fun show(reason: Notice) {

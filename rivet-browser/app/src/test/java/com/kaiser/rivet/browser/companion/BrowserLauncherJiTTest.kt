@@ -23,6 +23,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -107,6 +109,49 @@ class BrowserLauncherJiTTest {
     @Test fun directLauncherNeedsNoRivetSelectionOrHandshake() = launch {
         go()
         finishPage()
+    }
+
+    @Test fun userReturningBeforeTheExpiredIdleCallbackIsNotSentBackToRivet() = launch {
+        go()
+        finishPage()
+        state.visible(false)
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+        state.visible(true)
+        port.barriers.toList().forEach { it() }
+        assertEquals(0, shutdowns)
+        assertTrue(browser.manual)
+        assertEquals("https://first.example/", browser.address)
+        assertEquals(1, port.requests.size)
+    }
+
+    @Test fun userReturningDuringIdleDrainKeepsTheTabWithoutReplayingGo() = launch {
+        go(ime = true)
+        finishPage()
+        state.visible(false)
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+        browser.checkIdle()
+        assertFalse(browser.manual)
+        assertEquals(1, port.barriers.size)
+        state.visible(true)
+        port.barriers.toList().forEach { it() }
+        assertEquals(0, shutdowns)
+        assertTrue(browser.manual)
+        assertEquals("https://first.example/", browser.address)
+        assertEquals(1, port.requests.size)
+    }
+
+    @Test fun personalMoreExplainsUnavailableHandoffWithoutCallingTheAgent() = launch {
+        views().single { it.contentDescription == app.getText(R.string.more) }.performClick()
+        val widgets = views().filterIsInstance<TextView>().filter { it.isShown }.toList()
+        assertTrue(widgets.any { it.text == "You already have control. Agent access is off." })
+        for (label in listOf("Take control", "Hand back to Rivet")) {
+            val action = widgets.single { it.text == label }
+            assertFalse(action.isEnabled)
+            action.performClick()
+        }
+        assertEquals(BrowserWire.State.DETACHED, control.state())
+        assertTrue(port.requests.isEmpty())
+        assertTrue(port.snapshots.isEmpty())
     }
 
     @Test fun settingsStatusProbeDoesNotGrantAgentAccessOrChangeImeGo() {

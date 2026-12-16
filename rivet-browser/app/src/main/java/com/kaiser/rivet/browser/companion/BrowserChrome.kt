@@ -176,6 +176,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             addView(View(context).apply { setBackgroundColor(style.surface) },
                 LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
             addView(row(off))
+            if (browser.personalOnly) addView(personalControl())
             val id = context.getString(R.string.test_build_id)
             if (id.isNotBlank()) addView(TextView(context).apply {
                 text = id
@@ -186,6 +187,20 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             })
         })
     }
+    private fun personalControl() = LinearLayout(context).apply {
+        orientation = VERTICAL
+        setPadding(0, dp(8), 0, 0)
+        addView(TextView(context).apply {
+            setText(R.string.personal_browser_control)
+            setTextColor(ink)
+            setPadding(dp(10), 0, dp(10), dp(5))
+        })
+        addView(row(
+            button(R.string.personal_take_control) {}.apply { isEnabled = false },
+            button(R.string.personal_hand_back) {}.apply { isEnabled = false },
+        ))
+    }
+
     private val pageAddress = FrameLayout(context)
     private val homeAddress = FrameLayout(context)
     private val newTab = ScrollView(context).apply {

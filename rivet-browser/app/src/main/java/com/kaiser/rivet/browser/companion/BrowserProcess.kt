@@ -74,10 +74,9 @@ internal object BrowserProcess {
 
         fun visible(value: Boolean) {
             if (stopped) return
-            // Handler delays use uptime; check elapsed time as well after a sleeping device wakes.
-            if (value && browser.remaining() == 0L) return browser.off()
-            surface.visible(value)
+            // Foreground entry wins over an idle callback that hasn't run yet.
             browser.activity(value)
+            surface.visible(value)
         }
 
         fun detach() {

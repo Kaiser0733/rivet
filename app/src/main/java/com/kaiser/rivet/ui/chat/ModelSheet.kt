@@ -56,6 +56,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -86,6 +88,8 @@ fun ModelSheet(
     }
     val reasoningOptions = current?.let { offeredReasoning(it) }.orEmpty()
     var query by rememberSaveable { mutableStateOf("") }
+    var expandedProviders by rememberSaveable(activeId) { mutableStateOf(listOfNotNull(activeId)) }
+    var searchFolded by remember(query) { mutableStateOf(emptyList<String>()) }
     var pane by rememberSaveable { mutableStateOf(PickerPane.Root) }
     val groups = remember(listState.configs, query) {
         listState.configs.mapNotNull { config ->
@@ -180,8 +184,15 @@ fun ModelSheet(
                                     modifier = Modifier.padding(12.dp))
                             }
                             groups.forEach { (config, models) ->
-                                item(key = "group-${config.id}") { GroupLabel(displaySafeText(config.name)) }
-                                items(models, key = { "model-${config.id.length}:${config.id}${it.id}" }) { model ->
+                                val searching = query.isNotBlank()
+                                val expanded = if (searching) config.id !in searchFolded else config.id in expandedProviders
+                                item(key = "group-${config.id}") {
+                                    ProviderGroup(displaySafeText(config.name), models.size, expanded) {
+                                        if (searching) searchFolded = searchFolded.toggle(config.id)
+                                        else expandedProviders = expandedProviders.toggle(config.id)
+                                    }
+                                }
+                                if (expanded) items(models, key = { "model-${config.id.length}:${config.id}${it.id}" }) { model ->
                                     ModelOptionRow(
                                         title = displaySafeText(model.label.ifBlank { model.id }),
                                         subtitle = displaySafeText(model.id),
@@ -261,12 +272,24 @@ private fun PaneHeader(title: String, onBack: () -> Unit) {
     }
 }
 
+private fun List<String>.toggle(id: String) = if (id in this) this - id else this + id
+
 @Composable
-private fun GroupLabel(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 2.dp))
+private fun ProviderGroup(name: String, count: Int, expanded: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .clickable(role = Role.Button, onClick = onClick)
+        .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+        .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(if (count == 1) "1 model" else "$count models", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(painterResource(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right), null,
+            Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable

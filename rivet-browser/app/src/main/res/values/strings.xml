@@ -18,6 +18,9 @@
     <string name="reload">Reload</string>
     <string name="take">Take over</string>
     <string name="hand_back">Hand back</string>
+    <string name="personal_browser_control">You already have control. Agent access is off.</string>
+    <string name="personal_take_control">Take control</string>
+    <string name="personal_hand_back">Hand back to Rivet</string>
     <string name="stop_work">Stop work</string>
     <string name="held">Couldn\'t close the current tab. No other tab opened.</string>
     <string name="closing">Waiting for the browser to close</string>
