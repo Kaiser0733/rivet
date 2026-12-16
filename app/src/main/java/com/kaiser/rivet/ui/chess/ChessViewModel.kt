@@ -9,17 +9,17 @@ import com.kaiser.rivet.chess.ChessAccount
 import com.kaiser.rivet.chess.ChessGame
 import com.kaiser.rivet.chess.MAX_API_MOVES
 import com.kaiser.rivet.chess.Move
-import com.kaiser.rivet.chess.MoveReply
 import com.kaiser.rivet.chess.Opponent
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class Board(
     val game: ChessGame = ChessGame(),
@@ -28,7 +28,6 @@ internal data class Board(
 ) {
     val end = game.result ?: when {
         requests >= MAX_API_MOVES -> "Game request limit reached"
-        attempts >= 2 -> "No retries left for this move"
         else -> null
     }
 
@@ -42,9 +41,9 @@ internal data class Board(
             val attempts = tries.toInt()
             val line = if (moves.isEmpty()) emptyList() else moves.split(' ')
             require(line.size <= 2 * MAX_API_MOVES && requests in 0..MAX_API_MOVES)
-            require(attempts in 0..2 && (line.size % 2 == 1 || attempts == 0))
+            require(attempts in 0..requests && (line.size % 2 == 1 || attempts == 0))
             val completed = line.size / 2
-            require(requests in completed + attempts..2 * completed + attempts)
+            require(requests >= completed + attempts && (completed > 0 || requests == attempts))
             val game = line.fold(ChessGame()) { game, move ->
                 game.play(game.position.legal.single { it.uci == move })
             }
@@ -66,6 +65,7 @@ internal data class ChessState(
     val playing get() = opponent != null && board.end == null
     val asking get() = busy && opponent != null && !board.game.position.white
     val canAsk get() = !busy && playing && !board.game.position.white
+    val canSwitch get() = opponent != null && board.end == null && (!busy || asking)
 }
 
 internal class ChessViewModel internal constructor(
@@ -78,6 +78,7 @@ internal class ChessViewModel internal constructor(
     private var loaded = false
     private val revision = AtomicLong()
     private var operation: Job? = null
+    private var deadline: Job? = null
 
     fun open() {
         val old = current.value
@@ -113,8 +114,11 @@ internal class ChessViewModel internal constructor(
     }
 
     fun changeOpponent() {
-        if (current.value.busy) return
-        current.value = current.value.copy(opponent = null, selected = null, promotion = emptyList(), notice = null, query = null)
+        val old = current.value
+        if (!old.canSwitch) return
+        retireOperation()
+        current.value = old.copy(opponent = null, busy = false, selected = null, promotion = emptyList(),
+            notice = if (old.asking) "Request stopped. It may have been billed." else null, query = null)
         open()
     }
 
@@ -157,9 +161,7 @@ internal class ChessViewModel internal constructor(
         val reserved = confirmed.copy(board = board.copy(requests = board.requests + 1, attempts = board.attempts + 1),
             notice = null, query = null)
         work(reserved, sending = true) { live ->
-            val reply = withTimeoutOrNull(timeout) {
-                api.ask(opponent, board.game, confirmed.query) { live() && allowed() }
-            } ?: MoveReply(null, "The request timed out.")
+            val reply = api.ask(opponent, board.game, confirmed.query) { live() && allowed() }
             when {
                 !allowed() -> reserved.copy(notice = "Move stopped.")
                 reply.query != null && reserved.board.end == null -> reserved.copy(notice = reply.notice, query = reply.query)
@@ -175,7 +177,7 @@ internal class ChessViewModel internal constructor(
         val id = revision.incrementAndGet()
         current.value = start.copy(busy = true)
         if (sending) saved["board"] = start.board.encode()
-        operation = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val next = try {
                 withContext(Dispatchers.IO) { task { revision.get() == id } }
             } catch (e: CancellationException) {
@@ -183,8 +185,21 @@ internal class ChessViewModel internal constructor(
             } catch (_: Exception) {
                 start.copy(notice = if (sending) "No move received." else "Couldn't load the game.")
             }
-            if (revision.get() == id) save(next)
+            if (revision.get() != id) return@launch
+            deadline?.cancel()
+            deadline = null
+            operation = null
+            save(next)
         }
+        operation = job
+        if (sending) deadline = viewModelScope.launch {
+            delay(timeout)
+            if (revision.get() == id) {
+                // The board must become usable even if a transport is late to cancel.
+                stopRequest("The request timed out.")
+            }
+        }
+        job.start()
     }
 
     private fun save(next: ChessState) {
@@ -193,12 +208,20 @@ internal class ChessViewModel internal constructor(
         current.value = next
     }
 
-    fun stop() {
-        val old = current.value
+    private fun retireOperation() {
         revision.incrementAndGet()
+        deadline?.cancel()
+        deadline = null
         operation?.cancel()
         operation = null
+    }
+
+    fun stop() = stopRequest("Request stopped.")
+
+    private fun stopRequest(notice: String) {
+        val old = current.value
+        retireOperation()
         current.value = old.copy(busy = false, selected = null, promotion = emptyList(),
-            notice = if (old.asking) "Request stopped." else old.notice)
+            notice = if (old.asking) notice else old.notice)
     }
 }

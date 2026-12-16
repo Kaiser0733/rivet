@@ -56,7 +56,8 @@ internal fun ChessGame.request(config: ProviderConfig) = request(config, null)
 
 internal fun ChessGame.request(config: ProviderConfig, query: BoardCommand?): AgentRequest {
     check(!position.white && result == null)
-    val input = BoardCommands(position).input(query)
+    val input = BoardCommands(position).input(query) +
+        "\nMoves: " + moves.joinToString(" ") { it.uci }
     val cap = minOf(REPLY_CAP, config.requestOutputLimit() ?: REPLY_CAP, config.resolvedMaxOutputTokens() ?: REPLY_CAP)
     return AgentRequest(config.model, listOf(AgentMessage.user(input)),
         "Play Black. Threats = your attacked squares with a piece, including attacks by pinned pieces. " +

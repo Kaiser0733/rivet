@@ -79,10 +79,11 @@ class ChessViewModelTest {
             game.ask(consent) { true }
             assertEquals(1, f.server.requestCount)
             game.ask(failed) { true }
-            assertEquals("No retries left for this move", game.idle().board.end)
-            game.ask(game.idle()) { true }
+            val blockedMove = game.idle()
             assertEquals(2, f.server.requestCount)
-            assertEquals(1, game.idle().board.game.moves.size)
+            assertEquals(1, blockedMove.board.game.moves.size)
+            assertTrue(blockedMove.canAsk)
+            assertNull(blockedMove.board.end)
         }
     }
 
