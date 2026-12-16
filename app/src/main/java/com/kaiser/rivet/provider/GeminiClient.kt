@@ -177,7 +177,8 @@ internal class GeminiClient(
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = GeminiAgentStream(onReasoning, onDelta, request.model)
-        return attempts.attempt(config, request) { transport, facts ->
+        val shot = BrowserShotDelivery.attached(media.messages, images)
+        return attempts.attempt(config, request, shot) { transport, facts ->
             stream.facts = facts
             val completed = withFinalUsage({ stream.finalUsage }) { transport.sse(httpRequest, onEvent = stream::accept) }
             stream.response(completed)

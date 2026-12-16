@@ -5,48 +5,50 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CancellationException
 
-/**
- * Screenshots are captured as WebP for the UI. Vision providers receive a transient
- * JPEG: it is broadly accepted by OpenAI-compatible gateways and stays under the
- * provider request budget without ever entering the persisted transcript.
- */
 internal object ImageAttachmentEncoder {
     const val MAX_EDGE = 1024
     const val RETRY_EDGE = 768
     const val MAX_RAW_BYTES = 256 * 1024
-    private const val QUALITY = 78
-    private const val RETRY_QUALITY = 60
+    // Leave 32 KiB for metadata if a gateway echoes the viewport in a single SSE event.
+    const val SHOT_BASE64_LIMIT = MAX_SSE_LINE_BYTES - 32 * 1024
+    private const val SHOT_BYTES = SHOT_BASE64_LIMIT / 4 * 3
 
-    fun encodeForWire(path: String): EncodedImage? {
-        val file = File(path)
-        if (!file.isFile) return null
-        val source = try {
+    fun encodeForWire(path: String): EncodedImage? = encode(path, MAX_RAW_BYTES)
+
+    fun encodeBrowserShot(path: String): EncodedImage? = encode(path, SHOT_BYTES)
+
+    private fun encode(path: String, limit: Int): EncodedImage? {
+        try {
+            if (!File(path).isFile) return null
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, options)
+            if (options.outWidth <= 0 || options.outHeight <= 0) return null
             val edge = maxOf(options.outWidth, options.outHeight)
             options.inSampleSize = Integer.highestOneBit((edge / MAX_EDGE).coerceAtLeast(1))
             options.inJustDecodeBounds = false
-            BitmapFactory.decodeFile(path, options)
+            val source = BitmapFactory.decodeFile(path, options) ?: return null
+            try {
+                val buffer = JpegBuffer(limit)
+                return jpeg(source, MAX_EDGE, 78, buffer)
+                    ?: jpeg(source, RETRY_EDGE, 60, buffer)
+                    ?: if (limit == SHOT_BYTES) {
+                        jpeg(source, 512, 55, buffer) ?: jpeg(source, 384, 48, buffer)
+                    } else null
+            } finally {
+                source.recycle()
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
-            null
+            return null
         } catch (_: OutOfMemoryError) {
-            null
-        } ?: return null
-        return try {
-            val first = jpeg(source, MAX_EDGE, QUALITY)
-            val bytes = when {
-                first == null -> null
-                first.size <= MAX_RAW_BYTES -> first
-                else -> jpeg(source, RETRY_EDGE, RETRY_QUALITY)?.takeIf { it.size <= MAX_RAW_BYTES }
-            } ?: return null
-            EncodedImage("image/jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP))
-        } finally {
-            source.recycle()
+            return null
         }
     }
 
-    private fun jpeg(source: Bitmap, maxEdge: Int, quality: Int): ByteArray? {
+    private fun jpeg(source: Bitmap, maxEdge: Int, quality: Int, buffer: JpegBuffer): EncodedImage? {
         val longest = maxOf(source.width, source.height)
         val scaled = if (longest <= maxEdge) source else {
             val ratio = maxEdge.toFloat() / longest
@@ -58,11 +60,33 @@ internal object ImageAttachmentEncoder {
             )
         }
         return try {
-            ByteArrayOutputStream().use { out ->
-                if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) null else out.toByteArray()
-            }
+            buffer.reset()
+            if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, buffer)) buffer.encoded() else null
         } finally {
             if (scaled !== source) scaled.recycle()
         }
+    }
+
+    // Bitmap.compress can write multiple chunks. A prefix of a JPEG isn't a usable picture.
+    private class JpegBuffer(limit: Int) : ByteArrayOutputStream(limit) {
+        private var overflow = false
+
+        override fun reset() {
+            super.reset()
+            overflow = false
+        }
+
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            if (length > buf.size - count) overflow = true
+            if (!overflow) super.write(bytes, offset, length)
+        }
+
+        override fun write(value: Int) {
+            if (count == buf.size) overflow = true
+            if (!overflow) super.write(value)
+        }
+
+        fun encoded(): EncodedImage? = if (overflow || count == 0) null
+            else EncodedImage("image/jpeg", Base64.encodeToString(buf, 0, count, Base64.NO_WRAP))
     }
 }

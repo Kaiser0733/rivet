@@ -53,7 +53,11 @@ sealed class ProviderError(message: String) : Exception(message) {
         val isLengthCut: Boolean
             get() = reason in setOf("length", "max_tokens", "MAX_TOKENS", "max_output_tokens")
     }
-    class ResponseTooLarge : ProviderError("provider response exceeded Rivet's size limit")
+    class ResponseTooLarge(val event: Boolean = false) : ProviderError("provider response exceeded Rivet's size limit") {
+        internal var browserShotPath: String? = null
+        val limitText get() = if (event) "A reply event exceeded Rivet's 128 KiB limit."
+            else "This reply hit Rivet's 16 MB response limit."
+    }
     class ContextUnfit(val model: String? = null) : ProviderError("context does not fit this model")
     class Server(val status: Int, val detail: String? = null, val retryAfterMs: Long? = null) : ProviderError("server error: $status")
     object EmptyResponse : ProviderError("empty response")
@@ -85,7 +89,7 @@ sealed class ProviderError(message: String) : Exception(message) {
         is Timeout -> "The provider didn't respond in time. $UNCERTAIN_DELIVERY"
         is InvalidResponse -> userText ?: "The provider returned a response Rivet could not parse."
         is IncompleteGeneration -> "The model stopped before finishing its response. Try again or choose another model."
-        is ResponseTooLarge -> "This reply hit Rivet's 16 MB response limit. Ask the model to write or edit the file in smaller parts."
+        is ResponseTooLarge -> "$limitText Ask the model to reply in smaller parts."
         is ContextUnfit -> "This conversation no longer fits the selected model's context window. Choose a model with a larger window, or start a new conversation. Your original transcript is kept."
         is Server -> "Provider server error (HTTP $status)." + said(detail)
         EmptyResponse -> "The provider returned an empty response."

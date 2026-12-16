@@ -430,7 +430,7 @@ private suspend fun Call.readEvents(
                                 source.readUtf8LineStrict(MAX_SSE_LINE_BYTES.toLong())
                             } catch (_: EOFException) {
                                 if (source.buffer.size > MAX_SSE_LINE_BYTES) {
-                                    throw ProviderError.ResponseTooLarge()
+                                    throw ProviderError.ResponseTooLarge(event = true)
                                 }
                                 break
                             }

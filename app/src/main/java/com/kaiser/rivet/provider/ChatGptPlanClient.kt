@@ -136,7 +136,8 @@ internal class ChatGptPlanClient(
         val stream = ResponsesAgentStream(onReasoning = onReasoning, onDelta = onDelta, model = request.model)
         val exchanges = if (config.nativePlan) PlanExchanges() else null
         try {
-            return attempts.attempt(config, request, exchanges) { transport, facts ->
+            val shot = BrowserShotDelivery.attached(messages, images)
+            return attempts.attempt(config, request, shot, exchanges) { transport, facts ->
                 stream.facts = facts
                 transport.responsesSse(httpRequest, onEvent = stream::acceptEvent)
                 val result = stream.response()

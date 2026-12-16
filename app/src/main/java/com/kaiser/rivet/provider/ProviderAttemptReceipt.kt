@@ -62,6 +62,7 @@ private fun transport(listener: PlanExchanges?): OkHttpClient =
 internal suspend fun <T> ProviderAttemptScope?.attempt(
     config: ProviderConfig,
     request: AgentRequest,
+    browserShotPath: String?,
     plan: PlanExchanges? = null,
     stream: suspend (OkHttpClient, AttemptFacts?) -> T,
 ): T {
@@ -70,12 +71,18 @@ internal suspend fun <T> ProviderAttemptScope?.attempt(
         currentCoroutineContext().ensureActive()
         diagnostics { scope.begin(scope.owner, request.purpose) }
     }
-    if (sink == null) return stream(transport(plan), null)
+    suspend fun read(client: OkHttpClient, facts: AttemptFacts?): T = try {
+        stream(client, facts)
+    } catch (e: ProviderError.ResponseTooLarge) {
+        e.browserShotPath = browserShotPath
+        throw e
+    }
+    if (sink == null) return read(transport(plan), null)
     val listener = plan ?: PlanExchanges()
     val facts = try { AttemptFacts(cacheRoute(config.copy(model = request.model))) } catch (_: Exception) { null }
     var completed = false
     try {
-        return stream(transport(listener), facts).also { completed = true }
+        return read(transport(listener), facts).also { completed = true }
     } finally {
         val receipt = listener.attemptReceipt(facts, completed)
         diagnostics { sink.finish(receipt) }

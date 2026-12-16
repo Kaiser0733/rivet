@@ -149,6 +149,7 @@ import com.kaiser.rivet.agent.revision
 import com.kaiser.rivet.agent.BuiltInSkillIndex
 import com.kaiser.rivet.storage.SkillPreferenceStore
 import com.kaiser.rivet.provider.AgentRequest
+import com.kaiser.rivet.provider.BrowserShotDelivery
 import com.kaiser.rivet.provider.ALL_REASONING_LEVELS
 import com.kaiser.rivet.provider.ModelLimitLearningPolicy
 import com.kaiser.rivet.provider.ProviderConfig
@@ -3315,6 +3316,7 @@ class ChatViewModel internal constructor(
         val current = value
         val sessionId = current.currentSessionId
         val wasInterrupted = current.interruptedTurn
+        if (!retryingInterrupted) owner.oversizedBrowserShot = null
         val revision = goalChain?.revision ?: goalCommandRevision
         var nextRound: (() -> Unit)? = null
         inGoalRound = goalChain != null
@@ -4221,7 +4223,7 @@ class ChatViewModel internal constructor(
                                     ?.takeIf { ArchiveRecall.asksForGoal(prompt) }?.statusLine()
                                 return@request AgentResponse(text = listOfNotNull(recalledAnswer, goal).joinToString("\n\n"))
                             }
-                            val built = context.requestFor(messages)
+                            val built = BrowserShotDelivery.onRetry(context.requestFor(messages), owner.oversizedBrowserShot)
                             val request = if (replayReasoning) built else built.copy(replayReasoning = false)
                             lastSystem = request.system
                             val runtimePhase = owner.runtimeContext
@@ -4637,7 +4639,11 @@ class ChatViewModel internal constructor(
                         }
                         // A provider that explains itself gets to say so, in its own words.
                         val detail = (e as? ProviderError.ProviderMessage)?.let { providerMessageText(it.text) }
-                        val message = detail ?: e.text()
+                        val message = if (alarm == null && e is ProviderError.ResponseTooLarge &&
+                            e.browserShotPath != null) {
+                            owner.oversizedBrowserShot = e.browserShotPath
+                            "${e.limitText} Retry sends a new request without the browser screenshot. You may be charged again."
+                        } else detail ?: e.text()
                         // A thermal/battery pause is temporary; opening settings does not resume it.
                         val localPause = snapshot.config.type == ProviderType.Local &&
                             message.contains("paused this local run", ignoreCase = true)

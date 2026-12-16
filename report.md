@@ -151,3 +151,11 @@ On CI run 49582289462, three picker cases timed out before rendering, waiting fo
 Each case now uses its own real preferences file and normal Android UI dispatcher. The wait drains the paused Android looper as DataStore posts updates. Existing UI assertions stay in place; Save now waits for the exact model-visibility change. The picker regression leaves a deliberate foreign provider in the app-wide file and verifies it stays out of its fixture. No timeout increase or runtime picker change.
 
 Exact parent classes plus changed Kotlin sources, JUnit/Robolectric offline: 21/21 focused cases (10.154s); 88/88 mixed cases, including 60 picker cases across 12 repeats in one JVM (27.378s). This is not a GitHub CI rerun or device test.
+
+## H · browser screenshot payload · 16 December 2026
+
+The old "16 MB" banner also covered a single SSE line over 128 KiB. The limits have not changed. A vision request now gets at most the latest browser viewport, capped at 72 KiB JPEG / 96 KiB base64. Missing, earlier or unusable screenshots fall back to text, without changing the saved receipts. Only a request that actually included the viewport offers a manual image-free Retry on overflow. Partial answers survive; no automatic resend. The Retry marker lives in the current session, not on disk. See [the behaviour walk](docs/qa/h-browser-shot-payload.md).
+
+K2 host overlay, JUnit/Robolectric and loopback HTTP: all **8/8** new cases failed on the changed classes from exact parent `b40beb08`, then passed on the candidate. The parent failed at Http.kt:433 when the fixture echoed the outgoing viewport in one event, encoded all 72 shots in a batch, and reattached the image on Retry. A separate stream exceeded 16 MiB in total after a partial answer. Both size cases now make one POST before Retry and one after, with one user message and one tool receipt. Missing files and vision-disabled requests give no false promise about removing an image. **224/224** sibling checks passed, including provider attempts, native Plan, shared and project images, video, retry scope and cache observations.
+
+The gateway echo is a host reproduction, not a diagnosis of the phone's raw response. No live provider, handset, site access, physical capture, full CI, APK, signing, merge or release was tested here. No screen policy, browser IPC or sign-in changes.

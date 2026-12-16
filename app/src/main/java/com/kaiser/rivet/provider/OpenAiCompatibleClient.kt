@@ -209,7 +209,8 @@ internal class OpenAiCompatibleClient(
             model = request.model,
             provider = reasoningProvider(config.type, request.model, config.baseUrl),
         )
-        return attempts.attempt(config, request) { transport, facts ->
+        val shot = BrowserShotDelivery.attached(messages, images)
+        return attempts.attempt(config, request, shot) { transport, facts ->
             stream.facts = facts
             val completed = try {
                 withFinalUsage({ stream.finalUsage }) {

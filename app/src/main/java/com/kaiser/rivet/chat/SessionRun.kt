@@ -103,6 +103,7 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
 
     var inboxAccepted: com.kaiser.rivet.storage.ComposerInboxItem? = null
     var activeMessages: List<AgentMessage> = emptyList()
+    var oversizedBrowserShot: String? = null
     var activeSummary: String = ""
     var projectState: ProjectStateFiles? = null
     var runJournal: RunJournal? = null
