@@ -1,5 +1,9 @@
 # H phone report follow-up · entry, control, build, picker
 
+Historical check. The badge instructions below were superseded. For any
+next authorized pair use [plain version checks](dec17-browser-launch-and-labels.md);
+do not apply the old owner-test stage overlay.
+
 Source under review: confirmed main `1ce08f2758dd97501b5e306fd85aeaafc2a6f74e`.
 The phone report used signed `b40beb08` installed over an earlier renderer
 pair. Public companion capture and design passed. Zero bytes for a protected

@@ -12,6 +12,10 @@ internal class BrowserIdleController(private val now: () -> Long = SystemClock::
         return true
     }
 
+    fun cancelDeadline() {
+        deadline = null
+    }
+
     fun remaining(
         foreground: Boolean,
         owned: Boolean,
@@ -20,7 +24,7 @@ internal class BrowserIdleController(private val now: () -> Long = SystemClock::
         download: Boolean
     ): Long? {
         if (foreground || owned || loading || media || download) {
-            deadline = null
+            cancelDeadline()
             return null
         }
         val time = now()

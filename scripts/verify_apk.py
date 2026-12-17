@@ -13,6 +13,7 @@ from pathlib import Path
 from zipfile import ZipFile
 from release_identity import verify_release_identity
 from runtime_manifest import ALLOWED_PERMISSIONS, verify_apk_runtime_manifest
+from verify_plain_app_labels import check_packed_labels
 
 if len(sys.argv) not in (5, 7):
     sys.exit(__doc__)
@@ -75,6 +76,7 @@ for forbidden in (
     assert forbidden not in manifest, f"Forbidden manifest capability: {forbidden}"
 print("APK permissions and SDK levels verified")
 
+check_packed_labels(apk, "com.kaiser.rivet")
 with ZipFile(apk) as artifact:
     for name in ("assets/LICENSE", "assets/THIRD_PARTY_NOTICES.md"):
         assert name in artifact.namelist(), f"APK is missing {name}"

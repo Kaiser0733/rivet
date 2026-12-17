@@ -392,11 +392,13 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         status.setText(message(state.owner, state.checkResult, state.paused))
         val onHome = home()
         placeAddress(onHome)
+        val personal = browser.personalOnly && state.owner == Owner.USER
         site.setText(when {
-            browser.personalOnly && onHome -> R.string.personal_new_tab
+            personal && onHome -> R.string.personal_new_tab
+            personal -> R.string.agent_access_off
             else -> R.string.new_tab
         })
-        site.visible(onHome)
+        site.visible(onHome || personal)
         fence.refresh()
         viewport.refresh()
         fence.visible(human || browser.needsRestart)

@@ -52,7 +52,7 @@ internal object BrowserProcess {
         private val store = BrowserProfileStore(context.noBackupFilesDir)
         private var layout = store.read()
         private val handler = Handler(Looper.getMainLooper())
-        val browser = ManualBrowser(control, surface, layout)
+        val browser = ManualBrowser(control, surface, layout, visibleToAndroid = ::visibleToAndroid)
         private val clock = Runnable { browser.checkIdle() }
         var chrome: BrowserChrome? = null
         private var stopped = false
@@ -112,6 +112,17 @@ internal object BrowserProcess {
                 browser.discardForMemory()
             } else {
                 browser.off(pressure = true)
+            }
+        }
+
+        private fun visibleToAndroid(): Boolean {
+            val info = ActivityManager.RunningAppProcessInfo()
+            return try {
+                ActivityManager.getMyMemoryState(info)
+                info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+                    info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+            } catch (_: RuntimeException) {
+                false
             }
         }
 

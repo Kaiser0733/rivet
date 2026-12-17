@@ -791,3 +791,12 @@ Production sweep: the explicit, installable Project overview pack remains in Plu
 Host Compose replay: the parent rendered the old copy both from the Settings row and after restoring the saved page; those two checks fail on the parent and pass on the candidate. The real Account & providers → GitHub route passes on both (candidate 3/3). The production source guard also fails on the parent. Python candidate checks: 148/148.
 
 No device install, live credential/request, or APK check was performed. CI and hb must run after integration with the alarm repair.
+
+## December 17 companion tester follow-up
+
+[Launcher race, ownership states and plain-pair stage checks](docs/qa/dec17-browser-launch-and-labels.md).
+The companion protects returning Go against automatic shutdown while Android
+promotes the task, and shows that agent access is off on the live personal
+surface as well as New tab. The observed `H test` banner is absent from the
+source; a read-only source/pair check catches the old stage overlay before
+the next authorized pair can leave Misty. This round produces no APK.

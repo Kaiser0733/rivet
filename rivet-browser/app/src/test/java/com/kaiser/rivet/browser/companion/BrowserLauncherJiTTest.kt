@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Rect
+import android.os.Process
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -14,6 +15,7 @@ import android.widget.TextView
 import com.kaiser.rivet.browser.companion.control.BrowserControl
 import com.kaiser.rivet.browser.companion.engine.InertPort
 import com.kaiser.rivet.browser.companion.engine.ManualBrowserPort
+import com.kaiser.rivet.browser.companion.engine.Navigation
 import com.kaiser.rivet.browser.companion.engine.TabVisit
 import com.kaiser.rivet.browser.ipc.BrowserWire
 import java.util.UUID
@@ -245,6 +247,55 @@ class BrowserLauncherJiTTest {
             totalMem = 2_000_000_000L
         })
         state.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    }
+
+    private fun importance(value: Int) {
+        val manager = checkNotNull(app.getSystemService(ActivityManager::class.java))
+        shadowOf(manager).setProcesses(listOf(ActivityManager.RunningAppProcessInfo().apply {
+            pid = Process.myPid()
+            uid = Process.myUid()
+            importance = value
+        }))
+    }
+
+    @Config(sdk = [28, 33, 35])
+    @Test fun launcherGoStillWorksWhenAndroidBringsTheTaskForwardBeforeOnStart() = launch { activity ->
+        go()
+        finishPage()
+        activity.pause().stop()
+        importance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
+        memory(low = true)
+        val queued = port.barriers.single()
+
+        importance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
+        queued.invoke()
+        activity.restart().start().resume()
+
+        assertEquals("A queued pressure shutdown must not close the returning launcher", 0, shutdowns)
+        assertEquals("https://first.example/", browser.address)
+        val input = views().filterIsInstance<EditText>().single()
+        input.requestFocus()
+        input.setText("example.com")
+        button(R.string.go).performClick()
+        assertEquals(2, port.requests.size)
+        assertEquals("https://example.com/", (port.requests.last() as Navigation.Go).target.address)
+        assertEquals(1, port.opened)
+    }
+
+    @Test fun personalBrowserSaysAgentAccessIsOffEvenAfterGoAndReopen() = launch { activity ->
+        go()
+        finishPage()
+        fun check() {
+            assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text == "Agent access is off" })
+            assertFalse(button(R.string.take).isShown)
+            assertFalse(button(R.string.hand_back).isShown)
+        }
+        check()
+        views().single { it.contentDescription == app.getText(R.string.more) }.performClick()
+        check()
+        activity.pause().stop().restart().start().resume()
+        check()
+        assertEquals(1, port.requests.size)
     }
 
     @Test fun stalePressureDuringVisibleFirstGoDoesNotKillAHealthyLaunch() = launch {

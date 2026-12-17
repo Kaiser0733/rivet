@@ -19,7 +19,8 @@ internal class ManualBrowser(
     private val control: BrowserControl,
     private val port: ManualBrowserPort,
     restored: BrowserProfileStore.Layout? = null,
-    private val idle: BrowserIdleController = BrowserIdleController()
+    private val idle: BrowserIdleController = BrowserIdleController(),
+    private val visibleToAndroid: () -> Boolean = { false }
 ) {
     enum class Notice {
         READY, UNAVAILABLE, RESTORE, BUSY, FAILED, INVALID, FULL, STOPPED, PRIVATE, PRESSURE, HELD,
@@ -287,9 +288,13 @@ internal class ManualBrowser(
         port.drainInput {
             if (offFence !== ticket) return@drainInput
             offFence = null
-            // Keep automatic shutdown reversible until the native barrier wins the race with launcher re-entry.
+            // Android may promote an opening task before delivering onStart.
+            if (foreground || visibleToAndroid()) {
+                idle.cancelDeadline()
+                return@drainInput changed()
+            }
             val pressure = reason == OffReason.Pressure
-            if (foreground || !pressure && remaining() != 0L) return@drainInput changed()
+            if (!pressure && remaining() != 0L) return@drainInput changed()
             if (pressure) notice = Notice.PRESSURE
             control.revoke(turnOff = true)?.let(::finishFence) ?: changed()
         }
