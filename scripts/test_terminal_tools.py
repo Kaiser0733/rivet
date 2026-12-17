@@ -40,6 +40,36 @@ class TerminalToolsTest(unittest.TestCase):
         for name in ("build.sh", "import-candidate.sh"):
             subprocess.run(["bash", "-n", str(TOOLS / name)], check=True)
 
+    def test_jq_build_runs_generated_source_and_vendor_phases(self):
+        recipe = (TOOLS / "build.sh").read_text()
+        jq_build = recipe.split('    cd "$SRC/jq-1.8.2"\n', 1)[1].split("\n)\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            vendor = source / "vendor/oniguruma/src"
+            vendor.mkdir(parents=True)
+            (source / "src").mkdir()
+            configure = source / "configure"
+            configure.write_text("#!/bin/sh\nexit 0\n")
+            configure.chmod(0o755)
+            (vendor / "Makefile").write_text(
+                "libonig.la:\n\tmkdir -p .libs && touch .libs/libonig.la\n"
+            )
+            (source / "Makefile").write_text(
+                "all: src/builtin.inc\n"
+                "\t$(MAKE) -C vendor/oniguruma/src libonig.la\n\t$(MAKE) jq\n"
+                "src/builtin.inc:\n\ttouch $@\n"
+                "jq: vendor/oniguruma/src/.libs/libonig.la\n"
+                "\ttest -f src/builtin.inc && touch jq\n"
+            )
+
+            result = subprocess.run(
+                ["bash", "-eu", "-c",
+                 'ship() { test -f "$1"; }\nHOST=host BUILD=host JOBS=2\n' + jq_build],
+                cwd=source, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((source / "jq").exists())
+
     def test_real_busybox_can_supply_the_already_shipped_gzip(self):
         size, compressed, digest = verify.inspect(NATIVE / "libbusybox.so")
         self.assertGreater(size, compressed)

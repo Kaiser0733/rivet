@@ -1,3 +1,24 @@
+## jq source build
+
+Native toolchain run 50064960369 stopped before the jq link because the direct
+`make jq` target does not run Automake's recursive build. The checksum-pinned
+jq 1.8.2 release archive does contain Oniguruma 6.9.10 and its COPYING file.
+Building only that library first still skips generating `src/builtin.inc`.
+The recipe now uses jq's default Make target, which does both. Source hashes,
+static linkage, license collection and Android ELF validation are unchanged.
+
+The original jq stage failed on the verified upstream archive with the same
+missing libonig.la message as CI. The new regression also fails with a
+vendor-only build because the generated include is missing; it passes on the
+candidate. The clean x86-64 build reported jq 1.8.2, passed positive and
+negative Unicode regex checks, and linked no shared Oniguruma dependency.
+This is host evidence, not Android execution evidence.
+
+No app runtime, provider payload, credential storage or auth path changed in
+this repair. Run the source-only native workflow again before importing any
+binaries. Android ABI, size, phone runs and package output remain unverified.
+No APK was built.
+
 # Alarm wake ends after tool work
 
 On the phone screenshot, an alarm woke the chat and six groups of tool work were visible. The turn ended without a final reply or a way to continue. The screen does not prove the exact app build, underlying stop reason, or that the planned next alarm was actually saved.

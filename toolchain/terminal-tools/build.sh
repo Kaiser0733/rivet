@@ -106,7 +106,8 @@ notice "$SRC/curl-8.24.0" curl
     cd "$SRC/jq-1.8.2"
     ./configure --host="$HOST" --build="$BUILD" --disable-shared --enable-static \
         --with-oniguruma=builtin --disable-docs
-    make -j"$JOBS" jq
+    # The direct jq target skips generated sources and the recursive vendor build.
+    make -j"$JOBS"
     ship jq librivet_jq.so
 )
 notice "$SRC/jq-1.8.2" jq
