@@ -9,6 +9,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AutonomyMode
@@ -21,6 +22,7 @@ import com.kaiser.rivet.storage.SessionModelSelection
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
@@ -69,7 +71,10 @@ class AlarmInstallOverJiTTest {
     }
 
     private suspend fun timer(ticket: AlarmTicket): ShadowAlarmManager.ScheduledAlarm = withTimeout(3_000) {
-        while (timers.none { it.triggerAtMs == ticket.due }) delay(5)
+        while (timers.none { it.triggerAtMs == ticket.due }) {
+            shadowOf(Looper.getMainLooper()).idle()
+            delay(5)
+        }
         timers.single { it.triggerAtMs == ticket.due }
     }
 
@@ -123,6 +128,7 @@ class AlarmInstallOverJiTTest {
         val vm = ChatViewModel(app, registry.sessions, ProviderRuntimeSource { error("No provider on launch") },
             { _, _ -> error("No provider on launch") }, runRegistry = registry)
         try {
+            withTimeout(10_000) { vm.uiState.first { it.ready && it.currentSessionId == due.session } }
             assertEquals(AlarmManager.RTC_WAKEUP, timer(due).type)
             assertEquals(due, store.read(due.session)?.pending)
             assertTrue(db.load(due.session).messages.isEmpty())

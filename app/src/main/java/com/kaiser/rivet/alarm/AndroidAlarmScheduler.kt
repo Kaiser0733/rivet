@@ -169,10 +169,10 @@ class ModelAlarmReceiver : BroadcastReceiver() {
             else -> return
         }
         val result = goAsync()
-        scope.launch {
+        val registry = SessionRunRegistry.forApplication(app)
+        registry.scope.launch {
             try {
                 withTimeoutOrNull(8_000) {
-                    val registry = SessionRunRegistry.forApplication(app)
                     val store = AlarmStore(app, registry.sessions)
                     if (token != null && (action == AndroidAlarmScheduler.WAKE ||
                             action == AndroidAlarmScheduler.EXACT_WAKE)) {
@@ -206,9 +206,6 @@ class ModelAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private companion object {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
 }
 
 internal fun Context.networkReady(): Boolean = runCatching {
