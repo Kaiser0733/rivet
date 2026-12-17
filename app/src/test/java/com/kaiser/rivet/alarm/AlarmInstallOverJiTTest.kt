@@ -94,6 +94,7 @@ class AlarmInstallOverJiTTest {
         val pending = setAlarm()
         loseOsRegistrations(pending)
         val due = pending.makeDue(db, 100)
+        store.trace(due) { it.copy(timerAt = due.due) }
         replacePackage()
         val trigger = timer(due)
         val scheduled = checkNotNull(jobs.getPendingJob(due.jobId))

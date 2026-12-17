@@ -249,7 +249,7 @@ internal class AlarmStore(
                 if (matches(db, ticket.permit)) {
                     val beforeDue = System.currentTimeMillis() < ticket.due
                     val signal = scheduler.refreshSignal(ticket, replaceJobs,
-                        restoreDueSignal && !ticket.probe && row.receipt.timerAt == null)
+                        restoreDueSignal && !ticket.probe && (replaceJobs || row.receipt.timerAt == null))
                     if (beforeDue && signal != null && signal != row.receipt.signal && System.currentTimeMillis() < ticket.due) {
                         write(db, row.copy(receipt = row.receipt.copy(signal = signal)))
                     }
