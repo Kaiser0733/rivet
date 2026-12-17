@@ -1,0 +1,9 @@
+# archive sha256 upstream-url (versioned originals, copied from Termux recipes)
+gh-2.108.0.tar.gz 930990fcedc2df8f434a0552c84619465bae4934713c04a5dc8286e5027d7b99 https://github.com/cli/cli/archive/refs/tags/v2.108.0.tar.gz
+curl-8.24.0.tar.xz fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174 https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz
+openssl-3.6.5.tar.gz a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98 https://github.com/openssl/openssl/releases/download/openssl-3.6.5/openssl-3.6.5.tar.gz
+jq-1.8.2.tar.gz 71b8d6e8f5fe81f6c6d0d110e3892251f6ce76ed095abd315e26e6e1193af3af https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz
+openssh-10.6p2.tar.gz 9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b https://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz
+ripgrep-16.0.0.tar.gz 17e7a1a0db80ed9618a0963c7ae4aecb8fce25c70cf7ebed514daf2b38a0d153 https://github.com/BurntSushi/ripgrep/archive/refs/tags/16.0.0.tar.gz
+zip30.tar.gz f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369 https://downloads.sourceforge.net/infozip/zip30.tar.gz
+libarchive-3.8.11.tar.gz 900fe9fc7237c2b04f090f3c3648de8fe597525771f5035016537ce2d667d12b https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.gz

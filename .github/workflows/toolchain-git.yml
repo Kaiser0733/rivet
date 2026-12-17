@@ -2,6 +2,12 @@ name: Toolchain git
 
 on:
   workflow_dispatch:
+    inputs:
+      terminal_tools:
+        description: Build the Rivet terminal tools instead of git
+        required: false
+        default: false
+        type: boolean
   push:
     branches: [terminal]
     paths:
@@ -13,6 +19,9 @@ permissions:
 
 jobs:
   git:
+    # The exact pre-merge toolchain branch is supported without adding a new
+    # workflow to main before the binary artifact has been built and reviewed.
+    if: github.event_name != 'workflow_dispatch' || (!inputs.terminal_tools && github.ref_name != 'fix/terminal-gh')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -39,3 +48,34 @@ jobs:
             toolchain/git/out/libgit.so
             toolchain/git/out/libgit-remote-https.so
             toolchain/git/out/SHA256SUMS
+
+  terminal_arm64:
+    if: github.event_name == 'workflow_dispatch' && (inputs.terminal_tools || github.ref_name == 'fix/terminal-gh')
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Set up Rust cross target
+        run: rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
+
+      - name: Build and inspect terminal commands (no APK)
+        run: bash toolchain/terminal-tools/build.sh "$RUNNER_TEMP/rivet-terminal-arm64"
+
+      - name: Upload candidates, measurements and licenses
+        uses: actions/upload-artifact@v4
+        with:
+          name: rivet-terminal-arm64
+          path: ${{ runner.temp }}/rivet-terminal-arm64/
+          if-no-files-found: error

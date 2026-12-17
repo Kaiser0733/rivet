@@ -513,6 +513,17 @@ private fun MemoryEditor(markdown: String, onSave: (String) -> Unit) {
 }
 
 @Composable
+private fun GitHubTerminalLoginNote() {
+    Text(
+        "Terminal login is separate. If this build includes gh, run gh auth login in the terminal. " +
+            "Terminal commands, including the agent's commands, can read credentials saved by gh. " +
+            "Don't paste a token into chat.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
 private fun GitHubConnect(state: GitHubUiState, onConnect: (String) -> Unit, onConnected: () -> Unit) {
     var token by remember { mutableStateOf("") }
     LaunchedEffect(state.connected) {
@@ -521,6 +532,7 @@ private fun GitHubConnect(state: GitHubUiState, onConnect: (String) -> Unit, onC
     DetailScroll {
         Text("Paste a personal access token. Prefer a fine-grained token limited to the repositories you push to. Rivet stores it encrypted on this device and never puts it in chat, a command, or the command environment.",
             style = MaterialTheme.typography.bodyMedium)
+        GitHubTerminalLoginNote()
         OutlinedTextField(
             value = token,
             onValueChange = { token = it },
@@ -556,7 +568,7 @@ private fun GitHubDetail(
                 !gitAvailable ->
                     "Git is not available in this build, so GitHub pushes cannot run here."
                 connected ->
-                    "Connected. Agent-run git pushes use the token kept in Android Keystore."
+                    "Connected for Rivet’s GitHub pushes."
                 else ->
                     "Not connected. Public clones and local Git work normally. Connect a token to push to GitHub."
             },
@@ -586,6 +598,8 @@ private fun GitHubDetail(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        Spacer(Modifier.height(8.dp))
+        GitHubTerminalLoginNote()
     }
 }
 

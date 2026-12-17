@@ -57,6 +57,34 @@ internal const val SYSTEM_CA_PATH = "/system/etc/security/cacerts"
 private const val PYTHON_ASSET = "python-stdlib.zip"
 private val toolchainPreparation = Mutex()
 
+/** Names supplied by optional, Android-native Zone E executables, never by a data script. */
+internal val TERMINAL_COMPANION_BINARIES = linkedMapOf(
+    "gh" to "librivet_gh.so",
+    "curl" to "librivet_curl.so",
+    "jq" to "librivet_jq.so",
+    "ssh" to "librivet_ssh.so",
+    "scp" to "librivet_scp.so",
+    "ssh-keygen" to "librivet_ssh_keygen.so",
+    "rg" to "librivet_rg.so",
+    "zip" to "librivet_zip.so",
+    "unzip" to "librivet_unzip.so",
+    "tar" to "librivet_tar.so",
+)
+private val ADVERTISED_ARCHIVE_COMMANDS = listOf("tar", "gzip")
+
+internal fun terminalCompanionTargets(native: File?): Map<String, String> {
+    if (native == null) return emptyMap()
+    val found = TERMINAL_COMPANION_BINARIES.mapNotNull { (command, filename) ->
+        val file = File(native, filename)
+        // An actual packaged file is required; a symbolic link to a writable file
+        // or a missing/non-executable file is not a shipped terminal command.
+        if (file.isFile && !Files.isSymbolicLink(file.toPath()) && file.canExecute()) {
+            command to file.absolutePath
+        } else null
+    }.toMap(LinkedHashMap())
+    return if ("ssh" in found) found else found - "scp"
+}
+
 /** Bumped with the bundled Mozilla extract so an app update refreshes it. */
 internal const val CA_BUNDLE_VERSION = "mozilla-cacert-2026-11-09"
 internal const val CA_BUNDLE_MARKER = ".rivet-ca-version"
@@ -110,9 +138,12 @@ internal class Toolchain(context: Context) {
         git = git?.isFile == true,
         writableEntryPoints = entryAudit?.violations?.map { it.name } ?: emptyList(),
         downloads = downloadSetup,
+        terminalCommands = publishedTerminalCommands,
     )
 
     @Volatile private var downloadSetup = DownloadSetup()
+    @Volatile private var publishedTerminalCommands: List<String> = emptyList()
+    @Volatile private var publishedNativeCompanions: Set<String> = emptySet()
     @Volatile private var prepared = false
     @Volatile private var pythonReady = false
     @Volatile private var pythonWarning: String? = null
@@ -144,6 +175,7 @@ internal class Toolchain(context: Context) {
         val gitBinary = git?.takeIf { it.isFile }
         val gitRemote = gitRemoteHttps?.takeIf { it.isFile }
         return withContext(Dispatchers.IO) {
+            val companions = terminalCompanionTargets(nativeDir)
             try {
                 // Plan §5 rule 10: Zone D takes no new bytes at the 1 GB cap. The farm and
                 // the stdlib are the Zone D writers; installs use the same gate.
@@ -157,7 +189,7 @@ internal class Toolchain(context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) { }
-                if (binary == null && python == null && gitBinary == null) {
+                if (binary == null && python == null && gitBinary == null && companions.isEmpty()) {
                     // The module ships arm64 binaries; a build or device where none is visible
                     // must not silently pretend the toolchain exists.
                     Log.w("Toolchain", "No toolchain binaries under " +
@@ -194,8 +226,20 @@ internal class Toolchain(context: Context) {
                     pipBinary?.takeIf { pythonReady }?.absolutePath).toMutableMap()
                 val fetch = nativeDir?.let { File(it, "librivetfetch.so") }
                 targets += downloadTargets(fetch?.takeIf { pythonReady && it.isFile }, File("/system/bin/curl").canExecute())
+                targets += companions
                 syncLinks(farm, targets, pruneEmpty = true)
-                downloadSetup = DownloadSetup.observe(path(), fetch)
+                val published = publishedLinks(farm)
+                fun matches(name: String, target: String) =
+                    published[name] == target && File(farm, name).canExecute()
+                val usable = companions.filter { (name, target) -> matches(name, target) }.keys
+                publishedNativeCompanions = if ("ssh" in usable) usable else usable - "scp"
+                publishedTerminalCommands = (TERMINAL_COMPANION_BINARIES.keys + ADVERTISED_ARCHIVE_COMMANDS)
+                    .filter { name ->
+                        name in publishedNativeCompanions || name in ADVERTISED_ARCHIVE_COMMANDS &&
+                            (targets[name]?.let { matches(name, it) } == true)
+                    }
+                downloadSetup = DownloadSetup.observe(path(), fetch,
+                    companions["curl"]?.takeIf { "curl" in publishedNativeCompanions }?.let(::File))
                 if (pythonReady) preparePip()
                 entryAudit = ToolchainEntryAudit.audit(
                     farmLinks = publishedLinks(farm),
@@ -221,7 +265,7 @@ internal class Toolchain(context: Context) {
     /** The command PATH: the farm first when it exists, today's value otherwise. */
     fun path(systemPath: String = SYSTEM_PATH): String {
         val farm = binDir ?: return systemPath
-        return commandPath(busybox, farm, systemPath, pythonExecutable, git)
+        return commandPath(busybox, farm, systemPath, pythonExecutable, git, publishedNativeCompanions.isNotEmpty())
     }
 
     /** Toolchain environment; the exact input when neither Python nor git is ready. */
@@ -231,9 +275,10 @@ internal class Toolchain(context: Context) {
             pythonEnvironment(base, pythonHome, pythonTmp, certificates) +
                 PythonRunPermits.environment(requireNotNull(dataRoot), owner)
         } else base
-        return if (gitReady) {
+        val withGit = if (gitReady) {
             gitEnvironment(withPython, gitExecDir, gitTemplateDir, certificates)
         } else withPython
+        return terminalCompanionEnvironment(withGit, publishedNativeCompanions, dataRoot, certificates)
     }
 
     /** Copies the Mozilla extract once per asset version into Zone D. */
@@ -426,7 +471,7 @@ internal fun markToolchainExecutables(home: File): Int {
 
 /** Effective default PATH at farm setup, not a promise about later shell aliases or HTTPS. */
 internal enum class DownloadEntry(val label: String) {
-    System("system"), Wrapper("wrapper"), Missing("not found"), Unknown("unknown")
+    System("system"), Wrapper("wrapper"), Bundled("bundled"), Missing("not found"), Unknown("unknown")
 }
 
 internal data class DownloadSetup(
@@ -434,7 +479,7 @@ internal data class DownloadSetup(
     val wget: DownloadEntry = DownloadEntry.Unknown,
 ) {
     companion object {
-        fun observe(path: String, launcher: File?): DownloadSetup {
+        fun observe(path: String, launcher: File?, curlBinary: File? = null): DownloadSetup {
             val dirs = path.split(':').filter { it.isNotEmpty() }
             fun resolve(name: String): DownloadEntry = try {
                 val file = dirs.asSequence().map { File(it, name) }.firstOrNull { it.isFile && it.canExecute() }
@@ -442,6 +487,8 @@ internal data class DownloadSetup(
                     file == null -> DownloadEntry.Missing
                     file.parent in SYSTEM_PATH.split(':') -> DownloadEntry.System
                     launcher != null && file.canonicalFile == launcher.canonicalFile -> DownloadEntry.Wrapper
+                    name == "curl" && curlBinary != null &&
+                        file.canonicalFile == curlBinary.canonicalFile -> DownloadEntry.Bundled
                     else -> DownloadEntry.Unknown
                 }
             } catch (_: Exception) { DownloadEntry.Unknown }
@@ -456,14 +503,16 @@ internal data class ToolchainAvailability(
     val git: Boolean = false,
     val writableEntryPoints: List<String> = emptyList(),
     val downloads: DownloadSetup = DownloadSetup(),
+    val terminalCommands: List<String> = emptyList(),
 ) {
-    val any: Boolean get() = busybox || python || git
+    val any: Boolean get() = busybox || python || git || terminalCommands.isNotEmpty()
 }
 
 /** PATH composition, kept pure so the no-binary case is provably byte-identical. */
 internal fun commandPath(busybox: File?, farm: File, systemPath: String = SYSTEM_PATH,
-                         python: File? = null, git: File? = null): String =
-    if ((busybox?.isFile == true || python?.isFile == true || git?.isFile == true) &&
+                         python: File? = null, git: File? = null,
+                         nativeCompanionsReady: Boolean = false): String =
+    if ((busybox?.isFile == true || python?.isFile == true || git?.isFile == true || nativeCompanionsReady) &&
         farm.isDirectory) {
         "$farm:$systemPath"
     } else systemPath
@@ -702,4 +751,27 @@ internal fun gitEnvironment(
     // Credential material is never part of the shared shell environment. Git auth is
     // injected only for an explicit network command by GitCommandAuth.
     return environment
+}
+
+/** Pin gh's local config independently of project selection. Let gh read the
+ * user's own shell token or login; never provide a token from an app credential. */
+internal fun terminalCompanionEnvironment(
+    base: List<String>,
+    commands: Set<String>,
+    dataRoot: File?,
+    certificates: File?,
+): List<String> {
+    if ("gh" !in commands && "curl" !in commands) return base
+    val additions = linkedMapOf<String, String>()
+    if ("gh" in commands && dataRoot != null) {
+        additions["GH_CONFIG_DIR"] = File(dataRoot, "gh").absolutePath
+    }
+    if (certificates != null) {
+        additions["SSL_CERT_FILE"] = certificates.absolutePath
+        additions["CURL_CA_BUNDLE"] = certificates.absolutePath
+    } else {
+        additions["SSL_CERT_DIR"] = SYSTEM_CA_PATH
+    }
+    return base.filterNot { it.substringBefore('=') in additions } +
+        additions.map { (name, value) -> "$name=$value" }
 }
