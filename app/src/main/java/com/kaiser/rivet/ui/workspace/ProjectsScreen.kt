@@ -55,7 +55,7 @@ import com.kaiser.rivet.ui.workspaceFolderPath
 import kotlinx.coroutines.flow.first
 
 @Composable
-internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
+internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit, draftSessionId: String? = null) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val enabled = state.ready && !state.projectLoading &&
@@ -66,7 +66,7 @@ internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
 
     fun openFolder(uri: Uri, flags: Int) {
         opening = true
-        viewModel.selectProject(uri, flags)
+        viewModel.selectProject(uri, flags, draftSessionId)
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val moving = moveSessionId

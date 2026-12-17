@@ -133,6 +133,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         // settings sheet are booleans, so a swipe-close or a Back-close cannot disagree
         // with a separate flag.
         var destination by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
+        var projectPickerChat by rememberSaveable { mutableStateOf<String?>(null) }
         var chessReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var workerBackDestination by rememberSaveable { mutableStateOf(RivetDestination.Tools) }
         var modelsReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
@@ -245,7 +246,14 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         if (editing && editor.config.id.isEmpty()) editing = false
         // Stable instances so ChatScreen can skip: these only change shell state, which
         // rememberSaveable keeps across recompositions.
-        val openProjects = remember { { destination = RivetDestination.Projects } }
+        val openProjects = remember { {
+            projectPickerChat = null
+            destination = RivetDestination.Projects
+        } }
+        val openChatProjects = remember(chatViewModel) { {
+            projectPickerChat = chatViewModel.uiState.value.currentSessionId
+            destination = RivetDestination.Projects
+        } }
         val openSettings = remember { { destination = RivetDestination.Settings } }
         val openHistory = remember(coroutineScope, drawerState) {
             { coroutineScope.launch { drawerState.slideTo(DrawerValue.Open) }; Unit }
@@ -359,7 +367,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                         onSendFeedback = sendFeedback,
                                         onAutonomyChange = requestAutonomy,
                                         autonomyMode = autonomyMode,
-                                        onOpenProjects = openProjects,
+                                        onOpenProjects = openChatProjects,
                                         onOpenWorker = { id ->
                                             workerBackDestination = RivetDestination.Chat
                                             chatViewModel.openWorker(id)
@@ -434,7 +442,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                 )
                             }
                             RivetDestination.Projects -> saveableStates.SaveableStateProvider("projects") {
-                                ProjectsScreen(chatViewModel, onBack = { destination = RivetDestination.Chat })
+                                ProjectsScreen(chatViewModel, onBack = { destination = RivetDestination.Chat },
+                                    draftSessionId = projectPickerChat)
                             }
                             RivetDestination.Models -> saveableStates.SaveableStateProvider("models") {
                                 Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
