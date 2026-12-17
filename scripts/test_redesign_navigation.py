@@ -74,7 +74,10 @@ class RedesignNavigationTest(unittest.TestCase):
         for phrase in ("Open another folder", "Recent folders"):
             self.assertIn(f'"{phrase}"', projects)
         self.assertIn("Intent.ACTION_OPEN_DOCUMENT_TREE", projects)
-        self.assertIn("viewModel.selectProject(uri, flags)", projects)
+        self.assertIn("onOpenProjects = openChatProjects", app)
+        self.assertIn("projectPickerChat = chatViewModel.uiState.value.currentSessionId", app)
+        self.assertIn("draftSessionId = projectPickerChat", app)
+        self.assertIn("viewModel.selectProject(uri, flags, draftSessionId)", projects)
         self.assertNotIn("installStarter(", projects)
         chat = (UI / "chat/ChatScreen.kt").read_text()
         self.assertIn("if (emptyConversation) HomeStarters", chat)
