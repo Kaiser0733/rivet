@@ -241,6 +241,8 @@ notice "$SRC/zip30" infozip
 
 (
     cd "$SRC/libarchive-3.8.11"
+    # Autotools lacks the include path supplied by upstream's Android.mk.
+    export CPPFLAGS="-I$PWD/contrib/android/include${CPPFLAGS:+ $CPPFLAGS}"
     ./configure --host="$HOST" --build="$BUILD" --disable-shared --enable-static \
         --enable-bsdtar --enable-bsdunzip --disable-bsdcpio --disable-bsdcat \
         --without-bz2lib --without-lz4 --without-lzma --without-zstd \

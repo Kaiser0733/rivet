@@ -195,6 +195,34 @@ class TerminalToolsTest(unittest.TestCase):
                 with self.subTest(name=name):
                     subprocess.run([str(source / name)], check=True)
 
+    def test_libarchive_recipe_finds_android_large_file_header(self):
+        recipe = (TOOLS / "build.sh").read_text()
+        build = recipe.split('    cd "$SRC/libarchive-3.8.11"\n', 1)[1].split("\n)\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            headers = source / "contrib/android/include"
+            headers.mkdir(parents=True)
+            (headers / "android_lf.h").write_text("typedef long long archive_file_offset;\n")
+            (source / "archive.h").write_text('#include "android_lf.h"\n')
+            (source / "probe.c").write_text(
+                '#include "archive.h"\n'
+                '_Static_assert(sizeof(archive_file_offset) == 8, "missing wide offset");\n'
+                '#if CALLER_CPPFLAGS != 1\n#error caller CPPFLAGS lost\n#endif\n'
+            )
+            configure = source / "configure"
+            configure.write_text('#!/bin/sh\n"$CC" $CPPFLAGS -Werror -fsyntax-only probe.c\n')
+            configure.chmod(0o755)
+            (source / "Makefile").write_text("bsdtar bsdunzip:\n\ttouch $@\n")
+
+            result = subprocess.run(
+                ["bash", "-eu", "-c",
+                 'ship() { test -f "$1"; }\n'
+                 'export CC=cc CPPFLAGS=-DCALLER_CPPFLAGS=1\n'
+                 'HOST=host BUILD=host JOBS=1\n' + build],
+                cwd=source, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_real_busybox_can_supply_the_already_shipped_gzip(self):
         size, compressed, digest = verify.inspect(NATIVE / "libbusybox.so")
         self.assertGreater(size, compressed)

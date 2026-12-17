@@ -1,3 +1,26 @@
+## Libarchive Android large-file header
+
+Run 50098420169 passed OpenSSH and stopped in libarchive 3.8.11:
+archive.h could not find android_lf.h. The pinned release already
+contains the header under contrib/android/include, the include path in
+upstream's Android.mk. The existing Autotools stage now passes that
+directory through scoped CPPFLAGS before configure and preserves caller
+flags. The header, offset mappings, codecs, and source/license pins are
+unchanged.
+
+The exact pinned archive.h reproduces the missing include at line 121
+with Android-shaped host compiler flags. Candidate compilation covers
+the failing archive units, read/write paths and tar/unzip frontends.
+A sparse host file could be sought, written and statted beyond 5 GiB
+through the pinned alias header. The published NDK r27 ARM64 API 26
+libc stub exports all fourteen rewritten function targets. These are
+host and ABI-stub checks, not proof of an Android build or execution.
+The new recipe test fails on the parent and passes on the candidate.
+
+No app request bytes, provider calls, credentials or cache behavior
+changed. Fresh native CI, binary size accounting and phone tests remain
+required. No APK was built.
+
 ## OpenSSH resolver on Android
 
 Run 50091500685 compiled the explicit wipe and stopped in
