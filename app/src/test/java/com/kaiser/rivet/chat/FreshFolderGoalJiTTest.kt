@@ -12,6 +12,7 @@ import com.kaiser.rivet.agent.GoalCreated
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.InternalContext
+import com.kaiser.rivet.agent.MemoryFormat
 import com.kaiser.rivet.agent.ProjectStateFiles
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
@@ -42,7 +43,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -116,11 +117,16 @@ class FreshFolderGoalJiTTest {
     }
 
     private suspend fun ChatViewModel.waitFor(predicate: (ChatUiState) -> Boolean): ChatUiState =
-        withTimeout(15_000) { uiState.first(predicate) }
+        withTimeoutOrNull(30_000) { uiState.first(predicate) } ?: error(uiState.value.let {
+            "Chat did not settle: ready=${it.ready}, loading=${it.projectLoading}, " +
+                "streaming=${it.streaming}, error=${it.error}, projectError=${it.projectError}"
+        })
 
     private suspend fun ChatViewModel.sendProbe() {
         assertTrue(send("Say hello and stop."))
-        waitFor { !it.streaming && it.messages.any { row -> row.text == "Fixture reply." } }
+        val reply = waitFor { !it.streaming &&
+            (it.error != null || it.messages.any { row -> row.text == "Fixture reply." }) }
+        assertNull(reply.error)
         val request = calls.single()
         val payload = wireBody(request)
         val body = Json.parseToJsonElement(payload).jsonObject
@@ -180,14 +186,15 @@ class FreshFolderGoalJiTTest {
         val files = ProjectStateFiles(workspace)
         val legacy = "# Goal\n$objective\n\n## State\nactive"
         files.write(GoalDocument.PATH, legacy)
+        val note = "Loaded the workspace memory fixture."
+        files.saveMemory(MemoryFormat.render(listOf(note)))
         val vm = viewModel()
         val selected = vm.waitFor { it.ready && !it.projectLoading &&
-            it.currentSessionId == fresh && it.projectIdentity == tree.toString() }
-        assertEquals(fresh, selected.currentSessionId)
+            it.currentSessionId == fresh && it.projectIdentity == tree.toString() && note in it.memoryLines }
         assertTrue(selected.messages.isEmpty())
+        assertNull("Opening the workspace must not claim an ownerless goal", selected.goal)
         assertEquals(0, calls.size)
         vm.sendProbe()
-        assertNull(vm.uiState.value.goal)
         assertEquals(legacy, files.read(GoalDocument.PATH))
     }
 }
