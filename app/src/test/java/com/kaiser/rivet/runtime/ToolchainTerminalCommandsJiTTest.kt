@@ -55,7 +55,7 @@ class ToolchainTerminalCommandsJiTTest {
         val (chain, native) = fixture()
         File(native, "librivet_gh.so").createNewFile() // deliberately not executable
         Files.createSymbolicLink(File(native, "librivet_jq.so").toPath(),
-            tmp.root.file("outside-native-directory"))
+            tmp.root.file("outside-native-directory").toPath())
         native.file("librivet_scp.so") // companion ssh was not supplied
         chain.ensurePrepared()
         assertEquals(SYSTEM_PATH, chain.path())
