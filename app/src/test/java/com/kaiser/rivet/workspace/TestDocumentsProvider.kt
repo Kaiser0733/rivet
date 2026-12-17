@@ -49,7 +49,11 @@ class TestDocumentsProvider : DocumentsProvider() {
         return true
     }
     override fun queryRoots(projection: Array<out String>?): Cursor = MatrixCursor(projection ?: emptyArray())
-    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor = rows(listOf(documentId), projection)
+    @Volatile var beforeQueryDocument: ((String) -> Unit)? = null
+    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
+        beforeQueryDocument?.invoke(documentId)
+        return rows(listOf(documentId), projection)
+    }
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
         childQueries++
         val snapshot = rows(nodes.filterValues { it.parent == parentDocumentId }.keys.toList(), projection)
