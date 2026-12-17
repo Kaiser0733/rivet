@@ -248,7 +248,7 @@ private fun TurnControl(state: ChessState, model: ChessViewModel, approval: Bool
         .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).semantics { if (!state.asking) liveRegion = LiveRegionMode.Polite }) {
-            if (state.asking) ThinkingClock(state.thinkingSince)
+            if (state.asking) ThinkingClock(state.thinkingSince, state.requestNumber)
             else Column {
                 Text(status, style = MaterialTheme.typography.bodyMedium)
                 if (position.white && board.end == null) state.notice?.let {
@@ -276,7 +276,7 @@ private fun TurnControl(state: ChessState, model: ChessViewModel, approval: Bool
 }
 
 @Composable
-private fun ThinkingClock(since: Long?) {
+private fun ThinkingClock(since: Long?, request: Int) {
     val seconds by produceState(0L, since) {
         if (since == null) return@produceState
         while (true) {
@@ -284,6 +284,7 @@ private fun ThinkingClock(since: Long?) {
             delay(1000)
         }
     }
-    Text("Thinking · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}",
+    val progress = if (request == 0) "Connecting…" else "Request $request"
+    Text("Thinking · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')} · $progress",
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
 }

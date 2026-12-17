@@ -1,7 +1,6 @@
 package com.kaiser.rivet.ui.chess
 
 import android.app.Application
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,25 +16,30 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kaiser.rivet.R
@@ -62,19 +66,9 @@ internal fun ChessRoute(running: Boolean, approval: Boolean, canSend: () -> Bool
 internal fun ChessScreen(model: ChessViewModel, running: Boolean, approval: Boolean,
                          canSend: () -> Boolean, onChat: () -> Unit, onBack: () -> Unit) {
     val state by model.state.collectAsState()
-    val activeGate by rememberUpdatedState { !approval && canSend() }
-    val activity = LocalActivity.current
-    LifecycleResumeEffect(model) {
-        model.setUiPermit { activeGate() }
-        model.open()
-        onPauseOrDispose {
-            // A configuration change reattaches to the same turn; leaving the game cancels it.
-            if (activity?.isChangingConfigurations != true) {
-                model.setUiPermit { false }
-                model.stop()
-            }
-        }
-    }
+    // The game owns the timed turn, not the visible screen. Keep checking live approvals offscreen.
+    SideEffect { model.setUiPermit { !approval && canSend() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.open() }
     LaunchedEffect(approval) {
         if (approval && model.state.value.asking) model.stop()
     }
@@ -104,6 +98,7 @@ internal fun ChessScreen(model: ChessViewModel, running: Boolean, approval: Bool
 private fun OpponentPicker(state: ChessState, model: ChessViewModel) {
     var expanded by remember(state.accounts) { mutableStateOf<ChessAccount?>(null) }
     var query by remember(expanded) { mutableStateOf("") }
+    var useDefaultEffort by rememberSaveable { mutableStateOf(false) }
     val titles = remember(state.accounts) { chessAccountTitles(state.accounts) }
     LazyColumn(Modifier.widthIn(max = 600.dp).fillMaxWidth(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
@@ -144,8 +139,16 @@ private fun OpponentPicker(state: ChessState, model: ChessViewModel) {
                 OutlinedTextField(query, onValueChange = { if (it.length <= 200) query = it },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search or enter a model ID") })
             }
+            item {
+                Row(Modifier.fillMaxWidth().toggleable(value = useDefaultEffort, role = Role.Switch,
+                    onValueChange = { useDefaultEffort = it }).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Use API default effort", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = useDefaultEffort, onCheckedChange = null)
+                }
+            }
             if (validModelId(query) && query !in account.models) item {
-                RivetOutlinedButton(onClick = { model.choose(account, query) }, enabled = !state.busy,
+                RivetOutlinedButton(onClick = { model.choose(account, query, useDefaultEffort) }, enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth()) { Text("Use entered ID") }
             }
             val models = chessModelTitles(account.models)
@@ -153,7 +156,7 @@ private fun OpponentPicker(state: ChessState, model: ChessViewModel) {
                 id.contains(query, ignoreCase = true) || models[i].contains(query, ignoreCase = true)
             }
             itemsIndexed(matching) { _, (i, id) ->
-                RivetOutlinedButton(onClick = { model.choose(account, id) }, enabled = !state.busy,
+                RivetOutlinedButton(onClick = { model.choose(account, id, useDefaultEffort) }, enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth()) { Text(models[i]) }
             }
         }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -66,6 +67,7 @@ internal data class ChessState(
     val busy: Boolean = false,
     val notice: String? = null,
     val thinkingSince: Long? = null,
+    val requestNumber: Int = 0,
 ) {
     val playing get() = opponent != null && board.end == null
     val asking get() = thinkingSince != null
@@ -76,7 +78,7 @@ internal data class ChessState(
 internal class ChessViewModel internal constructor(
     private val saved: SavedStateHandle,
     private val api: ApiOpponent,
-    private val timeout: Long? = null,
+    private val timeout: Long = 120_000L,
     private val archive: SharedPreferences? = null,
 ) : ViewModel() {
     private val current = MutableStateFlow(ChessState())
@@ -94,12 +96,19 @@ internal class ChessViewModel internal constructor(
 
     fun open() {
         val old = current.value
+        if (expired(old.thinkingSince)) {
+            stopRequest("The request timed out.")
+            return
+        }
         if (old.busy || old.opponent != null) return
         val handle = saved.get<String>("board")
         val first = !loaded
         work(old) {
-            val pending = if (first) handle ?: archive?.getString("board", null) else null
+            // Black may have played after Android froze the activity's saved state.
+            val archived = if (first) archive?.getString("board", null) else null
+            val pending = if (first) archived ?: handle else null
             val restored = pending?.let(Board::restore)
+                ?: if (archived != null && archived != handle) handle?.let(Board::restore) else null
             val accounts = try {
                 api.accounts()
             } catch (e: CancellationException) {
@@ -107,7 +116,7 @@ internal class ChessViewModel internal constructor(
             } catch (_: Exception) {
                 null
             }
-            val opponent = if (restored != null && accounts != null && pending == archive?.getString("board", null)) {
+            val opponent = if (restored != null && accounts != null && restored.encode() == archived) {
                 restoreSeat(accounts)
             } else null
             val record = if (opponent != null) archive?.getString("line", null) else null
@@ -133,16 +142,16 @@ internal class ChessViewModel internal constructor(
         val route = runCatching { Json.decodeFromString(ComposerRoutePin.serializer(), seat) }.getOrNull() ?: return null
         val account = accounts.singleOrNull { it.pin.copy(modelId = route.modelId) == route } ?: return null
         if (route.modelId !in account.models && archive.getBoolean("typed", false) != true) return null
-        return api.choose(account, route.modelId)?.takeIf {
+        return api.choose(account, route.modelId, archive.getBoolean("apiDefaultEffort", false))?.takeIf {
             it.route == route && it.rate == archive.getString("rate", null)
         }
     }
 
-    fun choose(account: ChessAccount, model: String) {
+    fun choose(account: ChessAccount, model: String, useDefaultEffort: Boolean = false) {
         val old = current.value
         if (old.busy || account !in old.accounts || old.opponent != null) return
         work(old) {
-            val selected = api.choose(account, model)
+            val selected = api.choose(account, model, useDefaultEffort)
             if (selected == null) old.copy(accounts = api.accounts(), notice = "That model isn't available. Pick again.")
             else old.copy(opponent = selected, notice = null)
         }
@@ -154,7 +163,7 @@ internal class ChessViewModel internal constructor(
         retireOperation()
         save(old.copy(opponent = null, busy = false, selected = null, promotion = emptyList(),
             board = old.board.copy(game = old.board.game.withoutTranscript()),
-            notice = if (old.asking) "Move cancelled." else null, thinkingSince = null))
+            notice = if (old.asking) "Move cancelled." else null, thinkingSince = null, requestNumber = 0))
         open()
     }
 
@@ -163,7 +172,7 @@ internal class ChessViewModel internal constructor(
         if (!old.playing || old.busy && !old.asking) return
         retireOperation()
         save(old.copy(board = old.board.copy(resigned = true, game = old.board.game.withoutTranscript()),
-            busy = false, selected = null, promotion = emptyList(), thinkingSince = null, notice = null))
+            busy = false, selected = null, promotion = emptyList(), thinkingSince = null, requestNumber = 0, notice = null))
     }
 
     fun newGame() {
@@ -209,7 +218,9 @@ internal class ChessViewModel internal constructor(
         val reserved = confirmed.copy(board = board.copy(requests = board.requests + 1, attempts = board.attempts + 1),
             notice = null)
         work(reserved, sending = true) { live ->
-            val reply = api.ask(opponent, board.game) { live() && uiPermit() && allowed() }
+            val reply = api.ask(opponent, board.game, onRequest = { number ->
+                current.update { if (it.asking && live()) it.copy(requestNumber = number) else it }
+            }) { live() && uiPermit() && allowed() }
             when {
                 !uiPermit() || !allowed() -> reserved.copy(notice = "Move cancelled.")
                 reply.move == null -> reserved.copy(notice = reply.notice)
@@ -219,14 +230,18 @@ internal class ChessViewModel internal constructor(
         }
     }
 
+    // Main-looper delays use uptime. Recheck elapsed time after sleep and before accepting a reply.
+    private fun expired(started: Long?) = started != null && SystemClock.elapsedRealtime() - started >= timeout
+
     private fun work(start: ChessState, sending: Boolean = false,
                      task: suspend (() -> Boolean) -> ChessState) {
         val id = revision.incrementAndGet()
-        current.value = start.copy(busy = true, thinkingSince = if (sending) SystemClock.elapsedRealtime() else null)
+        val started = if (sending) SystemClock.elapsedRealtime() else null
+        current.value = start.copy(busy = true, thinkingSince = started, requestNumber = 0)
         if (sending) persist(start)
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val next = try {
-                withContext(Dispatchers.IO) { task { revision.get() == id } }
+                withContext(Dispatchers.IO) { task { revision.get() == id && !expired(started) } }
             } catch (_: CancellationException) {
                 currentCoroutineContext().ensureActive()
                 start.copy(notice = if (sending) "Move cancelled." else "Couldn’t load the game.")
@@ -237,11 +252,11 @@ internal class ChessViewModel internal constructor(
             deadline?.cancel()
             deadline = null
             operation = null
-            save(next)
+            save(if (expired(started)) start.copy(notice = "The request timed out.") else next)
         }
         operation = job
-        if (sending && timeout != null) deadline = viewModelScope.launch {
-            delay(timeout)
+        if (started != null) deadline = viewModelScope.launch {
+            delay(timeout - (SystemClock.elapsedRealtime() - started))
             if (revision.get() == id) {
                 // The board must become usable even if a transport is late to cancel.
                 stopRequest("The request timed out.")
@@ -264,6 +279,7 @@ internal class ChessViewModel internal constructor(
             ?.putString("line", state.board.game.transcript?.let { it.record.orEmpty() })
             ?.putString("opponent", player?.let { Json.encodeToString(ComposerRoutePin.serializer(), it.route) })
             ?.putBoolean("typed", player?.typed == true)
+            ?.putBoolean("apiDefaultEffort", player?.useDefaultEffort == true)
             ?.putString("rate", player?.rate)
             ?.apply()
     }
@@ -282,7 +298,7 @@ internal class ChessViewModel internal constructor(
         val old = current.value
         retireOperation()
         current.value = old.copy(busy = false, selected = null, promotion = emptyList(), thinkingSince = null,
-            notice = if (old.asking) notice else old.notice)
+            requestNumber = 0, notice = if (old.asking) notice else old.notice)
     }
 }
 
