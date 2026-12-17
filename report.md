@@ -749,3 +749,33 @@ passed for both variants locally. Python passed 148/148 on the updated
 workflow. The Android app and test tree is identical to the preceding
 43/43 host-tested UI commit. No packaged-APK or signing checks ran.
 Remote CI, lint and hb are still required on the final integration tip.
+
+## Chess and browser test isolation, December 17
+
+A vision model requesting a board on each move received ten images by
+move ten: 729,540 bytes for the post-inspection request in the matched
+loopback run. The new run sent one current frame, 86,021 bytes. Requests
+before inspection carry zero images. The game preserves the move ledger,
+not old pictures or signed reasoning chains. Active tool responses retain
+their provider-required reasoning. Wrapped legal UCI works, but ambiguous
+or illegal replies cannot advance the board.
+
+A 120-second deadline spans the whole Black turn, including tool calls.
+The request number shares the timer row. Cancel and timeout preserve the
+position for Retry. Leaving the screen does not duplicate or cancel the
+turn while the process survives. On reopen the durable board wins over
+an older activity snapshot. API-default reasoning is optional for this
+opponent only. No chat cap or arbitrary chess token ceiling was added.
+
+Seven domain/restore checks and five turn checks failed on 81671827.
+Host overlays passed 69 domain/adjacent checks and 49 chess UI checks;
+those sets overlap. They do not prove provider speed, the cause of a
+particular slow phone move, OS process survival or cache billing.
+
+The composer CI rerun saw two paint fixture errors around replacement
+of Dispatchers.Main. The fixture now drains attach and page jobs while
+the dispatcher is live, then closes and joins teardown before reset.
+The reader case requires a real first document and a second loading URL.
+The original paint and scroll assertions stay. All three tests passed in
+32 consecutive runs both before and after, so the CI race was not
+reproduced locally. No browser production code changed.
