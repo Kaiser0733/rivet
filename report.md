@@ -1,3 +1,35 @@
+# Alarm wake ends after tool work
+
+On the phone screenshot, an alarm woke the chat and six groups of tool work were visible. The turn ended without a final reply or a way to continue. The screen does not prove the exact app build, underlying stop reason, or that the planned next alarm was actually saved.
+
+On 14d56d3c there is a concrete matching source path: AlarmBudget allowed at most six model requests and twelve actions. Request seven could throw before calling the provider, even when it would have been the final summary. The old wake stored an Unknown receipt but did not offer foreground Resume there. The original build reproduced that path in the Android-host alarm-entry test with a real database: six provider calls and returns, no persisted reply ID, and the queued seventh response was never requested. That is consistent with the phone, but the handset receipt is needed to prove what happened in that individual turn. The limit itself is already removed in 85201b2c; that tree has a passing test beyond both old limits and Resume coverage for a 503. It lacked a test through alarm entry for a provider ending after tools with no visible reply. Additionally, format-only strings could count as nonblank and be marked complete without visible text.
+
+Behavior on the replacement: an actual final reply is saved and displayed. A terminal response with no visible text after tools is treated as an unfinished alarm, with an explicit reason and Resume. Nothing is automatically resent. Resume is explicit, relies on the saved authorized wake and transcript, and does not grant any new tool permission. Tool results already saved still feed the next model call. Ordinary foreground chat behavior is not changed.
+
+Android regression cases:
+- AlarmDeliveryTest.wakeStopsAfterSixToolRoundsAndBlankReplyThenResumesOnceAfterReopen
+- AlarmDeliveryTest.wakeWithOnlyInvisibleFormattingAfterAToolIsNotACompletedReply
+- AlarmDeliveryTest.emptyWakeDoesNotReportThePreviousAnswerAsNewGoalProgress
+- AlarmPlanProjectTest.blankWakeOnTheWireResumesWithoutRunningTheProjectCommandAgain
+
+The old AlarmTimeTest expectation also conflicted with visible wake messages. Its replacement asserts the actual validated wake message, leaves the alarm bookkeeping tool calls out of the activity feed, and still shows the adjacent read operation and final answer.
+
+Phone exercise after the single authorized signed pair: alarm call after normal tool work, verify visible final reply; separately induce a no-final reply, reopen, confirm the named stop and use Resume. No duplicate completed tool action. This is separate from Recents timer accuracy.
+
+## Diagnostic CI 49957463683 (85201b2c)
+The run finished with 3,190 tests, nine failures. It is diagnostic only; it does not gate the replacement.
+
+- **Stale assertion (1):** AlarmTimeTest.alarmBookkeepingStaysOffTheTimelineEvenBesideAnotherTool expected the wake observation to be absent. Replaced with the accepted three-row shape and an explicit exclusion of alarm tool bookkeeping.
+- **Product fix (1):** ChatAutonomyIndicatorTest.activeAutonomyIsVisibleWithoutMovingTheComposer reproduced on 85201b2c. The outer screen received the new mode but the preview header retained the old mode in its content closure; the slash picker used the same captured value. Both now read the latest Compose state. No approval logic changed. The original test was restored unchanged; with the production-only overlay, both tests passed. Increasing the wait on the old code still timed out.
+- **UI and persistence fixtures (2):** PresetManagementJiTTest.manageFromChipCreatesAndEditsWithoutSendingOrAutoSelecting waited for a name that also appears in the still-open editor; it now waits for the matching Edit action. SubagentSelectionUpgradeJiTTest.settingsPicksSurviveReopenAndSavingWhileTheProviderIsAbsent now waits for the decoded on-disk state and loaded view model rather than an incidental JSON key or initial value. Both focused suites also passed on the unchanged parent; assertions covering the actual business behavior remain.
+- **Test JVM heap exhaustion (5):** SafWorkspaceTest.uncapturedLargeOriginalIsNeverTruncated, WorkspaceTextTest.encodedWritesCannotExceedLimit, WorkspaceTextTest.sizeIsBoundedEvenWithoutProviderMetadata, WorkspaceTextTest.multibyteWriteAtTheLimitIsAccepted, and WorkspaceTextTest.malformedUtf16IsStillBinaryWhenTheEncodingWouldOverflow all have a Java heap space trace in the archived diagnostic XML. The unit-test JVM now has 1,400 MiB and is recycled after 80 classes; the boundary inputs and all tests are unchanged. Confirmation of a full fresh-run gate is still required; nothing is skipped or retried automatically.
+
+Known earlier heap-space traces: GitHub Actions 49274863612 (SafWorkspaceTest) and 49261312689 (WorkspaceTextTest). The explicit heap/fork change is for test JVMs only.
+
+The four alarm regressions failed on the exact diagnostic parent. On the initial replacement 479d71d2, all 56 alarm and neighboring tests passed, including the real SSE fixture and completed-command launch counter. The only failure in that 127-test run was the autonomy label defect above.
+
+---
+
 # H follow-up · browser chrome and plain version
 
 Based on exact main `14d56d3cc2e9f00f1eef1b7409b3108dac7bd190`. The phone
