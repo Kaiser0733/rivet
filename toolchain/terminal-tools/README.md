@@ -43,6 +43,10 @@ with maintained libarchive and adds libarchive's `unzip`. A prebuilt Termux
 prefix, writable executable shim, SSH server and governor changes are not part
 of this work. Rust `rg` uses its default regex engine, with no optional PCRE2.
 
+On Android, SSHFP DNS lookups are advisory, including with
+VerifyHostKeyDNS enabled. A matching DNS reply does not bypass
+known_hosts or strict host key checking.
+
 Installed bytes and raw DEFLATE bytes are measured by the build job. DEFLATE
 is only a packaging estimate; actual APK packaging varies and was not measured.
 Gzip reuses the already-shipped BusyBox executable (zero additional binary

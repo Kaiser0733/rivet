@@ -135,6 +135,53 @@ for old, new in (
     assert s.count(old) == 1
     s = s.replace(old, f"#ifdef __ANDROID__\n{new}\n#else\n{old}\n#endif")
 p.write_text(s)
+
+p = Path("openbsd-compat/getrrsetbyname.c")
+s = p.read_text()
+for old, new in (
+    (
+        "#ifndef HAVE__RES_EXTERN",
+        "#if !defined(HAVE__RES_EXTERN) && !defined(__ANDROID__)",
+    ),
+    (
+        "\tstruct __res_state *_resp = _THREAD_PRIVATE(_res, _res, &_res);",
+        "#ifndef __ANDROID__\n\tstruct __res_state *_resp = _THREAD_PRIVATE(_res, _res, &_res);\n#endif",
+    ),
+    ("\t/* initialize resolver */", "#ifndef __ANDROID__\n\t/* initialize resolver */"),
+    ("#endif /* RES_USE_DNSEC */", "#endif /* RES_USE_DNSEC */\n#endif"),
+    (
+        "\t/* parse result */",
+        """#ifdef __ANDROID__
+\t/* res_query may report a truncated packet's full length. */
+\tif (length < HFIXEDSZ || (size_t)length > sizeof(answer) ||
+\t    (answer[2] & 0x02) != 0) {
+\t\tresult = ERRSET_FAIL;
+\t\tgoto fail;
+\t}
+#endif
+
+\t/* parse result */""",
+    ),
+    (
+        "\tif (response->header.qdcount != 1) {",
+        """#ifdef __ANDROID__
+\tif (response->answer == NULL) {
+\t\tresult = ERRSET_FAIL;
+\t\tgoto fail;
+\t}
+#endif
+
+\tif (response->header.qdcount != 1) {""",
+    ),
+    (
+        "#ifdef HAVE_HEADER_AD",
+        "/* Android's raw DNS answer does not establish DNSSEC trust. */\n"
+        "#if defined(HAVE_HEADER_AD) && !defined(__ANDROID__)",
+    ),
+):
+    assert s.count(old) == 1
+    s = s.replace(old, new)
+p.write_text(s)
 PY
     "$CC" $CFLAGS -c "$here/ssh-home.c" -o "$WORK/ssh-home.o"
     # OpenSSH's fallback macro breaks bionic's sentinel attribute.

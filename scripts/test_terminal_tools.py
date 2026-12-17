@@ -75,6 +75,8 @@ class TerminalToolsTest(unittest.TestCase):
         build = recipe.split('    cd "$SRC/openssh-10.6p2"\n', 1)[1].split("\n)\n", 1)[0]
         compat = source / "openbsd-compat"
         compat.mkdir()
+        fixture = TOOLS.parent.parent / "scripts/fixtures/openssh-resolver.c"
+        (compat / "getrrsetbyname.c").write_bytes(fixture.read_bytes())
         (compat / "explicit_bzero.c").write_text(
             "#include <string.h>\n"
             "/* volatile call prevents dead-store elimination\n */\n"
@@ -179,6 +181,19 @@ class TerminalToolsTest(unittest.TestCase):
                 'openbsd-compat/explicit_bzero.c wipe.c -o wipe',
             )
             subprocess.run([str(source / "wipe")], check=True)
+
+    def test_bionic_sshfp_uses_public_queries_but_does_not_assert_dnssec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            self._run_openssh_recipe(
+                source,
+                'set -e\n'
+                '"$CC" -D__ANDROID__=1 -Werror openbsd-compat/getrrsetbyname.c -o resolver\n'
+                '"$CC" -Werror openbsd-compat/getrrsetbyname.c -o resolver-portable',
+            )
+            for name in ("resolver", "resolver-portable"):
+                with self.subTest(name=name):
+                    subprocess.run([str(source / name)], check=True)
 
     def test_real_busybox_can_supply_the_already_shipped_gzip(self):
         size, compressed, digest = verify.inspect(NATIVE / "libbusybox.so")

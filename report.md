@@ -1,3 +1,27 @@
+## OpenSSH resolver on Android
+
+Run 50091500685 compiled the explicit wipe and stopped in
+getrrsetbyname.c at lines 71 and 224. Configure found public res_query
+but no complete private resolver state. Android's OpenSSH fallback now
+uses the public query without touching _res or RES_INIT. An Android
+response that is short, larger than the buffer, truncated, or missing an
+answer is rejected. Other platforms keep the upstream path.
+
+Termux uses ldns for this feature; this recipe keeps the system resolver
+without adding a dependency. A raw Android SSHFP reply is advisory: its
+AD bit does not set RRSET_VALIDATED. Normal known_hosts and strict host
+key checks are unchanged, including when the returned key matches DNS.
+
+The pinned source reproduces the private-state compile error against an
+Android-shaped resolver header on the host. The repaired source returned
+one advisory result from a complete synthetic SSHFP reply and rejected
+oversized, truncated, short and empty replies. The parent-red recipe
+fixture also checks the unchanged non-Android validation path.
+
+No application, credential, prompt or provider request bytes changed.
+The exact Android native build, binary sizes and phone checks are still
+required. No APK was built.
+
 ## OpenSSH explicit wipe on Android
 
 In run 50083353027, OpenSSH's bzero call probe and bsd-misc.c passed.
