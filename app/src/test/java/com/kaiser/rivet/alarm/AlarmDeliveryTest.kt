@@ -25,11 +25,13 @@ import com.kaiser.rivet.storage.AutonomyStore
 import com.kaiser.rivet.storage.SessionGoalStore
 import com.kaiser.rivet.storage.SessionModelSelection
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -353,6 +355,8 @@ class AlarmDeliveryTest {
         assertFalse(vm.retryInterruptedTurn())
         val row = vm.uiState.value
         assertEquals("ResumeAlarm", row.errorAction?.name)
+        assertEquals("You stopped the alarm turn.", row.error)
+        assertEquals("user-stop", alarms.read(ticket.session)?.receipt?.stop)
         reply = { AgentResponse("Explicitly resumed.") }
         vm.retryVisibleFailure(row)
         vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Explicitly resumed." }
@@ -652,7 +656,48 @@ class AlarmDeliveryTest {
         assertEquals(3, calls.size)
         val state = vm.uiState.value
         assertEquals("ResumeAlarm", state.errorAction?.name)
+        assertEquals("The alarm turn was interrupted before Rivet saved a reply.", state.error)
         assertTrue("stop=cancelled" in state.errorDetails.orEmpty())
+    }
+
+    @Test fun androidStandbyStopIsNamedWithoutAnotherProviderSend() = fixture {
+        interruptedWake("android-12", "Android standby stopped the alarm's background job.")
+    }
+
+    @Test fun aDestroyedWakeServiceIsNotReportedAsAnAndroidJobStop() = fixture {
+        interruptedWake("service-destroyed", "The alarm's background service closed before a reply was saved.")
+    }
+
+    @Test fun rivetTimeoutIsNotReportedAsAnAndroidJobStop() = fixture {
+        val timeout = try {
+            withTimeout(10) { awaitCancellation() }
+        } catch (e: TimeoutCancellationException) {
+            e
+        }
+        interruptedWake("timeout", "Rivet timed out while handling the alarm.", timeout)
+    }
+
+    private suspend fun Fixture.interruptedWake(
+        reason: String,
+        message: String,
+        cancellation: CancellationException = AlarmJobStop(reason),
+    ) {
+        ticket = ticket.makeDue(db)
+        val entered = CompletableDeferred<Unit>()
+        reply = { entered.complete(Unit); awaitCancellation() }
+        coroutineScope {
+            val request = async { run() }
+            entered.await()
+            request.cancel(cancellation)
+            request.join()
+        }
+        val outcome = alarms.read(ticket.session)
+        assertEquals(message, outcome?.result)
+        assertEquals(reason, outcome?.receipt?.stop)
+        assertEquals("ResumeAlarm", vm.uiState.value.errorAction?.name)
+        assertEquals(message, vm.uiState.value.error)
+        assertFalse(run())
+        assertEquals(3, calls.size)
     }
 
     @Test fun firstAutomaticGoalRoundMayReserveOnlyTheFollowingRound() = fixture(newGoalRounds = 2) {

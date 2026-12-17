@@ -1,5 +1,6 @@
 package com.kaiser.rivet.chat
 
+import android.app.job.JobParameters
 import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmBudget
 import com.kaiser.rivet.alarm.AlarmCheckNotification
@@ -1335,7 +1336,8 @@ class ChatViewModel internal constructor(
                 if (owner.alarmId == ticket.id) owner.alarmId = null
                 val phase = alarms.read(id)?.takeIf { it.ticket == ticket }?.phase
                 if (phase == AlarmPhase.Claimed) {
-                    if (!ticket.probe && stop != null) alarms.trace(ticket) { it.copy(stop = stop) }
+                    val reason = if (owner.userCancelled) "user-stop" else stop
+                    if (!ticket.probe && reason != null) alarms.trace(ticket) { it.copy(stop = reason) }
                     val done = ticket.probe && owner.value.error == null && !owner.userCancelled && !owner.pauseRequested &&
                         owner.activeMessages.lastOrNull()?.let {
                             it.role == AgentRole.Assistant && !it.interrupted && it.toolCalls.isEmpty() &&
@@ -1344,7 +1346,7 @@ class ChatViewModel internal constructor(
                     val outcome = when {
                         !done && ticket.probe -> AlarmTrial.INTERRUPTED
                         done -> AlarmTrial.result(getApplication(), ticket, alarms.read(ticket.session)?.receipt?.signal)
-                        else -> owner.wakeOutcome(stop)
+                        else -> owner.wakeOutcome(reason)
                     }
                     val saved = alarms.finish(ticket, if (done) AlarmPhase.Completed else AlarmPhase.Unknown, outcome)
                     if (saved && done) AlarmCheckNotification.post(getApplication())
@@ -3171,8 +3173,20 @@ class ChatViewModel internal constructor(
     }
 
     private fun SessionRun.wakeOutcome(stop: String?): String = when {
-        stop != null -> "Android stopped the alarm before Rivet saved its reply."
-        userCancelled -> "The alarm was stopped."
+        userCancelled || stop == "user-stop" -> "You stopped the alarm turn."
+        stop == "timeout" -> "Rivet timed out while handling the alarm."
+        stop == "service-destroyed" -> "The alarm's background service closed before a reply was saved."
+        stop == "cancelled" -> "The alarm turn was interrupted before Rivet saved a reply."
+        stop == "android" -> "Android stopped the background job before Rivet saved a reply."
+        stop?.startsWith("android-") == true -> when (stop.substringAfter('-').toIntOrNull()) {
+            JobParameters.STOP_REASON_TIMEOUT -> "Android's background job timed out before Rivet saved a reply."
+            JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "Android stopped the alarm's background job after it lost network access."
+            JobParameters.STOP_REASON_QUOTA -> "Android's background job quota stopped the alarm turn."
+            JobParameters.STOP_REASON_BACKGROUND_RESTRICTION -> "Android restricted Rivet's background work and stopped the alarm turn."
+            JobParameters.STOP_REASON_APP_STANDBY -> "Android standby stopped the alarm's background job."
+            JobParameters.STOP_REASON_USER -> "The alarm's background job was stopped from outside Rivet."
+            else -> "Android stopped the background job before Rivet saved a reply."
+        }
         value.errorDetails?.startsWith("Alarm · ") == true -> value.error ?: "The alarm was interrupted."
         else -> "The alarm ended before Rivet saved a reply."
     }

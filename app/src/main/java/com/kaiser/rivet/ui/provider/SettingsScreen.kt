@@ -101,7 +101,7 @@ import kotlinx.coroutines.launch
 
 internal enum class SettingsSection {
     Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills, Plugins,
-    Updates, About, Usage, EditMemory, Browser, BrowserMemory,
+    Updates, About, Usage, EditMemory, Browser, BrowserMemory, Alarms,
     Credentials, // Keep old Android saved instance state deserializable.
 }
 
@@ -271,6 +271,7 @@ fun SettingsScreen(
                     )
                     SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { savedSection = SettingsSection.PhoneAddOn })
                     SettingsSection.PhoneAddOn -> PhoneAddOnDetail()
+                    SettingsSection.Alarms -> AlarmSettingsDetail()
                     SettingsSection.Subagents -> {
                         val catalogs by viewModel.workerModelCatalogs.collectAsState()
                         LaunchedEffect(state.configs) { viewModel.loadWorkerModelCatalogs(state.configs) }
@@ -347,6 +348,7 @@ internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.Agent -> "Permissions & spending"
     SettingsSection.Phone -> "Phone access"
     SettingsSection.PhoneAddOn -> "Phone access add-on"
+    SettingsSection.Alarms -> "Alarms"
     SettingsSection.Subagents -> "Subagents"
     SettingsSection.Memory -> "Memory & compaction"
     SettingsSection.Credentials -> "Settings"
@@ -383,6 +385,8 @@ private fun SectionList(
                     { onSelect(SettingsSection.Agent) }, true)
                 SectionListItem(R.drawable.ic_phone_access, SettingsSection.Phone.title(), "",
                     { onSelect(SettingsSection.Phone) }, true)
+                SectionListItem(R.drawable.ic_ai_alarm, SettingsSection.Alarms.title(), "",
+                    { onSelect(SettingsSection.Alarms) }, true)
                 SectionListItem(R.drawable.ic_skills, SettingsSection.Skills.title(), skillSummary,
                     { onSelect(SettingsSection.Skills) }, true)
                 SectionListItem(R.drawable.ic_tools, SettingsSection.Plugins.title(), "Local packs",
