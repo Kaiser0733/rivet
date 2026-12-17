@@ -59,13 +59,13 @@ internal fun ComposerAttachmentStrip(
     val context = LocalContext.current
     LazyRow(
         Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(attachments, key = { it.key }) { item ->
             Box(
                 Modifier.width(if (item.image) 76.dp else 178.dp).height(76.dp)
-                    .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .clip(RoundedCornerShape(16.dp)).background(composerPalette().selector),
             ) {
                 val video = item.video
                 if (item.preparing) {

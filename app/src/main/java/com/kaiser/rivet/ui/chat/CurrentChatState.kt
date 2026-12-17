@@ -24,7 +24,7 @@ import com.kaiser.rivet.chat.ContextMeterReading
 internal fun ComposerContextActions(reading: ContextMeterReading?, openState: () -> Unit, openUsage: () -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = openState) {
-            Text("Current state", style = MaterialTheme.typography.labelMedium)
+            Text("Current state", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (reading != null) {
             Box(Modifier.heightIn(min = 48.dp)

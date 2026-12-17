@@ -82,20 +82,21 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
     val selected = state?.preset
     val locked = state?.locked == true
     val label = selected?.name ?: "Default"
+    val palette = composerPalette()
     if (locked) {
-        Text("$label · Locked", Modifier.padding(start = 12.dp, top = 3.dp),
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Text("$label · Locked", style = MaterialTheme.typography.labelSmall, color = palette.secondary,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     } else {
-        Box(Modifier.padding(start = 6.dp).heightIn(min = 48.dp)
-            .clickable(enabled = !busy && state != null && !writing, role = Role.Button) { choosing = true }
-            .padding(horizontal = 6.dp), contentAlignment = Alignment.CenterStart) {
-            Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.heightIn(min = 48.dp)
+            .clickable(enabled = !busy && state != null && !writing, role = Role.Button) { choosing = true },
+            contentAlignment = Alignment.CenterStart) {
+            Surface(shape = RoundedCornerShape(14.dp), color = palette.selector) {
+                Row(Modifier.heightIn(min = 28.dp).padding(start = 10.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
+                        color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Icon(painterResource(R.drawable.ic_chevron_down), "System prompt preset",
-                        Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Modifier.size(14.dp), tint = palette.caption)
                 }
             }
         }

@@ -711,3 +711,24 @@ check follows the fenced navigation helper. The diet test checks real image
 interception and the loopback exemption with zero native reloads. Corrected
 fixtures and neighboring renderer, Eval and Handoff suites passed 96/96.
 Production is unchanged. No phone, private site, or APK tested here.
+
+## Composer UI, December 17
+
+The editor now leads the card. Attach, preset, model with effort and Send
+share a row. Stop replaces Send in place; a draft during streaming still
+has both controls. Current state, usage and the working folder sit under
+the card. Starter suggestions scroll in the space left by the editor and
+keyboard instead of pushing controls off-screen. No picker-refresh logic,
+provider requests, prompts or storage changed.
+
+The same ComposerDockJiTTest class applied to 8563a7ef failed five of
+eight checks: preset placement on phone, wide and narrow layouts,
+the hidden model switch in landscape and the hidden folder with keyboard
+insets. The candidate passed all eight, including attachment removal,
+opening the selector and the Send/Stop transition. Focused Android host
+suite: 43/43 across 14 classes. Python: 148/148.
+
+The handoff includes before/after Android 35 Robolectric native graphics
+captures from ChatScreen. Keyboard cases use a 42% IME inset, not a live
+keyboard. The stream uses a local fixture. Phone, real IME and CI/hb remain
+unverified. No installable APK was built.

@@ -2,7 +2,6 @@ package com.kaiser.rivet.ui.chat
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
-import com.kaiser.rivet.ui.RivetLayout
 import com.kaiser.rivet.chat.ContextMeterReading
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -92,8 +91,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -363,9 +362,9 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
         if (isAppChatImagePath(path)) loadAppChatImage(context, path)
         else chatViewModel.previewProjectFile(path, state.currentSessionWorkspaceId)
     }) {
-        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             val lane = conversationWidth(maxWidth.value).dp
-            val starterRoom = (maxHeight * 0.48f).coerceAtMost(215.dp)
+            val starterRoom = (maxHeight * .48f).coerceAtMost(215.dp)
             Column(Modifier.width(lane).fillMaxHeight().align(Alignment.TopCenter)) {
                 ChatHeader(
                     title = state.currentSessionTitle ?: state.projectName ?: "Rivet",
@@ -396,43 +395,48 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 }
                 val emptyConversation = state.messages.isEmpty() && !state.streaming && state.error == null &&
                     state.notice == null && !state.interruptedTurn && state.goalLine == null
-                if (emptyConversation) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text(setupNotice ?: "What do you want to work on?",
-                            modifier = Modifier.padding(horizontal = 24.dp),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center)
-                    }
-                } else {
-                    setupNotice?.let {
-                        Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    val visibleState = if (projectBinding == ProjectBindingState.AccessLost &&
-                        state.error == PROJECT_ACCESS_LOST_MESSAGE) state.copy(error = null, errorAction = null) else state
-                    CompositionLocalProvider(
-                        LocalAssistantFileLinks provides linkDoor,
-                        LocalOpenChatImage provides openChatImage,
-                        LocalOpenTranscriptWorker provides onOpenWorker,
-                    ) {
-                        key(state.currentSessionId) {
-                            MessageList(visibleState, chatViewModel::clearError, onOpenSettings, chatViewModel::retryProjectChanges,
-                                onReviewFolder = onOpenProjects,
-                                onDiscardProjectChanges = { confirmDiscard = state.projectIdentity },
-                                onRetryInterruptedTurn = chatViewModel::retryInterruptedTurn,
-                                onDismissInterruptedTurn = chatViewModel::dismissInterruptedTurn,
-                                onRetryTurn = { chatViewModel.retryVisibleFailure(visibleState) },
-                                onChooseReasoning = chatViewModel::chooseReasoningLevel,
-                                onOpenPreview = preview::open,
-                                onLoadOlder = chatViewModel::loadOlderMessages,
-                                missingFiles = preview.missing,
-                                browser = chatViewModel.browser,
-                                workers = workers,
-                                modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally))
+                // Suggestions and the conversation take only space left by the editor and the IME.
+                Column(Modifier.weight(1f).fillMaxWidth()) {
+                    if (emptyConversation) {
+                        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
+                            Text(setupNotice ?: "What do you want to work on?",
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center)
+                        }
+                    } else {
+                        setupNotice?.let {
+                            Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        val visibleState = if (projectBinding == ProjectBindingState.AccessLost &&
+                            state.error == PROJECT_ACCESS_LOST_MESSAGE) state.copy(error = null, errorAction = null) else state
+                        CompositionLocalProvider(
+                            LocalAssistantFileLinks provides linkDoor,
+                            LocalOpenChatImage provides openChatImage,
+                            LocalOpenTranscriptWorker provides onOpenWorker,
+                        ) {
+                            key(state.currentSessionId) {
+                                MessageList(visibleState, chatViewModel::clearError, onOpenSettings, chatViewModel::retryProjectChanges,
+                                    onReviewFolder = onOpenProjects,
+                                    onDiscardProjectChanges = { confirmDiscard = state.projectIdentity },
+                                    onRetryInterruptedTurn = chatViewModel::retryInterruptedTurn,
+                                    onDismissInterruptedTurn = chatViewModel::dismissInterruptedTurn,
+                                    onRetryTurn = { chatViewModel.retryVisibleFailure(visibleState) },
+                                    onChooseReasoning = chatViewModel::chooseReasoningLevel,
+                                    onOpenPreview = preview::open,
+                                    onLoadOlder = chatViewModel::loadOlderMessages,
+                                    missingFiles = preview.missing,
+                                    browser = chatViewModel.browser,
+                                    workers = workers,
+                                    modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally))
+                            }
                         }
                     }
+                    if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
+                        modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
                 }
                 if (state.undoCheckpointId != null || state.undoing) {
                     ChangeSummary(state, onUndo = { confirmUndo = true },
@@ -464,8 +468,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     } else null
                 val sharedContent by chatViewModel.sharedContent.collectAsState()
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
-                if (emptyConversation) HomeStarters(chatViewModel, canStartChat, state.starterError,
-                    modifier = Modifier.heightIn(max = starterRoom).verticalScroll(rememberScrollState()))
                 key(chatViewModel, state.currentSessionId) {
                     val spend = SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate
                     if (spend != null || cache != null) {
@@ -646,13 +648,18 @@ private fun ModelSelector(active: ProviderConfig?, onOpen: () -> Unit) {
     } ?: stringResource(R.string.model_switch)
     val effortLabel = active?.takeIf { offeredReasoning(it).size > 1 }
         ?.let { stringResource(it.reasoning.labelRes()) }
-    TextButton(onClick = onOpen) {
-        Text(if (effortLabel != null) "$modelLabel · $effortLabel" else modelLabel,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val palette = composerPalette()
+    Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp, max = 248.dp)
+        .clickable(role = Role.Button, onClick = onOpen).padding(horizontal = 3.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(modelLabel, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+        if (effortLabel != null) {
+            Text(" · $effortLabel", maxLines = 1, style = MaterialTheme.typography.labelMedium,
+                color = palette.secondary)
+        }
         Icon(painterResource(R.drawable.ic_chevron_down), stringResource(R.string.model_switch),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            tint = palette.caption, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -2154,9 +2161,9 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
         drafts = withDraft(drafts, sessionId, it.text)
     }
     var focused by remember { mutableStateOf(false) }
+    val palette = composerPalette()
     val composerEdge by animateColorAsState(
-        if (focused) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-        else MaterialTheme.colorScheme.outlineVariant,
+        if (focused) palette.accent.copy(alpha = .7f) else palette.edge,
         animationSpec = rivetMotionSpec(RivetMotion.FOCUS_MS),
         label = "Composer focus",
     )
@@ -2164,13 +2171,11 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
     val pressingSend by sendInteraction.collectIsPressedAsState()
     val sendScale by animateFloatAsState(if (pressingSend) 0.91f else 1f,
         animationSpec = rivetMotionSpec(RivetMotion.FOCUS_MS), label = "Send press")
-    // One container for the whole composer: the field inside carries no outline of its
-    // own, and the selector shares the quiet second row with send/stop.
-    Column(modifier.fillMaxWidth().imePadding().padding(horizontal = 14.dp, vertical = 9.dp)
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp)
         .dismissOnEscape(showCommands) { dismissedCommand = draft }) {
         if (showCommands) {
             val progress = entryProgress(Unit, animate = true, duration = RivetMotion.PAGE_MS)
-            Box(Modifier.clipToBounds()) {
+            Box(Modifier.weight(1f, fill = false).clipToBounds()) {
                 Box(Modifier.panelEntry(progress)) {
                     SlashCommandPanel(commandMatches) { row ->
                         dismissedCommand = null
@@ -2197,112 +2202,114 @@ private fun InputBar(streaming: Boolean, ready: Boolean, composerAckCount: Long,
             }
             Spacer(Modifier.padding(bottom = 6.dp))
         }
-        Surface(
-            Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, composerEdge),
-        ) {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val contextFitsInRow = maxWidth >= RivetLayout.contextInlineWidth && LocalDensity.current.fontScale <= 1.3f
-                val compactControls = maxWidth < RivetLayout.compactComposerWidth
-                val composerInset = 4.dp
-                Column(Modifier.padding(start = composerInset, end = 6.dp, top = 6.dp, bottom = 4.dp)) {
-                    presetControl?.invoke()
-                    if (attachments.isNotEmpty()) {
-                        ComposerAttachmentStrip(attachments, sessionId, !streaming, onDropAttachment)
-                    }
-                    sharedDraft?.imageName?.let { name ->
-                        Text("Attached image · $name", modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedTextField(
-                        value = editing,
-                        onValueChange = updateField,
-                        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
-                            .onPreviewKeyEvent { event ->
-                                if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
-                                val native = event.nativeKeyEvent
-                                val action = composerEnter(
-                                    hardware = native.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD == 0,
-                                    shift = event.isShiftPressed,
-                                    shortcutModifier = event.isCtrlPressed || event.isMetaPressed || event.isAltPressed,
-                                )
-                                if (action == ComposerEnter.Edit) return@onPreviewKeyEvent false
-                                if (event.type == KeyEventType.KeyDown && native.repeatCount == 0) {
-                                    when (action) {
-                                        ComposerEnter.Send -> submit()
-                                        ComposerEnter.Newline -> {
-                                            val from = editing.selection.min
-                                            val to = editing.selection.max
-                                            updateField(TextFieldValue(editing.text.replaceRange(from, to, "\n"),
-                                                TextRange(from + 1)))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compactControls = maxWidth < 360.dp
+            val showStop = streaming && draft.isBlank() && pendingText == null && attachments.isEmpty()
+            val queueing = streaming && !showStop
+            val presetWidth = (maxWidth * if (queueing) .23f else .30f).coerceAtMost(164.dp)
+            // The 28 and 34 dp circles sit in 48 dp targets. Both share the card's 24 dp corner centre.
+            Column {
+                Surface(Modifier.fillMaxWidth().weight(1f, fill = false),
+                    color = palette.card, contentColor = palette.ink,
+                    shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, composerEdge)) {
+                    Column {
+                        if (attachments.isNotEmpty()) {
+                            ComposerAttachmentStrip(attachments, sessionId, !streaming, onDropAttachment)
+                        }
+                        sharedDraft?.imageName?.let { name ->
+                            Text("Attached image · $name", modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelMedium)
+                        }
+                        BasicTextField(
+                            value = editing,
+                            onValueChange = updateField,
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).onFocusChanged { focused = it.isFocused }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                                    val native = event.nativeKeyEvent
+                                    val action = composerEnter(
+                                        hardware = native.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD == 0,
+                                        shift = event.isShiftPressed,
+                                        shortcutModifier = event.isCtrlPressed || event.isMetaPressed || event.isAltPressed,
+                                    )
+                                    if (action == ComposerEnter.Edit) return@onPreviewKeyEvent false
+                                    if (event.type == KeyEventType.KeyDown && native.repeatCount == 0) {
+                                        when (action) {
+                                            ComposerEnter.Send -> submit()
+                                            ComposerEnter.Newline -> {
+                                                val from = editing.selection.min
+                                                val to = editing.selection.max
+                                                updateField(TextFieldValue(editing.text.replaceRange(from, to, "\n"),
+                                                    TextRange(from + 1)))
+                                            }
+                                            ComposerEnter.Edit -> Unit
                                         }
-                                        ComposerEnter.Edit -> Unit
                                     }
+                                    true
+                                },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.ink),
+                            cursorBrush = SolidColor(palette.accent),
+                            decorationBox = { input ->
+                                Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp,
+                                    top = 12.dp, bottom = 16.dp)) {
+                                    if (editing.text.isEmpty()) {
+                                        Text("Ask Rivet…", style = MaterialTheme.typography.bodyLarge,
+                                            color = palette.secondary)
+                                    }
+                                    input()
                                 }
-                                true
                             },
-                        placeholder = { Text("Ask Rivet…") },
-                        minLines = 1,
-                        maxLines = 6,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.None,
-                            imeAction = ImeAction.Send,
-                        ),
-                        keyboardActions = KeyboardActions(onSend = { submit() }),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.surfaceContainer,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ),
-                    )
-                    if (contextReading == null || !contextFitsInRow) {
-                        Box(Modifier.align(Alignment.End).padding(end = 6.dp)) {
-                            ComposerContextActions(contextReading, onOpenCurrentState, onOpenUsage)
+                            maxLines = 6,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                imeAction = ImeAction.Send,
+                            ),
+                            keyboardActions = KeyboardActions(onSend = { submit() }),
+                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box {
+                                val canAttach = ready && !streaming && !importingAttachments
+                                val plus = Modifier.size(28.dp).background(palette.selector, CircleShape).padding(4.dp)
+                                val tint = palette.ink.copy(alpha = if (canAttach) 1f else .5f)
+                                IconButton(onClick = { attachmentsOpen = true }, enabled = canAttach,
+                                    modifier = Modifier.size(48.dp)) {
+                                    Icon(painterResource(R.drawable.ic_add), "Attachments", plus, tint)
+                                }
+                                if (attachmentsOpen) {
+                                    AttachmentSheet(0.dp, onDismiss = { attachmentsOpen = false },
+                                        onPick = pickAttachment)
+                                }
+                            }
+                            Box(Modifier.widthIn(max = presetWidth)) { presetControl?.invoke() }
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                                selector?.invoke()
+                            }
+                            if (queueing) {
+                                IconButton(onClick = onCancel) {
+                                    Icon(painterResource(R.drawable.ic_stop), stringResource(R.string.chat_stop))
+                                }
+                            }
+                            val enabled = showStop || canSend
+                            IconButton(onClick = { if (showStop) onCancel() else submit() },
+                                enabled = enabled, interactionSource = sendInteraction,
+                                modifier = Modifier.size(48.dp)) {
+                                Icon(painterResource(if (showStop) R.drawable.ic_stop else R.drawable.ic_send),
+                                    stringResource(if (showStop) R.string.chat_stop else R.string.chat_send),
+                                    modifier = Modifier.size(34.dp).graphicsLayer {
+                                        scaleX = sendScale
+                                        scaleY = sendScale
+                                        alpha = if (enabled) 1f else .4f
+                                    }.background(palette.accent, CircleShape).padding(if (showStop) 2.dp else 6.dp),
+                                    tint = Color.White)
+                            }
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Box {
-                            IconButton(onClick = { attachmentsOpen = true },
-                                enabled = ready && !streaming && !importingAttachments) {
-                                Icon(painterResource(R.drawable.ic_add), contentDescription = "Attachments")
-                            }
-                            if (attachmentsOpen) {
-                                AttachmentSheet(composerInset, onDismiss = { attachmentsOpen = false },
-                                    onPick = pickAttachment)
-                            }
-                        }
-                        Box(Modifier.weight(1f).padding(end = 4.dp)) {
-                            selector?.invoke()
-                        }
-                        if (contextFitsInRow && contextReading != null) {
-                            ComposerContextActions(contextReading, onOpenCurrentState, onOpenUsage)
-                        }
-                        WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)
-                        val showStop = streaming && draft.isBlank() && pendingText == null &&
-                            attachments.isEmpty()
-                        if (streaming && !showStop) {
-                            IconButton(onClick = onCancel) {
-                                Icon(painterResource(R.drawable.ic_stop), stringResource(R.string.chat_stop))
-                            }
-                        }
-                        IconButton(onClick = { if (showStop) onCancel() else submit() },
-                            enabled = showStop || canSend, interactionSource = sendInteraction,
-                            modifier = Modifier.size(48.dp).graphicsLayer {
-                                scaleX = sendScale
-                                scaleY = sendScale
-                            }.clip(CircleShape)
-                            .background(if (showStop || canSend) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant)) {
-                            Icon(painterResource(if (showStop) R.drawable.ic_stop else R.drawable.ic_send),
-                                stringResource(if (showStop) R.string.chat_stop else R.string.chat_send),
-                                tint = if (showStop || canSend) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                        ComposerContextActions(contextReading, onOpenCurrentState, onOpenUsage)
                     }
+                    WorkingFolder(folderName, folderPath, onOpenProjects, compact = compactControls)
                 }
             }
         }
