@@ -29,12 +29,13 @@ class MainUiJiTTest(unittest.TestCase):
                                     r'setUserPrompt\(|UserPromptStore\(')
         self.assertNotIn('name="user_prompt_', (MAIN / 'res/values/strings.xml').read_text())
 
-    def test_credentials_help_discloses_offline_limits(self):
-        screen = (UI / 'provider/CredentialSettings.kt').read_text()
-        self.assertIn('UtilityFold(R.drawable.ic_info, "How to use"', screen)
-        self.assertIn('MockCredentialCard()', screen)
-        self.assertIn('onPauseOrDispose { pending?.let { finish(it, false) }', screen)
-        self.assertNotIn('TextField(', screen)
+    def test_production_settings_has_no_mock_credential_surface(self):
+        self.assertFalse((SRC / "credential/MockCredentialCard.kt").exists())
+        self.assertFalse((UI / "provider/CredentialSettings.kt").exists())
+        settings = (UI / "provider/SettingsScreen.kt").read_text()
+        self.assertNotRegex(settings, r"(?i)offline demo|demo-owner|review mock check|onSelect\(SettingsSection\.Credentials\)")
+        self.assertIn("SettingsSection.Providers -> ProviderDetail(", settings)
+        self.assertIn("SettingsSection.GitHub -> GitHubDetail(", settings)
 
     def test_account_groups_start_folded(self):
         screen = (UI / "provider/SettingsScreen.kt").read_text()

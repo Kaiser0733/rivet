@@ -102,7 +102,7 @@ import kotlinx.coroutines.launch
 internal enum class SettingsSection {
     Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills, Plugins,
     Updates, About, Usage, EditMemory, Browser, BrowserMemory,
-    Credentials,
+    Credentials, // Keep old Android saved instance state deserializable.
 }
 
 @Composable
@@ -143,20 +143,21 @@ fun SettingsScreen(
     val context = LocalContext.current
     val browserMemory = remember(context) { BrowserMemorySettings(context) }
     var browserLimit by remember(browserMemory) { mutableStateOf(browserMemory.limit()) }
-    var section by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    var savedSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    val section = savedSection.takeUnless { it == SettingsSection.Credentials }
     var agentFromMemory by rememberSaveable { mutableStateOf(false) }
     var selectedSkill by rememberSaveable { mutableStateOf<String?>(null) }
     val shownSkill = skillCatalog?.skills?.firstOrNull { it.name == selectedSkill }
     val back: () -> Unit = {
         when {
             shownSkill != null -> selectedSkill = null
-            section == SettingsSection.PhoneAddOn -> section = SettingsSection.Phone
-            section == SettingsSection.GitHubConnect -> if (!gitHubState.busy) section = SettingsSection.GitHub
-            section == SettingsSection.GitHub -> section = SettingsSection.Providers
-            section == SettingsSection.Updates || section == SettingsSection.Usage -> section = SettingsSection.About
-            section == SettingsSection.Agent && agentFromMemory -> section = SettingsSection.Memory
-            section == SettingsSection.EditMemory -> section = SettingsSection.Memory
-            section != null -> section = null
+            section == SettingsSection.PhoneAddOn -> savedSection = SettingsSection.Phone
+            section == SettingsSection.GitHubConnect -> if (!gitHubState.busy) savedSection = SettingsSection.GitHub
+            section == SettingsSection.GitHub -> savedSection = SettingsSection.Providers
+            section == SettingsSection.Updates || section == SettingsSection.Usage -> savedSection = SettingsSection.About
+            section == SettingsSection.Agent && agentFromMemory -> savedSection = SettingsSection.Memory
+            section == SettingsSection.EditMemory -> savedSection = SettingsSection.Memory
+            section != null -> savedSection = null
             else -> onClose()
         }
     }
@@ -198,7 +199,7 @@ fun SettingsScreen(
             Box(Modifier.weight(1f).fillMaxWidth().pageEntry(pageProgress,
                 if (section == null) RivetMotion.pageBackShift else RivetMotion.pageShift)) {
                 when (section) {
-                    null -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                    null, SettingsSection.Credentials -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         SectionList(
                             providerSummary = when {
                                 state.loadError != null -> "Problem loading providers"
@@ -214,7 +215,7 @@ fun SettingsScreen(
                             versionSummary = versionName,
                             onSelect = {
                                 agentFromMemory = false
-                                section = it
+                                savedSection = it
                             },
                             onSendFeedback = onSendFeedback,
                         )
@@ -231,7 +232,7 @@ fun SettingsScreen(
                         setup = {
                             ProviderSetup(viewModel, onOpenModels, showActions = active == null)
                         },
-                        onOpenGitHub = { section = SettingsSection.GitHub },
+                        onOpenGitHub = { savedSection = SettingsSection.GitHub },
                     )
                     SettingsSection.Appearance -> AppearanceDetail(
                         themeMode = themeMode,
@@ -247,16 +248,16 @@ fun SettingsScreen(
                     SettingsSection.Memory -> MemoryDetail(
                         lines = memoryLines,
                         hasProject = hasProject,
-                        onEditMemory = { section = SettingsSection.EditMemory },
+                        onEditMemory = { savedSection = SettingsSection.EditMemory },
                         onForget = onForgetMemoryLine,
                         onOpenAgent = {
                             agentFromMemory = true
-                            section = SettingsSection.Agent
+                            savedSection = SettingsSection.Agent
                         },
                     )
                     SettingsSection.EditMemory -> MemoryEditor(memoryMarkdown) { text ->
                         onUpdateMemory(text)
-                        section = SettingsSection.Memory
+                        savedSection = SettingsSection.Memory
                     }
                     SettingsSection.Agent -> AgentDetail(
                         autonomyMode = autonomyMode,
@@ -266,11 +267,10 @@ fun SettingsScreen(
                         userPricePerMillionUsd = userPricePerMillionUsd,
                         onSaveSpendPrice = onSaveSpendPrice,
                         subagentSummary = subagentSummary(subagentState, state.configs),
-                        onOpenSubagents = { section = SettingsSection.Subagents },
+                        onOpenSubagents = { savedSection = SettingsSection.Subagents },
                     )
-                    SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { section = SettingsSection.PhoneAddOn })
+                    SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { savedSection = SettingsSection.PhoneAddOn })
                     SettingsSection.PhoneAddOn -> PhoneAddOnDetail()
-                    SettingsSection.Credentials -> CredentialSettings()
                     SettingsSection.Subagents -> {
                         val catalogs by viewModel.workerModelCatalogs.collectAsState()
                         LaunchedEffect(state.configs) { viewModel.loadWorkerModelCatalogs(state.configs) }
@@ -290,13 +290,13 @@ fun SettingsScreen(
                         gitAvailable = gitHubState.gitAvailable,
                         busy = gitHubState.busy,
                         error = gitHubState.error,
-                        onConnect = { section = SettingsSection.GitHubConnect },
+                        onConnect = { savedSection = SettingsSection.GitHubConnect },
                         onDisconnect = viewModel::disconnectGitHub,
                     )
                     SettingsSection.GitHubConnect -> GitHubConnect(
                         state = gitHubState,
                         onConnect = viewModel::connectGitHub,
-                        onConnected = { section = SettingsSection.GitHub },
+                        onConnected = { savedSection = SettingsSection.GitHub },
                     )
                     SettingsSection.Plugins -> PluginSettings(
                         projectForChat = { chat?.pluginProject() },
@@ -317,8 +317,8 @@ fun SettingsScreen(
                     SettingsSection.Updates -> DetailScroll { UpdatesSection(versionName) }
                     SettingsSection.About -> AboutDetail(
                         versionName = versionName,
-                        onShowUsage = { section = SettingsSection.Usage },
-                        onOpenUpdates = { section = SettingsSection.Updates },
+                        onShowUsage = { savedSection = SettingsSection.Usage },
+                        onOpenUpdates = { savedSection = SettingsSection.Updates },
                     )
                 }
             }
@@ -349,7 +349,7 @@ internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.PhoneAddOn -> "Phone access add-on"
     SettingsSection.Subagents -> "Subagents"
     SettingsSection.Memory -> "Memory & compaction"
-    SettingsSection.Credentials -> "Credentials"
+    SettingsSection.Credentials -> "Settings"
     SettingsSection.GitHub -> "GitHub"
     SettingsSection.GitHubConnect -> "Connect GitHub"
     SettingsSection.EditMemory -> "Edit project memory"
@@ -395,8 +395,6 @@ private fun SectionList(
             SettingsGroup {
                 SectionListItem(R.drawable.ic_subagents, SettingsSection.Subagents.title(), subagentSummary,
                     { onSelect(SettingsSection.Subagents) }, true)
-                SectionListItem(R.drawable.ic_profile, SettingsSection.Credentials.title(), "Offline demo",
-                    { onSelect(SettingsSection.Credentials) }, true)
                 SectionListItem(R.drawable.ic_appearance, SettingsSection.Appearance.title(), themeSummary,
                     { onSelect(SettingsSection.Appearance) }, true)
                 SectionListItem(R.drawable.ic_browser, SettingsSection.Browser.title(), "Choose app",

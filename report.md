@@ -779,3 +779,15 @@ The reader case requires a real first document and a second loading URL.
 The original paint and scroll assertions stay. All three tests passed in
 32 consecutive runs both before and after, so the CI race was not
 reproduced locally. No browser production code changed.
+
+## Remove the offline Credentials demo
+
+Settings no longer has a Credentials row or page. The mock GitHub review, simulated responses and receipt code are gone, along with tests for those obsolete interactions. Account & providers and its real GitHub settings are unchanged. No access to keys, terminal commands or network permissions was added.
+
+The old page ID is only a saved-state compatibility value. When an Android saved state names it, Settings displays the root list instead. It never renders a Credentials screen.
+
+Production sweep: the explicit, installable Project overview pack remains in Plugins. Its review labels the example fictional and the installed pack reads real project data. The optional My AI source template keeps labelled starter replies inside the generated project, not Rivet's settings. The debug mock-provider network-policy check is not an end-user Settings feature. No second fake production settings surface was found.
+
+Host Compose replay: the parent rendered the old copy both from the Settings row and after restoring the saved page; those two checks fail on the parent and pass on the candidate. The real Account & providers → GitHub route passes on both (candidate 3/3). The production source guard also fails on the parent. Python candidate checks: 148/148.
+
+No device install, live credential/request, or APK check was performed. CI and hb must run after integration with the alarm repair.
