@@ -810,3 +810,34 @@ With special access, real alarms use Android's alarm-clock timer, falling back t
 The post-claim model request, prompt/preset assembly, and tool policies are unchanged. A wake adds only the existing alarm observation; the job and foreground runner do not each create a provider turn. Live cache and billing are not measured here. No APK was built. The two phones still need an install-over with a pending future alarm and an alarm that becomes due during install, plus an Android 16 Recents/Home run with and without exact access. A stopped app, restricted Samsung background policy, or offline network is not an on-time guarantee.
 
 Platform references: [AlarmManager exact alarms](https://developer.android.com/develop/background-work/services/alarms), [foreground service background launches](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start), [foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types).
+
+## December 17 tester follow-up: same-chat and goal isolation
+
+Selecting a folder from a fresh composer binds that draft first rather than
+silently reopening the folder’s recent chat. Older chats keep their own
+goals. A folder's legacy goal file is not adopted by a chat that did not
+create it; reading the folder does not delete the file. Explicitly reopening
+the original chat still shows its own history and Clear goal action.
+
+A changed folder grant no longer leaves the existing chat stuck in a warning
+loop. Reselecting the same granted folder can bind the new access after the
+review. No send is replayed. Earlier history remains in the local transcript;
+a new scope fence excludes retired-grant material from subsequent model calls.
+An ordinary file edit does not change the grant or request prefix.
+
+The folder replay failed on both prior tips and passed 4/4 focused Android
+host checks on its lane. The healthy matched wire bodies were 23,072 and
+23,149 bytes (est. 8,379 and 8,534 input tokens), equal to the parent after
+normalizing the two runs’ existing clocks. The two goal tests independently
+failed on the parent for opening the wrong chat and adopting an ownerless
+legacy goal. The host candidate checks saw the same system/tool bytes, no old
+objective, and no extra model requests. Provider billing and phone cache
+ratios are not measured by these checks.
+
+The compaction case is separate from the applied fixes. The real slash route
+on the host fixture went from 704,914 to 52,485 estimated tokens on the first
+try; the reported phone figures were 704,495 to 52,481. Both recall facts were
+in the actual follow-up request without project memory. The tested forced
+floor variant went to 60,307 estimated tokens and sent 23,406 more bytes
+(181,114 vs. 157,708). No compact production change was made. The lower
+boundary needs the owner’s decision before this case can be called accepted.
