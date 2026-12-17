@@ -1,5 +1,6 @@
 package com.kaiser.rivet.chat
 
+import android.app.AlarmManager
 import android.app.job.JobScheduler
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentResponse
@@ -39,6 +40,7 @@ class AlarmChatJiTTest {
     private fun ask(pinned: Boolean, schedule: Boolean = true) = runBlocking<Unit> {
         val app = RuntimeEnvironment.getApplication()
         val jobs = app.getSystemService(JobScheduler::class.java)
+        val timers = app.getSystemService(AlarmManager::class.java)
         val store = CodingSessions(app)
         val id = checkNotNull(store.create(null).id)
         store.rename(id, "Notebook")
@@ -61,6 +63,7 @@ class AlarmChatJiTTest {
         val vm = ChatViewModel(app, store, source, { _, _ -> client })
         try {
             withTimeout(15_000) { vm.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } }
+            val beforeSend = System.currentTimeMillis()
             assertTrue(vm.send("Check the notebook again after ten hours."))
             val state = withTimeout(15_000) {
                 vm.uiState.first { it.pendingApproval != null || it.error != null || it.messages.any { row -> row.text == "Done" } }
@@ -70,6 +73,7 @@ class AlarmChatJiTTest {
             assertNull(state.pendingApproval)
             if (!schedule) {
                 assertTrue(jobs.allPendingJobs.isEmpty())
+                assertNull(timers.nextAlarmClock)
                 assertNull(store.modelSelection(id))
                 return@runBlocking
             }
@@ -79,7 +83,12 @@ class AlarmChatJiTTest {
             assertFalse(outcome.content, outcome.error)
             val pending = jobs.allPendingJobs.single()
             assertTrue(pending.isPersisted)
-            assertTrue(pending.minLatencyMillis in 35_900_000L..36_000_000L)
+            val afterReply = System.currentTimeMillis()
+            val exactTrigger = checkNotNull(timers.nextAlarmClock).triggerTime
+            assertTrue(exactTrigger in (beforeSend + TEN_HOURS)..(afterReply + TEN_HOURS))
+            // The exact timer leads; the backup job must not claim the wake first.
+            val backupTarget = exactTrigger + 15_000L
+            assertTrue(pending.minLatencyMillis in (backupTarget - afterReply)..(backupTarget - beforeSend))
             assertEquals(setOf("alarm"), pending.extras.keySet())
             assertFalse(pending.extras.toString().contains("notebook"))
         } finally {
@@ -87,5 +96,9 @@ class AlarmChatJiTTest {
             vm.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
             Dispatchers.resetMain()
         }
+    }
+
+    private companion object {
+        const val TEN_HOURS = 36_000_000L
     }
 }
