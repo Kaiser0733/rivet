@@ -210,6 +210,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                onOpenWorker: ((String) -> Unit)? = null,
                onOpenChess: () -> Unit = {}) {
     val state by chatViewModel.uiState.collectAsState()
+    // The preview pane can retain its content slot across mode changes.
+    val liveAutonomy by rememberUpdatedState(autonomyMode)
     var currentStateOpen by remember(state.currentSessionId, state.currentSessionWorkspaceId, state.projectIdentity) {
         mutableStateOf(false)
     }
@@ -367,7 +369,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
             Column(Modifier.width(lane).fillMaxHeight().align(Alignment.TopCenter)) {
                 ChatHeader(
                     title = state.currentSessionTitle ?: state.projectName ?: "Rivet",
-                    autonomyMode = autonomyMode,
+                    autonomyMode = liveAutonomy,
                     canStartChat = canStartChat,
                     onOpenSidebar = onOpenSidebar,
                     onNewChat = chatViewModel::newSession,
@@ -551,7 +553,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         Text("Next task: ${it.choice.label} · Remove")
                     }
                 }
-                InputBar(streaming = state.streaming, autonomyMode = autonomyMode,
+                InputBar(streaming = state.streaming, autonomyMode = liveAutonomy,
                     packs = packs, onPickPack = chatViewModel::armPack,
                     sharedDraft = shared,
                     attachments = attachmentDraft,

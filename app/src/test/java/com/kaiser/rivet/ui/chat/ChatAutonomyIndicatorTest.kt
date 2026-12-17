@@ -17,7 +17,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.kaiser.rivet.ui.workspace.ProjectsScreen
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
@@ -64,32 +63,24 @@ class ChatAutonomyIndicatorTest {
                 }
             }
             val composerField = compose.onNode(hasSetTextAction())
-            compose.waitUntil(15_000) {
-                composerField.isDisplayed() && chat.uiState.value.let { it.ready && !it.projectLoading }
-            }
-            fun showMode(target: AutonomyMode, label: String) {
-                compose.runOnIdle { mode.value = target }
-                val indicator = compose.onNodeWithText(label)
-                compose.waitUntil(15_000) { indicator.isDisplayed() }
-                indicator.assertIsDisplayed()
-            }
+            compose.waitUntil(15_000) { composerField.isDisplayed() && chat.uiState.value.ready }
             for (laneWidth in listOf(320.dp, 720.dp)) {
                 compose.runOnIdle { width.value = laneWidth; mode.value = AutonomyMode.Ask }
                 // Warm the first layout in both indicator states so a delayed inset pass
                 // cannot land between the two measurements and look like an indicator move.
-                showMode(AutonomyMode.BasicYolo, "Basic YOLO")
+                compose.runOnIdle { mode.value = AutonomyMode.BasicYolo }
+                compose.onNodeWithText("Basic YOLO").assertIsDisplayed()
                 compose.runOnIdle { mode.value = AutonomyMode.Ask }
-                compose.waitUntil(15_000) {
-                    compose.onAllNodesWithText("Basic YOLO").fetchSemanticsNodes().isEmpty()
-                }
                 compose.onNodeWithText("YOLO").assertDoesNotExist()
                 compose.onNodeWithText("Basic YOLO").assertDoesNotExist()
                 val composer = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
 
-                showMode(AutonomyMode.Yolo, "YOLO")
+                compose.runOnIdle { mode.value = AutonomyMode.Yolo }
+                compose.onNodeWithText("YOLO").assertIsDisplayed()
                 assertEquals(composer, compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot)
 
-                showMode(AutonomyMode.BasicYolo, "Basic YOLO")
+                compose.runOnIdle { mode.value = AutonomyMode.BasicYolo }
+                compose.onNodeWithText("Basic YOLO").assertIsDisplayed()
                 assertEquals(composer, compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot)
             }
         } finally {
