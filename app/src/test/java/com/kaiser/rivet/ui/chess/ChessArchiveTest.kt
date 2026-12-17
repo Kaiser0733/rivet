@@ -40,7 +40,7 @@ class ChessArchiveTest {
 
     private suspend fun ChessViewModel.idle() = withTimeout(10_000) { state.first { !it.busy } }
 
-    @Test fun coldReopenReplaysOnlyVerifiedBoardFramesAndNeverCallsTheModel() = runBlocking<Unit> {
+    @Test fun coldReopenReplaysVerifiedTextWithoutOldPngsOrAnotherPost() = runBlocking<Unit> {
         val store = RuntimeEnvironment.getApplication().getSharedPreferences(UUID.randomUUID().toString(), Context.MODE_PRIVATE)
         ChessFixture().use { f ->
             f.save(f.config.withManualVision(true))
@@ -75,7 +75,11 @@ class ChessArchiveTest {
             next.tap(21)
             assertEquals("b8c6", next.idle().board.game.moves.last().uci)
             val after = f.server.takeRequest().body.readUtf8()
-            assertTrue(after.startsWith(lastWire.dropLast(2) + ","))
+            val throughReceipt = lastWire.substringBeforeLast(""",{"role":"user","content":[""")
+            assertTrue("Current board:" in throughReceipt && "data:image" !in throughReceipt)
+            assertTrue(after.startsWith(throughReceipt + ","))
+            assertFalse("data:image" in after)
+            assertTrue("e7e5" in after && "Moves: g1f3" in after)
             next.stop()
             store.edit().putString("line", record).apply()
             val corrupt = open().idle()

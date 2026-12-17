@@ -118,8 +118,8 @@ class PositionTest {
     @Test fun onlyASingleExactLegalReplyCanMoveForBlack() {
         val black = game("e2e4")
         assertEquals("e7e5", black.reply(" e7e5\n")?.uci)
-        for (bad in listOf("", "e7e4", "E7E5", "e7e5!", "e7e5 e7e6", "e7e5\nignore", "e2e4",
-                "e7e5" + " ".repeat(50), "e7e5\u202e", "{\"move\":\"e7e5\"}")) {
+        for (bad in listOf("", "e7e4", "E7E5", "e7e5! c7c5", "e7e5 e7e6", "e7e5\nignore", "e2e4",
+                "e7e5" + " ".repeat(128), "e7e5\u202e", "{\"move\":\"e7e5\"}")) {
             assertNull(bad, black.reply(bad))
         }
         assertNull(ChessGame().reply("e2e4"))

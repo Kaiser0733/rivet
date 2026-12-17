@@ -12,6 +12,7 @@ import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.SingleReply
 import com.kaiser.rivet.provider.inActionScope
 import com.kaiser.rivet.provider.providerClient
+import com.kaiser.rivet.provider.reasoningProvider
 import com.kaiser.rivet.provider.MAX_SSE_RESPONSE_BYTES
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
@@ -29,6 +30,7 @@ internal data class Opponent(
     val vision: Boolean,
     val replayReasoning: Boolean,
     val providerMaximum: Int?,
+    val useDefaultEffort: Boolean = false,
 )
 
 internal data class MoveReply(val move: Move?, val notice: String, val transcript: ChessTranscript? = null)
@@ -69,20 +71,25 @@ internal class ApiOpponent(
         ChessAccount(pin, label, models)
     }
 
-    suspend fun choose(account: ChessAccount, model: String): Opponent? {
+    suspend fun choose(account: ChessAccount, model: String, useDefaultEffort: Boolean = false): Opponent? {
         if (!validModelId(model)) return null
         val route = account.pin.copy(modelId = model)
         val typed = model !in account.models
         val config = source.pinnedApiConfig(route, typed) ?: return null
         if (config.apiLabel(route) != account.label) return null
-        return config.opponent(route, typed, account.label)
+        return config.opponent(route, typed, account.label).copy(useDefaultEffort = useDefaultEffort)
     }
 
-    suspend fun ask(opponent: Opponent, game: ChessGame, live: () -> Boolean): MoveReply {
+    suspend fun ask(
+        opponent: Opponent,
+        game: ChessGame,
+        onRequest: (Int) -> Unit = {},
+        live: () -> Boolean,
+    ): MoveReply {
         val changed = MoveReply(null, "The opponent’s settings changed; pick the model again.")
         val (route, typed, label) = opponent
         fun current(config: ProviderConfig) = config.apiLabel(route) == label &&
-            config.opponent(route, typed, label) == opponent
+            config.opponent(route, typed, label).copy(useDefaultEffort = opponent.useDefaultEffort) == opponent
         val authority = ActionAuthority(live, { source.pinnedApiConfig(route, typed)?.let(::current) == true })
         if (!live()) return changed
         val ready = source.loadPinnedApi(route, typed) ?: return changed
@@ -92,10 +99,14 @@ internal class ApiOpponent(
             return MoveReply(null, "Refresh this model’s output range in Providers.")
         }
         val transport = client(config, ready.apiKey).inActionScope(authority)
-        var request = game.chessRequest(config, opponent)
+        val opening = game.chessRequest(config, opponent)
+        val ledger = reasoningProvider(config.type, config.model, config.baseUrl) in setOf("deepseek", "openrouter")
+        var request = if (ledger) opening.moveLedger() else opening
         val inspected = mutableSetOf<String>()
+        var round = 0
         while (true) {
             if (!authority.isLive()) return changed
+            onRequest(++round)
             val response = withContext(SingleReply(MAX_SSE_RESPONSE_BYTES)) {
                 transport.streamAgent(request, onDelta = {})
             }
@@ -103,10 +114,12 @@ internal class ApiOpponent(
             if (response.toolCalls.isEmpty()) {
                 if (response.text.isBlank()) return MoveReply(null, "The model sent an empty reply.")
                 val move = game.reply(response.text) ?: return MoveReply(null, "No legal move received.")
-                val transcript = ChessTranscript(opponent, request, move)
+                // Signed thought/tool exchanges are indivisible. Never archive half of one.
+                val transient = ledger || request.messages.any { it.reasoning != null || it.transportState != null }
+                val transcript = ChessTranscript(opponent, if (transient) opening else request, move)
                 return MoveReply(move, "Black played ${move.uci}.", transcript)
             }
-            request = request.inspect(game.position, response)
+            request = request.inspect(game.position, response, game.moves.lastOrNull())
                 ?: return MoveReply(null, "The model asked for an invalid board detail.")
             // Repeating a query without learning anything new cannot advance an immutable position.
             val facts = request.messages.last().toolResults.map { it.content }

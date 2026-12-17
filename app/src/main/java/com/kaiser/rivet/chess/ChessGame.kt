@@ -1,5 +1,9 @@
 package com.kaiser.rivet.chess
 
+private val replyPattern = Regex(
+    """(?:[Mm]y move:\s*)?(```|\*\*|`|)\s*([a-h][1-8][a-h][1-8][qrbn]?)\s*\1[.!?]?"""
+)
+
 internal class ChessGame(
     val position: Position = Position(),
     val moves: List<Move> = emptyList(),
@@ -30,8 +34,8 @@ internal class ChessGame(
     }
 
     fun reply(text: String): Move? {
-        if (result != null || position.white || text.length > 16) return null
-        val uci = text.trim(' ', '\t', '\r', '\n')
+        if (result != null || position.white || text.length > 128) return null
+        val uci = replyPattern.matchEntire(text.trim())?.groupValues?.get(2) ?: return null
         return position.legal.singleOrNull { it.uci == uci }
     }
 }

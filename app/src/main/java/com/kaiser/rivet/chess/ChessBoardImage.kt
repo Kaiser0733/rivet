@@ -10,7 +10,7 @@ import java.io.ByteArrayOutputStream
 
 // Draw from the engine's canonical position. No view capture, chat, API name, clock, or account.
 internal object ChessBoardImage {
-    fun png(position: Position): ByteArray {
+    fun png(position: Position, last: Move? = null): ByteArray {
         val board = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888)
         return try {
             val canvas = Canvas(board)
@@ -19,7 +19,7 @@ internal object ChessBoardImage {
                 canvas.save()
                 canvas.translate((index % 8) * 80f, (7 - index / 8) * 80f)
                 art.square(canvas, 80f, 80f, index, position.squares[index],
-                    art.color(index, position, null, null))
+                    art.color(index, position, last, null))
                 canvas.restore()
             }
             ByteArrayOutputStream().use { out ->
