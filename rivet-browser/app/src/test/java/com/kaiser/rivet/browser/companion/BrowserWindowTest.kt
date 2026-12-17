@@ -1,7 +1,9 @@
 package com.kaiser.rivet.browser.companion
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ComponentCallbacks2
+import android.os.Process
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -18,12 +20,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28, 35], qualifiers = "w360dp-h720dp")
 class BrowserWindowTest {
-    private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    private val controller = Robolectric.buildActivity(Activity::class.java).setup()
+    private val activity = controller.get()
     private val fake = InertPort()
     private var stopped = 0
     private val surface = object : BrowserSurface, ManualBrowserPort by fake {
@@ -37,6 +41,17 @@ class BrowserWindowTest {
         activity.setContentView(screen)
         state.visible(true)
         return screen
+    }
+
+    private fun background() {
+        controller.pause().stop()
+        state.visible(false)
+        val manager = checkNotNull(activity.getSystemService(ActivityManager::class.java))
+        shadowOf(manager).setProcesses(listOf(ActivityManager.RunningAppProcessInfo().apply {
+            pid = Process.myPid()
+            uid = Process.myUid()
+            importance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+        }))
     }
 
     private fun View.walk(): Sequence<View> = sequence {
@@ -84,7 +99,7 @@ class BrowserWindowTest {
         val first = show()
         first.input().setText("one.example")
         first.button(R.string.go).performClick()
-        state.visible(false)
+        background()
         state.detach()
         state.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         assertTrue(fake.barriers.isEmpty())
@@ -153,7 +168,7 @@ class BrowserWindowTest {
     @Test fun severePressureStillReleasesThePageAndColdRestoreIsLayoutOnly() {
         val screen = show()
         screen.loadPage("one.example", "https://one.example/")
-        state.visible(false)
+        background()
         state.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
         fake.barriers.single().invoke()
         assertNull(fake.active)

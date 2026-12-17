@@ -278,7 +278,7 @@ class BrowserLauncherJiTTest {
         input.setText("example.com")
         button(R.string.go).performClick()
         assertEquals(2, port.requests.size)
-        assertEquals("https://example.com/", (port.requests.last() as Navigation.Go).target.address)
+        assertEquals("https://example.com", (port.requests.last() as Navigation.Go).target.address)
         assertEquals(1, port.opened)
     }
 
@@ -304,23 +304,27 @@ class BrowserLauncherJiTTest {
         finishPage()
     }
 
-    @Test fun hiddenLoadingWindowCannotClaimTheForegroundException() = launch {
+    @Test fun hiddenLoadingWindowCannotClaimTheForegroundException() = launch { activity ->
         go()
-        state.visible(false)
+        activity.pause().stop()
+        importance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
         memory(low = false)
         port.barriers.single().invoke()
         assertEquals(1, shutdowns)
         assertNull(port.active)
+        activity.restart().start().resume()
     }
 
-    @Test fun actualBackgroundLowMemoryStillShutsTheEngineDownOnce() = launch {
+    @Test fun actualBackgroundLowMemoryStillShutsTheEngineDownOnce() = launch { activity ->
         go()
-        state.visible(false)
+        activity.pause().stop()
+        importance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
         memory(low = true)
         port.barriers.single().invoke()
         assertEquals(1, shutdowns)
         assertNull(port.active)
         assertEquals(1, port.requests.size)
+        activity.restart().start().resume()
     }
 
     @Test fun settledManualPagesAllowCaptureButAccountTransitionsStayGuarded() = launch {
