@@ -65,9 +65,9 @@ class AlarmSettingsJiTTest {
     }
 
     @Test fun reportsBackgroundRestrictionWithoutRequestingAnExemption() {
-        val manager = RuntimeEnvironment.getApplication().getSystemService(ActivityManager::class.java)
-        shadowOf(manager).setBackgroundRestricted(true)
         withSettings {
+            val manager = compose.activity.getSystemService(ActivityManager::class.java)
+            shadowOf(manager).setBackgroundRestricted(true)
             openAlarms()
             compose.onNodeWithText("Android restricts Rivet in the background.", substring = true).assertIsDisplayed()
             compose.onNodeWithText("Open Rivet app settings").performScrollTo().performClick()
