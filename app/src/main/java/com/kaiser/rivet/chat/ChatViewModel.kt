@@ -962,7 +962,8 @@ class ChatViewModel internal constructor(
 
     private data class FolderReview(
         val session: String, val project: String, val prior: String, val stamp: String,
-        val model: SessionModelSelection?, val generation: Long, val stopGeneration: Long,
+        val admission: ActionDataEpochAdmission, val model: SessionModelSelection?,
+        val generation: Long, val stopGeneration: Long,
     )
 
     private var folderReview: FolderReview? = null
@@ -974,7 +975,7 @@ class ChatViewModel internal constructor(
         fun current() = selectedState === this && generation == review.generation &&
             stopGeneration == review.stopGeneration &&
             value.currentSessionId == id && value.currentSessionWorkspaceId == review.project &&
-            value.modelSelection == review.model && value.errorAction == ChatErrorAction.ReviewFolder &&
+            value.modelSelection == review.model &&
             !value.streaming && runRegistry.liveOwner(id) == null && value.queuedMessageCount == 0 &&
             !hasLiveSubagents() && inboxAccepted == null && inboxWrites[this]?.isActive != true
         check(current())
@@ -982,13 +983,14 @@ class ChatViewModel internal constructor(
         val scope = dataScope(binding, grantedFolders.snapshotForRun().filter { it.grant.read })
         check(scope.stamp == review.stamp)
         val epochs = dataEpochs(id)
-        check(epochs.admit(review.prior, scope, safeToPin = false) == ActionDataEpochAdmission.Changed)
+        check(epochs.admit(review.prior, scope, safeToPin = false) == review.admission)
         val fresh = "project-return/" + UUID.randomUUID()
         check(epochs.admit(fresh, scope, safeToPin = true) == ActionDataEpochAdmission.Live)
-        check(current())
+        val liveFolders = grantedFolders.snapshotForRun().filter { it.grant.read }
+        check(dataScope(projectGrant(workspace), liveFolders).stamp == scope.stamp && current())
         val expected = activeMessages
         withContext(NonCancellable) {
-            val fence = store.confirmProjectReturn(id, review.project, expected, review.prior, fresh)
+            val fence = store.confirmProjectAccess(id, review.project, expected, review.prior, fresh)
             activeMessages = expected + fence
             commandShells.forget(id)
             update { it.copy(error = null, errorAction = null, interruptedTurn = false,
@@ -1541,6 +1543,8 @@ class ChatViewModel internal constructor(
         val owner = selectedState
         val state = owner.value
         if (!state.ready || state.projectLoading || state.undoing || state.recoveringProjectChanges) return
+        val review = folderReview?.takeIf { starter == null && it.session == state.currentSessionId &&
+            (moveSessionId == null || it.session == moveSessionId) }
         owner.update { it.copy(projectLoading = true, projectError = null, starterError = null) }
         viewModelScope.launch {
             try {
@@ -1590,6 +1594,17 @@ class ChatViewModel internal constructor(
                     else requireNotNull(bound).also { prepare?.invoke(it) }
                 val identity = workspace.tree.toString()
                 if (moveSessionId == null && selectedState !== owner) return@launch
+                val store = sessions
+                if (review != null && folderReview === review) {
+                    folderReview = null
+                    if (review.project == identity && store != null) {
+                        if (turnSupport("confirm folder access") { owner.confirmFolder(review, store, workspace) } == null) {
+                            owner.update { it.copy(projectError = "Folder access changed or the chat is busy. Nothing was sent.",
+                                errorAction = null) }
+                        }
+                        return@launch
+                    }
+                }
                 if (starter != null) {
                     val brief = if (installRoot.isRoot) starter.starter.brief
                         else "The starter files are in ${installRoot.value}/.\n\n${starter.starter.brief}"
@@ -1625,17 +1640,6 @@ class ChatViewModel internal constructor(
                 }
                 val name = projectName(workspace)
                 val id = moveSessionId ?: state.currentSessionId
-                val store = sessions
-                val review = folderReview?.takeIf { it.session == moveSessionId && it.project == identity &&
-                    state.errorAction == ChatErrorAction.ReviewFolder && state.currentSessionWorkspaceId == identity }
-                if (moveSessionId != null) folderReview = null
-                if (review != null && store != null) {
-                    if (turnSupport("confirm returned folder") { owner.confirmFolder(review, store, workspace) } == null) {
-                        owner.update { it.copy(projectError = "Folder access changed or the chat is busy. Nothing was sent.",
-                            errorAction = null) }
-                    }
-                    return@launch
-                }
                 val saved = if (id != null && store != null) {
                     turnSupport("conversation folder save") { store.setWorkspace(id, identity) } != null
                 } else true
@@ -3810,15 +3814,14 @@ class ChatViewModel internal constructor(
                             !hasCurrentTail || owner.canAdoptLegacyDataScope(liveFolderBindings)))
                     if (admission != ActionDataEpochAdmission.Live) {
                         commandShells.forget(sessionId)
-                        if (admission == ActionDataEpochAdmission.Changed && workspaceId != null &&
+                        if (admission != ActionDataEpochAdmission.Unavailable && workspaceId != null &&
                             workspaceId == projectId && acceptedScope?.isHumanUserTurn == true &&
-                            movedHistory?.canConfirmReturn(activeMessages) == true && !retryingInterrupted &&
-                            alarm == null && goalChain == null && owner === selectedState) {
-                            folderReview = FolderReview(sessionId, workspaceId, access, scope.stamp,
+                            !retryingInterrupted && alarm == null && goalChain == null && owner === selectedState) {
+                            folderReview = FolderReview(sessionId, workspaceId, access, scope.stamp, admission,
                                 current.modelSelection, generation, owner.stopGeneration)
-                            failBeforeStart("This chat's folder access changed. Nothing was sent. To start fresh with " +
-                                "current permissions, use Projects → Move this chat and pick this folder again. " +
-                                "Earlier messages stay in history.", wasInterrupted, ChatErrorAction.ReviewFolder)
+                            failBeforeStart("This chat's folder access changed. Nothing was sent. Choose the same " +
+                                "folder in Projects to continue. Earlier messages stay in history but won't be resent.",
+                                wasInterrupted, ChatErrorAction.ReviewFolder)
                             return@admit
                         }
                         val message = if (admission == ActionDataEpochAdmission.Unavailable)

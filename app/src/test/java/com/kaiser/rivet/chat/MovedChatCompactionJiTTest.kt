@@ -26,6 +26,7 @@ import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.LimitKind
 import com.kaiser.rivet.provider.ModelContextLimit
 import com.kaiser.rivet.provider.ModelInfo
+import com.kaiser.rivet.provider.OpenAiCompatibleClient
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderError
@@ -37,6 +38,7 @@ import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
 import com.kaiser.rivet.provider.withManualContextWindow
 import com.kaiser.rivet.provider.withManualMaxOutputTokens
+import com.kaiser.rivet.workspace.AndroidGrantedFolders
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,11 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,7 +71,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
+import java.net.InetAddress
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 /** The real composer, SAF binding, session database, context planner and slash entry. No network. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -75,6 +84,7 @@ class MovedChatCompactionJiTTest {
     private val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
     private val models = mutableListOf<ChatViewModel>()
+    private val documents = mutableMapOf<Uri, TestDocumentsProvider>()
     private val endpoint = "https://example.invalid/v1"
     private val store by lazy { CodingSessions(app) }
     private lateinit var id: String
@@ -116,7 +126,7 @@ class MovedChatCompactionJiTTest {
         provider.nodes.getValue("root").name = name
         val file = File.createTempFile("guide", ".md", app.cacheDir).apply { writeText("$name-guide") }
         provider.nodes["instructions"] = TestDocumentsProvider.Node("AGENTS.md", "root", false, file)
-        return DocumentsContract.buildTreeDocumentUri(info.authority, "root")
+        return DocumentsContract.buildTreeDocumentUri(info.authority, "root").also { documents[it] = provider }
     }
 
     private val client = object : ProviderClient {
@@ -298,6 +308,79 @@ class MovedChatCompactionJiTTest {
         vm.move(first)
         assertTrue(vm.submit("still blocked").error.orEmpty().contains("folder access changed"))
         assertEquals(2, replies.size)
+    }
+
+    private fun pushFile(root: Uri) {
+        val file = File.createTempFile("external-push", ".txt", app.cacheDir).apply { writeText("outside edit") }
+        documents.getValue(root).nodes["external"] = TestDocumentsProvider.Node("new.txt", "root", false, file)
+    }
+
+    @Test fun sameFolderRegrantAfterDismissRepairsTheExistingChatWithoutResendingIt() = runBlocking {
+        val bot = folder("bot")
+        startChat(bot)
+        val vm = open(store)
+        assertNull(vm.submit("prior-project-question").error)
+        val previous = store.recent(id)
+        pushFile(bot)
+        // The chosen project is unchanged, but another folder grant changed the saved scope.
+        AndroidGrantedFolders(app).add(folder("shared"), flags)
+        assertTrue(vm.submit("blocked-before-regrant").error.orEmpty().contains("folder access changed"))
+        assertEquals(1, calls.size)
+
+        vm.clearError()
+        vm.selectProject(bot, flags)
+        withTimeout(15_000) { vm.uiState.first { !it.projectLoading } }
+        assertEquals(id, vm.uiState.value.currentSessionId)
+        assertEquals(1, calls.size)
+        assertNull(vm.submit("send-after-regrant").error)
+        assertNull(open(CodingSessions(app)).submit("send-after-reopen").error)
+        assertEquals(3, calls.size)
+        assertEquals(3, replies.size)
+        replies.drop(1).forEach { request ->
+            val sent = request.messages.flatMap { openAiMessages(it) }.toString()
+            assertFalse("Old or blocked prompts must not be sent on the confirmed scope",
+                "prior-project-question" in sent || "blocked-before-regrant" in sent)
+            assertTrue("send-after-regrant" in sent)
+        }
+        assertEquals(previous, store.recent(id).take(previous.size))
+        assertEquals(1, store.recent(id).count { it.text == "blocked-before-regrant" })
+    }
+
+    @Test fun externalFileChangeKeepsTheSamePrefixAndNeedsNoRegrant() = runBlocking {
+        val bot = folder("bot")
+        startChat(bot)
+        val vm = open(store)
+        assertNull(vm.submit("first").error)
+        val before = replies.single()
+
+        pushFile(bot)
+        assertNull(vm.submit("second").error)
+        val after = replies.last()
+        assertEquals(2, calls.size)
+        assertEquals(before.system, after.system)
+        assertEquals(before.tools, after.tools)
+        fun wire(request: AgentRequest) = request.messages.flatMap { openAiMessages(it) }
+        assertEquals(wire(before), wire(after).take(wire(before).size))
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val url = server.url("/v1").newBuilder().host("127.0.0.1").build().toString()
+            val transport = OpenAiCompatibleClient(config.copy(baseUrl = url), "test-only")
+            val raw = listOf(before, after).map { request ->
+                server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+                assertEquals("ok", transport.streamAgent(request, {}, {}).text)
+                checkNotNull(server.takeRequest(4, TimeUnit.SECONDS)).body.readUtf8()
+            }
+            val project = raw.map { Json.parseToJsonElement(it).jsonObject }
+            val first = project[0].getValue("messages").jsonArray
+            assertEquals(first.toList(), project[1].getValue("messages").jsonArray.take(first.size))
+            assertEquals(project[0] - "messages", project[1] - "messages")
+            val clocks = Regex("""\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z| \d{2}:\d{2})""")
+            println("FOLDER-UNCHANGED-SCOPE " + raw.zip(replies).map { (body, request) ->
+                val digest = com.kaiser.rivet.agent.InternalContext.digest(body.replace(clocks, "FIXTURE_CLOCK"))
+                "${body.toByteArray().size}:$digest:${ContextBudget.estimateRequestTokens(request)}"
+            })
+        }
     }
 
     @Test fun unboundManualReadCanContinueOnAnotherModelWithoutReplay() = runBlocking {

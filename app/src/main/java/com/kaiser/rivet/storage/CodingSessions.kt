@@ -333,19 +333,18 @@ internal class CodingSessions(
     }
 
     // Never point a chat at a new access pin without fencing off the old prompts in the same transaction.
-    internal suspend fun confirmProjectReturn(
+    internal suspend fun confirmProjectAccess(
         id: String, project: String, expected: List<AgentMessage>, prior: String, fresh: String,
     ): AgentMessage = onDatabase { db ->
         db.beginTransaction()
         try {
             val key = projectAccessKey(id, project)
-            check(header(db, id).workspaceId == project && meta(db, movedKey(id)) != null)
+            check(header(db, id).workspaceId == project)
             check((meta(db, key) ?: project) == prior && activeMessages(db, id) == expected)
             check(!db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1",
                 arrayOf(id)).use { it.moveToFirst() })
-            val history = MovedProjectHistory(project)
-            check(history.canConfirmReturn(expected) && !hasPendingToolCall(expected.lastOrNull()))
-            val fence = history.fence()
+            check(!hasPendingToolCall(expected.lastOrNull()))
+            val fence = MovedProjectHistory(project).fence()
             val payload = json.encodeToString(AgentMessage.serializer(), fence)
             db.insertOrThrow("events", null, ContentValues().apply {
                 put("session_id", id); put("payload", payload); put("created_at", System.currentTimeMillis())
@@ -354,6 +353,8 @@ internal class CodingSessions(
                 put("session_id", id); put("payload", payload)
             })
             AlarmStore.revoke(db, id)
+            putMeta(db, memoryBindingKey(id), UUID.randomUUID().toString())
+            putMeta(db, movedKey(id), "1")
             putMeta(db, key, fresh)
             db.execSQL("UPDATE sessions SET interrupted=0, active_generation=active_generation+1 WHERE id=?", arrayOf(id))
             db.setTransactionSuccessful()

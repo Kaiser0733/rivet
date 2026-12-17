@@ -136,14 +136,15 @@ internal fun ProjectsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                                 Text("Open another folder")
                             }
                             state.currentSessionId?.let { sessionId ->
-                                if (state.errorAction == ChatErrorAction.ReviewFolder) {
-                                    Text("Choose the same folder again to start fresh with current folder permissions. " +
-                                        "Earlier messages stay in history. Rivet won't resend them.")
+                                val recheckingFolder = state.errorAction == ChatErrorAction.ReviewFolder
+                                if (recheckingFolder) {
+                                    Text("Choose this folder again to continue. Earlier messages stay in history. " +
+                                        "Rivet won't resend them.")
                                 }
                                 RivetOutlinedButton(onClick = {
                                     chooseProject(state.currentSessionWorkspaceId?.let(Uri::parse), move = sessionId)
                                 }, enabled = enabled) {
-                                    Text("Move this chat")
+                                    Text(if (recheckingFolder) "Choose folder again" else "Move this chat")
                                 }
                                 if (state.currentSessionWorkspaceId != null) {
                                     RivetOutlinedButton(onClick = {
