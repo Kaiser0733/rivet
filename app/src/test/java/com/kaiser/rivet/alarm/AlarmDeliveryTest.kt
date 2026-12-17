@@ -582,6 +582,120 @@ class AlarmDeliveryTest {
         assertEquals(3, calls.size)
     }
 
+    @Test fun authFailureKeepsSettingsAlongsideResumeAcrossReopen() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { throw ProviderError.Unauthorized("test-key") }
+        assertFalse(run())
+        val shown = vm.uiState.value
+        assertEquals("ResumeAlarm", shown.errorAction?.name)
+        assertTrue("Open Settings must not replace Resume or go missing", hasAlarmSettings(shown))
+        assertFalse("test-key" in shown.error.orEmpty() + shown.errorDetails.orEmpty())
+
+        val reopened = SessionRunRegistry(app)
+        val chat = ChatViewModel(app, reopened.sessions, source, { _, _ -> this }, runRegistry = reopened)
+        try {
+            val restored = chat.uiState.first { it.errorAction?.name == "ResumeAlarm" }
+            assertTrue(hasAlarmSettings(restored))
+            assertEquals(shown.error, restored.error)
+            config = config.copy(baseUrl = "https://changed.invalid/v1")
+            chat.retryVisibleFailure(restored)
+            val refused = chat.uiState.first { it.error != restored.error }
+            assertTrue(refused.error.orEmpty(), "model or connection changed" in refused.error.orEmpty())
+            assertTrue(hasAlarmSettings(refused))
+            assertEquals(3, calls.size)
+            assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+        } finally {
+            chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            reopened.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test fun stoppingAnExplicitResumePersistsUserStopAndDoesNotSendAgain() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { throw ProviderError.Server(503) }
+        assertFalse(run())
+        val failure = vm.uiState.value
+        val sending = CompletableDeferred<Unit>()
+        reply = { sending.complete(Unit); awaitCancellation() }
+        vm.retryVisibleFailure(failure)
+        sending.await()
+        vm.stop()
+        val stopped = vm.uiState.first { it.errorAction?.name == "ResumeAlarm" }
+        assertEquals("You stopped the alarm turn.", stopped.error)
+        val saved = alarms.read(ticket.session)
+        assertEquals("user-stop", saved?.receipt?.stop)
+        assertEquals(AlarmPhase.Unknown, saved?.phase)
+        assertFalse(run())
+        assertEquals(4, calls.size)
+    }
+
+    @Test fun clearingABannerCannotAbandonWakeAndDiscardPreservesHistory() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { throw ProviderError.Server(503) }
+        assertFalse(run())
+        val shown = vm.uiState.value
+        val transcript = db.load(ticket.session).messages
+        vm.clearError()
+        assertEquals("ResumeAlarm", vm.uiState.value.errorAction?.name)
+        assertFalse(vm.send("Don't lose this draft."))
+        assertEquals(0, db.composerInboxCount(ticket.session))
+        confirmAlarmDiscard(shown)
+        vm.uiState.first { it.notice?.startsWith("Alarm discarded.") == true }
+        vm.retryVisibleFailure(shown)
+        assertEquals(3, calls.size)
+        val discarded = alarms.read(ticket.session)
+        assertEquals(AlarmPhase.Cancelled, discarded?.phase)
+        assertEquals("Discarded by user.", discarded?.result)
+        assertNotNull(discarded?.receipt?.claimEventId)
+        assertEquals(transcript, db.load(ticket.session).messages)
+        assertFalse(db.load(ticket.session).interrupted)
+        reply = { AgentResponse("Ordinary chat resumed.") }
+        assertTrue(vm.send("Now send the draft."))
+        vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Ordinary chat resumed." }
+        assertEquals(4, calls.size)
+    }
+
+    @Test fun messageQueuedDuringWakeWaitsForExplicitDiscardAndSendsOnce() = fixture {
+        ticket = ticket.makeDue(db)
+        val sending = CompletableDeferred<Unit>()
+        val fail = CompletableDeferred<Unit>()
+        reply = {
+            if (calls.size == 3) {
+                sending.complete(Unit)
+                fail.await()
+                throw ProviderError.Server(503)
+            } else AgentResponse("Queued message answered.")
+        }
+        coroutineScope {
+            val request = async { run() }
+            sending.await()
+            assertTrue(vm.send("Queued while the alarm is running."))
+            vm.uiState.first { it.composerAckCount >= 2 }
+            fail.complete(Unit)
+            assertFalse(request.await())
+        }
+        val shown = vm.uiState.value
+        assertEquals("ResumeAlarm", shown.errorAction?.name)
+        assertEquals(1, db.composerInboxCount(ticket.session))
+        assertEquals(3, calls.size)
+        confirmAlarmDiscard(shown)
+        vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Queued message answered." }
+        assertEquals(4, calls.size)
+        assertEquals(0, db.composerInboxCount(ticket.session))
+        assertEquals(1, db.load(ticket.session).messages.count { it.text == "Queued while the alarm is running." })
+    }
+
+    private fun hasAlarmSettings(state: com.kaiser.rivet.chat.ChatUiState): Boolean =
+        runCatching {
+            val recovery = state.javaClass.getDeclaredField("alarmRecovery").apply { isAccessible = true }.get(state)
+                ?: return false
+            recovery.javaClass.getDeclaredField("openSettings").apply { isAccessible = true }.getBoolean(recovery)
+        }.getOrDefault(false)
+
+    private fun Fixture.confirmAlarmDiscard(state: com.kaiser.rivet.chat.ChatUiState) {
+        vm.javaClass.methods.single { it.name.startsWith("discardAlarm") }.invoke(vm, state)
+    }
+
     @Test fun secondWakeAppendsAnotherTypedEventAndBothSurviveReopen() = fixture {
         ticket = ticket.makeDue(db)
         assertFalse(run())

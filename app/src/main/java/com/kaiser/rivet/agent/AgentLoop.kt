@@ -1,5 +1,6 @@
 package com.kaiser.rivet.agent
 
+import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
 import java.util.concurrent.atomic.AtomicReference
 
@@ -849,14 +850,15 @@ class AgentLoop(
     }
 
     private fun previousToolReceipts(initial: List<AgentMessage>): Map<String, RunToolReceipt> {
-        val lastUser = initial.indexOfLast {
+        val turnStart = initial.indexOfLast {
             // A synthetic, admitted goal round is still its own durable run boundary.
-            it.role == AgentRole.User && it.internalContext == null && it.provenance == null
+            (it.role == AgentRole.User && it.internalContext == null && it.provenance == null) ||
+                it.validatedContext()?.kind == ALARM_CONTEXT
         }
-        if (lastUser < 0) return emptyMap()
+        if (turnStart < 0) return emptyMap()
         val receipts = mutableMapOf<String, RunToolReceipt>()
         var pending = emptyMap<String, AgentToolCall>()
-        for (message in initial.drop(lastUser + 1)) when (message.role) {
+        for (message in initial.drop(turnStart + 1)) when (message.role) {
             AgentRole.Assistant -> pending = message.toolCalls.associateBy { it.id }
             AgentRole.Tool -> for (result in message.toolResults) {
                 val call = pending[result.callId] ?: continue

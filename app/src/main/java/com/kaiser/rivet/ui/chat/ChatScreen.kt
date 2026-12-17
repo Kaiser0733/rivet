@@ -432,6 +432,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                     onRetryInterruptedTurn = chatViewModel::retryInterruptedTurn,
                                     onDismissInterruptedTurn = chatViewModel::dismissInterruptedTurn,
                                     onRetryTurn = { chatViewModel.retryVisibleFailure(visibleState) },
+                                    onDiscardAlarm = { chatViewModel.discardAlarm(visibleState) },
                                     onChooseReasoning = chatViewModel::chooseReasoningLevel,
                                     onOpenPreview = preview::open,
                                     onLoadOlder = chatViewModel::loadOlderMessages,
@@ -693,7 +694,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         listState: LazyListState = rememberLazyListState(),
                         workers: List<WorkerRecord> = emptyList(),
                         onLoadOlder: () -> Unit = {},
-                        onReviewFolder: () -> Unit = {}) {
+                        onReviewFolder: () -> Unit = {},
+                        onDiscardAlarm: (() -> Unit)? = null) {
     val hasOlder = state.hasOlderMessages
     val browserState by browser.state.collectAsState()
     val backend by browser.backend.current.collectAsState()
@@ -1004,7 +1006,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         }
                     } }
                     state.error?.let { error -> rows.item {
-                        ErrorRow(error, onDismissError,
+                        val alarm = state.alarmRecovery
+                        ErrorRow(error, onDismissError.takeIf { alarm == null },
                             when (state.errorAction) {
                                 ChatErrorAction.OpenSettings -> "Open Settings"
                                 ChatErrorAction.ReviewFolder -> "Open Projects"
@@ -1021,7 +1024,12 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                                 ChatErrorAction.RetryTurn -> onRetryTurn
                                 ChatErrorAction.ShowDetails, null -> null
                             }, details = state.errorDetails,
-                            blockedReason = commandBusyReason(state.commandRunning), onDiscard = onDiscardProjectChanges.takeIf {
+                            blockedReason = if (alarm != null && state.queuedMessageCount > 0)
+                                "A message is queued. Discard the alarm to send it."
+                            else commandBusyReason(state.commandRunning),
+                            onOpenAlarmSettings = onOpenSettings.takeIf { alarm?.openSettings == true },
+                            onDiscardAlarm = onDiscardAlarm.takeIf { alarm != null },
+                            onDiscard = onDiscardProjectChanges.takeIf {
                                 state.errorAction == ChatErrorAction.RetryProjectChanges && !state.streaming &&
                                     !state.projectLoading && !state.recoveringProjectChanges && !state.undoing &&
                                     state.projectIdentity != null &&
@@ -2038,9 +2046,20 @@ private fun CopyTextButton(text: String, label: String) {
 }
 
 @Composable
-private fun ErrorRow(error: String, onDismiss: () -> Unit, actionLabel: String?, onAction: (() -> Unit)?,
-                     onDiscard: (() -> Unit)? = null, blockedReason: String? = null, details: String? = null) {
+private fun ErrorRow(error: String, onDismiss: (() -> Unit)?, actionLabel: String?, onAction: (() -> Unit)?,
+                     onDiscard: (() -> Unit)? = null, blockedReason: String? = null, details: String? = null,
+                     onOpenAlarmSettings: (() -> Unit)? = null, onDiscardAlarm: (() -> Unit)? = null) {
     var showDetails by remember(details) { mutableStateOf(false) }
+    var confirmDiscard by remember(error, details) { mutableStateOf(false) }
+    if (confirmDiscard && onDiscardAlarm != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard this alarm?") },
+            text = { Text("You won't be able to resume it. The chat and completed work will stay.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onDiscardAlarm() }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep alarm") } },
+        )
+    }
     if (showDetails && details != null) {
         val context = LocalContext.current
         AlertDialog(
@@ -2062,13 +2081,15 @@ private fun ErrorRow(error: String, onDismiss: () -> Unit, actionLabel: String?,
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 style = MaterialTheme.typography.bodyMedium)
             if (onDiscard != null) TextButton(onClick = onDiscard) { Text("Discard pending changes") }
+            if (onOpenAlarmSettings != null) TextButton(onClick = onOpenAlarmSettings) { Text("Open Settings") }
             if (blockedReason != null) Text(blockedReason, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer)
             Row {
                 if (details != null) TextButton(onClick = { showDetails = true }) { Text("Details") }
                 if (onAction != null && actionLabel != null)
                     TextButton(onClick = onAction, enabled = blockedReason == null) { Text(actionLabel) }
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.chat_error_dismiss)) }
+                if (onDismiss != null) TextButton(onClick = onDismiss) { Text(stringResource(R.string.chat_error_dismiss)) }
+                if (onDiscardAlarm != null) TextButton(onClick = { confirmDiscard = true }) { Text("Discard alarm") }
             }
         }
     }

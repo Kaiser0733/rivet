@@ -122,7 +122,7 @@ class ChatAutonomyIndicatorTest {
         try {
             compose.setContent {
                 Box(Modifier.size(width.value, 540.dp)) {
-                    if (projects.value) ProjectsScreen(chat) { projects.value = false }
+                    if (projects.value) ProjectsScreen(chat, onBack = { projects.value = false })
                     else ChatScreen(chat, providers, {}, {}, { projects.value = true })
                 }
             }

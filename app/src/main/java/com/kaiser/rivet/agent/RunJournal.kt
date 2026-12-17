@@ -367,6 +367,11 @@ internal class ScopedActionReceipts private constructor(
     val ownsActionJournal get() = record.ownsActionJournal
     val attempts get() = if (ownsActionJournal) record.toolReceipts else emptyMap()
 
+    /** A saved, empty receipt set is evidence that this turn started with no prior effects. */
+    suspend fun persistBoundary() {
+        if (ownsActionJournal && record.turnAnchor != null) journal.save(record)
+    }
+
     suspend fun write(key: String, receipt: RunToolReceipt) {
         check(ownsActionJournal)
         val next = record.withActionReceipt(key, receipt)
@@ -375,6 +380,22 @@ internal class ScopedActionReceipts private constructor(
     }
 
     companion object {
+        private const val COORDINATOR = "coordinator"
+
+        suspend fun openCoordinator(
+            journal: RunJournal, sessionId: String, turnAnchor: String?, resuming: Boolean,
+        ): ScopedActionReceipts {
+            // Only one coordinator journal per session; its app-private anchor binds
+            // it to the admitted turn. Legacy files cannot attest to which turn ran.
+            val prior = if (resuming && turnAnchor != null) journal.loadForDispatch(COORDINATOR)?.takeIf {
+                it.sessionId == sessionId && it.turnAnchor == turnAnchor &&
+                    it.ownsActionJournal && !it.importedForDisplay
+            } else null
+            val record = prior ?: RunMachine.begin(COORDINATOR, null, "Local action receipts", sessionId = sessionId)
+                .copy(turnAnchor = turnAnchor, ownsActionJournal = !resuming)
+            return ScopedActionReceipts(journal, record)
+        }
+
         suspend fun open(journal: RunJournal, id: String, sessionId: String, resuming: Boolean): ScopedActionReceipts {
             val prior = if (resuming) journal.loadForDispatch(id) else null
             if (prior != null) check(prior.sessionId == sessionId && !prior.importedForDisplay)

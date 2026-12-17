@@ -146,11 +146,11 @@ internal class CodingSessions(
         } finally { db.endTransaction() }
     }
 
-    internal fun revokeAlarmNow(id: String): AlarmTicket? {
+    internal fun revokeAlarmNow(id: String, keepUnfinished: Boolean = false): AlarmTicket? {
         val db = database.writableDatabase
         db.beginTransaction()
         try {
-            return AlarmStore.revoke(db, id).also { db.setTransactionSuccessful() }
+            return AlarmStore.revoke(db, id, keepUnfinished).also { db.setTransactionSuccessful() }
         } finally { db.endTransaction() }
     }
 
@@ -387,7 +387,7 @@ internal class CodingSessions(
     private fun writeModelSelection(
         db: SQLiteDatabase, id: String, selection: SessionModelSelection, picked: ComposerRoutePin?,
     ) {
-        if (modelSelection(db, id) != selection) AlarmStore.revoke(db, id)
+        if (modelSelection(db, id) != selection) AlarmStore.revoke(db, id, keepUnfinished = true)
         if (picked == null) db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
         else {
             require(selection == SessionModelSelection(picked.providerId, picked.modelId))

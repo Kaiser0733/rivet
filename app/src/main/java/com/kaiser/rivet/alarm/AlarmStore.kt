@@ -2,6 +2,7 @@ package com.kaiser.rivet.alarm
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.os.Build
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.validatedContext
@@ -51,8 +52,9 @@ internal class AlarmStore(
             revision.update { it + 1 }
         }
 
-        internal fun revoke(db: SQLiteDatabase, id: String): AlarmTicket? {
+        internal fun revoke(db: SQLiteDatabase, id: String, keepUnfinished: Boolean = false): AlarmTicket? {
             val prior = runCatching { slot(db, id) }.getOrNull()
+            if (keepUnfinished && prior?.phase == AlarmPhase.Unknown) return null
             if (db.delete("metadata", "key=?", arrayOf(PREFIX + id)) > 0) revision.update { it + 1 }
             return prior?.ticket
         }
@@ -121,7 +123,8 @@ internal class AlarmStore(
             ).use { it.moveToFirst() }
             if (!matchesTail) return@withAlarmDatabase false
             write(db, expected.copy(phase = AlarmPhase.Claimed, updated = System.currentTimeMillis(),
-                process = process, result = "Resumed from chat.", receipt = expected.receipt.copy(stop = null)))
+                process = process, result = "Resumed from chat.", openSettings = false,
+                receipt = expected.receipt.copy(stop = null, stopSdk = null)))
             true
         }
 
@@ -214,6 +217,36 @@ internal class AlarmStore(
         }
     }
 
+    suspend fun settleStop(
+        ticket: AlarmTicket,
+        result: String,
+        stop: String?,
+        openSettings: Boolean,
+        expectedUnclaimedResume: AlarmSlot? = null,
+    ): Boolean = sessions.withAlarmDatabase { db ->
+        val row = slot(db, ticket.session) ?: return@withAlarmDatabase false
+        if (row.ticket != ticket || ticket.probe || row.receipt.claimEventId == null ||
+            (row.phase != AlarmPhase.Claimed && (row.phase != AlarmPhase.Unknown || row != expectedUnclaimedResume))) {
+            return@withAlarmDatabase false
+        }
+        write(db, row.copy(phase = AlarmPhase.Unknown, result = result, updated = System.currentTimeMillis(),
+            openSettings = openSettings, receipt = if (stop == null) row.receipt else row.receipt.copy(
+                stop = stop, stopSdk = Build.VERSION.SDK_INT.takeIf { stop == "android" || stop.startsWith("android-") })))
+        true
+    }
+
+    suspend fun discardWake(session: String, ticketId: String, eventId: Long): Boolean =
+        sessions.withAlarmDatabase { db ->
+            val row = slot(db, session) ?: return@withAlarmDatabase false
+            val ticket = row.ticket ?: return@withAlarmDatabase false
+            if (row.phase != AlarmPhase.Unknown || ticket.id != ticketId || ticket.probe ||
+                row.receipt.claimEventId != eventId || row.receipt.replyEventId != null) return@withAlarmDatabase false
+            db.execSQL("UPDATE sessions SET interrupted=0 WHERE id=?", arrayOf(session))
+            write(db, row.copy(phase = AlarmPhase.Cancelled, result = "Discarded by user.",
+                updated = System.currentTimeMillis(), openSettings = false))
+            true
+        }
+
     suspend fun finish(
         ticket: AlarmTicket, phase: AlarmPhase, result: String, pendingOnly: Boolean = false,
     ): Boolean = sessions.withAlarmDatabase { db ->
@@ -242,8 +275,11 @@ internal class AlarmStore(
             for (row in slots(db)) {
                 if (row.phase == AlarmPhase.Claimed && row.process != process) {
                     write(db, row.copy(phase = AlarmPhase.Unknown, updated = System.currentTimeMillis(),
-                        result = if (row.ticket?.probe == true) AlarmTrial.INTERRUPTED
-                            else "Rivet closed before saving the alarm reply. The provider may have billed it."))
+                        result = when {
+                            row.ticket?.probe == true -> AlarmTrial.INTERRUPTED
+                            row.receipt.calls == 0 -> "Rivet closed with no recorded provider request for this alarm."
+                            else -> "Rivet closed before saving the alarm reply. The provider may have billed it."
+                        }))
                 }
                 val ticket = row.pending ?: continue
                 if (matches(db, ticket.permit)) {

@@ -27,6 +27,7 @@ internal data class AlarmReceipt(
     val calls: Int = 0,
     val returned: Int = 0,
     val stop: String? = null,
+    val stopSdk: Int? = null,
 ) {
     fun provider(answered: Boolean, now: Long) = if (answered) {
         copy(responseAt = now, returned = returned + 1)
