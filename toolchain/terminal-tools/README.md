@@ -32,8 +32,12 @@ A definition or a successful host test does **not** mean the binaries ship.
 
 The terminal receives only actual executable entries from the app's native
 library directory, via Rivet's existing farm. A missing file never creates a
-fake command or a prompt claim. An existing `curl` system binary or old
-download wrapper stays the fallback only when the new CLI is absent. `tar`
+fake command or a prompt claim. The normal curl/wget paths, URL checks and TLS
+behavior are unchanged. Full curl is deliberately named `rivet-curl`. Its native
+build enables HTTP and HTTPS only and uses the normal project shell, network
+permission and approval/cancellation route. It is not the app's restricted
+download tool. Its capabilities are discoverable through the existing terminal
+interface (`command -v`); no model prompt or tool definition is expanded. `tar`
 and `gzip` already exist via BusyBox; a new artifact replaces only `tar`
 with maintained libarchive and adds libarchive's `unzip`. A prebuilt Termux
 prefix, writable executable shim, SSH server and governor changes are not part
@@ -61,8 +65,8 @@ upstream behavior; Rivet never creates or fills it.
 ## Later phone check (only after an authorized install)
 
 Open Rivet's built-in terminal from a disposable project and check
-`command -v gh curl jq ssh scp ssh-keygen rg zip unzip tar gzip`. Confirm
-`gh --version`, `gh api --help`, `curl --version`, `jq --version`,
+`command -v gh curl rivet-curl jq ssh scp ssh-keygen rg zip unzip tar gzip`. Confirm
+`gh --version`, `gh api --help`, `rivet-curl --version`, `jq --version`,
 `ssh -V`, and `rg --version`. Check an ordinary scratch ZIP create/list/extract
 round trip and `tar -czf` followed by `tar -tzf`. In a CLI profile with no
 auth, `gh auth status` should report that honestly. Only the account owner

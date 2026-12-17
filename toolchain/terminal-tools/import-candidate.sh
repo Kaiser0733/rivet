@@ -16,10 +16,11 @@ mkdir "$verify_dir/native"
 mapfile -t binaries < <(python3 -c \
     'import sys; sys.path.insert(0, sys.argv[1]); from verify import BINARIES; print("\n".join(BINARIES.values()))' "$here")
 for f in "${binaries[@]}"; do
-    [[ -f "$source_dir/native/$f" && ! -L "$source_dir/native/$f" && ! -e "$destination/$f" ]]
+    [[ -f "$source_dir/native/$f" && ! -L "$source_dir/native/$f" ]]
+    [[ ! -e "$destination/$f" && ! -L "$destination/$f" ]]
     install -m 755 "$source_dir/native/$f" "$verify_dir/native/$f"
 done
-python3 "$here/verify.py" "$verify_dir/native" --report "$verify_dir"
+python3 "$here/verify.py" "$verify_dir/native" --report "$verify_dir" --baseline "$destination"
 cmp "$verify_dir/SHA256SUMS" "$source_dir/SHA256SUMS"
 cmp "$here/sources.tsv" "$source_dir/SOURCES.tsv"
 

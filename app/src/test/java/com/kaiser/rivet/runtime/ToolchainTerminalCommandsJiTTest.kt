@@ -26,7 +26,7 @@ class ToolchainTerminalCommandsJiTTest {
     @get:Rule val tmp = TemporaryFolder()
 
     @Test fun gh() = exposes("gh", "librivet_gh.so")
-    @Test fun curl() = exposes("curl", "librivet_curl.so")
+    @Test fun curl() = exposes("rivet-curl", "librivet_curl.so")
     @Test fun jq() = exposes("jq", "librivet_jq.so")
     @Test fun ssh() = exposes("ssh", "librivet_ssh.so")
     @Test fun scp() = exposes("scp", "librivet_scp.so", "librivet_ssh.so")
@@ -99,9 +99,7 @@ class ToolchainTerminalCommandsJiTTest {
         assertTrue(Files.isSymbolicLink(commandPath.toPath()))
         assertEquals(expected, commandPath.canonicalFile)
         assertEquals(chain.binDir?.absolutePath, chain.path().substringBefore(':'))
-        assertTrue(ToolchainContext.line(chain.availability()).contains("Bundled terminal commands:"))
-        assertTrue(ToolchainContext.line(chain.availability()).substringAfter("Bundled terminal commands:")
-            .trim().trimEnd('.').split(", ").contains(command))
+        assertFalse(ToolchainContext.line(chain.availability()).contains("Bundled terminal commands:"))
         assertEquals(emptyList<String>(), chain.availability().writableEntryPoints)
     }
 

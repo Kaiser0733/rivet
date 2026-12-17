@@ -92,7 +92,10 @@ python3 "$here/dependency-notices.py" go "$WORK/gh-deps.json" "$OUT/licenses/gh-
         --with-ca-fallback --without-libpsl --without-libidn2 --without-brotli \
         --without-zstd --without-librtmp --without-nghttp2 --without-nghttp3 \
         --without-ngtcp2 --without-libssh2 --disable-ares --disable-ldap --disable-ldaps \
-        --disable-manual --disable-docs
+        --disable-file --disable-ftp --disable-dict --disable-gopher --disable-imap \
+        --disable-ipfs --disable-mqtt --disable-pop3 --disable-rtsp --disable-smtp \
+        --disable-telnet --disable-tftp --disable-websockets --disable-manual --disable-docs
+    [[ "$(./curl-config --protocols | sort | paste -sd,)" == "HTTP,HTTPS" ]]
     make -j"$JOBS" -C lib
     make -j"$JOBS" -C src curl
     ship src/curl librivet_curl.so
@@ -180,7 +183,8 @@ notice "$SRC/zip30" infozip
 )
 notice "$SRC/libarchive-3.8.11" libarchive
 
-python3 "$here/verify.py" "$OUT/native" --report "$OUT"
+python3 "$here/verify.py" "$OUT/native" --report "$OUT" \
+    --baseline "$here/../src/main/jniLibs/arm64-v8a"
 (
     cd "$OUT"
     find licenses -type f -print0 | sort -z | xargs -0 sha256sum > LICENSE-SHA256SUMS

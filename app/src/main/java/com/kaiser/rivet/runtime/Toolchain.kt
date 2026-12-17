@@ -60,7 +60,7 @@ private val toolchainPreparation = Mutex()
 /** Names supplied by optional, Android-native Zone E executables, never by a data script. */
 internal val TERMINAL_COMPANION_BINARIES = linkedMapOf(
     "gh" to "librivet_gh.so",
-    "curl" to "librivet_curl.so",
+    "rivet-curl" to "librivet_curl.so",
     "jq" to "librivet_jq.so",
     "ssh" to "librivet_ssh.so",
     "scp" to "librivet_scp.so",
@@ -70,7 +70,6 @@ internal val TERMINAL_COMPANION_BINARIES = linkedMapOf(
     "unzip" to "librivet_unzip.so",
     "tar" to "librivet_tar.so",
 )
-private val ADVERTISED_ARCHIVE_COMMANDS = listOf("tar", "gzip")
 
 internal fun terminalCompanionTargets(native: File?): Map<String, String> {
     if (native == null) return emptyMap()
@@ -138,11 +137,9 @@ internal class Toolchain(context: Context) {
         git = git?.isFile == true,
         writableEntryPoints = entryAudit?.violations?.map { it.name } ?: emptyList(),
         downloads = downloadSetup,
-        terminalCommands = publishedTerminalCommands,
     )
 
     @Volatile private var downloadSetup = DownloadSetup()
-    @Volatile private var publishedTerminalCommands: List<String> = emptyList()
     @Volatile private var publishedNativeCompanions: Set<String> = emptySet()
     @Volatile private var prepared = false
     @Volatile private var pythonReady = false
@@ -226,20 +223,16 @@ internal class Toolchain(context: Context) {
                     pipBinary?.takeIf { pythonReady }?.absolutePath).toMutableMap()
                 val fetch = nativeDir?.let { File(it, "librivetfetch.so") }
                 targets += downloadTargets(fetch?.takeIf { pythonReady && it.isFile }, File("/system/bin/curl").canExecute())
+                // Full curl is deliberately separate from the restricted curl/wget
+                // download wrappers. Keep their PATH and observed status unchanged.
                 targets += companions
                 syncLinks(farm, targets, pruneEmpty = true)
                 val published = publishedLinks(farm)
-                fun matches(name: String, target: String) =
+                val usable = companions.filter { (name, target) ->
                     published[name] == target && File(farm, name).canExecute()
-                val usable = companions.filter { (name, target) -> matches(name, target) }.keys
+                }.keys
                 publishedNativeCompanions = if ("ssh" in usable) usable else usable - "scp"
-                publishedTerminalCommands = (TERMINAL_COMPANION_BINARIES.keys + ADVERTISED_ARCHIVE_COMMANDS)
-                    .filter { name ->
-                        name in publishedNativeCompanions || name in ADVERTISED_ARCHIVE_COMMANDS &&
-                            (targets[name]?.let { matches(name, it) } == true)
-                    }
-                downloadSetup = DownloadSetup.observe(path(), fetch,
-                    companions["curl"]?.takeIf { "curl" in publishedNativeCompanions }?.let(::File))
+                downloadSetup = DownloadSetup.observe(path(), fetch)
                 if (pythonReady) preparePip()
                 entryAudit = ToolchainEntryAudit.audit(
                     farmLinks = publishedLinks(farm),
@@ -471,7 +464,7 @@ internal fun markToolchainExecutables(home: File): Int {
 
 /** Effective default PATH at farm setup, not a promise about later shell aliases or HTTPS. */
 internal enum class DownloadEntry(val label: String) {
-    System("system"), Wrapper("wrapper"), Bundled("bundled"), Missing("not found"), Unknown("unknown")
+    System("system"), Wrapper("wrapper"), Missing("not found"), Unknown("unknown")
 }
 
 internal data class DownloadSetup(
@@ -479,7 +472,7 @@ internal data class DownloadSetup(
     val wget: DownloadEntry = DownloadEntry.Unknown,
 ) {
     companion object {
-        fun observe(path: String, launcher: File?, curlBinary: File? = null): DownloadSetup {
+        fun observe(path: String, launcher: File?): DownloadSetup {
             val dirs = path.split(':').filter { it.isNotEmpty() }
             fun resolve(name: String): DownloadEntry = try {
                 val file = dirs.asSequence().map { File(it, name) }.firstOrNull { it.isFile && it.canExecute() }
@@ -487,8 +480,6 @@ internal data class DownloadSetup(
                     file == null -> DownloadEntry.Missing
                     file.parent in SYSTEM_PATH.split(':') -> DownloadEntry.System
                     launcher != null && file.canonicalFile == launcher.canonicalFile -> DownloadEntry.Wrapper
-                    name == "curl" && curlBinary != null &&
-                        file.canonicalFile == curlBinary.canonicalFile -> DownloadEntry.Bundled
                     else -> DownloadEntry.Unknown
                 }
             } catch (_: Exception) { DownloadEntry.Unknown }
@@ -503,9 +494,8 @@ internal data class ToolchainAvailability(
     val git: Boolean = false,
     val writableEntryPoints: List<String> = emptyList(),
     val downloads: DownloadSetup = DownloadSetup(),
-    val terminalCommands: List<String> = emptyList(),
 ) {
-    val any: Boolean get() = busybox || python || git || terminalCommands.isNotEmpty()
+    val any: Boolean get() = busybox || python || git
 }
 
 /** PATH composition, kept pure so the no-binary case is provably byte-identical. */
@@ -761,7 +751,7 @@ internal fun terminalCompanionEnvironment(
     dataRoot: File?,
     certificates: File?,
 ): List<String> {
-    if ("gh" !in commands && "curl" !in commands) return base
+    if ("gh" !in commands && "rivet-curl" !in commands) return base
     val additions = linkedMapOf<String, String>()
     if ("gh" in commands && dataRoot != null) {
         additions["GH_CONFIG_DIR"] = File(dataRoot, "gh").absolutePath

@@ -10,7 +10,7 @@ import zlib
 
 BINARIES = {
     "gh": "librivet_gh.so",
-    "curl": "librivet_curl.so",
+    "rivet-curl": "librivet_curl.so",
     "jq": "librivet_jq.so",
     "ssh": "librivet_ssh.so",
     "scp": "librivet_scp.so",
@@ -56,15 +56,18 @@ def inspect(binary, output=None):
     return len(contents), raw_deflated, sha256(contents).hexdigest()
 
 
-def verify_directory(native, report):
+def verify_directory(native, report, baseline=None):
     found = {entry.name for entry in native.iterdir()}
     if found != set(BINARIES.values()):
         raise ValueError(f"Unexpected native inventory: {sorted(found ^ set(BINARIES.values()))}")
-    rows = ["command\tfile\tinstalled_bytes\tdeflate_estimate_bytes\n"]
+    rows = ["command\tfile\tinstalled_bytes\tdeflate_estimate_bytes\tinstalled_delta\tdeflate_delta\n"]
     sums = []
     for command, filename in BINARIES.items():
         installed, deflated, digest = inspect(native / filename)
-        rows.append(f"{command}\t{filename}\t{installed}\t{deflated}\n")
+        previous = baseline / filename if baseline else None
+        old_size, old_deflated = inspect(previous)[:2] if previous and previous.is_file() else (0, 0)
+        rows.append(f"{command}\t{filename}\t{installed}\t{deflated}\t"
+                    f"{installed - old_size}\t{deflated - old_deflated}\n")
         sums.append(f"{digest}  native/{filename}\n")
     (report / "SIZES.tsv").write_text("".join(rows))
     (report / "SHA256SUMS").write_text("".join(sums))
@@ -75,5 +78,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("native", type=Path)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
-    verify_directory(args.native, args.report)
+    verify_directory(args.native, args.report, args.baseline)

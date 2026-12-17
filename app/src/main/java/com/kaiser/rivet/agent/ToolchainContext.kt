@@ -23,10 +23,6 @@ internal object ToolchainContext {
         }
         append(". At setup: curl=").append(availability.downloads.curl.label)
         append(", wget=").append(availability.downloads.wget.label).append('.')
-        if (availability.terminalCommands.isNotEmpty()) {
-            append(" Bundled terminal commands: ")
-            append(availability.terminalCommands.joinToString(", ")).append('.')
-        }
     }
 
     fun updates(messages: List<AgentMessage>, workspace: String,
