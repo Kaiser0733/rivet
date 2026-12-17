@@ -70,6 +70,45 @@ class TerminalToolsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue((source / "jq").exists())
 
+    def _run_openssh_recipe(self, source, configure_body):
+        recipe = (TOOLS / "build.sh").read_text()
+        build = recipe.split('    cd "$SRC/openssh-10.6p2"\n', 1)[1].split("\n)\n", 1)[0]
+        configure = source / "configure"
+        configure.write_text("#!/bin/sh\n" + configure_body + "\n")
+        configure.chmod(0o755)
+        (source / "pathnames.h").write_text('#define _PATH_SSH_PROGRAM "/usr/bin/ssh"\n#define _PATH_CP "cp"\n')
+        (source / "Makefile").write_text(
+            "SSH_PROGRAM=/system/bin/ssh\n"
+            "ssh scp ssh-keygen:\n\ttouch $@\n"
+            "\tcase $@ in scp) printf '%s\\n' '$(SSH_PROGRAM)' > ssh-program;; esac\n"
+        )
+        result = subprocess.run(
+            ["bash", "-eu", "-c",
+             'ship() { test -f "$1"; }\n'
+             'export CC=cc\nCFLAGS= LDFLAGS= WORK=. DEPS=. HOST=host BUILD=host JOBS=1\n'
+             'here=$1\n' + build, "openssh-recipe", str(TOOLS)],
+            cwd=source, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_openssh_retains_bionics_parameterized_sentinel_attribute(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            (source / "probe.c").write_text(
+                "#if !defined(HAVE_ATTRIBUTE__SENTINEL__) && !defined(__sentinel__)\n"
+                "# define __sentinel__\n"
+                "#endif\n"
+                "int phone_execle(const char *path, const char *arg0, ...)\n"
+                "    __attribute__((__sentinel__(1)));\n"
+            )
+            self._run_openssh_recipe(source, '"$CC" $CPPFLAGS -fsyntax-only probe.c')
+
+    def test_scp_resolves_ssh_from_the_relocated_toolchain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            self._run_openssh_recipe(source, "exit 0")
+            self.assertEqual((source / "ssh-program").read_text(), "ssh\n")
+
     def test_real_busybox_can_supply_the_already_shipped_gzip(self):
         size, compressed, digest = verify.inspect(NATIVE / "libbusybox.so")
         self.assertGreater(size, compressed)

@@ -115,20 +115,17 @@ notice "$SRC/jq-1.8.2/vendor/oniguruma" oniguruma
 
 (
     cd "$SRC/openssh-10.6p2"
-    # SCP uses execvp; resolving ssh through the real arm64 farm keeps this
-    # app-owned across Android's randomized install paths, including updates.
     python3 - <<'PY'
 from pathlib import Path
 import re
 p = Path("pathnames.h")
-s = p.read_text()
-s, count = re.subn(r'(?m)^#define\s+_PATH_SSH_PROGRAM\s+.*$', '#define _PATH_SSH_PROGRAM "ssh"', s)
+s, count = re.subn(r'(?m)^#define\s+_PATH_CP\s+.*$', '#define _PATH_CP "/system/bin/cp"', p.read_text())
 assert count == 1
-s = re.sub(r'(?m)^#define\s+_PATH_CP\s+.*$', '#define _PATH_CP "/system/bin/cp"', s)
 p.write_text(s)
 PY
     "$CC" $CFLAGS -c "$here/ssh-home.c" -o "$WORK/ssh-home.o"
-    export CPPFLAGS="-I$DEPS/include -DBROKEN_SETRESGID"
+    # OpenSSH's fallback macro breaks bionic's sentinel attribute.
+    export CPPFLAGS="-I$DEPS/include -DBROKEN_SETRESGID -DHAVE_ATTRIBUTE__SENTINEL__=1"
     export LDFLAGS="$LDFLAGS -L$DEPS/lib"
     ./configure --host="$HOST" --build="$BUILD" --disable-strip \
         --prefix=/system --sysconfdir=/system/etc/ssh --with-default-path=/system/bin \
@@ -138,7 +135,9 @@ PY
         --disable-pututline --disable-pututxline --disable-utmp --disable-utmpx \
         --disable-wtmp --disable-wtmpx ac_cv_func_endgrent=yes \
         ac_cv_func_fmt_scaled=no ac_cv_func_readpassphrase=no ac_cv_func_strnvis=no
-    make -j"$JOBS" ssh scp ssh-keygen "LDFLAGS=-L. -Lopenbsd-compat/ $LDFLAGS -Wl,--wrap=getpwuid $WORK/ssh-home.o"
+    # SCP's execvp must find ssh in Rivet's relocated toolchain.
+    make -j"$JOBS" ssh scp ssh-keygen SSH_PROGRAM=ssh \
+        "LDFLAGS=-L. -Lopenbsd-compat/ $LDFLAGS -Wl,--wrap=getpwuid $WORK/ssh-home.o"
     ship ssh librivet_ssh.so
     ship scp librivet_scp.so
     ship ssh-keygen librivet_ssh_keygen.so

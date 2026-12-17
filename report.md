@@ -1,3 +1,25 @@
+## OpenSSH Android build
+
+Run 50074581161 passed jq and stopped in OpenSSH 10.6p2's
+`bsd-closefrom.c`. OpenSSH's fallback `__sentinel__` macro expanded away
+the compiler attribute in bionic's `execle` declaration, leaving an
+invalid `(1)` expression. The OpenSSH-only build flags now retain that
+attribute, as in the [Termux recipe](https://github.com/termux/termux-packages/blob/master/packages/openssh/build.sh).
+No system header or warning suppression changed. A host compiler reproduces
+the parse error with the pinned fallback, accepts the fixed declaration,
+and still rejects a call missing its sentinel.
+
+The same run showed that the configured Makefile overrides the
+`_PATH_SSH_PROGRAM` fallback in the header. SCP now receives `SSH_PROGRAM=ssh`
+at build time so its existing execvp finds the toolchain entry in Rivet's
+PATH rather than `/system/bin/ssh`. The two recipe regressions reproduce
+the original parse failure and stale SCP path on the parent.
+
+The jq repair, source hashes, notices, Android ELF gates, credentials and
+provider traffic are unchanged. This is a source-only candidate; fresh
+ARM64 native CI, actual installed size and phone execution are still open.
+No APK was built.
+
 ## jq source build
 
 Native toolchain run 50064960369 stopped before the jq link because the direct
