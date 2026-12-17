@@ -127,6 +127,15 @@ PY
     # OpenSSH's fallback macro breaks bionic's sentinel attribute.
     export CPPFLAGS="-I$DEPS/include -DBROKEN_SETRESGID -DHAVE_ATTRIBUTE__SENTINEL__=1"
     export LDFLAGS="$LDFLAGS -L$DEPS/lib"
+    # Bionic exposes bzero in its header, not as a linkable symbol.
+    "$CC" $CPPFLAGS -O0 -fno-builtin-bzero -Werror=implicit-function-declaration -x c - -o "$WORK/bzero-probe" <<'CHECK'
+#include <strings.h>
+static unsigned char value = 1;
+int main(void) {
+    bzero(&value, sizeof(value));
+    return value;
+}
+CHECK
     ./configure --host="$HOST" --build="$BUILD" --disable-strip \
         --prefix=/system --sysconfdir=/system/etc/ssh --with-default-path=/system/bin \
         --with-ssl-dir="$DEPS" --without-openssl-header-check --without-ssh1 \
@@ -134,7 +143,7 @@ PY
         --disable-etc-default-login --disable-lastlog --disable-libutil \
         --disable-pututline --disable-pututxline --disable-utmp --disable-utmpx \
         --disable-wtmp --disable-wtmpx ac_cv_func_endgrent=yes \
-        ac_cv_func_fmt_scaled=no ac_cv_func_readpassphrase=no ac_cv_func_strnvis=no
+        ac_cv_func_fmt_scaled=no ac_cv_func_readpassphrase=no ac_cv_func_strnvis=no ac_cv_func_bzero=yes
     # SCP's execvp must find ssh in Rivet's relocated toolchain.
     make -j"$JOBS" ssh scp ssh-keygen SSH_PROGRAM=ssh \
         "LDFLAGS=-L. -Lopenbsd-compat/ $LDFLAGS -Wl,--wrap=getpwuid $WORK/ssh-home.o"

@@ -1,3 +1,23 @@
+## OpenSSH bzero on Android
+
+Run 50080000962 reached OpenSSH's bsd-misc.c after the sentinel repair.
+Configure searches for a linkable bzero symbol and missed the inline
+macro in [NDK r27 strings.h](https://android.googlesource.com/toolchain/prebuilts/ndk-darwin/r27/+/refs/heads/androidx-input-release/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include/strings.h).
+The resulting portable fallback collided with that macro. The OpenSSH
+recipe now compiles and links a bzero call with the target C compiler
+before passing the same cache hint as the
+[Termux recipe](https://github.com/termux/termux-packages/blob/master/packages/openssh/build.sh).
+The probe is neither executed nor packaged. A missing declaration or
+implementation stops the build before configuration.
+
+The untouched pinned bsd-misc.c reproduced the collision at line 448
+with a host fixture for the bionic header. It compiled after retaining
+HAVE_BZERO. The recipe regressions also prove that the real build stanza
+keeps the fallback disabled only after a successful target-call probe.
+No jq, libc headers, package inputs, credential paths or provider request
+bytes changed. ARM64 native CI and phone verification remain required.
+No APK was built.
+
 ## OpenSSH Android build
 
 Run 50074581161 passed jq and stopped in OpenSSH 10.6p2's

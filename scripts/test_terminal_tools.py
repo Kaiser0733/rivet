@@ -70,7 +70,7 @@ class TerminalToolsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue((source / "jq").exists())
 
-    def _run_openssh_recipe(self, source, configure_body):
+    def _run_openssh_recipe(self, source, configure_body, *, expect_failure=False):
         recipe = (TOOLS / "build.sh").read_text()
         build = recipe.split('    cd "$SRC/openssh-10.6p2"\n', 1)[1].split("\n)\n", 1)[0]
         configure = source / "configure"
@@ -89,7 +89,9 @@ class TerminalToolsTest(unittest.TestCase):
              'here=$1\n' + build, "openssh-recipe", str(TOOLS)],
             cwd=source, capture_output=True, text=True,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if not expect_failure:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
 
     def test_openssh_retains_bionics_parameterized_sentinel_attribute(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,6 +110,42 @@ class TerminalToolsTest(unittest.TestCase):
             source = Path(tmp)
             self._run_openssh_recipe(source, "exit 0")
             self.assertEqual((source / "ssh-program").read_text(), "ssh\n")
+
+    def test_openssh_uses_bionics_header_bzero_instead_of_its_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            include = source / "include"
+            include.mkdir()
+            (include / "strings.h").write_text(
+                "#pragma once\n#include <stddef.h>\n"
+                "#define bzero(b, len) __bionic_bzero((b), (len))\n"
+                "static inline void __bionic_bzero(void *b, size_t len)"
+                " { __builtin_memset(b, 0, len); }\n"
+            )
+            (source / "fallback.c").write_text(
+                "#include <strings.h>\n#ifndef HAVE_BZERO\n"
+                "void bzero(void *b, size_t n) { (void)__builtin_memset(b, 0, n); }\n"
+                "#endif\n"
+                "void clear(void *b, size_t n) { bzero(b, n); }\n"
+            )
+            self._run_openssh_recipe(
+                source,
+                'flag=\nfor arg; do\n'
+                '  [ "$arg" != ac_cv_func_bzero=yes ] || flag=-DHAVE_BZERO=1\n'
+                'done\n"$CC" $CPPFLAGS $flag -Werror=implicit-int -fsyntax-only fallback.c',
+            )
+            subprocess.run([str(source / "bzero-probe")], check=True)
+
+    def test_openssh_checks_bzero_before_using_the_configure_hint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            include = source / "include"
+            include.mkdir()
+            (include / "strings.h").write_text("/* No bzero in this target. */\n")
+            result = self._run_openssh_recipe(source, "touch configured", expect_failure=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("bzero", result.stderr)
+            self.assertFalse((source / "configured").exists())
 
     def test_real_busybox_can_supply_the_already_shipped_gzip(self):
         size, compressed, digest = verify.inspect(NATIVE / "libbusybox.so")
