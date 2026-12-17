@@ -23,14 +23,21 @@ class AlarmTimeTest {
     @Test fun alarmBookkeepingStaysOffTheTimelineEvenBesideAnotherTool() {
         val permit = AlarmPermit("owner", ComposerRoutePin("cloud", "fixture", "test"), null, "default", AutonomyMode.Ask)
         val calls = listOf("set_alarm", "list_alarms", "cancel_alarm").map { AgentToolCall(it, it, "{}") }
+        val wake = AlarmTicket(permit, start, kolkata.id, "private note", "stamp", null, null).event(start)
         val rows = AgentActivityProjection.conversation(listOf(
             AgentMessage.assistant("", calls),
-            AlarmTicket(permit, start, kolkata.id, "private note", "stamp", null, null).event(start),
+            wake,
             AgentMessage.assistant("", calls + AgentToolCall("read", "read_file", "{}")),
             AgentMessage.assistant("Answer"),
         ))
-        assertEquals(2, rows.size)
-        assertEquals("read_file", (rows.first() as AgentConversationItem.Activity).group.operations.single().toolName)
+        assertEquals(3, rows.size)
+        val message = (rows.first() as AgentConversationItem.Message).message
+        assertEquals(wake, message)
+        assertFalse(message.isHumanUserTurn)
+        val bubble = checkNotNull(message.alarmBubble())
+        assertEquals("private note", bubble.text)
+        assertNotNull(bubble.time)
+        assertEquals("read_file", (rows[1] as AgentConversationItem.Activity).group.operations.single().toolName)
         assertEquals("Answer", (rows.last() as AgentConversationItem.Message).message.text)
     }
 
