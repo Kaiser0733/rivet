@@ -175,16 +175,14 @@ class FreshFolderGoalJiTTest {
 
     @Test fun anUnownedLegacyGoalFileDoesNotStartOrReachTheNewChat() = runBlocking {
         val tree = folder("legacy")
-        val fresh = checkNotNull(store.create(workspaceId = null).id)
+        val fresh = checkNotNull(store.create(workspaceId = tree.toString()).id)
         val workspace = WorkspaceSelection(app).select(tree, flags)
         val files = ProjectStateFiles(workspace)
         val legacy = "# Goal\n$objective\n\n## State\nactive"
         files.write(GoalDocument.PATH, legacy)
         val vm = viewModel()
-        vm.waitFor { it.ready && !it.projectLoading && it.currentSessionId == fresh }
-
-        vm.selectProject(tree, flags)
-        val selected = vm.waitFor { !it.projectLoading && it.projectIdentity == tree.toString() }
+        val selected = vm.waitFor { it.ready && !it.projectLoading &&
+            it.currentSessionId == fresh && it.projectIdentity == tree.toString() }
         assertEquals(fresh, selected.currentSessionId)
         assertTrue(selected.messages.isEmpty())
         assertEquals(0, calls.size)
