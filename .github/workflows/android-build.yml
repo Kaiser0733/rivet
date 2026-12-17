@@ -79,25 +79,60 @@ jobs:
       - name: Lint
         run: ./gradlew lintDebug --stacktrace
 
+      # Kaiser’s checks-only round: no APK build, artifact checks, staging or upload.
       - name: Build debug APK
+        if: false
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Build release merge outputs for isolation check
         run: ./gradlew :app:processReleaseMainManifest :app:mergeReleaseResources --stacktrace
 
+      - name: Verify merged process boundaries and network policies without an APK
+        run: |
+          ./gradlew :app:processDebugMainManifest :app:packageDebugResources :app:packageReleaseResources --stacktrace
+          PYTHONPATH=scripts python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          from runtime_manifest import ANDROID, verify_release_runtime_manifest
+          from verify_network_security import verify_release_network_exclusion
+
+          root = Path("app/build/intermediates")
+          for variant in ("debug", "release"):
+              name = variant.capitalize()
+              manifest = root / "merged_manifest" / variant / f"process{name}MainManifest" / "AndroidManifest.xml"
+              resources = root / "packaged_res" / variant / f"package{name}Resources"
+              policy = resources / "xml/network_security_config.xml"
+              xml = manifest.read_text()
+              verify_release_runtime_manifest(xml)
+              app = ET.fromstring(xml).find("application")
+              assert app.get(ANDROID + "networkSecurityConfig") == "@xml/network_security_config"
+              if variant == "release":
+                  paths = {p.relative_to(resources).as_posix() for p in resources.rglob("*") if p.is_file()}
+                  verify_release_network_exclusion(xml, paths, policy.read_text())
+              else:
+                  assert app.get(ANDROID + "usesCleartextTraffic") is None
+                  config = ET.parse(policy).getroot()
+                  assert [entry.tag for entry in config.iter()] == ["network-security-config", "base-config"]
+                  assert not config.attrib and config[0].attrib == {"cleartextTrafficPermitted": "true"}
+              print(f"{variant}: merged manifest and network XML passed")
+          PY
+
       - name: Verify debug mock-provider policy and release exclusion
+        if: false
         run: >
           python3 scripts/verify_network_security.py
           app/build/outputs/apk/debug/app-debug.apk
           app/build
 
       - name: Verify process service boundaries
+        if: false
         run: >
           python3 scripts/verify_runtime_manifest.py
           app/build/outputs/apk/debug/app-debug.apk
           app/build
 
       - name: Verify APK identity and signature
+        if: false
         run: >
           python3 scripts/verify_apk.py
           app/build/outputs/apk/debug/app-debug.apk
@@ -114,10 +149,12 @@ jobs:
             app/build/reports/prefix-efficiency.json
 
       - name: Stage verified debug APK
+        if: false
         id: stage
         run: python3 scripts/stage_apk.py debug
 
       - name: Upload debug APK
+        if: false
         uses: actions/upload-artifact@v7
         with:
           name: rivet-debug-apk

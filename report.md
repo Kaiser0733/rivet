@@ -732,3 +732,20 @@ The handoff includes before/after Android 35 Robolectric native graphics
 captures from ChatScreen. Keyboard cases use a 42% IME inset, not a live
 keyboard. The stream uses a local fixture. Phone, real IME and CI/hb remain
 unverified. No installable APK was built.
+
+## Checks-only CI, December 17
+
+For Kaiser's no-APK round, six steps in Android Build now have `if: false`:
+Build debug APK, Verify debug mock-provider policy and release exclusion,
+Verify process service boundaries, Verify APK identity and signature,
+Stage verified debug APK, and Upload debug APK. There is no automatic
+restore. All six need an assembled APK or produce one.
+
+The active checks retain unit tests, lint, Python, native library work,
+release merge outputs and report upload. A new step verifies the debug
+and release merged manifests and resource XML without app assembly.
+Workflow parse and shell checks passed. The real merged-file checks
+passed for both variants locally. Python passed 148/148 on the updated
+workflow. The Android app and test tree is identical to the preceding
+43/43 host-tested UI commit. No packaged-APK or signing checks ran.
+Remote CI, lint and hb are still required on the final integration tip.
