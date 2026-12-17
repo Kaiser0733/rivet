@@ -198,7 +198,6 @@ fun ModelSheet(
                                         subtitle = displaySafeText(model.id),
                                         selected = current != null && config.id == current.id && current.model == model.id,
                                     ) {
-                                        providersViewModel.setActive(config.id)
                                         onModelSelected(SessionModelSelection(config.id, model.id))
                                         onDismiss()
                                     }

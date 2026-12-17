@@ -233,7 +233,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     LaunchedEffect(state.ready, state.currentSessionId, state.projectIdentity, state.projectLoading, chatModel?.id) {
         if (chatModel != null) chatViewModel.openPendingStarter()
     }
-    var modelSheetVisible by remember { mutableStateOf(false) }
+    var modelPicker by remember { mutableStateOf<ChatModelPicker?>(null) }
     val context = LocalContext.current
     var confirmUndo by remember { mutableStateOf(false) }
     var confirmExternalUndo by remember { mutableStateOf(false) }
@@ -272,6 +272,9 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     }
     val activeProvider = chatModel
     val contextReading = activeProvider?.let { config -> state.contextMeter?.takeIf { it.matches(config) } }
+    // The preview can retain its content slot after the route or meter changes.
+    val liveChatModel by rememberUpdatedState(chatModel)
+    val liveContextReading by rememberUpdatedState(contextReading)
     val cacheStream = remember(chatViewModel, state.currentSessionId) { chatViewModel.cacheReading(state.currentSessionId) }
     val cache by key(state.currentSessionId) { cacheStream.collectAsState(initial = null) }
     if (usageOpen) {
@@ -315,20 +318,24 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
         )
     }
 
-    if (modelSheetVisible) {
-        val pickerSession = remember { state.currentSessionId }
-        LaunchedEffect(state.currentSessionId) {
-            if (state.currentSessionId != pickerSession) modelSheetVisible = false
+    modelPicker?.let { picker ->
+        LaunchedEffect(state.currentSessionId, picker) {
+            if (state.currentSessionId != picker.sessionId) modelPicker = null
         }
         ProtectedControls {
             ModelSheet(
                 providersViewModel = providersViewModel,
                 activeId = chatModel?.id,
                 activeModel = chatModel?.model,
-                onModelSelected = { chatViewModel.setSessionModel(pickerSession, it) },
-                onDismiss = { modelSheetVisible = false },
+                onModelSelected = { selection ->
+                    if (chatViewModel.uiState.value.currentSessionId == picker.sessionId) {
+                        chatViewModel.setSessionModel(picker.sessionId, selection)
+                        providersViewModel.setActive(selection.providerId)
+                    }
+                },
+                onDismiss = { modelPicker = null },
                 onManageProviders = {
-                    modelSheetVisible = false
+                    modelPicker = null
                     onOpenSettings()
                 },
             )
@@ -464,7 +471,13 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 }
                 val modelSelector: (@Composable () -> Unit)? =
                     if (providers.configs.isNotEmpty()) {
-                        { ProtectedControls { ModelSelector(chatModel) { modelSheetVisible = true } } }
+                        {
+                            ProtectedControls {
+                                ModelSelector(liveChatModel, enabled = state.ready) {
+                                    modelPicker = ChatModelPicker(state.currentSessionId)
+                                }
+                            }
+                        }
                     } else null
                 val sharedContent by chatViewModel.sharedContent.collectAsState()
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
@@ -577,7 +590,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         PromptPresetControls(chatViewModel, state.currentSessionId,
                             state.streaming || state.compacting || state.queuedMessageCount > 0)
                     },
-                    contextReading = contextReading,
+                    contextReading = liveContextReading,
                     onOpenCurrentState = { currentStateOpen = true },
                     onOpenUsage = { usageOpen = true },
                     onSend = { chatViewModel.send(it, onSendFeedback, onAutonomyChange, useProjectForAttachments, onOpenChess) },
@@ -640,8 +653,10 @@ private fun WorkingFolder(name: String?, path: String?, onOpen: () -> Unit, comp
 
 // The composer's one quiet control: current model, and its effort when the provider
 // offers a choice. Both are changed in ModelSheet; this only shows and opens it.
+private data class ChatModelPicker(val sessionId: String?)
+
 @Composable
-private fun ModelSelector(active: ProviderConfig?, onOpen: () -> Unit) {
+private fun ModelSelector(active: ProviderConfig?, enabled: Boolean, onOpen: () -> Unit) {
     val modelLabel = active?.let {
         if (it.type == ProviderType.Local) it.name.removePrefix("Local · ")
         else displayModelName(it.model)
@@ -650,7 +665,7 @@ private fun ModelSelector(active: ProviderConfig?, onOpen: () -> Unit) {
         ?.let { stringResource(it.reasoning.labelRes()) }
     val palette = composerPalette()
     Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp, max = 248.dp)
-        .clickable(role = Role.Button, onClick = onOpen).padding(horizontal = 3.dp),
+        .clickable(enabled = enabled, role = Role.Button, onClick = onOpen).padding(horizontal = 3.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(modelLabel, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelMedium, color = palette.secondary)

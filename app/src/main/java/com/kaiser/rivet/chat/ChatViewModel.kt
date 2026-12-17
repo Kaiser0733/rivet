@@ -497,6 +497,7 @@ class ChatViewModel internal constructor(
 
     private val promptWrites = mutableSetOf<SessionRun>()
     private var modelWrite: Job? = null
+    private var modelEdit = 0L
     private val inboxWrites = mutableMapOf<SessionRun, Job>()
     private val inboxDrains = mutableMapOf<SessionRun, Job>()
     private val inboxWakeRequests = mutableSetOf<SessionRun>()
@@ -1119,6 +1120,7 @@ class ChatViewModel internal constructor(
         }
         viewModelScope.launch {
             val ticket = generation
+            val modelEditAtLoad = modelEdit
             val (restored, history) = try {
                 val restored = sessions?.loadSelected(liveSession?.value?.currentSessionId) ?: sessionStore.load()
                 restored to sessions?.list().orEmpty()
@@ -1174,7 +1176,7 @@ class ChatViewModel internal constructor(
                             queuedMessageCount = if (cached == null) queued else state.queuedMessageCount,
                             currentSessionId = restored.id,
                             currentSessionTitle = restored.title,
-                            modelSelection = selection,
+                            modelSelection = state.modelAfterLoad(restored.id, selection, modelEditAtLoad),
                             currentSessionWorkspaceId = if (cached == null) restored.workspaceId else state.currentSessionWorkspaceId,
                             usage = if (cached == null) usage else state.usage,
                             projectName = if (cached == null) name else state.projectName,
@@ -5686,13 +5688,14 @@ class ChatViewModel internal constructor(
     }
 
     internal fun setSessionModel(id: String?, selection: SessionModelSelection) {
-        if (id != null && selectedState.value.modelSelection != selection) {
+        val owner = selectedState
+        if (owner.value.currentSessionId != id || !owner.value.ready) return
+        modelEdit++
+        if (id != null && owner.value.modelSelection != selection) {
             commandShells.forget(id)
             disableModelAlarm(id)
         }
-        if (selectedState.value.currentSessionId == id) {
-            selectedState.update { it.copy(modelSelection = selection, attachmentRefusal = null) }
-        }
+        owner.update { it.copy(modelSelection = selection, attachmentRefusal = null) }
         if (id == null) return
         val prior = modelWrite
         modelWrite = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -5714,11 +5717,15 @@ class ChatViewModel internal constructor(
         turnSupport("conversation model") {
             val selection = providerSource.restoreModel(session.modelSelection)
             val id = session.id
-            if (id != null && selection != null && selection != session.modelSelection) {
-                sessions?.setModelSelection(id, selection)
-            }
-            selection
+            val store = sessions
+            if (store != null && id != null && selection != null && selection != session.modelSelection) {
+                store.restoreModelSelection(id, session.modelSelection, selection)
+            } else selection
         } ?: session.modelSelection
+
+    // The open can resume with a header read before a pick in the still-visible chat.
+    private fun ChatUiState.modelAfterLoad(id: String?, restored: SessionModelSelection?, editAtLoad: Long) =
+        if (currentSessionId == id && modelEdit != editAtLoad) modelSelection else restored
 
     fun resumeSession(id: String) {
         changeSession { store ->
@@ -5800,8 +5807,10 @@ class ChatViewModel internal constructor(
         sessionLoadJob?.cancel()
         val previous = selectedState
         val acceptedAtLoad = previous.value.acceptedMessageCount
+        val modelEditAtLoad = modelEdit
         return viewModelScope.launch {
             try {
+                modelWrite?.join()
                 val selected = action(store)
                 val selection = restoreSessionModel(selected)
                 val history = store.list()
@@ -5856,7 +5865,7 @@ class ChatViewModel internal constructor(
                     )
                     state.copy(ready = true, sessions = history,
                         currentSessionId = selected.id, currentSessionTitle = if (cached == null) selected.title else it.currentSessionTitle,
-                        modelSelection = selection,
+                        modelSelection = state.modelAfterLoad(selected.id, selection, modelEditAtLoad),
                         userPricePerMillionUsd = project.userPricePerMillionUsd,
                     )
                 }

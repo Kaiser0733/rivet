@@ -371,7 +371,21 @@ internal class CodingSessions(
 
     suspend fun setModelSelection(
         id: String, selection: SessionModelSelection, picked: ComposerRoutePin?,
-    ) = withAlarmDatabase { db ->
+    ) = withAlarmDatabase { db -> writeModelSelection(db, id, selection, picked) }
+
+    internal suspend fun restoreModelSelection(
+        id: String, previous: SessionModelSelection?, restored: SessionModelSelection,
+    ): SessionModelSelection? = withAlarmDatabase { db ->
+        val stored = modelSelection(db, id)
+        if (stored != previous) stored else {
+            writeModelSelection(db, id, restored, null)
+            restored
+        }
+    }
+
+    private fun writeModelSelection(
+        db: SQLiteDatabase, id: String, selection: SessionModelSelection, picked: ComposerRoutePin?,
+    ) {
         if (modelSelection(db, id) != selection) AlarmStore.revoke(db, id)
         if (picked == null) db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
         else {
