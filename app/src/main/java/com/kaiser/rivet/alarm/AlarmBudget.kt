@@ -25,6 +25,10 @@ internal class AlarmBudget(
         val rearm = response.toolCalls.isNotEmpty() && response.toolCalls.all { AlarmTool.handles(it.name) }
         if (triedToRearm && rearm) throw RepeatedAlarmRequest()
         triedToRearm = rearm
+        // Format characters alone pass isNotBlank but leave no visible answer. Keep usage intact.
+        if (response.toolCalls.isEmpty() && response.text.all {
+                it.isWhitespace() || it.isISOControl() || it.category == CharCategory.FORMAT
+            }) return response.copy(text = "")
         return response
     }
 }

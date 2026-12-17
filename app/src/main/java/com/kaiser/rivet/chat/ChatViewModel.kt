@@ -5095,7 +5095,11 @@ class ChatViewModel internal constructor(
         val localCheck = alarm?.probe == true
         val error = when (result.stopReason) {
             AgentStopReason.Completed -> null
-            AgentStopReason.EmptyResponse -> ProviderError.EmptyResponse.text()
+            AgentStopReason.EmptyResponse -> if (alarm?.probe == false && durable.lastOrNull {
+                    it.role == AgentRole.Tool || it.internalContext?.kind == ALARM_CONTEXT
+                }?.role == AgentRole.Tool) {
+                "The model stopped after using tools without a final reply."
+            } else ProviderError.EmptyResponse.text()
             AgentStopReason.WorkspaceChanged ->
                 "Rivet could no longer confirm the project or model connection, so it stopped. Completed changes remain."
             AgentStopReason.CheckpointUnavailable ->
@@ -5118,13 +5122,15 @@ class ChatViewModel internal constructor(
             true
         } == true
         activeMessages = durable
-        val progressNote = result.messages.lastOrNull {
+        // A failed wake has no answer of its own. Don't borrow the preceding turn's.
+        val progressNote = if (alarm != null && error != null) error else result.messages.lastOrNull {
             it.role == AgentRole.Assistant && it.text.isNotBlank() && it.toolCalls.isEmpty()
         }?.text?.take(200)
         if (progressNote != null) {
             turnSupport("goal progress") {
                 projectDeadline(5_000) {
-                    appendGoalProgress(if (result.stopReason == AgentStopReason.Completed) progressNote else "Stopped: $progressNote", revision)
+                    val note = if (alarm == null && error != null) "Stopped: $progressNote" else progressNote
+                    appendGoalProgress(note, revision)
                 }
             }
         }

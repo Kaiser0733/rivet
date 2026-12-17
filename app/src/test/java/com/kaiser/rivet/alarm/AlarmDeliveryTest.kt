@@ -438,6 +438,85 @@ class AlarmDeliveryTest {
         }
     }
 
+    @Test fun wakeStopsAfterSixToolRoundsAndBlankReplyThenResumesOnceAfterReopen() = fixture {
+        ticket = ticket.makeDue(db)
+        dispose()
+        val ids = (1..6).map { "check-$it" }
+        reply = {
+            val step = calls.size - 3
+            if (step in ids.indices) AgentResponse("Checking...", toolCalls =
+                listOf(AgentToolCall(ids[step], "browser_status", "{}")))
+            else AgentResponse(" \t\n")
+        }
+        val cold = SessionRunRegistry(app)
+        try {
+            assertFalse(run(runs = cold))
+            assertFalse(run(runs = cold))
+        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+        val stopped = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Unknown, stopped.phase)
+        assertNull(stopped.receipt.replyEventId)
+        assertEquals(stopped.receipt.toString(), 7, stopped.receipt.returned)
+        assertEquals(9, calls.size)
+        val reopened = SessionRunRegistry(app)
+        val chat = ChatViewModel(app, reopened.sessions, source, { _, _ -> this }, runRegistry = reopened)
+        try {
+            val row = chat.uiState.first { it.ready && !it.projectLoading && it.error != null }
+            assertEquals("ResumeAlarm", row.errorAction?.name)
+            assertEquals(ids, row.messages.dropWhile { it.internalContext?.kind != ALARM_CONTEXT }
+                .flatMap { it.toolResults }.map { it.callId })
+            assertEquals("The model stopped after using tools without a final reply.", row.error)
+            assertEquals(9, calls.size)
+            reply = { AgentResponse("The checks are complete.") }
+            chat.retryVisibleFailure(row)
+            chat.retryVisibleFailure(row)
+            chat.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "The checks are complete." }
+            reopened.activeRuns.first { it.isEmpty() }
+            assertEquals(10, calls.size)
+            assertEquals(ids, calls.last().messages.flatMap { it.toolResults }.map { it.callId }.filter { it in ids })
+            val saved = db.load(ticket.session).messages
+            assertEquals(1, saved.count { it.internalContext?.kind == ALARM_CONTEXT })
+            assertEquals(ids, saved.dropWhile { it.internalContext?.kind != ALARM_CONTEXT }
+                .flatMap { it.toolResults }.map { it.callId })
+            assertEquals("The checks are complete.", saved.last().text)
+            assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        } finally {
+            chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            reopened.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test fun emptyWakeDoesNotReportThePreviousAnswerAsNewGoalProgress() = fixture(withGoal = true) {
+        ticket = ticket.makeDue(db)
+        reply = {
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(AgentToolCall("seen", "browser_status", "{}")))
+            else AgentResponse()
+        }
+        assertFalse(run())
+        val stopped = vm.uiState.value
+        assertEquals("ResumeAlarm", stopped.errorAction?.name)
+        val note = checkNotNull(SessionGoalStore(app).load(ticket.session)).progress.last().text
+        assertEquals(stopped.error, note)
+        config = config.copy(baseUrl = "https://changed.invalid/v1")
+        vm.retryVisibleFailure(stopped)
+        vm.uiState.first { !it.streaming && it.error != stopped.error }
+        assertEquals(4, calls.size)
+        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+    }
+
+    @Test fun wakeWithOnlyInvisibleFormattingAfterAToolIsNotACompletedReply() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = {
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(AgentToolCall("seen", "browser_status", "{}")))
+            else AgentResponse("\u200B\uFEFF \u200D")
+        }
+        assertFalse(run())
+        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+        assertEquals("ResumeAlarm", vm.uiState.value.errorAction?.name)
+        assertEquals("seen", db.load(ticket.session).messages.last().toolResults.single().callId)
+        assertEquals(4, calls.size)
+    }
+
     @Test fun progressingWakePassesSixRequestsAndTwelveActions() = fixture {
         ticket = ticket.makeDue(db)
         reply = {

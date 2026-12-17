@@ -135,8 +135,11 @@ class AlarmPlanProjectTest {
 
     @Test fun riverModelSeesOnlyCurrentProjectAfterAnOutAndBackMove() = river(moved = true)
     @Test fun riverModelCanSetListAndCancelWithoutAChatPanel() = river(moved = false)
+    @Test fun blankWakeOnTheWireResumesWithoutRunningTheProjectCommandAgain() = basicMode {
+        river(moved = false, blankAfterCommand = true)
+    }
 
-    private fun river(moved: Boolean) = runBlocking<Unit> {
+    private fun river(moved: Boolean, blankAfterCommand: Boolean = false) = runBlocking<Unit> {
         val config = ProviderConfig("river", ProviderType.OpenAiCompatible, "River",
             "https://api.river.ai/v1", "deepseek-ai/DeepSeek-V4.1-Flash")
         val source = ProviderRuntimeSource { ProviderRuntimeResult.Ready(config, "fixture-only") }
@@ -214,6 +217,36 @@ class AlarmPlanProjectTest {
                 waitReply("Waiting")
                 post()
                 val armed = checkNotNull(alarms.read(id)?.pending)
+                if (blankAfterCommand) {
+                    val launches = mutableListOf<String>()
+                    observeCommands(ui, launches)
+                    val ticket = armed.makeDue(db)
+                    tool("run_command", """{"command":"pwd"}""")
+                    answer("")
+                    assertFalse(runAlarm(app, ticket.id, ticket.jobId, registry, { true }) {
+                        ChatViewModel(app, db, source, ::providerClient, runRegistry = registry, alarmRunner = true)
+                            .also { observeCommands(it, launches) }
+                    })
+                    assertEquals(1, launches.size)
+                    assertTrue("run_command" in tools(post()))
+                    assertTrue("command-ok" in post().toString())
+                    assertEquals(5, host.requestCount)
+                    val stopped = ui.uiState.value
+                    assertEquals("ResumeAlarm", stopped.errorAction?.name)
+                    assertEquals("The model stopped after using tools without a final reply.", stopped.error)
+                    answer("The command finished.")
+                    ui.retryVisibleFailure(stopped)
+                    ui.retryVisibleFailure(stopped)
+                    ui.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "The command finished." }
+                    registry.activeRuns.first { it.isEmpty() }
+                    val results = post().getValue("messages").jsonArray.map { it.jsonObject }
+                        .filter { it["tool_call_id"]?.jsonPrimitive?.content == "call-run_command" }
+                    assertTrue("command-ok" in results.single().toString())
+                    assertEquals(1, launches.size)
+                    assertEquals(6, host.requestCount)
+                    assertEquals(AlarmPhase.Completed, alarms.read(id)?.phase)
+                    return@withTimeout
+                }
                 if (!moved) {
                     tool("list_alarms", "{}")
                     answer("Listed")
@@ -267,12 +300,16 @@ class AlarmPlanProjectTest {
 
     @Test fun wakeReadsNewNotebookContentsOnlyFromTheGrantedProject() = checkWake(Scenario.Read)
     @Test fun coldShellCanInspectTheProjectButDoesNotSilentlyApproveCommands() = checkWake(Scenario.Shell)
-    @Test fun coldBasicModeReadsPublicTextAndRunsTheBoundProjectCommandOnce() {
+    @Test fun coldBasicModeReadsPublicTextAndRunsTheBoundProjectCommandOnce() = basicMode {
+        checkWake(Scenario.RoutineShell)
+    }
+
+    private fun basicMode(run: () -> Unit) {
         val settings = AutonomyStore(app)
         val previous = runBlocking { settings.mode.first() }
         try {
             runBlocking { settings.setMode(AutonomyMode.BasicYolo) }
-            checkWake(Scenario.RoutineShell)
+            run()
         } finally {
             runBlocking { settings.setMode(previous) }
         }
