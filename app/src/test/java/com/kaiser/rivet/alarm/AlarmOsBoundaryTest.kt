@@ -23,6 +23,8 @@ import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -153,6 +155,33 @@ class AlarmOsBoundaryTest {
         val rows = reopened.load(ticket.session).messages
         assertEquals(1, rows.count { it.internalContext?.kind == ALARM_CONTEXT })
         assertEquals(1, rows.count { it.text == "Reply from background" })
+        assertEquals(AlarmPhase.Completed, AlarmStore(app, reopened).read(ticket.session)?.phase)
+    }
+
+    @Test fun anExactForegroundRunnerAndItsBackupCanOnlySaveOneWakeAndReply() = alarmProcessFixture {
+        val client = Fixture()
+        val cold = SessionRunRegistry.forApplication(app)
+        val ticket = arm(client).makeDue(cold.sessions, 5_000)
+        val runners = AtomicInteger()
+        suspend fun wake(foreground: Boolean) = runAlarm(app, ticket.id, ticket.jobId, cold,
+            network = { true }, foregroundWake = foreground) {
+            runners.incrementAndGet()
+            ChatViewModel(app, cold.sessions, client.source, { _, _ -> client }, runRegistry = cold, alarmRunner = true)
+        }
+        coroutineScope {
+            val foreground = async { wake(true) }
+            val job = async { wake(false) }
+            foreground.await()
+            job.await()
+        }
+        assertFalse(wake(true))
+        assertFalse(wake(false))
+        assertEquals(1, runners.get())
+        assertEquals(3, client.calls.get())
+        val reopened = CodingSessions(app)
+        val messages = reopened.load(ticket.session).messages
+        assertEquals(1, messages.count { it.alarmBubble()?.text == "Read notebook Q7" })
+        assertEquals(1, messages.count { it.text == "Reply from background" })
         assertEquals(AlarmPhase.Completed, AlarmStore(app, reopened).read(ticket.session)?.phase)
     }
 

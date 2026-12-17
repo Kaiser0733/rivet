@@ -9,13 +9,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.ViewModelProvider
+import com.kaiser.rivet.alarm.AlarmStore
+import com.kaiser.rivet.alarm.AndroidAlarmScheduler
+import com.kaiser.rivet.alarm.alarmJobId
 import com.kaiser.rivet.chat.ChatViewModel
+import com.kaiser.rivet.chat.SessionRunRegistry
 import com.kaiser.rivet.chat.SharedContent
 import com.kaiser.rivet.ui.RivetApp
 import com.kaiser.rivet.local.ModelsViewModel
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 
@@ -50,6 +56,7 @@ class MainActivity : ComponentActivity() {
         chatViewModel = ViewModelProvider(this)[ChatViewModel::class.java]
         if (savedInstanceState == null) {
             consumeProcessRequest(intent)
+            consumeAlarmLink(this.intent)
             consumeSharedContent(this.intent)
         }
         // AGP 8.x has no BuildConfig version field by default; the package
@@ -96,7 +103,19 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeProcessRequest(intent)
+        consumeAlarmLink(this.intent)
         consumeSharedContent(this.intent)
+    }
+
+    private fun consumeAlarmLink(intent: Intent?) {
+        val token = intent?.getStringExtra(AndroidAlarmScheduler.SHOW_ALARM) ?: return
+        setIntent(Intent(intent).apply { removeExtra(AndroidAlarmScheduler.SHOW_ALARM) })
+        lifecycleScope.launch {
+            val registry = SessionRunRegistry.forApplication(application)
+            val ticket = AlarmStore(this@MainActivity, registry.sessions)
+                .pendingWake(token, alarmJobId(token), fromTimer = false)
+            if (ticket != null && !ticket.probe) chatViewModel.resumeSession(ticket.session)
+        }
     }
 
     @Suppress("DEPRECATION")

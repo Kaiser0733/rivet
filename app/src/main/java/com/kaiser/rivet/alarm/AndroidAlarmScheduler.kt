@@ -16,6 +16,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import com.kaiser.rivet.MainActivity
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.SessionRunRegistry
 import java.util.concurrent.ConcurrentHashMap
@@ -35,10 +36,30 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
     private val jobs get() = context.getSystemService(JobScheduler::class.java)
     private val alarms get() = context.getSystemService(AlarmManager::class.java)
 
-    private fun signal(ticket: AlarmTicket, flag: Int): PendingIntent? =
+    private fun signal(ticket: AlarmTicket, action: String, flag: Int): PendingIntent? =
         PendingIntent.getBroadcast(context, ticket.jobId, Intent(context, ModelAlarmReceiver::class.java)
             .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-            .setAction(WAKE).setData(Uri.parse("rivet-alarm:${ticket.id}")), flag or PendingIntent.FLAG_IMMUTABLE)
+            .setAction(action).setData(Uri.parse("rivet-alarm:${ticket.id}")), flag or PendingIntent.FLAG_IMMUTABLE)
+
+    internal fun openRivet(ticket: AlarmTicket? = null): PendingIntent = PendingIntent.getActivity(
+        context, ticket?.jobId ?: 0, Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .apply { if (ticket != null) putExtra(SHOW_ALARM, ticket.id) },
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun cancelSignal(ticket: AlarmTicket, action: String) {
+        runCatching {
+            signal(ticket, action, PendingIntent.FLAG_NO_CREATE)?.let {
+                alarms.cancel(it)
+                it.cancel()
+            }
+        }
+    }
+
+    private fun canScheduleExact() = runCatching {
+        Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
+    }.getOrDefault(false)
 
     private fun job(ticket: AlarmTicket) =
         JobInfo.Builder(ticket.jobId, ComponentName(context, ModelAlarmJob::class.java))
@@ -49,38 +70,53 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
 
     override fun schedule(ticket: AlarmTicket, replace: Boolean) = register(ticket, replace) != null
 
-    override fun refreshSignal(ticket: AlarmTicket, replace: Boolean) = register(ticket, replace)
+    override fun refreshSignal(ticket: AlarmTicket, replace: Boolean, restoreDueSignal: Boolean) =
+        register(ticket, replace, recovering = true, restoreDueSignal = restoreDueSignal)
 
-    private fun register(ticket: AlarmTicket, replace: Boolean): AlarmSignal? {
+    private fun register(
+        ticket: AlarmTicket, replace: Boolean, recovering: Boolean = false, restoreDueSignal: Boolean = false,
+    ): AlarmSignal? {
         val delay = (ticket.due - System.currentTimeMillis()).coerceAtLeast(0)
+        val exact = canScheduleExact()
         val accepted = runCatching {
             val current = jobs.getPendingJob(ticket.jobId)
             if (current != null && current.extras.getString(ID) != ticket.id) return null
+            if (ModelAlarmJob.started(ticket.jobId)) return@runCatching true
             if (current == null || replace) {
                 // Deadlines can relax network constraints. Recheck before dispatch and claim.
-                val planned = job(ticket).setMinimumLatency(delay)
+                // Give an exact timer time to start its foreground runner before the backup job.
+                val jobDelay = if (exact && !ticket.probe && delay > 0L) delay + 15_000L else delay
+                val planned = job(ticket).setMinimumLatency(jobDelay)
                     .setOverrideDeadline(delay + if (ticket.probe) 15_000L else 60_000L)
                 if (!ticket.probe) planned.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                if (jobs.schedule(planned.build()) != JobScheduler.RESULT_SUCCESS) return null
-            }
-            true
+                jobs.schedule(planned.build()) == JobScheduler.RESULT_SUCCESS
+            } else true
         }.getOrDefault(false)
-        if (!accepted) return null
-        if (delay == 0L) return AlarmSignal.JobOnly
-        return runCatching {
-            val wake = checkNotNull(signal(ticket, PendingIntent.FLAG_UPDATE_CURRENT))
-            val manager = alarms
-            try {
-                if (Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms()) {
-                    manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ticket.due, wake)
-                    return@runCatching AlarmSignal.Exact
-                }
-            } catch (_: SecurityException) {
-                // Access may change between the check and the binder call.
+        val jobSignal = AlarmSignal.JobOnly.takeIf { accepted }
+        if (!accepted && !recovering) return null
+        if (delay == 0L && (!restoreDueSignal || ModelAlarmJob.started(ticket.jobId))) return jobSignal
+        // A committed ticket can still use its timer if Android rejects the job during recovery.
+        if (exact) {
+            val action = if (ticket.probe) WAKE else EXACT_WAKE
+            val exactAccepted = runCatching {
+                val wake = checkNotNull(signal(ticket, action, PendingIntent.FLAG_UPDATE_CURRENT))
+                val at = ticket.due
+                if (!ticket.probe && runCatching {
+                        alarms.setAlarmClock(AlarmManager.AlarmClockInfo(at, openRivet(ticket)), wake)
+                    }.isSuccess) return@runCatching
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, wake)
+            }.isSuccess
+            if (exactAccepted) {
+                if (action != WAKE) cancelSignal(ticket, WAKE)
+                return AlarmSignal.Exact
             }
-            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ticket.due, wake)
+        }
+        return runCatching {
+            val wake = checkNotNull(signal(ticket, WAKE, PendingIntent.FLAG_UPDATE_CURRENT))
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ticket.due, wake)
+            cancelSignal(ticket, EXACT_WAKE)
             AlarmSignal.Inexact
-        }.getOrDefault(AlarmSignal.JobOnly)
+        }.getOrNull() ?: jobSignal
     }
 
     // Called on the same main dispatcher as JobService. Never replace a running job.
@@ -99,9 +135,8 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
     }
 
     override fun cancel(ticket: AlarmTicket, includeJob: Boolean) {
-        runCatching {
-            signal(ticket, PendingIntent.FLAG_NO_CREATE)?.let { alarms.cancel(it); it.cancel() }
-        }
+        cancelSignal(ticket, WAKE)
+        cancelSignal(ticket, EXACT_WAKE)
         if (includeJob) runCatching {
             if (jobs.getPendingJob(ticket.jobId)?.extras?.getString(ID) == ticket.id) jobs.cancel(ticket.jobId)
         }
@@ -109,6 +144,8 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
 
     companion object {
         const val WAKE = "com.kaiser.rivet.MODEL_ALARM"
+        const val EXACT_WAKE = "com.kaiser.rivet.EXACT_MODEL_ALARM"
+        const val SHOW_ALARM = "com.kaiser.rivet.SHOW_ALARM"
         const val ID = "alarm"
     }
 }
@@ -116,37 +153,48 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
 class ModelAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val arrival = AlarmArrival()
-        when (intent.action) {
+        val action = intent.action
+        val token = intent.data?.takeIf { it.scheme == "rivet-alarm" }?.schemeSpecificPart
+        val app = context.applicationContext as Application
+        if (!app.getDatabasePath("coding-sessions.db").exists()) return
+        when (action) {
+            AndroidAlarmScheduler.EXACT_WAKE -> {
+                if (token.isNullOrEmpty()) return
+                // The exact callback grants a short window to start this user-visible service.
+                if (AlarmWakeService.start(context, token, arrival)) return
+            }
             AndroidAlarmScheduler.WAKE, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
             AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> Unit
             else -> return
         }
-        val app = context.applicationContext as Application
-        if (!app.getDatabasePath("coding-sessions.db").exists()) return
         val result = goAsync()
-        val registry = SessionRunRegistry.forApplication(app)
-        registry.scope.launch {
+        scope.launch {
             try {
                 withTimeoutOrNull(8_000) {
+                    val registry = SessionRunRegistry.forApplication(app)
                     val store = AlarmStore(app, registry.sessions)
-                    if (intent.action == AndroidAlarmScheduler.WAKE) {
-                        val token = intent.dataString?.takeIf { it.startsWith("rivet-alarm:") }?.substringAfter(':')
-                        if (!token.isNullOrEmpty()) {
-                            val id = alarmJobId(token)
-                            val ticket = store.pendingWake(token, id, fromTimer = false)
-                            if (ticket?.probe == true) {
-                                runAlarm(app, token, id, registry, fromTimer = true, arrival = arrival)
-                            } else if (ticket != null && arrival.wall >= ticket.due) {
-                                // Promote the same durable job, never issue a provider call in this receiver.
-                                store.trace(ticket) { it.copy(timerAt = it.timerAt ?: arrival.wall) }
-                                if (AndroidAlarmScheduler(app).expediteDue(ticket)) {
-                                    store.trace(ticket) { it.copy(expedited = true) }
-                                }
+                    if (token != null && (action == AndroidAlarmScheduler.WAKE ||
+                            action == AndroidAlarmScheduler.EXACT_WAKE)) {
+                        val id = alarmJobId(token)
+                        val ticket = store.pendingWake(token, id, fromTimer = false)
+                        if (ticket?.probe == true) {
+                            runAlarm(app, token, id, registry, fromTimer = true, arrival = arrival)
+                            return@withTimeoutOrNull
+                        }
+                        if (ticket != null && arrival.wall >= ticket.due) {
+                            store.trace(ticket) { it.copy(timerAt = it.timerAt ?: arrival.wall) }
+                            if (AndroidAlarmScheduler(app).expediteDue(ticket)) {
+                                store.trace(ticket) { it.copy(expedited = true) }
                             }
                         }
                     }
-                    store.reconcile(intent.action == Intent.ACTION_TIME_CHANGED)
+                    store.reconcile(
+                        replaceJobs = action == Intent.ACTION_TIME_CHANGED ||
+                            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+                            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+                        restoreDueSignal = action == Intent.ACTION_MY_PACKAGE_REPLACED,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -156,6 +204,10 @@ class ModelAlarmReceiver : BroadcastReceiver() {
                 result?.finish()
             }
         }
+    }
+
+    private companion object {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     }
 }
 
@@ -216,37 +268,48 @@ class ModelAlarmJob : JobService() {
     }
 }
 
+private val deliveringAlarms = ConcurrentHashMap.newKeySet<String>()
+
 internal suspend fun runAlarm(
     app: Application, token: String, jobId: Int,
     registry: SessionRunRegistry = SessionRunRegistry.forApplication(app),
     network: () -> Boolean = { app.networkReady() },
     fromTimer: Boolean = false,
     arrival: AlarmArrival = AlarmArrival(),
+    foregroundWake: Boolean = false,
     runner: (AlarmTicket) -> ChatViewModel = { ChatViewModel.forAlarm(app, registry, it) },
 ): Boolean {
     val alarms = AlarmStore(app, registry.sessions)
     val ticket = alarms.pendingWake(token, jobId, fromTimer) ?: return false
-    if (ticket.probe && !AlarmTrial.available(app)) {
-        alarms.finish(ticket, AlarmPhase.Blocked, "Private local check unavailable.", pendingOnly = true)
-        return false
-    }
-    if (System.currentTimeMillis() < ticket.due) return true
-    if (!ticket.probe) {
-        val online = network()
-        alarms.trace(ticket) { it.copy(jobAt = it.jobAt ?: arrival.wall, offline = !online) }
-        if (!online) return true
-    }
-    suspend fun deliver(): Boolean {
-        val vm = runner(ticket)
-        try {
-            val retry = vm.resumeAlarm(ticket, network)
-            if (!retry) withContext(Dispatchers.IO) {
-                AndroidAlarmScheduler(app).cancel(ticket, includeJob = fromTimer)
-            }
-            return retry
-        } finally {
-            vm.closeAlarmRunner()
+    if (!deliveringAlarms.add(ticket.id)) return true
+    try {
+        if (ticket.probe && !AlarmTrial.available(app)) {
+            alarms.finish(ticket, AlarmPhase.Blocked, "Private local check unavailable.", pendingOnly = true)
+            return false
         }
+        if (System.currentTimeMillis() < ticket.due) return true
+        if (!ticket.probe) {
+            val online = network()
+            alarms.trace(ticket) {
+                if (foregroundWake) it.copy(timerAt = it.timerAt ?: arrival.wall, offline = !online)
+                else it.copy(jobAt = it.jobAt ?: arrival.wall, offline = !online)
+            }
+            if (!online) return true
+        }
+        suspend fun deliver(): Boolean {
+            val vm = runner(ticket)
+            try {
+                val retry = vm.resumeAlarm(ticket, network)
+                if (!retry) withContext(Dispatchers.IO) {
+                    AndroidAlarmScheduler(app).cancel(ticket, includeJob = fromTimer || foregroundWake)
+                }
+                return retry
+            } finally {
+                vm.closeAlarmRunner()
+            }
+        }
+        return if (ticket.probe) AlarmTrial.deliver(app, alarms, ticket, fromTimer, arrival) { deliver() } else deliver()
+    } finally {
+        deliveringAlarms.remove(ticket.id)
     }
-    return if (ticket.probe) AlarmTrial.deliver(app, alarms, ticket, fromTimer, arrival) { deliver() } else deliver()
 }

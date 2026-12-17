@@ -14,7 +14,7 @@ import kotlinx.serialization.json.Json
 internal interface AlarmScheduler {
     fun schedule(ticket: AlarmTicket, replace: Boolean = false): Boolean
     fun register(ticket: AlarmTicket): AlarmSignal? = if (schedule(ticket)) AlarmSignal.JobOnly else null
-    fun refreshSignal(ticket: AlarmTicket, replace: Boolean): AlarmSignal? {
+    fun refreshSignal(ticket: AlarmTicket, replace: Boolean, restoreDueSignal: Boolean): AlarmSignal? {
         schedule(ticket, replace)
         return null
     }
@@ -234,18 +234,22 @@ internal class AlarmStore(
         row?.phase == AlarmPhase.Claimed && row.ticket == ticket && matches(db, ticket.permit)
     }
 
-    suspend fun reconcile(clockChanged: Boolean = false) {
+    suspend fun reconcile(clockChanged: Boolean = false) =
+        reconcile(replaceJobs = clockChanged, restoreDueSignal = true)
+
+    suspend fun reconcile(replaceJobs: Boolean, restoreDueSignal: Boolean) {
         sessions.withAlarmDatabase { db ->
             for (row in slots(db)) {
                 if (row.phase == AlarmPhase.Claimed && row.process != process) {
                     write(db, row.copy(phase = AlarmPhase.Unknown, updated = System.currentTimeMillis(),
                         result = if (row.ticket?.probe == true) AlarmTrial.INTERRUPTED
-                            else "Rivet closed after starting. The request may have been billed. No retry."))
+                            else "Rivet closed before saving the alarm reply. The provider may have billed it."))
                 }
                 val ticket = row.pending ?: continue
                 if (matches(db, ticket.permit)) {
                     val beforeDue = System.currentTimeMillis() < ticket.due
-                    val signal = scheduler.refreshSignal(ticket, clockChanged)
+                    val signal = scheduler.refreshSignal(ticket, replaceJobs,
+                        restoreDueSignal && !ticket.probe && row.receipt.timerAt == null)
                     if (beforeDue && signal != null && signal != row.receipt.signal && System.currentTimeMillis() < ticket.due) {
                         write(db, row.copy(receipt = row.receipt.copy(signal = signal)))
                     }

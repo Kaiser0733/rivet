@@ -800,3 +800,13 @@ promotes the task, and shows that agent access is off on the live personal
 surface as well as New tab. The observed `H test` banner is absent from the
 source; a read-only source/pair check catches the old stage overlay before
 the next authorized pair can leave Misty. This round produces no APK.
+
+## Dec 17: alarm recovery across updates and background stops
+
+The handset log showed an OS timer before the install and no Rivet timer afterward. It did not capture the saved ticket, job scheduler state, or delivery receipt. Both the old and current source already receive package replacement and reconcile on chat startup. The reproducible source gaps were that recovery abandoned the timer when the backup job could not be registered, and that a missed due ticket only got a normal job, not a timer. Recovery now restores each still-pending ticket from SQLite with the same identity and scope, even if the job is temporarily refused, and restores a missed timer on replacement or first chat launch. Cancelled and completed tickets do not return.
+
+With special access, real alarms use Android's alarm-clock timer, falling back to its exact-while-idle timer if needed. The private exact callback starts a visible foreground service, without waiting for the chat database in the receiver. If Android refuses, the callback promotes the same persisted network job; with no exact access the approximate timer and backup job still work under Android's own rules. A foreground run and its backup share the existing atomic wake claim; neither repeats a claimed turn. The notification contains no note, provider or project text. The manifest checks allow only the private, explicit alarm runner and no additional permission.
+
+The post-claim model request, prompt/preset assembly, and tool policies are unchanged. A wake adds only the existing alarm observation; the job and foreground runner do not each create a provider turn. Live cache and billing are not measured here. No APK was built. The two phones still need an install-over with a pending future alarm and an alarm that becomes due during install, plus an Android 16 Recents/Home run with and without exact access. A stopped app, restricted Samsung background policy, or offline network is not an on-time guarantee.
+
+Platform references: [AlarmManager exact alarms](https://developer.android.com/develop/background-work/services/alarms), [foreground service background launches](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start), [foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types).

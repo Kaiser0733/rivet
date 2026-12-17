@@ -12,6 +12,13 @@ DEBUG_ALARM = """    E: service
       A: android:name(0x01010003)="com.kaiser.rivet.alarm.ModelAlarmJob"
       A: android:permission(0x01010006)="android.permission.BIND_JOB_SERVICE"
       A: android:exported(0x01010010)=(type 0x12)0xffffffff
+    E: service
+      A: android:name(0x01010003)="com.kaiser.rivet.alarm.AlarmWakeService"
+      A: android:exported(0x01010010)=(type 0x12)0x00000000
+      A: android:foregroundServiceType(0x010105e9)=(type 0x11)0x40000000
+      E: property
+        A: android:name(0x01010003)="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        A: android:value(0x01010024)="Visible execution of an alarm scheduled in a Rivet conversation."
     E: receiver
       A: android:name(0x01010003)="com.kaiser.rivet.alarm.ModelAlarmReceiver"
       A: android:exported(0x01010010)=(type 0x12)0x00000000
@@ -68,6 +75,11 @@ RELEASE_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/re
     <application>
         <service android:name=".alarm.ModelAlarmJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".alarm.AlarmWakeService"
+            android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Visible execution of an alarm scheduled in a Rivet conversation." />
+        </service>
         <receiver android:name=".alarm.ModelAlarmReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -519,6 +531,16 @@ class AlarmManifestJiTTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 verify_apk_runtime_manifest(DEBUG_TREE.replace(
                     DEBUG_ALARM, DEBUG_ALARM.replace(mask, changed)), ALLOWED_PERMISSIONS)
+
+    def test_alarm_wake_service_has_no_public_or_extra_entry_point(self):
+        for old, new in (("AlarmWakeService", "UnexpectedRunner"),
+                         ('android:exported="false" android:foregroundServiceType="specialUse"',
+                          'android:exported="true" android:foregroundServiceType="specialUse"'),
+                         ('android:exported="false" android:foregroundServiceType="specialUse"',
+                          'android:exported="false" android:foregroundServiceType="specialUse|dataSync"'),
+                         ("Visible execution of an alarm scheduled in a Rivet conversation.", "Other purpose")):
+            with self.subTest(change=new), self.assertRaises(AssertionError):
+                verify_release_runtime_manifest(RELEASE_MANIFEST.replace(old, new))
 
     def test_alarm_receiver_is_the_only_boot_target_and_does_not_widen_process_rights(self):
         with self.assertRaises(AssertionError):

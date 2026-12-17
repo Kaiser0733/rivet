@@ -17,6 +17,7 @@ BROWSER_PACKAGE = "com.kaiser.rivet.browser"
 BRIDGE_PERMISSION = BROWSER_PACKAGE + ".permission.BRIDGE"
 TERMUX_RECEIVER = "com.kaiser.rivet.runtime.TermuxResultReceiver"
 ALARM_JOB = "com.kaiser.rivet.alarm.ModelAlarmJob"
+ALARM_WAKE_SERVICE = "com.kaiser.rivet.alarm.AlarmWakeService"
 ALARM_RECEIVER = "com.kaiser.rivet.alarm.ModelAlarmReceiver"
 ALARM_ACTIONS = {
     "android.intent.action.BOOT_COMPLETED",
@@ -154,14 +155,23 @@ def _children(component, tag: str):
 def _check_alarms(root, services, receivers):
     jobs = [node for node in services if _component_name(node) == ALARM_JOB]
     alarms = [node for node in receivers if _component_name(node) == ALARM_RECEIVER]
-    assert len(jobs) == len(alarms) == 1, "require one alarm job and one private boot receiver"
-    job, alarm = jobs[0], alarms[0]
+    runners = [node for node in services if _component_name(node) == ALARM_WAKE_SERVICE]
+    assert len(jobs) == len(alarms) == len(runners) == 1, "require the alarm job, receiver, and runner"
+    job, alarm, runner = jobs[0], alarms[0], runners[0]
     assert _is_true(_attr(job, "exported")) and _attr(job, "permission") == "android.permission.BIND_JOB_SERVICE", (
         "only JobScheduler may bind the alarm job")
     assert not _children(job, "intent-filter") and _attr(job, "foregroundServiceType") is None, (
         "the alarm job must be explicit and cannot run as a foreground service")
     assert _is_false(_attr(alarm, "exported")), "alarm receiver must be non-exported"
-    for component in (job, alarm):
+    assert _is_false(_attr(runner, "exported")) and not _children(runner, "intent-filter"), (
+        "alarm wake service must be non-exported and explicit")
+    runner_type = _attr(runner, "foregroundServiceType")
+    assert runner_type in ("specialUse", "0x40000000", "(type 0x11)0x40000000"), "alarm wake service must use only specialUse"
+    properties = _children(runner, "property")
+    assert len(properties) == 1 and _attr(properties[0], "name") == "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" and (
+        _attr(properties[0], "value") == "Visible execution of an alarm scheduled in a Rivet conversation."), (
+        "alarm wake service has the wrong specialUse subtype")
+    for component in (job, alarm, runner):
         for attr in ("process", "isolatedProcess", "externalService", "directBootAware", "enabled"):
             assert _attr(component, attr) is None, "unexpected alarm attribute: " + attr
 
@@ -175,6 +185,7 @@ def _check_alarms(root, services, receivers):
     assert all(names.count(name) == 1 for name in ALARM_ACTIONS) and (
         "android.intent.action.LOCKED_BOOT_COMPLETED" not in names), "unexpected boot or clock filter"
     services.remove(job)
+    services.remove(runner)
     receivers.remove(alarm)
 
 
