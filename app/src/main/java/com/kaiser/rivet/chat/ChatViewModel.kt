@@ -1079,6 +1079,8 @@ class ChatViewModel internal constructor(
     private var pendingRollback: String?
         get() = selectedState.pendingRollback
         set(value) { selectedState.pendingRollback = value }
+    internal val modelAlarms by lazy { sessions?.let { AlarmStore(getApplication(), it) } }
+
     init {
         if (!alarmRunner) initializeChat()
     }
@@ -1207,8 +1209,6 @@ class ChatViewModel internal constructor(
             }
         }
     }
-
-    internal val modelAlarms by lazy { sessions?.let { AlarmStore(getApplication(), it) } }
 
     internal fun disableModelAlarm(id: String) {
         val active = runRegistry.liveOwner(id)
