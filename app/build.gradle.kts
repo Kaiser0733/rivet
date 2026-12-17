@@ -94,6 +94,12 @@ android {
     }
 }
 
+// Recycle Robolectric sandboxes before the 16 MiB workspace boundary fixtures.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    maxHeapSize = "1400m"
+    forkEvery = 80
+}
+
 tasks.named("preBuild").configure {
     dependsOn(packagedNotices)
 }

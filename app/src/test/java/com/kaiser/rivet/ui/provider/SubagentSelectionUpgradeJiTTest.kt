@@ -104,7 +104,8 @@ class SubagentSelectionUpgradeJiTTest {
                 vm.toggleSubagentModel(provider.copy(model = "worker"), fromCatalog = true)
                 vm.setFixedSubagentModel(provider.copy(model = "assistant"), fromCatalog = true)
                 vm.setSubagentAllowAgentChoice(false)
-                withTimeout(5000) { data.data.first { it[stored]?.contains("allowAgentChoice") == true } }
+                val expected = SubagentPoolState(false, listOf(worker), worker.copy(model = "assistant"))
+                withTimeout(5000) { pool.state.first { it == expected } }
             }
         }
         configs.value = emptyList()
@@ -115,8 +116,11 @@ class SubagentSelectionUpgradeJiTTest {
             assertTrue(subagentSummary(missing, emptyList()).contains("unavailable", true))
             assertFalse(SubagentPool.resolve(missing, emptyList()).canSpawn)
             withVm(pool) { vm ->
+                // Wait for the restored selection, not the ViewModel's initial default.
+                assertFalse(missing.allowAgentChoice)
+                withTimeout(5000) { vm.subagentPoolState.first { it == missing } }
                 vm.setSubagentAllowAgentChoice(true)
-                withTimeout(5000) { data.data.first { it[stored]?.contains("allowAgentChoice") == false } }
+                withTimeout(5000) { pool.state.first { it == missing.copy(allowAgentChoice = true) } }
             }
         }
         configs.value = listOf(provider)

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -103,8 +104,13 @@ class PresetManagementJiTTest {
             field("Name").performTextInput(name)
             field("Prompt").performTextInput(prompt)
             item("Save").performClick()
-            waitForText(name)
-            compose.onNode(hasText("Edit") and hasAnySibling(hasText(name))).performClick()
+            // The name alone also matches the editor while the save is in flight.
+            val edit = compose.onNode(hasText("Edit") and hasAnySibling(hasText(name)))
+            compose.waitUntil(8_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                edit.isDisplayed()
+            }
+            edit.performClick()
             field("Prompt").performTextReplacement("Use cherries.")
             item("Save").performClick()
             waitForText("Done")
