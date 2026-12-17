@@ -1,3 +1,26 @@
+## OpenSSH explicit wipe on Android
+
+In run 50083353027, OpenSSH's bzero call probe and bsd-misc.c passed.
+OpenSSH then took the address of bzero in its portable explicit wipe.
+Bionic exposes the callable macro but not a function address at the
+Rivet target. The Android-only patch follows the
+[AOSP OpenSSH port](https://android.googlesource.com/platform/external/openssh/+/refs/tags/android-6.0.1_r1/openbsd-compat/explicit_bzero.c):
+it calls memset through a volatile function pointer. The zero-length
+guard, MemorySanitizer path, non-Android fallback, and native-feature
+detection are unchanged.
+
+The checksum-pinned source reproduces the line 42 error in a host replay
+of the Bionic header. The patched Android-shaped and non-Android host
+builds both wipe the requested bytes and preserve adjacent bytes. In
+the Android-shaped -O3 -flto dead-buffer test, the compiler retains the
+volatile indirect call. The published NDK r27 ARM64 API 26 stub exports
+memset and not explicit_bzero or memset_s. The new recipe regression is
+red on the parent and green on the candidate.
+
+No application, credential, prompt or provider traffic changed. The
+exact Android native CI, native size accounting, and phone check are
+still required. No APK was built.
+
 ## OpenSSH bzero on Android
 
 Run 50080000962 reached OpenSSH's bsd-misc.c after the sentinel repair.

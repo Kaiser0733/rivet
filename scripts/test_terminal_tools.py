@@ -73,6 +73,15 @@ class TerminalToolsTest(unittest.TestCase):
     def _run_openssh_recipe(self, source, configure_body, *, expect_failure=False):
         recipe = (TOOLS / "build.sh").read_text()
         build = recipe.split('    cd "$SRC/openssh-10.6p2"\n', 1)[1].split("\n)\n", 1)[0]
+        compat = source / "openbsd-compat"
+        compat.mkdir()
+        (compat / "explicit_bzero.c").write_text(
+            "#include <string.h>\n"
+            "/* volatile call prevents dead-store elimination\n */\n"
+            "static void (* volatile ssh_bzero)(void *, size_t) = bzero;\n\n"
+            "void explicit_bzero(void *p, size_t n) {\n"
+            "\tif (n == 0) return;\n\n\tssh_bzero(p, n);\n}\n"
+        )
         configure = source / "configure"
         configure.write_text("#!/bin/sh\n" + configure_body + "\n")
         configure.chmod(0o755)
@@ -146,6 +155,30 @@ class TerminalToolsTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("bzero", result.stderr)
             self.assertFalse((source / "configured").exists())
+
+    def test_openssh_wipes_memory_when_bionic_bzero_has_no_address(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            include = source / "include"
+            include.mkdir()
+            (include / "string.h").write_text(
+                "#include <stddef.h>\nvoid *memset(void *, int, size_t);\n"
+                "#define bzero(b, len) memset((b), 0, (len))\n"
+            )
+            (source / "wipe.c").write_text(
+                "#include <stddef.h>\nvoid explicit_bzero(void *, size_t);\n"
+                "int main(void) {\n"
+                "    char data[] = {1, 2, 3};\n"
+                "    explicit_bzero(NULL, 0);\n"
+                "    explicit_bzero(data, sizeof(data));\n"
+                "    return data[0] || data[1] || data[2];\n}\n"
+            )
+            self._run_openssh_recipe(
+                source,
+                '"$CC" $CPPFLAGS -D__ANDROID__=1 -O2 -Werror '
+                'openbsd-compat/explicit_bzero.c wipe.c -o wipe',
+            )
+            subprocess.run([str(source / "wipe")], check=True)
 
     def test_real_busybox_can_supply_the_already_shipped_gzip(self):
         size, compressed, digest = verify.inspect(NATIVE / "libbusybox.so")

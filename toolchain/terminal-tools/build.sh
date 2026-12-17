@@ -122,6 +122,19 @@ p = Path("pathnames.h")
 s, count = re.subn(r'(?m)^#define\s+_PATH_CP\s+.*$', '#define _PATH_CP "/system/bin/cp"', p.read_text())
 assert count == 1
 p.write_text(s)
+
+p = Path("openbsd-compat/explicit_bzero.c")
+s = p.read_text()
+for old, new in (
+    (
+        "static void (* volatile ssh_bzero)(void *, size_t) = bzero;",
+        "static void *(* volatile ssh_memset)(void *, int, size_t) = memset;",
+    ),
+    ("\tssh_bzero(p, n);", "\tssh_memset(p, 0, n);"),
+):
+    assert s.count(old) == 1
+    s = s.replace(old, f"#ifdef __ANDROID__\n{new}\n#else\n{old}\n#endif")
+p.write_text(s)
 PY
     "$CC" $CFLAGS -c "$here/ssh-home.c" -o "$WORK/ssh-home.o"
     # OpenSSH's fallback macro breaks bionic's sentinel attribute.
