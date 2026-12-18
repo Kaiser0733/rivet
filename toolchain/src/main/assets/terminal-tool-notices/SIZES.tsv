@@ -1,0 +1,11 @@
+command	file	installed_bytes	deflate_estimate_bytes	installed_delta	deflate_delta
+gh	librivet_gh.so	42671168	14187726	42671168	14187726
+rivet-curl	librivet_curl.so	6522744	2907383	6522744	2907383
+jq	librivet_jq.so	834048	311569	834048	311569
+ssh	librivet_ssh.so	5687504	2566206	5687504	2566206
+scp	librivet_scp.so	124440	59472	124440	59472
+ssh-keygen	librivet_ssh_keygen.so	5257712	2358688	5257712	2358688
+rg	librivet_rg.so	4761064	1808481	4761064	1808481
+zip	librivet_zip.so	166432	78901	166432	78901
+unzip	librivet_unzip.so	130616	63887	130616	63887
+tar	librivet_tar.so	699256	344659	699256	344659

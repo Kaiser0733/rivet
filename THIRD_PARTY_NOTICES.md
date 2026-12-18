@@ -11,6 +11,12 @@ Rivet's built-in terminal ships three ported tools. We built them from
 source for Android; the build recipes and our patches are in
 [`toolchain/`](toolchain/) in this repo.
 
+For builds that include the optional terminal command set, exact source URLs,
+versions, checksums and unabridged upstream notices (including the selected Go
+and Rust dependencies) are bundled in `terminal-tool-notices`. See the
+[reproducible terminal toolchain recipe](toolchain/terminal-tools/README.md).
+The source-only recipe does not itself add any third-party executable.
+
 **BusyBox 1.36.1** — shell and core utilities.
 Copyright the BusyBox contributors. License: GPL-2.0
 (`licenses/GPL-2.0.txt`). Source: https://busybox.net/downloads/busybox-1.36.1.tar.bz2 —

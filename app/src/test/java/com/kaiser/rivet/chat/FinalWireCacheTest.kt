@@ -1,6 +1,12 @@
 package com.kaiser.rivet.chat
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
+import com.kaiser.rivet.runtime.PYTHON_MARKER
+import com.kaiser.rivet.runtime.PYTHON_STDLIB_VERSION
+import com.kaiser.rivet.runtime.Toolchain
 import com.kaiser.rivet.agent.*
 import com.kaiser.rivet.provider.*
 import com.kaiser.rivet.storage.AgentSessionCodec
@@ -121,6 +127,79 @@ class FinalWireCacheTest {
 
     private fun memory(rows: List<AgentMessage>, fact: String) =
         GoalMemoryContext.updates(rows, null, null, "- $fact")
+
+    @Test fun terminalCompanionInstallDoesNotChangeAnySentRequestBytes() = runBlocking {
+        val workspace = "terminal-fixture-workspace"
+        val user = AgentMessage.user("Read this project and report its current state.")
+        val transcript = listOf(user)
+        val root = app.cacheDir.resolve("terminal-wire-fixture").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val filenames = listOf(
+            "librivet_gh.so", "librivet_curl.so", "librivet_jq.so",
+            "librivet_ssh.so", "librivet_scp.so", "librivet_ssh_keygen.so",
+            "librivet_rg.so", "librivet_zip.so", "librivet_unzip.so", "librivet_tar.so",
+        )
+        suspend fun availability(extra: Boolean): com.kaiser.rivet.runtime.ToolchainAvailability {
+            val directory = root.resolve(if (extra) "with" else "without").apply { mkdirs() }
+            val files = directory.resolve("files").apply { mkdirs() }
+            val native = directory.resolve("native").apply { mkdirs() }
+            val python = files.resolve("toolchain/python")
+            python.resolve("lib/python3.12").mkdirs()
+            python.resolve("lib/python3.12/os.py").createNewFile()
+            python.resolve("bin").mkdirs()
+            python.resolve("bin/pip").createNewFile()
+            python.resolve("SYMLINKS.manifest").createNewFile()
+            python.resolve(PYTHON_MARKER).writeText(PYTHON_STDLIB_VERSION)
+            for (name in listOf("libbusybox.so", "libpython3.so", "librivetfetch.so") +
+                if (extra) filenames else emptyList()) {
+                val target = native.resolve(name)
+                target.createNewFile()
+                check(target.setExecutable(true, true))
+            }
+            val context = object : ContextWrapper(app) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir() = files
+                override fun getApplicationInfo() = ApplicationInfo(app.applicationInfo).apply {
+                    nativeLibraryDir = native.absolutePath
+                }
+            }
+            val chain = Toolchain(context)
+            assertNull(chain.ensurePrepared())
+            return chain.availability()
+        }
+        suspend fun sendWithToolchain(
+            route: ProviderConfig,
+            availability: com.kaiser.rivet.runtime.ToolchainAvailability,
+        ): Wire {
+            bodies.clear()
+            val rows = transcript + ToolchainContext.updates(transcript, workspace, availability)
+            val request = AgentRequest(
+                route.model,
+                modelMessages(rows, workspace, enforceWorkspace = true, freezeSentPrefix = true),
+                "Static guidance", route.reasoning, AgentToolExecutor.definitions,
+            )
+            val response = providerClient(route, "fixture-only").streamAgent(request) {}
+            assertEquals("done", response.text)
+            return Wire(bodies.single())
+        }
+        try {
+            val without = availability(extra = false)
+            val with = availability(extra = true)
+            assertEquals(without.downloads, with.downloads)
+            for ((index, route) in routes.withIndex()) {
+                val before = sendWithToolchain(route, without)
+                val after = sendWithToolchain(route, with)
+                assertTrue(route.model, "Toolchain availability" in before.raw)
+                assertEquals(route.model, before.raw, after.raw)
+                fingerprints("terminal-wire-$index-" + route.type.name + "-" +
+                    route.model.replace(Regex("[^a-zA-Z0-9]+"), "_"), before, after)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
     @Test fun appendedMemoryAndReusedCallIdsDoNotRewriteTheFirstExchange() = runBlocking {
         val first = memory(emptyList(), "fact_A") + AgentMessage.user("inspect") + pair("receipt_A")
