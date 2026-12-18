@@ -4,7 +4,6 @@ import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +54,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -402,24 +405,41 @@ private fun TerminalGrid(
     }
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { focusInput() },
-        ) {
-            items(count = totalRows, key = { it }) { index ->
-                TerminalLine(
-                    buffer = buffer,
-                    externalRow = index - transcriptRows,
-                    columns = columns,
-                    cursorColumn = if (index == cursorIndex) emulator.cursorCol else -1,
-                    colors = colors,
-                    terminalStyle = terminalStyle,
-                    revision = revision,
-                )
+        TerminalSelectionToolbar {
+            SelectionContainer {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize()
+                        // Short taps focus the input without consuming the gesture, so long-press
+                        // selection still receives every pointer event.
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                var pressedAt = 0L
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                    if (event.type == PointerEventType.Press) {
+                                        pressedAt = android.os.SystemClock.uptimeMillis()
+                                    } else if (event.type == PointerEventType.Release &&
+                                        event.changes.any { !it.isConsumed } &&
+                                        android.os.SystemClock.uptimeMillis() - pressedAt in 0..399L) {
+                                        focusInput()
+                                    }
+                                }
+                            }
+                        },
+                ) {
+                    items(count = totalRows, key = { it }) { index ->
+                        TerminalLine(
+                            buffer = buffer,
+                            externalRow = index - transcriptRows,
+                            columns = columns,
+                            cursorColumn = if (index == cursorIndex) emulator.cursorCol else -1,
+                            colors = colors,
+                            terminalStyle = terminalStyle,
+                            revision = revision,
+                        )
+                    }
+                }
             }
         }
         if (showJumpToBottom(follow, unseenOutput)) {
