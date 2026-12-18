@@ -11,7 +11,10 @@ int main(int argc, char **argv) {
     if (argc < 1) return 2;
     const char *name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
-    if (strcmp(name, "wget") && strcmp(name, "curl")) return 2;
+    const int fetch = !strcmp(name, "wget") || !strcmp(name, "curl");
+    const int shim = !strcmp(name, "xdg-open") || !strcmp(name, "termux-clipboard-set") ||
+        !strcmp(name, "termux-clipboard-get") || !strcmp(name, "xclip") || !strcmp(name, "xsel");
+    if (!fetch && !shim) return 2;
 
     char path[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
@@ -30,7 +33,7 @@ int main(int argc, char **argv) {
     args[0] = path;
     args[1] = "-BPS";
     args[2] = "-m";
-    args[3] = "_rivet_fetch";
+    args[3] = fetch ? "_rivet_fetch" : "_rivet_terminal";
     args[4] = (char *)name;
     for (int i = 1; i < argc; i++) args[i + 4] = argv[i];
     execv(path, args);

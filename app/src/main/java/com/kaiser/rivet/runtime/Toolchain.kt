@@ -71,6 +71,16 @@ internal val TERMINAL_COMPANION_BINARIES = linkedMapOf(
     "tar" to "librivet_tar.so",
 )
 
+/** Python-backed PATH shims published through the native fetch launcher. */
+internal val TERMINAL_SHIM_COMMANDS = listOf(
+    "xdg-open", "termux-clipboard-set", "termux-clipboard-get", "xclip", "xsel",
+)
+
+internal fun terminalShimTargets(launcher: File?): Map<String, String> =
+    if (launcher != null && launcher.isFile && launcher.canExecute())
+        TERMINAL_SHIM_COMMANDS.associateWith { launcher.absolutePath }
+    else emptyMap()
+
 internal fun terminalCompanionTargets(native: File?): Map<String, String> {
     if (native == null) return emptyMap()
     val found = TERMINAL_COMPANION_BINARIES.mapNotNull { (command, filename) ->
@@ -150,6 +160,10 @@ internal class Toolchain(context: Context) {
     @Volatile var gitReady: Boolean = false
         private set
 
+    /** True when the PATH shims can reach the loopback terminal bridge. */
+    @Volatile var terminalShimsReady: Boolean = false
+        private set
+
     /**
      * Builds or repairs the farms, extracts the Python stdlib and git templates once per
      * process, off the main thread. With none of the three binaries this is a no-op and
@@ -226,12 +240,18 @@ internal class Toolchain(context: Context) {
                 // Full curl is deliberately separate from the restricted curl/wget
                 // download wrappers. Keep their PATH and observed status unchanged.
                 targets += companions
+                val shimLauncher = fetch?.takeIf { pythonReady && it.isFile && it.canExecute() }
+                targets += terminalShimTargets(shimLauncher)
                 syncLinks(farm, targets, pruneEmpty = true)
                 val published = publishedLinks(farm)
                 val usable = companions.filter { (name, target) ->
                     published[name] == target && File(farm, name).canExecute()
                 }.keys
                 publishedNativeCompanions = if ("ssh" in usable) usable else usable - "scp"
+                terminalShimsReady = shimLauncher != null &&
+                    TERMINAL_SHIM_COMMANDS.all { name ->
+                        published[name] == shimLauncher.absolutePath && File(farm, name).canExecute()
+                    }
                 downloadSetup = DownloadSetup.observe(path(), fetch)
                 if (pythonReady) preparePip()
                 entryAudit = ToolchainEntryAudit.audit(
@@ -323,7 +343,7 @@ internal class Toolchain(context: Context) {
         val failures = File(stdlib, ".rivet-native")
         if (Files.isSymbolicLink(failures.toPath())) throw IOException("invalid module status directory")
         if (!failures.exists()) failures.mkdir()
-        for (name in listOf("_rivet_native.py", "_rivet_fetch.py", "_ssl.py", "unicodedata.py", "encodings/idna.py")) {
+        for (name in listOf("_rivet_native.py", "_rivet_fetch.py", "_rivet_terminal.py", "_ssl.py", "unicodedata.py", "encodings/idna.py")) {
             val bytes = app.assets.open("python-network/$name").use { it.readBytes() }
             val target = File(stdlib, name)
             val parent = requireNotNull(target.parentFile)

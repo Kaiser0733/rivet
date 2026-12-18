@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Process
 import android.view.View
 import android.view.ViewGroup
@@ -113,6 +114,27 @@ class BrowserLauncherJiTTest {
     @Test fun directLauncherNeedsNoRivetSelectionOrHandshake() = launch {
         go()
         finishPage()
+    }
+
+    @Test fun viewIntentOpensTheHttpsLinkInThePersonalCompanion() {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.org/login"))
+            .setClass(app, BrowserActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val field = BrowserProcess::class.java.getDeclaredField("state").apply { isAccessible = true }
+        val previous = field.get(BrowserProcess)
+        field.set(BrowserProcess, state)
+        try {
+            val activity = Robolectric.buildActivity(BrowserActivity::class.java, intent).setup()
+            try {
+                val request = port.requests.single() as Navigation.Go
+                assertEquals("https://example.org/login", request.target.address)
+                assertFalse(activity.get().isFinishing)
+            } finally {
+                activity.pause().stop().destroy()
+            }
+        } finally {
+            field.set(BrowserProcess, previous)
+        }
     }
 
     @Test fun launcherFirstGoSurvivesQueuedPressureWhenUserReturns() = launch { activity ->

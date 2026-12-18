@@ -31,6 +31,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private var attached = true
     private var resumed = false
     private var menuOpen = false
+    private var pendingUrl: String? = null
     private val window = (context as? Activity)?.window
 
     fun resumed(value: Boolean) {
@@ -344,6 +345,20 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
 
     fun warnLayout(failed: Boolean) = warning.visible(failed)
 
+    /** Accept one HTTPS link from an Android VIEW intent; it opens once the browser is foreground. */
+    fun requestUrl(raw: String?) {
+        val target = raw?.let(BrowserAddressPolicy::web) ?: return
+        pendingUrl = target.address
+        if (resumed) openPendingUrl()
+    }
+
+    fun openPendingUrl() {
+        val url = pendingUrl ?: return
+        if (!attached || menuOpen || !browser.manual || browser.loading) return
+        pendingUrl = null
+        navigate(url)
+    }
+
     fun back(): Boolean = when {
         !attached -> false
         menuOpen -> { menu(false); true }
@@ -431,6 +446,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         stop.visible(!browser.personalOnly && state.paused)
         controlActions.visible(take.visibility == VISIBLE || give.visibility == VISIBLE || stop.visibility == VISIBLE)
         updateCapture()
+        if (resumed && pendingUrl != null && human && !browser.loading) openPendingUrl()
     }
 
     private fun message(owner: Owner, unresolved: Boolean, paused: Boolean): Int {

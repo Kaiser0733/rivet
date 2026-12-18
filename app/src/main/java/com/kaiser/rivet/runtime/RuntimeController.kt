@@ -136,6 +136,7 @@ class RuntimeController(
     private val drainedRings = java.util.concurrent.ConcurrentHashMap<String, ProcessLogRing>()
     private val drainedOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
     private val toolchain = Toolchain(app)
+    private val terminalBridge = TerminalBridge.forApp(app)
     private val gitHub = GitHubTokenStore(app)
     private val governor = TerminalGovernor(app)
     private val operations = Mutex()
@@ -422,7 +423,8 @@ class RuntimeController(
         onStarted: () -> Unit,
     ): CommandOutput {
         suspend fun execute(effective: String) = coroutineScope {
-            val env = toolchain.commandEnvironment(environment.toList(), coroutineContext.job)
+            val env = toolchain.commandEnvironment(environment.toList(), coroutineContext.job) +
+                terminalBridgeEnvironment()
             requireCurrentAction()
             markActionDispatched()
             onDispatch()
@@ -506,7 +508,8 @@ class RuntimeController(
         val toolchainWarning = toolchain.ensurePrepared()
         val directory = try { runtimeDirectory(ready.worktree, "") }
         catch (_: MirrorFailure) { return@run TerminalLaunch(error = "sync_timeout") }
-        val environment = terminalEnvironment(toolchain.commandEnvironment(environment(active, directory).toList(), job))
+        val environment = terminalEnvironment(
+            toolchain.commandEnvironment(environment(active, directory).toList(), job) + terminalBridgeEnvironment())
         val identity = active.workspaceIdentity
         val shell = if (toolchain.availability().busybox) {
             terminalShellPath(toolchain.binDir)
@@ -536,6 +539,9 @@ class RuntimeController(
         catch (e: MirrorFailure) { MirrorSyncResult(MirrorSync.Failed, e.path) }
         catch (_: Exception) { MirrorSyncResult(MirrorSync.Failed) }
     }
+
+    private fun terminalBridgeEnvironment(): List<String> =
+        terminalShimEnvironment(toolchain.terminalShimsReady) { terminalBridge.ensureStarted() }
 
     internal fun recordTerminalStop(reason: String) = governor.recordStop(reason)
 

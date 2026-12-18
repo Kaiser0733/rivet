@@ -12,8 +12,12 @@ import android.view.WindowManager
 internal class BrowserActivity : Activity() {
     private lateinit var chrome: BrowserChrome
 
+    private fun viewUrl(intent: Intent?): String? =
+        intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(null)
+        val requestedUrl = viewUrl(intent)
         // A launcher is not a command channel. Never restore Android's saved view hierarchy.
         intent = Intent()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -46,15 +50,19 @@ internal class BrowserActivity : Activity() {
             }
         }
         setContentView(chrome)
+        if (requestedUrl != null) chrome.requestUrl(requestedUrl)
     }
 
     override fun onNewIntent(intent: Intent) {
+        val requestedUrl = viewUrl(intent)
         super.onNewIntent(Intent())
+        if (requestedUrl != null) chrome.requestUrl(requestedUrl)
     }
 
     override fun onStart() {
         super.onStart()
         BrowserProcess.visible(chrome, true)
+        chrome.openPendingUrl()
     }
 
     override fun onResume() {
