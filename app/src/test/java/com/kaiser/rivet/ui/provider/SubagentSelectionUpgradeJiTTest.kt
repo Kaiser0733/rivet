@@ -18,13 +18,17 @@ import com.kaiser.rivet.subagent.SubagentPool
 import com.kaiser.rivet.subagent.SubagentPoolState
 import java.util.UUID
 import javax.crypto.KeyGenerator
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -119,8 +123,20 @@ class SubagentSelectionUpgradeJiTTest {
                 // Wait for the restored selection, not the ViewModel's initial default.
                 assertFalse(missing.allowAgentChoice)
                 withTimeout(5000) { vm.subagentPoolState.first { it == missing } }
-                vm.setSubagentAllowAgentChoice(true)
-                withTimeout(5000) { pool.state.first { it == missing.copy(allowAgentChoice = true) } }
+                // Start watching the store's emission before saving so the cold DataStore
+                // collector cannot race the edit and miss the persisted change.
+                val observed = missing.copy(allowAgentChoice = true)
+                coroutineScope {
+                    val ready = CompletableDeferred<Unit>()
+                    val persisted = async {
+                        pool.state
+                            .onEach { if (it == missing) ready.complete(Unit) }
+                            .first { it == observed }
+                    }
+                    withTimeout(5000) { ready.await() }
+                    vm.setSubagentAllowAgentChoice(true)
+                    withTimeout(5000) { persisted.await() }
+                }
             }
         }
         configs.value = listOf(provider)
