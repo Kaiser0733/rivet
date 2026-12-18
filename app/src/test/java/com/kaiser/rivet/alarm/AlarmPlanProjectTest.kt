@@ -273,7 +273,7 @@ class AlarmPlanProjectTest {
                         }
                         assertEquals(AlarmPhase.Completed, alarms.read(id)?.phase)
                         val wake = post()
-                        assertTrue(tools(wake).none { it in definitions })
+                        assertEquals(listOf(AlarmTool.NAME), tools(wake).filter { it in definitions })
                         assertTrue("Check the notebook" in wake.toString())
                         assertTrue("HIDDEN_77" in cold.sessions.load(id).messages.toString())
                     } finally {
@@ -442,7 +442,13 @@ class AlarmPlanProjectTest {
             assertTrue(bodies.all { "background" !in it && "max_output_tokens" !in it &&
                 it["model"]?.jsonPrimitive?.content == plan.model })
             val tools = bodies[2].getValue("tools").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content }
-            assertTrue("read_file" in tools && "set_alarm" !in tools)
+            assertTrue("read_file" in tools && AlarmTool.NAME in tools)
+            assertTrue("list_alarms" !in tools && "cancel_alarm" !in tools)
+            fun alarm(body: JsonObject) = body.getValue("tools").jsonArray.single {
+                it.jsonObject.getValue("name").jsonPrimitive.content == AlarmTool.NAME
+            }
+            assertEquals(alarm(bodies[0]), alarm(bodies[2]))
+            assertEquals(bodies[2]["tools"], bodies[3]["tools"])
             val commands = setOf("run_command", "termux_command", "list_processes", "process_output")
             fun shell(body: JsonObject) = body.getValue("tools").jsonArray.filter {
                 it.jsonObject.getValue("name").jsonPrimitive.content in commands

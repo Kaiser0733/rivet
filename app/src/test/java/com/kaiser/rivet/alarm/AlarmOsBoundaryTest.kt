@@ -73,7 +73,8 @@ class AlarmOsBoundaryTest {
                     assertFalse(request.tools.any { it.name == "termux_command" })
                     assertEquals(setOf("browser_open", "browser_read", "browser_find", "browser_status", "browser_close"),
                         request.tools.map { it.name }.filter { it.startsWith("browser_") }.toSet())
-                    assertFalse(request.tools.any { it.name in setOf("set_alarm", "phone_shot", "spawn_process") })
+                    assertTrue(request.tools.any { it.name == AlarmTool.NAME })
+                    assertFalse(request.tools.any { it.name in setOf("list_alarms", "cancel_alarm", "phone_shot", "spawn_process") })
                     AgentResponse("Reply from background")
                 }
                 else -> error("unexpected extra request")
@@ -155,7 +156,9 @@ class AlarmOsBoundaryTest {
         val rows = reopened.load(ticket.session).messages
         assertEquals(1, rows.count { it.internalContext?.kind == ALARM_CONTEXT })
         assertEquals(1, rows.count { it.text == "Reply from background" })
-        assertEquals(AlarmPhase.Completed, AlarmStore(app, reopened).read(ticket.session)?.phase)
+        val alarmStore = AlarmStore(app, reopened)
+        assertEquals(AlarmPhase.Completed, alarmStore.read(ticket.session)?.phase)
+        assertTrue(alarmStore.pending().none { it.session == ticket.session })
     }
 
     @Test fun anExactForegroundRunnerAndItsBackupCanOnlySaveOneWakeAndReply() = alarmProcessFixture {

@@ -24,6 +24,7 @@ internal class AlarmTool(
     private val alarms: AlarmStore,
     private val secrets: List<String>,
     private val onArmed: () -> Unit = {},
+    private val wake: AlarmTicket? = null,
     private val current: suspend () -> Boolean,
 ) {
     companion object {
@@ -66,6 +67,9 @@ internal class AlarmTool(
             NAME -> if ("action" in args) arg("action") else "set"
             else -> return immediate("Unknown alarm tool.")
         }
+        if (wake != null && (call.name != NAME || action != "set")) {
+            return immediate("Only setting the next alarm is available during an alarm wake.")
+        }
         val fields = if (call.name == NAME) args.keys - "action" else args.keys
         val saved = alarms.read(permit.session)
         val bound = saved?.permit?.takeIf { it.copy(generation = permit.generation) == permit } ?: permit
@@ -93,7 +97,8 @@ internal class AlarmTool(
                 SecretRedactor.redact(note, secrets) != note) {
                 return immediate("Use a time and a plain message of 1–512 bytes without credentials.")
             }
-            if (saved?.live == true) return immediate("This chat already has an alarm. List it or cancel it first.")
+            if (wake == null && saved?.live == true) return immediate("This chat already has an alarm. List it or cancel it first.")
+            if (wake != null && saved?.successor != null) return immediate("This wake already saved its next alarm.")
             val zone = ZoneId.systemDefault()
             val due = AlarmTime.parse(time, System.currentTimeMillis(), zone)
                 ?: return immediate("Use 1 minute to 30 days ahead. For ambiguous times give a date and UTC offset.")
@@ -106,9 +111,12 @@ internal class AlarmTool(
                 if (alarms.cancel(ticket)) reply("AI alarm canceled.", false)
                 else reply("That alarm already started or changed.")
             } else {
-                val reason = alarms.armFromTurn(ticket, saved)
+                val reason = if (wake == null) alarms.armFromTurn(ticket, saved) else alarms.stageSuccessor(wake, ticket)
                 if (reason != null) reply(reason)
                 else {
+                    if (wake != null) return@PreparedAgentTool AgentToolResult(call.id, call.name,
+                        "Next alarm ${ticket.id} saved for ${ticket.timeLabel}. It will activate when this wake finishes.",
+                        summary = "Next alarm saved")
                     onArmed()
                     val delivery = alarms.read(permit.session)?.takeIf { it.ticket == ticket }?.receipt?.signal
                     AgentToolResult(call.id, call.name,

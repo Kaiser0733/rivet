@@ -3436,7 +3436,7 @@ class ChatViewModel internal constructor(
     private fun SessionRun.finishingJob(): Job? =
         job?.takeIf { (userCancelled || !value.streaming) && runRegistry.isActive(this) }
 
-    private fun SessionRun.launchRun(afterFinish: () -> Unit = {}, body: suspend CoroutineScope.() -> Unit) {
+    private fun SessionRun.launchRun(afterFinish: suspend () -> Unit = {}, body: suspend CoroutineScope.() -> Unit) {
         if (!runRegistry.begin(this)) {
             if (!runRegistry.isActive(this)) update {
                 it.copy(streaming = false, activity = null, notice = "This conversation is already running.")
@@ -3574,6 +3574,9 @@ class ChatViewModel internal constructor(
             alarmRecovery = null,
             interruptedTurn = false) }
         launchRun(afterFinish = {
+            if (alarm != null && !alarm.probe) withContext(NonCancellable) {
+                turnSupport("next alarm promotion") { modelAlarms?.promoteSuccessor(alarm) }
+            }
             inGoalRound = false
             val continued = if (goalRoundAllowed(revision)) nextRound else null
             continued?.invoke()
@@ -4210,7 +4213,22 @@ class ChatViewModel internal constructor(
                 // together exceed the JVM method limit, even before Android dexing.
                 val executeCoordinator: suspend () -> Unit = execute@{
                     val alarmStore = modelAlarms
-                    val alarmTool = if (alarm == null && alarmStore != null && sessionId != null && alarmScope &&
+                    val alarmTool = if (alarm != null && !alarm.probe && retryWake == null &&
+                        alarmStore != null && liveScope != null && !chatOnly) {
+                        val goal = owner.value.goal.ownedBy(sessionId)
+                        val round = alarm.round
+                        if (goal != null && (goal.id == null || goal.state != GoalState.Active ||
+                                round == null || round >= goal.maxRounds)) null
+                        else AlarmTool(alarm.permit, liveScope.stamp, goal?.alarmStamp(),
+                            round?.plus(1), alarmStore, promptSecrets, wake = alarm) {
+                            val currentGoal = owner.value.goal.ownedBy(sessionId)
+                            ownsLiveRun() && currentGoal?.alarmStamp() == goal?.alarmStamp() &&
+                                currentGoal?.roundsStarted == round && readAutonomyMode() == alarm.permit.mode &&
+                                sessions?.userPrompt(alarm.session)?.revision() == alarm.permit.prompt &&
+                                owner.goalCommandRevision == revision && owner.pendingGoalChanges == 0 &&
+                                providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey)
+                        }
+                    } else if (alarm == null && alarmStore != null && sessionId != null && alarmScope &&
                         !chatOnly && !retryingInterrupted && !starterOpening && liveScope != null && currentCloud &&
                         snapshot.config.type != ProviderType.Local && snapshot.apiKey.isNotBlank() &&
                         (snapshot.config.type != ProviderType.ChatGptPlan || snapshot.config.nativePlan) &&
@@ -4242,7 +4260,8 @@ class ChatViewModel internal constructor(
                     } else null
                     val selectedTools = when {
                         alarm?.probe == true -> emptyList()
-                        alarm != null -> tools.filter { it.name in unattendedTools || it.name in BrowserTools.NAMES }
+                        alarm != null -> tools.filter { it.name in unattendedTools || it.name in BrowserTools.NAMES } +
+                            AlarmTool.definitions.filter { alarmTool != null && it.name == AlarmTool.NAME }
                         else -> tools + listOfNotNull(
                             PluginRegistry.definition.takeIf { pick?.tool == true && executor != null },
                         ) + if (alarmTool == null) emptyList() else AlarmTool.definitions

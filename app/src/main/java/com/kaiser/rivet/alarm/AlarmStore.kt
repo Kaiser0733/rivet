@@ -179,10 +179,10 @@ internal class AlarmStore(
         val changed = if (fromTurn) row != prior else row?.permit != permit
         if (changed || !canPin && !matches(db, permit)) return@withAlarmDatabase "This chat or its connection changed."
         if (row?.pending == ticket) return@withAlarmDatabase null
-        if (row?.live == true) return@withAlarmDatabase "An alarm is already active."
+        if (row?.live == true || row?.successor != null) return@withAlarmDatabase "An alarm is already active."
         val now = System.currentTimeMillis()
         if (ticket.due !in (now + 1)..(now + 30 * DAY)) return@withAlarmDatabase "Choose a future time."
-        val active = pending(db)
+        val active = slots(db).flatMap { listOfNotNull(it.pending, it.successor) }
         if (!ticket.probe && active.count { !it.probe } >= 8 || active.any { it.jobId == ticket.jobId }) {
             return@withAlarmDatabase "Too many pending AI alarms."
         }
@@ -202,6 +202,53 @@ internal class AlarmStore(
         write(db, AlarmSlot(permit, ticket = ticket, phase = AlarmPhase.Pending, updated = now,
             result = "Waiting", receipt = AlarmReceipt(signal)))
         null
+    }
+
+    // Deposit the next ticket durably, but leave the claimed ticket as the only
+    // slot owner. The completed reply transaction is the promotion boundary.
+    suspend fun stageSuccessor(wake: AlarmTicket, next: AlarmTicket): String? =
+        sessions.withAlarmDatabase { db ->
+            val row = slot(db, wake.session)
+            if (wake.probe || next.probe || row?.ticket != wake || row.phase != AlarmPhase.Claimed ||
+                row.receipt.claimEventId == null || row.process != process ||
+                next.permit != wake.permit || !matches(db, wake.permit)) {
+                return@withAlarmDatabase "This alarm wake is no longer active."
+            }
+            if (row.successor != null) return@withAlarmDatabase "This wake already saved its next alarm."
+            val now = System.currentTimeMillis()
+            if (next.due !in (now + 1)..(now + 30 * DAY)) return@withAlarmDatabase "Choose a future time."
+            val active = slots(db).flatMap { listOfNotNull(it.pending, it.successor) }
+            if (active.count { !it.probe } >= 8 || active.any { it.jobId == next.jobId } ||
+                wake.jobId == next.jobId) return@withAlarmDatabase "Too many pending AI alarms."
+            val recent = get(db, THROTTLE).orEmpty().split(',').filter {
+                it.substringBefore(':').toLongOrNull()?.let { at -> now - at < DAY } == true
+            }
+            val scope = UUID.nameUUIDFromBytes(next.session.toByteArray()).toString()
+            if (recent.size >= 16 || recent.count { it.substringAfter(':') == scope } >= 4) {
+                return@withAlarmDatabase "24-hour alarm limit reached (4 per chat, 16 total)."
+            }
+            put(db, THROTTLE, (recent + "$now:$scope").joinToString(","))
+            write(db, row.copy(successor = next))
+            null
+        }
+
+    private fun promoteSuccessor(db: SQLiteDatabase, row: AlarmSlot): Boolean {
+        val next = row.successor ?: return false
+        if (row.phase != AlarmPhase.Completed || row.receipt.replyEventId == null ||
+            !matches(db, next.permit)) return false
+        // Use the durable ticket ID even after a crash in Android registration.
+        // Android PendingIntent/JobScheduler identities then replace, not duplicate.
+        val signal = scheduler.register(next) ?: return false
+        write(db, AlarmSlot(next.permit, ticket = next, phase = AlarmPhase.Pending,
+            updated = System.currentTimeMillis(), result = "Waiting", receipt = AlarmReceipt(signal)))
+        return true
+    }
+
+    suspend fun promoteSuccessor(wake: AlarmTicket) {
+        sessions.withAlarmDatabase { db ->
+            val row = slot(db, wake.session) ?: return@withAlarmDatabase
+            if (row.ticket == wake) promoteSuccessor(db, row)
+        }
     }
 
     suspend fun cancel(ticket: AlarmTicket): Boolean {
@@ -243,7 +290,7 @@ internal class AlarmStore(
                 row.receipt.claimEventId != eventId || row.receipt.replyEventId != null) return@withAlarmDatabase false
             db.execSQL("UPDATE sessions SET interrupted=0 WHERE id=?", arrayOf(session))
             write(db, row.copy(phase = AlarmPhase.Cancelled, result = "Discarded by user.",
-                updated = System.currentTimeMillis(), openSettings = false))
+                updated = System.currentTimeMillis(), openSettings = false, successor = null))
             true
         }
 
@@ -273,6 +320,7 @@ internal class AlarmStore(
     suspend fun reconcile(replaceJobs: Boolean, restoreDueSignal: Boolean) {
         sessions.withAlarmDatabase { db ->
             for (row in slots(db)) {
+                if (promoteSuccessor(db, row)) continue
                 if (row.phase == AlarmPhase.Claimed && row.process != process) {
                     write(db, row.copy(phase = AlarmPhase.Unknown, updated = System.currentTimeMillis(),
                         receipt = if (row.ticket?.probe == true) row.receipt else row.receipt.copy(stop = "process-closed"),
