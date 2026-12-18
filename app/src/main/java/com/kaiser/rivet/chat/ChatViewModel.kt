@@ -1198,7 +1198,7 @@ class ChatViewModel internal constructor(
                     }
                     attachRun(owner)
                     if (cached != null) return@launch
-                    owner.restoreWakeFailure()
+                    owner.restoreWakeFailure(reopen = true)
                     if (ticket == generation && !owner.value.streaming) {
                         turnSupport("conversation project state") { refreshGoalMemory(workspace, restored.id) }
                     }
@@ -3213,7 +3213,7 @@ class ChatViewModel internal constructor(
         return wake
     }
 
-    private suspend fun SessionRun.restoreWakeFailure() {
+    private suspend fun SessionRun.restoreWakeFailure(reopen: Boolean = false) {
         val id = value.currentSessionId ?: return
         val wake = unfinishedWake() ?: return
         val row = turnSupport("alarm receipt") {
@@ -3232,14 +3232,20 @@ class ChatViewModel internal constructor(
         val stop = row.receipt.stop
         val lostReply = stop == "process-closed" || stop == "service-destroyed" || stop == "android" ||
             stop?.startsWith("android-") == true ||
-            // Slots already reconciled by older builds have the reason but no stop code.
-            stop == null && row.result == "Rivet closed before saving the alarm reply. The provider may have billed it."
-        val savedWork = lostReply && wakeIndex >= 0 &&
+            stop == null && (row.result == "Rivet closed after starting. The request may have been billed. No retry." ||
+                row.result == "Rivet closed before saving the alarm reply. The provider may have billed it." ||
+                row.result == "Rivet closed with no recorded provider request for this alarm.")
+        // Read-time migration: on chat reopen any unresolved wake with saved tool work
+        // gets the same copy, regardless of the build or stop code that wrote the slot.
+        val savedWork = wakeIndex >= 0 && (reopen || lostReply) &&
             AgentActivityProjection().hasSavedToolCompletion(activeMessages, wakeIndex)
+        val savedCopy = "Completed tool steps were saved, but no final reply was saved."
         update { state ->
-            if (state.streaming || state.alarmRecovery?.eventId == eventId)
+            val already = state.alarmRecovery?.eventId == eventId &&
+                !(reopen && savedWork && state.error != savedCopy)
+            if (state.streaming || already)
                 state else state.copy(
-                error = if (savedWork) "Completed tool steps were saved, but no final reply was saved." else row.result,
+                error = if (savedWork) savedCopy else row.result,
                 interruptedTurn = false, notice = null,
                 errorAction = ChatErrorAction.ResumeAlarm,
                 alarmRecovery = AlarmRecovery(ticket.id, eventId, row.openSettings),
@@ -6002,9 +6008,11 @@ class ChatViewModel internal constructor(
                 }
                 attachRun(next)
                 if (cached == null) {
-                    next.restoreWakeFailure()
+                    next.restoreWakeFailure(reopen = true)
                     turnSupport("conversation project state") { refreshGoalMemory(workspace, selected.id) }
                     if (ticket == generation) rehydrateUndo(workspace?.tree?.toString())
+                } else if (next.value.alarmRecovery != null) {
+                    next.restoreWakeFailure(reopen = true)
                 }
                 if (ticket == generation) onSelected()
             } catch (e: CancellationException) { throw e

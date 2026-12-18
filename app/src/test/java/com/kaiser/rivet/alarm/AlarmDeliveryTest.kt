@@ -508,6 +508,44 @@ class AlarmDeliveryTest {
             else null
         }
 
+    @Test fun oldBuildUnknownSlotWithSavedToolWorkShowsSavedWorkOnReopen() = fixture {
+        ticket = ticket.makeDue(db)
+        dispose()
+        val landed = System.currentTimeMillis()
+        val wake = ticket.event(landed)
+        val previous = db.load(ticket.session).messages
+        val review = AgentToolCall("read-notebook-old", "browser_status", "{}")
+        val completedTool = AgentToolResult(review.id, review.name,
+            """{"browser":"open"}""", summary = "Checked notebook")
+        db.save(previous + wake, interrupted = true, ticket.session, alarm = ticket)
+        db.save(previous + wake + AgentMessage.assistant("", listOf(review)) +
+            AgentMessage.tools(listOf(completedTool)), interrupted = true, ticket.session)
+        alarms.trace(ticket) { receipt -> receipt.provider(false, landed).provider(true, landed) }
+        val oldResult = "Rivet closed after starting. The request may have been billed. No retry."
+        db.withAlarmDatabase { sql ->
+            val row = checkNotNull(alarmsRunningRowForTest(sql, ticket.session))
+            val value = kotlinx.serialization.json.Json.encodeToString(AlarmSlot.serializer(),
+                row.copy(phase = AlarmPhase.Unknown, result = oldResult,
+                    receipt = row.receipt.copy(stop = null, stopSdk = null)))
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${ticket.session}"))
+        }
+        val reopened = SessionRunRegistry(app)
+        val chat = ChatViewModel(app, reopened.sessions, source, { _, _ -> this }, runRegistry = reopened)
+        try {
+            val row = chat.uiState.first { it.ready && !it.projectLoading && it.errorAction?.name == "ResumeAlarm" }
+            assertEquals("Completed tool steps were saved, but no final reply was saved.", row.error)
+            assertTrue("old stop reason must stay in details",
+                oldResult in row.errorDetails.orEmpty())
+            val stored = checkNotNull(alarms.read(ticket.session))
+            assertEquals("read-time migration must not rewrite the slot", AlarmPhase.Unknown, stored.phase)
+            assertEquals(oldResult, stored.result)
+            assertNull(stored.receipt.stop)
+        } finally {
+            chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            reopened.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
     @Test fun wakeStopsAfterSixToolRoundsAndBlankReplyThenResumesOnceAfterReopen() = fixture {
         ticket = ticket.makeDue(db)
         dispose()
@@ -535,7 +573,9 @@ class AlarmDeliveryTest {
             assertEquals("ResumeAlarm", row.errorAction?.name)
             assertEquals(ids, row.messages.dropWhile { it.internalContext?.kind != ALARM_CONTEXT }
                 .flatMap { it.toolResults }.map { it.callId })
-            assertEquals("The model stopped after using tools without a final reply.", row.error)
+            assertEquals("Completed tool steps were saved, but no final reply was saved.", row.error)
+            assertTrue(row.errorDetails.orEmpty(),
+                "The model stopped after using tools without a final reply." in row.errorDetails.orEmpty())
             assertEquals(9, calls.size)
             reply = { AgentResponse("The checks are complete.") }
             chat.retryVisibleFailure(row)
