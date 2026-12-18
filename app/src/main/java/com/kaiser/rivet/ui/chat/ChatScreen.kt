@@ -2056,7 +2056,7 @@ private fun ErrorRow(error: String, onDismiss: (() -> Unit)?, actionLabel: Strin
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
             title = { Text("Discard this alarm?") },
-            text = { Text("You won't be able to resume it. The chat and completed work will stay.") },
+            text = { Text("You won't be able to resume it, and any staged next alarm will be canceled. The chat and completed work will stay.") },
             confirmButton = { TextButton(onClick = { confirmDiscard = false; onDiscardAlarm() }) { Text("Discard") } },
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep alarm") } },
         )

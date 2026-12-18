@@ -1254,14 +1254,19 @@ class ChatViewModel internal constructor(
             return false
         }
         if (busy()) return true
-        if (alarms.read(id)?.pending != ticket) return false
+        val slotBefore = alarms.read(id)
+        if (slotBefore?.awaiting(ticket) != true) return false
+        val successorWake = slotBefore.successor == ticket
+        val previousInterrupted = successorWake &&
+            (slotBefore.phase == AlarmPhase.Unknown || slotBefore.phase == AlarmPhase.Claimed ||
+                slotBefore.recoveries.isNotEmpty())
         val loaded = db.loadForAlarm(id)
         val permit = ticket.permit
         if (ticket.probe && (permit.workspace != null || loaded.messages.isNotEmpty() ||
                 loaded.summary.isNotEmpty() || alarms.trial()?.pending != ticket)) {
             return block("Local check chat changed. No request sent.")
         }
-        if (loaded.interrupted || db.composerInboxCount(id) != 0) {
+        if ((loaded.interrupted && !previousInterrupted) || db.composerInboxCount(id) != 0) {
             return if (busy()) true else block("Chat interrupted or changed. Review it before continuing.")
         }
         if (loaded.workspaceId != permit.workspace ||
@@ -1288,7 +1293,7 @@ class ChatViewModel internal constructor(
         val usage = db.usage(id)
         val workers = storedWorkers(id)
         if (!ticket.probe && !network()) return true
-        if (alarms.read(id)?.pending != ticket) return false
+        if (alarms.read(id)?.awaiting(ticket) != true) return false
         if (busy()) return true
         val viewed = runRegistry.viewedOwner(id)
         if (viewed != null && (viewed.activeMessages != loaded.messages ||
@@ -1314,7 +1319,7 @@ class ChatViewModel internal constructor(
             it.memoryMarkdown = memory
         }
         selectedRun.value = owner
-        val event = ticket.event(System.currentTimeMillis())
+        val event = ticket.event(System.currentTimeMillis(), previousInterrupted = previousInterrupted)
         owner.alarmId = ticket.id
         owner.startTurnNow("AI alarm", retryingInterrupted = false, acceptedUser = event, alarm = ticket)
         val task = owner.job
@@ -1361,7 +1366,7 @@ class ChatViewModel internal constructor(
                 }
             }
         }
-        return alarmDeferred && alarms.read(id)?.pending == ticket
+        return alarmDeferred && alarms.read(id)?.awaiting(ticket) == true
     }
 
     internal fun loadOlderMessages() {
@@ -3665,7 +3670,7 @@ class ChatViewModel internal constructor(
                 val turnAutonomy = alarm?.permit?.mode ?: goalChain?.autonomy ?: readAutonomyMode()
                 if (alarm != null) {
                     val slot = modelAlarms?.read(alarm.session)
-                    val currentSlot = if (retryWake == null) slot?.pending == alarm else slot == retryWake
+                    val currentSlot = if (retryWake == null) slot?.awaiting(alarm) == true else slot == retryWake
                     if (!currentSlot || choice.revision() != alarm.permit.prompt ||
                         current.currentSessionWorkspaceId != alarm.permit.workspace) return@admit
                 }
@@ -4219,7 +4224,7 @@ class ChatViewModel internal constructor(
                 // together exceed the JVM method limit, even before Android dexing.
                 val executeCoordinator: suspend () -> Unit = execute@{
                     val alarmStore = modelAlarms
-                    val alarmTool = if (alarm != null && !alarm.probe && retryWake == null &&
+                    val alarmTool = if (alarm != null && !alarm.probe &&
                         alarmStore != null && liveScope != null && !chatOnly) {
                         val goal = owner.value.goal.ownedBy(sessionId)
                         val round = alarm.round

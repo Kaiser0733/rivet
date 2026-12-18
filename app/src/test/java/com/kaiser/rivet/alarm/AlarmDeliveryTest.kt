@@ -1,11 +1,17 @@
 package com.kaiser.rivet.alarm
 
+import android.app.AlarmManager
 import android.app.Application
+import android.app.job.JobScheduler
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolResult
+import com.kaiser.rivet.agent.DirectoryRunStorage
+import com.kaiser.rivet.agent.InternalContext
+import com.kaiser.rivet.agent.RunJournal
+import com.kaiser.rivet.agent.RunMachine
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalState
@@ -25,6 +31,7 @@ import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.storage.AutonomyStore
 import com.kaiser.rivet.storage.SessionGoalStore
 import com.kaiser.rivet.storage.SessionModelSelection
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -47,6 +54,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -444,7 +452,7 @@ class AlarmDeliveryTest {
         }
     }
 
-    @Test fun coldProcessLossRetainsSavedToolWorkAndResumeCannotRearmWithANewCallId() = fixture {
+    @Test fun coldProcessLossRetainsSavedToolWorkAndResumeStagesOnlyOneSuccessor() = fixture {
         ticket = ticket.makeDue(db)
         dispose()
         val landed = System.currentTimeMillis()
@@ -465,6 +473,13 @@ class AlarmDeliveryTest {
                 AlarmSlot.serializer(), row.copy(process = "fixture-old-process"))
             sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${ticket.session}"))
         }
+        // The real first wake wrote its action-journal boundary before inference. Seed the
+        // same boundary for this manually assembled transcript so effect dispatch is admitted.
+        val anchor = InternalContext.digest("alarm:" + ticket.id)
+        RunJournal(DirectoryRunStorage(File(app.filesDir,
+            "run-journal/session-${InternalContext.digest(ticket.session)}")))
+            .save(RunMachine.begin("coordinator", null, "Local action receipts", sessionId = ticket.session)
+                .copy(turnAnchor = anchor, ownsActionJournal = true))
         val reopened = SessionRunRegistry(app)
         val chat = ChatViewModel(app, reopened.sessions, source, { _, _ -> this }, runRegistry = reopened)
         try {
@@ -475,27 +490,46 @@ class AlarmDeliveryTest {
             assertEquals(2, calls.size)
             val originalAlarm = previous.flatMap { it.toolCalls }.single { it.name == AlarmTool.NAME }
             val retry = originalAlarm.copy(id = "fresh-call-id-same-alarm")
+            lateinit var staged: AlarmTicket
             reply = { request ->
-                assertFalse(request.tools.any { it.name == AlarmTool.NAME })
-                if (calls.size == 3) {
-                    assertTrue(request.messages.flatMap { it.toolResults }.any { it == completedTool })
-                    AgentResponse(toolCalls = listOf(retry))
-                } else {
-                    val prior = request.messages.flatMap { it.toolResults }.single { it.callId == retry.id }
-                    assertTrue(prior.toString(), prior.error)
-                    AgentResponse("The saved notebook check is complete.")
+                assertTrue("A resumed wake may stage one successor",
+                    request.tools.any { it.name == AlarmTool.NAME })
+                when (calls.size) {
+                    3 -> {
+                        assertTrue(request.messages.flatMap { it.toolResults }.any { it == completedTool })
+                        AgentResponse(toolCalls = listOf(retry))
+                    }
+                    4 -> {
+                        val prior = request.messages.flatMap { it.toolResults }.single { it.callId == retry.id }
+                        assertFalse(prior.content, prior.error)
+                        staged = checkNotNull(alarms.read(ticket.session)?.successor)
+                        AgentResponse(toolCalls = listOf(AgentToolCall("second-fresh-id", AlarmTool.NAME,
+                            """{"time":"2hr","message":"second attempt"}""")))
+                    }
+                    else -> {
+                        val second = request.messages.flatMap { it.toolResults }
+                            .single { it.callId == "second-fresh-id" }
+                        assertTrue(second.content, second.error && "already saved" in second.content)
+                        AgentResponse("The saved notebook check is complete.")
+                    }
                 }
             }
             chat.retryVisibleFailure(row)
             chat.retryVisibleFailure(row)
             chat.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "The saved notebook check is complete." }
             reopened.activeRuns.first { it.isEmpty() }
-            assertEquals(4, calls.size)
-            assertTrue(alarms.pending().isEmpty())
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (alarms.read(ticket.session)?.pending != staged) kotlinx.coroutines.delay(10)
+            }
+            assertEquals(5, calls.size)
+            assertEquals(staged, alarms.read(ticket.session)?.pending)
+            assertNull(alarms.read(ticket.session)?.successor)
+            assertEquals(listOf(staged), alarms.pending())
+            val jobs = app.getSystemService(JobScheduler::class.java)
+            assertEquals(1, jobs.allPendingJobs.count { it.id == staged.jobId })
             val after = db.load(ticket.session).messages
             assertEquals(1, after.flatMap { it.toolResults }.count { it == completedTool })
-            assertEquals(1, after.flatMap { it.toolResults }.count { it.name == AlarmTool.NAME && !it.error })
-            assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+            assertEquals(2, after.flatMap { it.toolResults }.count { it.name == AlarmTool.NAME && !it.error })
         } finally {
             chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             reopened.scope.coroutineContext[Job]?.cancelAndJoin()
@@ -664,7 +698,8 @@ class AlarmDeliveryTest {
             val resume = calls.last()
             assertEquals(1, resume.messages.count { it.provenance == MessageProvenance.Observation && "AI alarm" in it.text })
             assertEquals(1, resume.messages.flatMap { it.toolResults }.count { it.callId == "seen" })
-            assertTrue(resume.tools.none { it.name == AlarmTool.NAME || it.name == "phone_shot" })
+            assertTrue(resume.tools.any { it.name == AlarmTool.NAME })
+            assertTrue(resume.tools.none { it.name == "phone_shot" })
         }
         assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
         val restored = db.load(ticket.session).messages
@@ -832,9 +867,13 @@ class AlarmDeliveryTest {
                     val row = checkNotNull(alarms.read(ticket.session))
                     assertEquals(AlarmPhase.Claimed, row.phase)
                     assertEquals(ticket, row.ticket)
-                    assertTrue(alarms.pending().isEmpty())
                     staged = checkNotNull(row.successor)
-                    assertNull(app.getSystemService(android.app.job.JobScheduler::class.java).getPendingJob(staged.jobId))
+                    assertEquals(listOf(staged), alarms.pending())
+                    val jobs = app.getSystemService(JobScheduler::class.java)
+                    assertEquals("The successor is armed at stage time",
+                        1, jobs.allPendingJobs.count { it.id == staged.jobId })
+                    val timers = shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms
+                    assertEquals(1, timers.count { it.triggerAtMs == staged.due })
                     assertEquals(calls[2].tools, request.tools)
                     AgentResponse(toolCalls = listOf(AgentToolCall("new-id", AlarmTool.NAME, args)))
                 }
@@ -848,14 +887,16 @@ class AlarmDeliveryTest {
         assertFalse(run())
         assertEquals(staged, alarms.read(ticket.session)?.pending)
         assertNull(alarms.read(ticket.session)?.successor)
-        val jobs = app.getSystemService(android.app.job.JobScheduler::class.java)
+        val jobs = app.getSystemService(JobScheduler::class.java)
         assertEquals(1, jobs.allPendingJobs.count { it.id == staged.jobId })
+        assertEquals(1, shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms
+            .count { it.triggerAtMs == staged.due })
         assertEquals(5, calls.size)
         assertFalse(run())
         assertEquals(5, calls.size)
     }
 
-    @Test fun interruptedWakeKeepsStagedSuccessorAcrossReopenAndPromotesAfterResume() = fixture {
+    @Test fun interruptedWakeKeepsArmedSuccessorAndBannerAcrossReopenAndPromotesOnceAfterResume() = fixture {
         ticket = ticket.makeDue(db)
         val args = """{"time":"1hr","message":"keep going after restart"}"""
         reply = {
@@ -866,8 +907,13 @@ class AlarmDeliveryTest {
         val interrupted = checkNotNull(alarms.read(ticket.session))
         assertEquals(AlarmPhase.Unknown, interrupted.phase)
         val next = checkNotNull(interrupted.successor)
-        assertTrue(alarms.pending().isEmpty())
+        assertEquals(listOf(next), alarms.pending())
         assertEquals(4, calls.size)
+        val jobs = app.getSystemService(JobScheduler::class.java)
+        assertEquals("The staged successor survives the earlier wake's failure",
+            1, jobs.allPendingJobs.count { it.id == next.jobId })
+        val timers = shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms
+        assertEquals(1, timers.count { it.triggerAtMs == next.due })
         dispose()
         // Model an Android kill before the old owner could persist its stop receipt.
         db.withAlarmDatabase { sql ->
@@ -881,30 +927,108 @@ class AlarmDeliveryTest {
         try {
             val row = chat.uiState.first { it.ready && !it.projectLoading && it.errorAction?.name == "ResumeAlarm" }
             assertEquals(4, calls.size)
+            val cold = checkNotNull(alarms.read(ticket.session))
+            assertEquals(AlarmPhase.Unknown, cold.phase)
+            assertEquals(next, cold.successor)
+            assertEquals(listOf(next), alarms.pending())
+            assertEquals(1, jobs.allPendingJobs.count { it.id == next.jobId })
+            assertEquals(1, shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms
+                .count { it.triggerAtMs == next.due })
             reply = { request ->
                 assertEquals(next, alarms.read(ticket.session)?.successor)
-                assertTrue(alarms.pending().isEmpty())
-                assertFalse(request.tools.any { it.name == AlarmTool.NAME })
+                assertEquals(listOf(next), alarms.pending())
+                assertTrue("A resumed wake may stage a successor when none is staged",
+                    request.tools.any { it.name == AlarmTool.NAME })
                 if (calls.size == 5) AgentResponse(toolCalls = listOf(AgentToolCall("force-fresh-id", AlarmTool.NAME, args)))
                 else {
-                    assertTrue(request.messages.flatMap { it.toolResults }.single { it.callId == "force-fresh-id" }.error)
+                    val prior = request.messages.flatMap { it.toolResults }.single { it.callId == "force-fresh-id" }
+                    assertTrue(prior.content, prior.content.contains("already_done") ||
+                        prior.content.contains("already saved"))
                     AgentResponse("Finished once.")
                 }
             }
             chat.retryVisibleFailure(row)
             chat.retryVisibleFailure(row)
             chat.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Finished once." }
-            AlarmStore.revision.first { alarms.read(ticket.session)?.pending == next }
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (alarms.read(ticket.session)?.pending != next) kotlinx.coroutines.delay(10)
+            }
             assertEquals(6, calls.size)
             assertEquals(listOf(next), alarms.pending())
-            val jobs = app.getSystemService(android.app.job.JobScheduler::class.java)
             assertEquals(1, jobs.allPendingJobs.count { it.id == next.jobId })
+            assertEquals(1, shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms
+                .count { it.triggerAtMs == next.due })
             assertEquals(1, db.load(ticket.session).messages.flatMap { it.toolResults }
                 .count { it.name == AlarmTool.NAME && !it.error && it.summary == "Next alarm saved" })
         } finally {
             chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             reopened.scope.coroutineContext[Job]?.cancelAndJoin()
         }
+    }
+
+    @Test fun successorFiresUnattendedWithPreviousInterruptedNoteWhileEarlierWakeRecoverable() = fixture {
+        ticket = ticket.makeDue(db)
+        val original = ticket
+        val args = """{"time":"1min","message":"follow up"}"""
+        reply = { request ->
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(AgentToolCall("next", AlarmTool.NAME, args)))
+            else throw ProviderError.Timeout()
+        }
+        assertFalse(run())
+        val row = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Unknown, row.phase)
+        val next = checkNotNull(row.successor)
+        val dueNext = next.copy(due = System.currentTimeMillis() - 1_500L)
+        db.withAlarmDatabase { sql ->
+            val current = checkNotNull(alarmsRunningRowForTest(sql, ticket.session))
+            val value = kotlinx.serialization.json.Json.encodeToString(AlarmSlot.serializer(),
+                current.copy(successor = dueNext))
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${ticket.session}"))
+        }
+        ticket = dueNext
+        reply = { request ->
+            val wake = request.messages.last { it.provenance == MessageProvenance.Observation &&
+                "AI alarm" in it.text }
+            assertTrue(wake.text, "previous alarm wake was interrupted before its reply was saved" in wake.text)
+            assertTrue(wake.text, "may be half-done" in wake.text)
+            val active = checkNotNull(alarms.read(ticket.session))
+            assertEquals(AlarmPhase.Claimed, active.phase)
+            assertEquals(dueNext, active.ticket)
+            assertNull(active.successor)
+            assertEquals(original, active.recoveries.single().ticket)
+            AgentResponse("Successor finished.")
+        }
+        assertFalse(run())
+        assertEquals(5, calls.size)
+        val after = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Completed, after.phase)
+        assertEquals(dueNext, after.ticket)
+        assertEquals(original, after.recoveries.single().ticket)
+        assertEquals(AlarmPhase.Unknown, after.recoveries.single().phase)
+        assertEquals("Successor finished.", db.load(ticket.session).messages.last().text)
+    }
+
+    @Test fun discardingInterruptedWakeCancelsArmedSuccessor() = fixture {
+        ticket = ticket.makeDue(db)
+        val args = """{"time":"1hr","message":"chain"}"""
+        reply = {
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(AgentToolCall("next", AlarmTool.NAME, args)))
+            else throw ProviderError.Timeout()
+        }
+        assertFalse(run())
+        val next = checkNotNull(alarms.read(ticket.session)?.successor)
+        val jobs = app.getSystemService(JobScheduler::class.java)
+        val manager = app.getSystemService(AlarmManager::class.java)
+        assertEquals(1, jobs.allPendingJobs.count { it.id == next.jobId })
+        assertEquals(1, shadowOf(manager).scheduledAlarms.count { it.triggerAtMs == next.due })
+        confirmAlarmDiscard(vm.uiState.value)
+        vm.uiState.first { it.notice?.startsWith("Alarm discarded.") == true }
+        val discarded = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Cancelled, discarded.phase)
+        assertNull(discarded.successor)
+        assertTrue(alarms.pending().isEmpty())
+        assertNull(jobs.getPendingJob(next.jobId))
+        assertEquals(0, shadowOf(manager).scheduledAlarms.count { it.triggerAtMs == next.due })
     }
 
     @Test fun lostNetworkAtCommitDefersWithoutASendThenWakesOnce() = fixture {

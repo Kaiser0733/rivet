@@ -115,7 +115,7 @@ internal class AlarmTool(
                 if (reason != null) reply(reason)
                 else {
                     if (wake != null) return@PreparedAgentTool AgentToolResult(call.id, call.name,
-                        "Next alarm ${ticket.id} saved for ${ticket.timeLabel}. It will activate when this wake finishes.",
+                        "Next alarm ${ticket.id} saved for ${ticket.timeLabel}. It will fire at its scheduled time even if this wake is interrupted.",
                         summary = "Next alarm saved")
                     onArmed()
                     val delivery = alarms.read(permit.session)?.takeIf { it.ticket == ticket }?.receipt?.signal

@@ -66,16 +66,46 @@ internal class AlarmStore(
                     it.getString(1) == permit.route.providerId && it.getString(2) == permit.route.modelId
             }
 
+        private fun processClosedResult(ticket: AlarmTicket?, calls: Int): String = when {
+            ticket?.probe == true -> AlarmTrial.INTERRUPTED
+            calls == 0 -> "Rivet closed with no recorded provider request for this alarm."
+            else -> "Rivet closed before saving the alarm reply. The provider may have billed it."
+        }
+
         // Called inside the transaction that appends the typed observation, never after inference.
         fun claim(db: SQLiteDatabase, ticket: AlarmTicket, now: Long, eventId: Long) {
             val row = checkNotNull(slot(db, ticket.session))
-            check(ticket.due <= now && row.pending == ticket && matches(db, ticket.permit))
+            check(ticket.due <= now && matches(db, ticket.permit))
             check(!db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1",
                 arrayOf(ticket.session)).use { it.moveToFirst() })
-            write(db, row.copy(phase = AlarmPhase.Claimed, updated = now, process = process,
-                receipt = row.receipt.copy(claimedAt = now, offline = false, claimEventId = eventId),
-                result = if (ticket.probe) "Running the local check · 0 API calls."
-                    else "Started. If interrupted, the request may have been billed. No automatic retry."))
+            val result = if (ticket.probe) "Running the local check · 0 API calls."
+                else "Started. If interrupted, the request may have been billed. No automatic retry."
+            if (row.pending == ticket) {
+                write(db, row.copy(phase = AlarmPhase.Claimed, updated = now, process = process,
+                    receipt = row.receipt.copy(claimedAt = now, offline = false, claimEventId = eventId),
+                    result = result))
+                return
+            }
+            // A successor fires while its earlier wake may still be unresolved. Move the
+            // earlier wake into recoveries rather than overwriting its recovery record.
+            check(row.successor == ticket)
+            check(!(row.phase == AlarmPhase.Claimed && row.process == process))
+            val prior = if (row.phase == AlarmPhase.Unknown || row.phase == AlarmPhase.Claimed) {
+                val old = if (row.phase == AlarmPhase.Claimed) row.copy(
+                    phase = AlarmPhase.Unknown,
+                    receipt = if (row.ticket?.probe == true) row.receipt else row.receipt.copy(stop = "process-closed"),
+                    result = processClosedResult(row.ticket, row.receipt.calls),
+                ) else row
+                old.recoveries + AlarmRecovery(
+                    ticket = checkNotNull(old.ticket), phase = checkNotNull(old.phase),
+                    updated = old.updated, result = old.result, process = old.process,
+                    receipt = old.receipt, openSettings = old.openSettings,
+                )
+            } else row.recoveries
+            write(db, AlarmSlot(row.permit, ticket = ticket, phase = AlarmPhase.Claimed, updated = now,
+                process = process, result = result,
+                receipt = row.successorReceipt.copy(claimedAt = now, offline = false, claimEventId = eventId),
+                recoveries = prior))
         }
         // The owner still holds the run slot and the reply transaction.
         fun completeReply(db: SQLiteDatabase, ticket: AlarmTicket, wake: AgentMessage, reply: AgentMessage?,
@@ -148,7 +178,9 @@ internal class AlarmStore(
             }
         }
 
-    private fun pending(db: SQLiteDatabase) = slots(db).mapNotNull { it.pending }
+    // Armed successors are pending alarms for lookup and reporting, but the slot's
+    // primary ticket keeps the unresolved wake recovery record intact.
+    private fun pending(db: SQLiteDatabase) = slots(db).flatMap { listOfNotNull(it.pending, it.successor) }
 
     suspend fun pending() = sessions.withAlarmDatabase { pending(it) }
 
@@ -204,8 +236,8 @@ internal class AlarmStore(
         null
     }
 
-    // Deposit the next ticket durably, but leave the claimed ticket as the only
-    // slot owner. The completed reply transaction is the promotion boundary.
+    // Deposit the next ticket durably and arm it with Android immediately. The claimed
+    // wake remains the primary slot record, so its banner and Resume survive an interruption.
     suspend fun stageSuccessor(wake: AlarmTicket, next: AlarmTicket): String? =
         sessions.withAlarmDatabase { db ->
             val row = slot(db, wake.session)
@@ -227,8 +259,12 @@ internal class AlarmStore(
             if (recent.size >= 16 || recent.count { it.substringAfter(':') == scope } >= 4) {
                 return@withAlarmDatabase "24-hour alarm limit reached (4 per chat, 16 total)."
             }
+            // Arm the same durable ticket now. A later promotion re-registers the same
+            // identity, which replaces Android's job/PendingIntent instead of duplicating it.
+            val signal = scheduler.register(next)
+                ?: return@withAlarmDatabase "Android didn't accept this alarm."
             put(db, THROTTLE, (recent + "$now:$scope").joinToString(","))
-            write(db, row.copy(successor = next))
+            write(db, row.copy(successor = next, successorReceipt = AlarmReceipt(signal)))
             null
         }
 
@@ -240,7 +276,8 @@ internal class AlarmStore(
         // Android PendingIntent/JobScheduler identities then replace, not duplicate.
         val signal = scheduler.register(next) ?: return false
         write(db, AlarmSlot(next.permit, ticket = next, phase = AlarmPhase.Pending,
-            updated = System.currentTimeMillis(), result = "Waiting", receipt = AlarmReceipt(signal)))
+            updated = System.currentTimeMillis(), result = "Waiting",
+            receipt = row.successorReceipt.copy(signal = signal), recoveries = row.recoveries))
         return true
     }
 
@@ -261,6 +298,8 @@ internal class AlarmStore(
         sessions.withAlarmDatabase { db ->
             val row = slot(db, ticket.session) ?: return@withAlarmDatabase
             if (row.ticket == ticket && row.live) write(db, row.copy(receipt = change(row.receipt)))
+            else if (row.successor == ticket) write(db, row.copy(
+                successorReceipt = change(row.successorReceipt)))
         }
     }
 
@@ -289,8 +328,11 @@ internal class AlarmStore(
             if (row.phase != AlarmPhase.Unknown || ticket.id != ticketId || ticket.probe ||
                 row.receipt.claimEventId != eventId || row.receipt.replyEventId != null) return@withAlarmDatabase false
             db.execSQL("UPDATE sessions SET interrupted=0 WHERE id=?", arrayOf(session))
+            val next = row.successor
             write(db, row.copy(phase = AlarmPhase.Cancelled, result = "Discarded by user.",
-                updated = System.currentTimeMillis(), openSettings = false, successor = null))
+                updated = System.currentTimeMillis(), openSettings = false, successor = null,
+                successorReceipt = AlarmReceipt(), recoveries = emptyList()))
+            if (next != null) scheduler.cancel(next)
             true
         }
 
@@ -298,6 +340,10 @@ internal class AlarmStore(
         ticket: AlarmTicket, phase: AlarmPhase, result: String, pendingOnly: Boolean = false,
     ): Boolean = sessions.withAlarmDatabase { db ->
         val row = slot(db, ticket.session)
+        if (row?.successor == ticket && pendingOnly) {
+            write(db, row.copy(successor = null, successorReceipt = AlarmReceipt()))
+            return@withAlarmDatabase true
+        }
         if (row?.ticket != ticket || !row.live || pendingOnly && row.pending == null) return@withAlarmDatabase false
         val now = System.currentTimeMillis()
         val missing = phase == AlarmPhase.Completed && !ticket.probe
@@ -321,22 +367,43 @@ internal class AlarmStore(
         sessions.withAlarmDatabase { db ->
             for (row in slots(db)) {
                 if (promoteSuccessor(db, row)) continue
-                if (row.phase == AlarmPhase.Claimed && row.process != process) {
-                    write(db, row.copy(phase = AlarmPhase.Unknown, updated = System.currentTimeMillis(),
-                        receipt = if (row.ticket?.probe == true) row.receipt else row.receipt.copy(stop = "process-closed"),
-                        result = when {
-                            row.ticket?.probe == true -> AlarmTrial.INTERRUPTED
-                            row.receipt.calls == 0 -> "Rivet closed with no recorded provider request for this alarm."
-                            else -> "Rivet closed before saving the alarm reply. The provider may have billed it."
-                        }))
+                var current = row
+                if (current.phase == AlarmPhase.Claimed && current.process != process) {
+                    current = current.copy(phase = AlarmPhase.Unknown, updated = System.currentTimeMillis(),
+                        receipt = if (current.ticket?.probe == true) current.receipt
+                            else current.receipt.copy(stop = "process-closed"),
+                        result = processClosedResult(current.ticket, current.receipt.calls))
+                    write(db, current)
                 }
-                val ticket = row.pending ?: continue
+                // Keep an armed successor scheduled even while the earlier wake is still
+                // unresolved, and across package replacement/clock changes.
+                current.successor?.let { next ->
+                    if (matches(db, next.permit)) {
+                        val now = System.currentTimeMillis()
+                        val beforeDue = now < next.due
+                        val signal = scheduler.refreshSignal(next, replaceJobs,
+                            restoreDueSignal && !next.probe &&
+                                (replaceJobs || current.successorReceipt.timerAt == null))
+                        if (beforeDue && signal != null && signal != current.successorReceipt.signal &&
+                            System.currentTimeMillis() < next.due) {
+                            current = current.copy(
+                                successorReceipt = current.successorReceipt.copy(signal = signal))
+                            write(db, current)
+                        }
+                    } else {
+                        current = current.copy(successor = null, successorReceipt = AlarmReceipt())
+                        write(db, current)
+                        scheduler.cancel(next)
+                    }
+                }
+                val ticket = current.pending ?: continue
                 if (matches(db, ticket.permit)) {
                     val beforeDue = System.currentTimeMillis() < ticket.due
                     val signal = scheduler.refreshSignal(ticket, replaceJobs,
-                        restoreDueSignal && !ticket.probe && (replaceJobs || row.receipt.timerAt == null))
-                    if (beforeDue && signal != null && signal != row.receipt.signal && System.currentTimeMillis() < ticket.due) {
-                        write(db, row.copy(receipt = row.receipt.copy(signal = signal)))
+                        restoreDueSignal && !ticket.probe && (replaceJobs || current.receipt.timerAt == null))
+                    if (beforeDue && signal != null && signal != current.receipt.signal && System.currentTimeMillis() < ticket.due) {
+                        current = current.copy(receipt = current.receipt.copy(signal = signal))
+                        write(db, current)
                     }
                 } else {
                     revoke(db, ticket.session)

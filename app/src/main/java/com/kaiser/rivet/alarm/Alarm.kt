@@ -63,9 +63,12 @@ internal data class AlarmTicket(
     val timeLabel get() = Instant.ofEpochMilli(due).atZone(ZoneId.of(zone))
         .format(DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX"))
 
-    fun event(at: Long): AgentMessage {
+    fun event(at: Long, previousInterrupted: Boolean = false): AgentMessage {
         val delay = ((at - due) / 1000).coerceAtLeast(0)
-        val text = "AI alarm · $timeLabel · ${delay}s late\n$LANDED$at\n" +
+        val history = if (previousInterrupted)
+            "A previous alarm wake was interrupted before its reply was saved. Its earlier work may be half-done; check before repeating it.\n"
+        else ""
+        val text = "AI alarm · $timeLabel · ${delay}s late\n$LANDED$at\n" + history +
             "If browser tools are available, only public HTTPS text works here. " +
             "No existing tabs or cookies. Report any action needing foreground review.\n" +
             "$NOTE${JsonPrimitive(message)}"
@@ -75,6 +78,17 @@ internal data class AlarmTicket(
 }
 
 internal enum class AlarmPhase { Pending, Claimed, Completed, Blocked, Unknown, Cancelled }
+
+@Serializable
+internal data class AlarmRecovery(
+    val ticket: AlarmTicket,
+    val phase: AlarmPhase,
+    val updated: Long = 0,
+    val result: String = "",
+    val process: String? = null,
+    val receipt: AlarmReceipt = AlarmReceipt(),
+    val openSettings: Boolean = false,
+)
 
 @Serializable
 internal data class AlarmSlot(
@@ -87,9 +101,13 @@ internal data class AlarmSlot(
     val receipt: AlarmReceipt = AlarmReceipt(),
     val openSettings: Boolean = false,
     val successor: AlarmTicket? = null,
+    val successorReceipt: AlarmReceipt = AlarmReceipt(),
+    val recoveries: List<AlarmRecovery> = emptyList(),
 ) {
     val pending get() = ticket?.takeIf { phase == AlarmPhase.Pending }
     val live get() = phase == AlarmPhase.Pending || phase == AlarmPhase.Claimed
+    /** A ticket that is either the slot's pending wake or an armed successor. */
+    fun awaiting(ticket: AlarmTicket) = pending == ticket || successor == ticket
 }
 
 internal fun GoalDocument.alarmStamp(): String =
