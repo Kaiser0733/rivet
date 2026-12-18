@@ -121,10 +121,10 @@ class CommandTreeCapTest {
         assertFalse(reportsMemoryFailure("command exited 1"))
     }
 
-    @Test fun addressSpaceBackstopHasHeadroomAndZeroMeansOff() {
+    @Test fun addressSpaceLimitIsOffForGoAndThePssCapRemainsTheGovernor() {
         assertEquals(0L, addressSpaceLimitBytes(null))
         assertEquals(0L, addressSpaceLimitBytes(0L))
-        assertEquals(896L * 1024 * 1024, addressSpaceLimitBytes(MEMORY_CAP_MIN_BYTES))
-        assertEquals(2_432L * 1024 * 1024, addressSpaceLimitBytes(MEMORY_CAP_MAX_BYTES))
+        assertEquals(0L, addressSpaceLimitBytes(MEMORY_CAP_MIN_BYTES))
+        assertEquals(0L, addressSpaceLimitBytes(MEMORY_CAP_MAX_BYTES))
     }
 }

@@ -19,14 +19,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 // A fast allocator can add a gigabyte between slower PSS samples.
 private const val TREE_POLL_MS = 100L
 
-// The linker maps whole ELF segments. Leave address room even near the
-// virtual backstop; this is not part of the tree's resident memory budget.
-private const val LINKER_MARGIN_BYTES = 128L * 1024 * 1024
-
-internal fun addressSpaceLimitBytes(memoryCapBytes: Long?): Long =
-    memoryCapBytes?.takeIf { it > 0L }?.let {
-        3 * it.coerceAtMost(MEMORY_CAP_MAX_BYTES) + LINKER_MARGIN_BYTES
-    } ?: 0L
+/**
+ * The agent sandbox caps resident memory with the PSS watchdog below. RLIMIT_AS is
+ * deliberately not applied: Go binaries reserve hundreds of MiB to GiB of virtual
+ * address space before main (gh and its git credential helper both exit with
+ * "failed to reserve page summary memory" under the old ~2.4 GiB cap), while their
+ * resident pages stay small and remain governed by the PSS cap. Zero means no rlimit.
+ */
+@Suppress("UNUSED_PARAMETER")
+internal fun addressSpaceLimitBytes(memoryCapBytes: Long?): Long = 0L
 
 internal enum class TreeWatchStop { TooManyChildren, MemoryLimit }
 

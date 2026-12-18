@@ -7,7 +7,6 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -76,14 +75,12 @@ static jintArray start_command(
         int input = open("/dev/null", O_RDONLY);
         if (input < 0 || dup2(input, 0) < 0) _exit(126);
         if (rivet_close_descriptors(capture ? 9 : -1, -1) < 0) _exit(126);
-        if (address_space_limit > 0) {
-            struct rlimit limit;
-            limit.rlim_cur = (rlim_t) address_space_limit;
-            limit.rlim_max = (rlim_t) address_space_limit;
-            // Best effort: kernels that do not enforce RLIMIT_AS still have the
-            // PSS watchdog in the parent.
-            (void) setrlimit(RLIMIT_AS, &limit);
-        }
+        // RLIMIT_AS is intentionally not applied here. Go runtime binaries such as
+        // gh and its git credential helper reserve large virtual address spaces at
+        // startup and fail under the old ~2.4 GiB cap; resident memory is bounded by
+        // the PSS watchdog in the parent instead. The argument remains in the JNI
+        // signature for compatibility and is ignored.
+        (void) address_space_limit;
         if (chdir(cwd_utf8) != 0) _exit(126);
         // No login shell: the launcher passes the complete environment, and a device
         // profile must not replace PATH/HOME with developer or vendor defaults.
