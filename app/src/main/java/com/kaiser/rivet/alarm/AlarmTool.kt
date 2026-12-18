@@ -67,9 +67,6 @@ internal class AlarmTool(
             NAME -> if ("action" in args) arg("action") else "set"
             else -> return immediate("Unknown alarm tool.")
         }
-        if (wake != null && (call.name != NAME || action != "set")) {
-            return immediate("Only setting the next alarm is available during an alarm wake.")
-        }
         val fields = if (call.name == NAME) args.keys - "action" else args.keys
         val saved = alarms.read(permit.session)
         val bound = saved?.permit?.takeIf { it.copy(generation = permit.generation) == permit } ?: permit
@@ -77,17 +74,29 @@ internal class AlarmTool(
         if (action == "list" && fields.isEmpty()) {
             return PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly, validateTarget = current) {
                 val row = alarms.read(permit.session)?.takeIf { it.permit == bound }
-                val ticket = row?.ticket
+                val pending = row?.pending ?: row?.successor
+                val ticket = pending ?: row?.ticket
                 if (ticket == null) reply("No pending alarm.", false)
                 else {
-                    val label = if (row.pending != null) "Pending: ${ticket.id}" else "Last: ${row.phase}"
-                    reply("$label · ${ticket.timeLabel} · ${row.result}${row.receipt.describe(ticket.due)}", false)
+                    val label = if (pending != null) "Pending: ${ticket.id}" else "Last: ${row?.phase}"
+                    val detail = when {
+                        row?.pending != null -> row.receipt.describe(ticket.due)
+                        row?.successor != null -> row.successorReceipt.describe(ticket.due)
+                        else -> row?.receipt?.describe(ticket.due).orEmpty()
+                    }
+                    val state = when {
+                        row?.pending != null -> row.result
+                        row?.successor != null -> "Waiting"
+                        else -> row?.result.orEmpty()
+                    }
+                    reply("$label · ${ticket.timeLabel} · $state$detail", false)
                 }
             }
         }
         val cancel = action == "cancel"
         val ticket = if (cancel && fields == setOf("id")) {
-            saved?.pending?.takeIf { arg("id") == it.id } ?: return immediate("No matching pending alarm.")
+            (saved?.pending ?: saved?.successor)?.takeIf { arg("id") == it.id }
+                ?: return immediate("No matching pending alarm.")
         } else {
             val time = arg("time")
             val note = arg("message")

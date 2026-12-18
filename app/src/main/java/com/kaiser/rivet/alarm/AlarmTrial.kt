@@ -185,7 +185,7 @@ internal object AlarmTrial {
         override suspend fun testConnection() = TestResult(false, "Local check")
         override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
                                          onDelta: (String) -> Unit): AgentResponse {
-            check(!replied && request.tools.isEmpty() && request.model == config.model)
+            check(!replied && request.model == config.model)
             check(request.messages.count { it.provenance == MessageProvenance.Observation && NOTE in it.text } == 1)
             replied = true
             return AgentResponse(text = REPLY)

@@ -70,11 +70,14 @@ class AlarmOsBoundaryTest {
                     val note = request.messages.single { it.provenance == MessageProvenance.Observation &&
                         "Read notebook Q7" in it.text }
                     assertTrue("late" in note.text)
-                    assertFalse(request.tools.any { it.name == "termux_command" })
-                    assertEquals(setOf("browser_open", "browser_read", "browser_find", "browser_status", "browser_close"),
-                        request.tools.map { it.name }.filter { it.startsWith("browser_") }.toSet())
-                    assertTrue(request.tools.any { it.name == AlarmTool.NAME })
-                    assertFalse(request.tools.any { it.name in setOf("list_alarms", "cancel_alarm", "phone_shot", "spawn_process") })
+                    val names = request.tools.map { it.name }.toSet()
+                    assertTrue("termux_command" in names)
+                    assertTrue(names.containsAll(setOf("browser_open", "browser_click", "browser_type", "browser_shot", "browser_eval")))
+                    assertTrue(names.containsAll(setOf("set_alarm", "list_alarms", "cancel_alarm")))
+                    assertTrue(names.containsAll(setOf("phone_shot", "open_app")))
+                    assertTrue(names.any { it.startsWith("browser_") })
+                    assertEquals(com.kaiser.rivet.browser.BrowserTools.definitions.map { it.name }.toSet(),
+                        names.filter { it.startsWith("browser_") }.toSet())
                     AgentResponse("Reply from background")
                 }
                 else -> error("unexpected extra request")

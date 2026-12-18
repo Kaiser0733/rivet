@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ComposerProjectScope
+import com.kaiser.rivet.browser.BrowserRuntime
+import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.ReaderService
 import com.kaiser.rivet.browser.WakeReader
 import com.kaiser.rivet.chat.ProviderRuntimeResult
@@ -42,12 +44,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -106,9 +110,11 @@ class AlarmPlanProjectTest {
         check(http.interceptors.first() === local)
         val public = Interceptor { chain ->
             val request = chain.request()
-            check(request.method == "GET" && request.url.toString() == "https://example.org/research")
+            // Fragments never travel on the wire; normalize the intercepted URL before comparing.
+            val target = request.url.newBuilder().fragment(null).build().toString()
+            check(request.method == "GET" && target == "https://example.org/research")
             check(request.header("Cookie") == null && request.header("Authorization") == null)
-            publicGets += request.url.toString()
+            publicGets += target
             Response.Builder().protocol(Protocol.HTTP_1_1).code(200).request(request).message("Test")
                 .body("PUBLIC_FIXTURE_621".toResponseBody("text/plain".toMediaType())).build()
         }
@@ -273,7 +279,14 @@ class AlarmPlanProjectTest {
                         }
                         assertEquals(AlarmPhase.Completed, alarms.read(id)?.phase)
                         val wake = post()
-                        assertEquals(listOf(AlarmTool.NAME), tools(wake).filter { it in definitions })
+                        assertTrue(tools(wake).containsAll(definitions))
+                        val normalTools = Json.encodeToString(JsonElement.serializer(), before.getValue("tools"))
+                            .encodeToByteArray()
+                        val wakeTools = Json.encodeToString(JsonElement.serializer(), wake.getValue("tools"))
+                            .encodeToByteArray()
+                        assertArrayEquals("wake tools must equal the normal turn's tools byte for byte",
+                            normalTools, wakeTools)
+                        println("HB_MOVED_WAKE_TOOLS_BYTES=${wakeTools.size}")
                         assertTrue("Check the notebook" in wake.toString())
                         assertTrue("HIDDEN_77" in cold.sessions.load(id).messages.toString())
                     } finally {
@@ -390,37 +403,63 @@ class AlarmPlanProjectTest {
                 Scenario.LostGrant -> app.contentResolver.releasePersistableUriPermission(tree, access)
             }
             val ticket = armed.makeDue(cold.sessions)
+            // Full BrowserTools use BrowserSession's own ReaderService client; point this
+            // fixture's session at the test-intercepted reader so the public reader path stays offline.
+            BrowserSession::class.java.getDeclaredField("readerService").apply { isAccessible = true }
+                .set(BrowserRuntime.forProject(app, null, tree.toString()), WakeReader.service)
             val launches = mutableListOf<String>()
             val checkingShell = case == Scenario.Shell || case == Scenario.RoutineShell
             if (checkingShell) {
-                if (case == Scenario.RoutineShell) response(
-                    """{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"public","name":"browser_open","arguments":"{\"url\":\"https://example.org/research#results\",\"mode\":\"reader\"}"}}""")
-                else response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"inspect","name":"list_processes","arguments":"{}"}}""")
+                if (case == Scenario.RoutineShell) {
+                    response(
+                        """{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"public","name":"browser_open","arguments":"{\"url\":\"https://example.org/research#results\",\"mode\":\"reader\"}"}}""")
+                    response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"status","name":"browser_status","arguments":"{}"}}""")
+                } else response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"inspect","name":"list_processes","arguments":"{}"}}""")
                 response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"shell","name":"run_command","arguments":"{\"command\":\"pwd\"}"}}""")
             } else response("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"read","name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}""")
             response("""{"type":"response.output_text.delta","delta":"Read complete"}""")
             withTimeout(15_000) {
-                repeat(2) {
+                if (case == Scenario.Shell) {
+                    val work = async {
+                        runAlarm(app, ticket.id, ticket.jobId, cold, { true }) {
+                            ChatViewModel(app, cold.sessions, source, ::providerClient, runRegistry = cold, alarmRunner = true)
+                                .also { observeCommands(it, launches) }
+                        }
+                    }
+                    val approval = withTimeout(10_000) { cold.approvals.pending.first { it != null } }!!
+                    assertEquals("run_command", approval.call.name)
+                    assertTrue(cold.approvals.resolve(approval.approvalToken, approved = false))
+                    assertFalse(work.await())
                     assertFalse(runAlarm(app, ticket.id, ticket.jobId, cold, { true }) {
                         ChatViewModel(app, cold.sessions, source, ::providerClient, runRegistry = cold, alarmRunner = true)
-                            .also { if (checkingShell) observeCommands(it, launches) }
+                            .also { observeCommands(it, launches) }
                     })
+                } else {
+                    repeat(2) {
+                        assertFalse(runAlarm(app, ticket.id, ticket.jobId, cold, { true }) {
+                            ChatViewModel(app, cold.sessions, source, ::providerClient, runRegistry = cold, alarmRunner = true)
+                                .also { if (checkingShell) observeCommands(it, launches) }
+                        })
+                    }
                 }
             }
             val receipt = checkNotNull(AlarmStore(app, cold.sessions).read(id))
             if (checkingShell) {
-                assertEquals(if (case == Scenario.Shell) 4 else 5, host.requestCount)
-                assertEquals(if (case == Scenario.Shell) AlarmPhase.Unknown else AlarmPhase.Completed, receipt.phase)
+                assertEquals(if (case == Scenario.RoutineShell) 6 else 5, host.requestCount)
+                assertEquals(AlarmPhase.Completed, receipt.phase)
                 val results = cold.sessions.load(id).messages.flatMap { it.toolResults }.associateBy { it.callId }
                 val inspect = results.getValue(if (case == Scenario.RoutineShell) "public" else "inspect")
                 val shell = results.getValue("shell")
                 if (case == Scenario.Shell) {
                     assertTrue(inspect.content, !inspect.error && "processes" in inspect.content)
-                    assertTrue(shell.content, shell.error && "alarm_review_required" in shell.content)
+                    assertTrue(shell.content, shell.error && "denied" in shell.content)
                     assertTrue(launches.isEmpty())
                 } else {
                     assertTrue(inspect.content, !inspect.error && "PUBLIC_FIXTURE_621" in inspect.content)
                     assertEquals(listOf("https://example.org/research"), publicGets)
+                    val status = results.getValue("status")
+                    assertTrue(status.content, !status.error && "\"alive\":" in status.content &&
+                        "\"tier\":" in status.content)
                     assertTrue(shell.content, !shell.error && "command-ok" in shell.content)
                     assertEquals(1, launches.size)
                 }
@@ -442,21 +481,21 @@ class AlarmPlanProjectTest {
             assertTrue(bodies.all { "background" !in it && "max_output_tokens" !in it &&
                 it["model"]?.jsonPrimitive?.content == plan.model })
             val tools = bodies[2].getValue("tools").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content }
-            assertTrue("read_file" in tools && AlarmTool.NAME in tools)
-            assertTrue("list_alarms" !in tools && "cancel_alarm" !in tools)
-            fun alarm(body: JsonObject) = body.getValue("tools").jsonArray.single {
-                it.jsonObject.getValue("name").jsonPrimitive.content == AlarmTool.NAME
-            }
-            assertEquals(alarm(bodies[0]), alarm(bodies[2]))
+            assertTrue("read_file" in tools && tools.containsAll(setOf("set_alarm", "list_alarms", "cancel_alarm")))
+            val normalTools = Json.encodeToString(JsonElement.serializer(), bodies[0].getValue("tools"))
+                .encodeToByteArray()
+            val wakeTools = Json.encodeToString(JsonElement.serializer(), bodies[2].getValue("tools"))
+                .encodeToByteArray()
+            assertArrayEquals("wake tools must equal the normal turn's tools byte for byte",
+                normalTools, wakeTools)
+            println("HB_READ_WAKE_TOOLS_BYTES=${wakeTools.size}")
             assertEquals(bodies[2]["tools"], bodies[3]["tools"])
             val commands = setOf("run_command", "termux_command", "list_processes", "process_output")
             fun shell(body: JsonObject) = body.getValue("tools").jsonArray.filter {
                 it.jsonObject.getValue("name").jsonPrimitive.content in commands
             }
             assertEquals(commands.size, shell(bodies.first()).size)
-            assertEquals(shell(bodies.first()).filterNot {
-                it.jsonObject.getValue("name").jsonPrimitive.content == "termux_command"
-            }, shell(bodies[2]))
+            assertEquals(shell(bodies.first()), shell(bodies[2]))
             assertTrue("Not a new user request or approval" in bodies[2].toString())
             assertTrue(bodies.take(3).none { "NEW_STATUS_482" in it.toString() })
             assertTrue("NEW_STATUS_482" in bodies[3].toString())

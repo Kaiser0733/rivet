@@ -135,12 +135,18 @@ class AlarmDeliveryTest {
     }
 
     private fun fixture(withGoal: Boolean = false, newGoalRounds: Int? = null,
+                        autonomy: AutonomyMode? = null,
                         block: suspend Fixture.() -> Unit) = runBlocking<Unit> {
         Dispatchers.setMain(Dispatchers.Unconfined)
-        val holder = Fixture(RuntimeEnvironment.getApplication())
+        val app = RuntimeEnvironment.getApplication()
+        val settings = AutonomyStore(app)
+        val previous = if (autonomy != null) settings.mode.first() else null
+        if (autonomy != null) settings.setMode(autonomy)
+        val holder = Fixture(app)
         try {
             withTimeout(30_000) { holder.arm(withGoal, newGoalRounds); holder.block() }
         } finally {
+            if (previous != null) settings.setMode(previous)
             holder.dispose()
             Dispatchers.resetMain()
         }
@@ -183,44 +189,89 @@ class AlarmDeliveryTest {
             assertEquals(1, wake.messages.count { it.provenance == MessageProvenance.Observation &&
                 it.text.contains("AI alarm") && it.text.contains("Check the notebook") })
             assertTrue(wake.tools.any { it.name == AlarmTool.NAME })
-            assertTrue(wake.tools.none { it.name == "phone_shot" ||
-                it.name == "spawn_subagent" || it.name == "open_app" })
+            assertEquals(calls[0].tools, wake.tools)
         } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
     }
 
-    @Test fun coldWakeUsesAnEmptyPrivateReaderInsteadOfTakingTheForegroundTab() = fixture {
+    @Test fun coldWakeUsesFullNormalBrowserToolsAndNormalStatus() = fixture {
         ticket = ticket.makeDue(db, late = 4_000)
         val cold = SessionRunRegistry(app)
         try {
             reply = {
                 if (calls.size == 3) AgentResponse(toolCalls = listOf(
                     AgentToolCall("status", "browser_status", "{}"),
-                    AgentToolCall("read", "browser_read", "{}"),
-                    AgentToolCall("tap", "browser_click", """{"text":"Post"}"""),
-                    AgentToolCall("auth", "browser_open", """{"url":"https://example.org/login"}"""),
-                )) else AgentResponse("No public page open.")
+                    AgentToolCall("reset", "browser_reset", """{"reopen":false}"""),
+                )) else AgentResponse("Browser checked.")
             }
             assertFalse(run(runs = cold))
-            val wake = calls[2].tools
-            assertEquals(setOf("browser_open", "browser_read", "browser_find", "browser_status", "browser_close"),
-                wake.map { it.name }.filter { it.startsWith("browser_") }.toSet())
-            val open = wake.single { it.name == "browser_open" }
-            assertFalse(open.parameters.toString().contains("visual"))
-            assertTrue(open.description.contains("public HTTPS"))
-            assertFalse(wake.any { it.name == "run_command" })
+            val wake = calls[2]
+            assertEquals(calls[0].tools, wake.tools)
+            assertEquals(com.kaiser.rivet.browser.BrowserTools.definitions.map { it.name }.toSet(),
+                wake.tools.map { it.name }.filter { it.startsWith("browser_") }.toSet())
             val results = calls.last().messages.flatMap { it.toolResults }.associateBy { it.callId }
             val status = results.getValue("status")
-            assertTrue(status.content, !status.error && "reader" in status.content && "page_ready" in status.content)
-            assertTrue("browser_not_open" in results.getValue("read").content)
-            for (key in listOf("tap", "auth")) {
-                val blocked = results.getValue(key)
-                assertTrue(blocked.content, blocked.error && "browser_foreground_required" in blocked.content)
-            }
+            assertTrue(status.content, !status.error && "\"alive\":" in status.content &&
+                "\"tier\":" in status.content)
+            val reset = results.getValue("reset")
+            assertTrue(reset.content, !reset.error && "browser_foreground_required" !in reset.content)
             assertEquals(4, calls.size)
         } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
     }
 
-    @Test fun offscreenTermuxPausesWithResumeAndASecondSystemCallbackDoesNotSend() = fixture {
+    @Test fun wakeToolsMatchNormalTurnToolsByteForByte() = fixture {
+        ticket = ticket.makeDue(db)
+        assertFalse(run())
+        fun wireTools(request: AgentRequest): ByteArray = kotlinx.serialization.json.Json.encodeToString(
+            kotlinx.serialization.json.JsonArray.serializer(),
+            kotlinx.serialization.json.JsonArray(request.tools.map { tool ->
+                kotlinx.serialization.json.buildJsonObject {
+                    put("name", kotlinx.serialization.json.JsonPrimitive(tool.name))
+                    put("description", kotlinx.serialization.json.JsonPrimitive(tool.description))
+                    put("parameters", tool.parameters)
+                    put("guidance", kotlinx.serialization.json.JsonPrimitive(tool.guidance))
+                }
+            })).toByteArray()
+        val normal = wireTools(calls[0])
+        val wake = wireTools(calls[2])
+        assertArrayEquals("wake tools must equal normal-turn tools byte for byte", normal, wake)
+        assertEquals(calls[0].tools, calls[2].tools)
+        println("HB_WAKE_TOOLS_BYTES=${wake.size}")
+    }
+
+    @Test fun wakeCanListAndCancelItsStagedSuccessor() = fixture {
+        ticket = ticket.makeDue(db)
+        val args = """{"time":"1hr","message":"follow up"}"""
+        lateinit var next: AlarmTicket
+        reply = { request ->
+            when (calls.size) {
+                3 -> AgentResponse(toolCalls = listOf(AgentToolCall("next", AlarmTool.NAME, args)))
+                4 -> {
+                    next = checkNotNull(alarms.read(ticket.session)?.successor)
+                    assertTrue(request.tools.any { it.name == AlarmTool.NAME })
+                    AgentResponse(toolCalls = listOf(
+                        AgentToolCall("list", "list_alarms", "{}"),
+                        AgentToolCall("cancel", "cancel_alarm", """{"id":"${next.id}"}"""),
+                    ))
+                }
+                5 -> {
+                    val results = request.messages.flatMap { it.toolResults }.associateBy { it.callId }
+                    assertTrue(results.getValue("list").content,
+                        "Pending:" in results.getValue("list").content && next.id in results.getValue("list").content)
+                    assertFalse(results.getValue("cancel").error)
+                    assertTrue("canceled" in results.getValue("cancel").content)
+                    AgentResponse("Successor canceled.")
+                }
+                else -> error("unexpected call")
+            }
+        }
+        assertFalse(run())
+        assertNull(alarms.read(ticket.session)?.successor)
+        assertTrue(alarms.pending().isEmpty())
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        assertEquals(5, calls.size)
+    }
+
+    @Test fun wakeOffersAndAttemptsTermuxCommandLikeANormalTurn() = fixture(autonomy = AutonomyMode.Yolo) {
         ticket = ticket.makeDue(db)
         reply = {
             if (calls.size == 3) AgentResponse(toolCalls = listOf(
@@ -229,38 +280,13 @@ class AlarmDeliveryTest {
         }
         assertFalse(run())
         assertNull(registry.approvals.pending.value)
-        assertTrue(calls[2].tools.none { it.name == "termux_command" })
+        assertEquals(calls[0].tools, calls[2].tools)
+        assertTrue(calls[2].tools.any { it.name == "termux_command" })
         val result = db.load(ticket.session).messages.flatMap { it.toolResults }.single { it.callId == "terminal" }
-        assertTrue(result.content, result.error && "alarm_review_required" in result.content)
-        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
-        val blocked = vm.uiState.value
-        assertEquals("ResumeAlarm", blocked.errorAction?.name)
-        assertTrue(blocked.errorDetails.orEmpty(), "AlarmApprovalDeferred" in blocked.errorDetails.orEmpty())
-        assertFalse(run())
-        assertEquals(3, calls.size)
-        val foreground = app as com.kaiser.rivet.RivetApplication
-        try {
-            foreground.phoneCapture.rivetResumed = true
-            reply = {
-                if (calls.size == 4) AgentResponse(toolCalls = listOf(
-                    AgentToolCall("terminal-after-review", "termux_command", """{"command":"pwd"}"""),
-                )) else AgentResponse("No command ran.")
-            }
-            vm.retryVisibleFailure(blocked)
-            val approval = vm.uiState.first { it.pendingApproval != null }.pendingApproval!!
-            assertTrue(calls.last().tools.any { it.name == "termux_command" })
-            assertEquals("terminal-after-review", approval.call.id)
-            assertEquals(4, calls.size)
-            vm.deny(approval.approvalToken)
-            vm.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "No command ran." }
-            assertEquals(5, calls.size)
-            val rows = db.load(ticket.session).messages
-            assertEquals(1, rows.count { it.internalContext?.kind == ALARM_CONTEXT })
-            val denied = rows.flatMap { it.toolResults }.single { it.callId == "terminal-after-review" }
-            assertTrue(denied.content, denied.error && "denied" in denied.content)
-        } finally {
-            foreground.phoneCapture.rivetResumed = false
-        }
+        assertTrue(result.content, "alarm_review_required" !in result.content &&
+            "AlarmApprovalDeferred" !in result.content)
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        assertEquals(4, calls.size)
     }
 
     @Test fun modelKnowsWhenAndroidAcceptedTheExactTimer() = fixture {
@@ -698,8 +724,7 @@ class AlarmDeliveryTest {
             val resume = calls.last()
             assertEquals(1, resume.messages.count { it.provenance == MessageProvenance.Observation && "AI alarm" in it.text })
             assertEquals(1, resume.messages.flatMap { it.toolResults }.count { it.callId == "seen" })
-            assertTrue(resume.tools.any { it.name == AlarmTool.NAME })
-            assertTrue(resume.tools.none { it.name == "phone_shot" })
+            assertEquals(calls[0].tools, resume.tools)
         }
         assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
         val restored = db.load(ticket.session).messages

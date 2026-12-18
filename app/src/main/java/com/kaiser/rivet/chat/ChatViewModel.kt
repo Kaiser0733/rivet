@@ -99,7 +99,6 @@ import com.kaiser.rivet.browser.BrowserBookmarkPath
 import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserTools
-import com.kaiser.rivet.browser.WakeBrowser
 import com.kaiser.rivet.provider.EndpointCatalog
 import com.kaiser.rivet.agent.SpendAccounting
 import com.kaiser.rivet.agent.SlashCommands
@@ -3687,8 +3686,7 @@ class ChatViewModel internal constructor(
                 providerSource.observeVision(client, snapshot.config)
                 fun visionSupport() = (client as? OpenAiCompatibleClient)?.visionSupport(snapshot.config.model)
                     ?: VisionCapability.assess(snapshot.config)
-                val runPool = if (alarm != null) SubagentPoolState() else
-                    turnSupport("worker settings") { subagentPoolStore.state.first() } ?: SubagentPoolState()
+                val runPool = turnSupport("worker settings") { subagentPoolStore.state.first() } ?: SubagentPoolState()
                 _subagentPool.value = runPool
                 turnToken = if (alarm != null) managedProcesses.startTurn(null, owner.sessionDisplayName,
                     stop = { stopRun(owner) }, pause = { pauseRun(owner, it) })
@@ -3786,11 +3784,10 @@ class ChatViewModel internal constructor(
                 } else null
                 val externalTurnId = UUID.randomUUID().toString()
                 val builtIn = browserRouter.current.value.builtIn
-                val runBrowser = if (!builtIn || chatOnly || alarm != null) null else turnSupport("browser setup") {
+                val runBrowser = if (!builtIn || chatOnly) null else turnSupport("browser setup") {
                     val browserProject = workspaceId ?: projectId.takeUnless { lostProject }
                     browserFor(browserProject).also { it.bindProject(browserProject ?: "unbound") }
                 }
-                val wakeBrowser = if (builtIn && !chatOnly && alarm?.probe == false) WakeBrowser(browserRouter) else null
                 fun browserWithFiles(inbox: File?) = runBrowser?.let {
                     BrowserTools(it, getApplication<Application>(), workspace, inbox, externalTurnId)
                 }
@@ -3872,7 +3869,7 @@ class ChatViewModel internal constructor(
                         it.beginTurn(workspaceId, currentSessionRun()?.takeIf { run -> run.workspaceId == workspaceId }?.id, sessionId)
                     }
                 }
-                val phone = if (chatOnly || alarm != null || snapshot.config.type == ProviderType.Local) null else turnSupport("phone tools") {
+                val phone = if (chatOnly || snapshot.config.type == ProviderType.Local) null else turnSupport("phone tools") {
                     PhoneIntents(
                         app = getApplication<Application>(),
                         resolveFile = { rawPath -> resolvePhoneFile(rawPath, workspace) },
@@ -3972,17 +3969,12 @@ class ChatViewModel internal constructor(
                 val effectsVerified = !retryingInterrupted || if (usesProjectJournal) {
                     currentSessionRun()?.ownsActionJournal == true
                 } else localReceipts?.ownsActionJournal == true
-                var wakeNeedsReview = false
                 val actionAuthority = ActionAuthority(ownsLiveRun, ::dataScopeIsCurrent,
                     canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true,
                     unavailableToolCode = { name ->
                         when {
                             !builtIn && (name.startsWith("browser_") || name == "open_url" || name == "phone_shot") ->
                                 "browser_manual_only"
-                            alarm?.probe == false && (name in BrowserTools.NAMES || name == "open_url" ||
-                                name == "phone_shot") -> "browser_foreground_required"
-                            alarm?.probe == false && !chatOnly && snapshot.config.type != ProviderType.Local &&
-                                name == "termux_command" -> "alarm_review_required".also { wakeNeedsReview = true }
                             else -> "unknown_tool"
                         }
                     })
@@ -3998,12 +3990,8 @@ class ChatViewModel internal constructor(
                     val expected = capturedGrants[id] ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("grant_missing")
                     return grantedFolders.resolve(id, write, expected.grant.treeUri, expected.revision)
                 }
-                fun canReviewAlarm() = alarm != null &&
-                    (getApplication<Application>() as? RivetApplication)?.phoneCapture?.rivetResumed == true &&
-                    runRegistry.viewedOwner(alarm.session) === owner
-                val wakeTermux = alarm?.probe == false && !chatOnly && snapshot.config.type != ProviderType.Local
-                val prepareTermux = if (phone != null || wakeTermux) {
-                    { call: AgentToolCall -> termuxBridge.prepare(call, workspace, wakeTermux) { id -> liveGrant(id, write = true) } }
+                val prepareTermux = if (phone != null) {
+                    { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
                 } else null
                 val capture = if (!builtIn || phone == null) null else turnSupport("phone capture") {
                     (getApplication<Application>() as? RivetApplication)?.phoneCapture
@@ -4141,7 +4129,7 @@ class ChatViewModel internal constructor(
                 var supervisorCollector: Job? = null
                 var completedCoordinator = false
                 if (workspaceId != null && workspace != null && checkpoints != null &&
-                    !chatOnly && alarm == null && (!builtIn || browserTools != null)) {
+                    !chatOnly && (!builtIn || browserTools != null)) {
                     turnSupport("worker supervisor") {
                         val scopeJob = SupervisorJob(viewModelScope.coroutineContext[Job])
                         supervisorScopeJob = scopeJob
@@ -4207,16 +4195,8 @@ class ChatViewModel internal constructor(
                     else AgentToolExecutor.definitions.filter { it.name == "read_file" }
                 } else turnFileTools(workspace != null)
                 val tools = if (localToolBlock != null) emptyList() else
-                    (when {
-                        wakeBrowser != null -> WakeBrowser.definitions
-                        browserTools != null -> BrowserTools.definitions
-                        else -> emptyList()
-                    }) +
-                    workspaceTools + (when {
-                        phone != null -> phoneTools(builtIn)
-                        wakeTermux && canReviewAlarm() -> phoneTools(builtIn).filter { it.name == "termux_command" }
-                        else -> emptyList()
-                    }) +
+                    (if (browserTools != null) BrowserTools.definitions else emptyList()) +
+                    workspaceTools + (if (phone != null) phoneTools(builtIn) else emptyList()) +
                     (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
                     (if (!restrictedHistory && sessions != null) listOf(ArchiveRecall.definition) else emptyList()) +
                     (if (!restrictedHistory && sessionId != null) listOf(GoalTool.definition) else emptyList())
@@ -4224,26 +4204,28 @@ class ChatViewModel internal constructor(
                 // together exceed the JVM method limit, even before Android dexing.
                 val executeCoordinator: suspend () -> Unit = execute@{
                     val alarmStore = modelAlarms
-                    val alarmTool = if (alarm != null && !alarm.probe &&
-                        alarmStore != null && liveScope != null && !chatOnly) {
+                    val alarmToolAllowed = alarmStore != null && sessionId != null && alarmScope &&
+                        !chatOnly && liveScope != null && currentCloud &&
+                        snapshot.config.type != ProviderType.Local && snapshot.apiKey.isNotBlank() &&
+                        (snapshot.config.type != ProviderType.ChatGptPlan || snapshot.config.nativePlan) &&
+                        providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey) &&
+                        (alarm != null || (!retryingInterrupted && !starterOpening))
+                    val alarmTool = if (alarm != null && alarmToolAllowed) {
                         val goal = owner.value.goal.ownedBy(sessionId)
                         val round = alarm.round
+                        val currentRound = round ?: goal?.roundsStarted
                         if (goal != null && (goal.id == null || goal.state != GoalState.Active ||
-                                round == null || round >= goal.maxRounds)) null
-                        else AlarmTool(alarm.permit, liveScope.stamp, goal?.alarmStamp(),
-                            round?.plus(1), alarmStore, promptSecrets, wake = alarm) {
+                                currentRound == null || currentRound >= goal.maxRounds)) null
+                        else AlarmTool(alarm.permit, liveScope!!.stamp, goal?.alarmStamp(),
+                            round?.plus(1) ?: goal?.roundsStarted?.plus(1), alarmStore!!, promptSecrets, wake = alarm) {
                             val currentGoal = owner.value.goal.ownedBy(sessionId)
                             ownsLiveRun() && currentGoal?.alarmStamp() == goal?.alarmStamp() &&
-                                currentGoal?.roundsStarted == round && readAutonomyMode() == alarm.permit.mode &&
+                                currentGoal?.roundsStarted == currentRound && readAutonomyMode() == alarm.permit.mode &&
                                 sessions?.userPrompt(alarm.session)?.revision() == alarm.permit.prompt &&
                                 owner.goalCommandRevision == revision && owner.pendingGoalChanges == 0 &&
                                 providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey)
                         }
-                    } else if (alarm == null && alarmStore != null && sessionId != null && alarmScope &&
-                        !chatOnly && !retryingInterrupted && !starterOpening && liveScope != null && currentCloud &&
-                        snapshot.config.type != ProviderType.Local && snapshot.apiKey.isNotBlank() &&
-                        (snapshot.config.type != ProviderType.ChatGptPlan || snapshot.config.nativePlan) &&
-                        providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey)) {
+                    } else if (alarm == null && alarmToolAllowed) {
                         val selection = SessionModelSelection(admittedProvider.providerId, admittedProvider.modelId)
                         val permit = AlarmPermit(sessionId, admittedProvider, workspaceId, choice.revision(), turnAutonomy)
                         // The tool menu precedes commitGoalRound. Count this reserved round now,
@@ -4269,14 +4251,9 @@ class ChatViewModel internal constructor(
                                 providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey)
                         }
                     } else null
-                    val selectedTools = when {
-                        alarm?.probe == true -> emptyList()
-                        alarm != null -> tools.filter { it.name in unattendedTools || it.name in BrowserTools.NAMES } +
-                            AlarmTool.definitions.filter { alarmTool != null && it.name == AlarmTool.NAME }
-                        else -> tools + listOfNotNull(
-                            PluginRegistry.definition.takeIf { pick?.tool == true && executor != null },
-                        ) + if (alarmTool == null) emptyList() else AlarmTool.definitions
-                    }
+                    val selectedTools = tools + listOfNotNull(
+                        PluginRegistry.definition.takeIf { pick?.tool == true && executor != null },
+                    ) + if (alarmTool == null) emptyList() else AlarmTool.definitions
                     val composed = PromptComposition.build(snapshot.config, workspaceId != null, selectedTools, choice)
                     if (pick?.tool == true && composed.tools.none { it.name == PluginRegistry.TOOL }) {
                         failBeforeStart("Plugin not supported by this model. Nothing was sent.", wasInterrupted)
@@ -4530,7 +4507,6 @@ class ChatViewModel internal constructor(
                         advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
                             PromptComposition.profile(snapshot.config) == PromptProfile.Guided,
                         requestModel = request@{ messages, _, onText ->
-                            if (wakeNeedsReview) throw AlarmApprovalDeferred()
                             if (recalledAnswer != null) {
                                 val goal = owner.value.goal.ownedBy(sessionId)
                                     ?.takeIf { ArchiveRecall.asksForGoal(prompt) }?.statusLine()
@@ -4658,7 +4634,6 @@ class ChatViewModel internal constructor(
                                         summary = "Searched the conversation archive")
                                 }
                             } else subagentTools?.prepare(call)
-                                ?: wakeBrowser?.prepare(call)
                                 ?: browserTools?.prepare(
                                     call = call,
                                     owner = RunCheckpointGate.COORDINATOR,
@@ -4693,10 +4668,6 @@ class ChatViewModel internal constructor(
                             }
                         },
                         requestApproval = { request ->
-                            if (alarm != null && !canReviewAlarm()) {
-                                wakeNeedsReview = true
-                                throw com.kaiser.rivet.agent.ApprovalUnavailable("alarm_review_required")
-                            }
                             val projectName = current.projectName?.takeIf { request.call.name == "remember" }
                             val title = listOfNotNull(owner.sessionDisplayName, projectName).joinToString(" · ")
                             approvals.await(request.copy(sessionId = sessionId, sessionTitle = title), owner)
@@ -6035,11 +6006,6 @@ class ChatViewModel internal constructor(
 
     companion object {
         private val goalChanges = Mutex()
-        private val unattendedTools = setOf(
-            "git_status", "git_diff", "list_directory", "read_file", "search_files", "read_tool_output",
-            "write_file", "apply_patch", "create_file", "create_directory", "run_command", "present",
-            "download_file", "termux_command", "list_processes", "process_output", GoalTool.NAME,
-        )
 
         internal fun forAlarm(app: Application, registry: SessionRunRegistry, ticket: AlarmTicket): ChatViewModel {
             if (ticket.probe) {
