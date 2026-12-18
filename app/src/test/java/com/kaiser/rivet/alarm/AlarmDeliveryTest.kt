@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalState
@@ -441,6 +442,70 @@ class AlarmDeliveryTest {
             reopened.scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
+
+    @Test fun coldProcessLossRetainsSavedToolWorkAndResumeCannotRearmWithANewCallId() = fixture {
+        ticket = ticket.makeDue(db)
+        dispose()
+        val landed = System.currentTimeMillis()
+        val wake = ticket.event(landed)
+        val previous = db.load(ticket.session).messages
+        val review = AgentToolCall("read-notebook", "browser_status", "{}")
+        val completedTool = AgentToolResult(review.id, review.name,
+            """{"browser":"open"}""", summary = "Checked notebook")
+        db.save(previous + wake, interrupted = true, ticket.session, alarm = ticket)
+        db.save(previous + wake + AgentMessage.assistant("", listOf(review)) +
+            AgentMessage.tools(listOf(completedTool)), interrupted = true, ticket.session)
+        alarms.trace(ticket) { receipt -> receipt.provider(false, landed).provider(true, landed)
+            .provider(false, landed) }
+        // The old owner cannot run its cancellation/final-reply callbacks after process death.
+        db.withAlarmDatabase { sql ->
+            val row = checkNotNull(alarmsRunningRowForTest(sql, ticket.session))
+            val value = kotlinx.serialization.json.Json.encodeToString(
+                AlarmSlot.serializer(), row.copy(process = "fixture-old-process"))
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${ticket.session}"))
+        }
+        val reopened = SessionRunRegistry(app)
+        val chat = ChatViewModel(app, reopened.sessions, source, { _, _ -> this }, runRegistry = reopened)
+        try {
+            val row = chat.uiState.first { it.ready && !it.projectLoading && it.errorAction?.name == "ResumeAlarm" }
+            assertEquals("Completed tool steps were saved, but no final reply was saved.", row.error)
+            assertTrue(row.errorDetails.orEmpty(),
+                "Rivet closed before saving the alarm reply." in row.errorDetails.orEmpty())
+            assertEquals(2, calls.size)
+            val originalAlarm = previous.flatMap { it.toolCalls }.single { it.name == AlarmTool.NAME }
+            val retry = originalAlarm.copy(id = "fresh-call-id-same-alarm")
+            reply = { request ->
+                assertFalse(request.tools.any { it.name == AlarmTool.NAME })
+                if (calls.size == 3) {
+                    assertTrue(request.messages.flatMap { it.toolResults }.any { it == completedTool })
+                    AgentResponse(toolCalls = listOf(retry))
+                } else {
+                    val prior = request.messages.flatMap { it.toolResults }.single { it.callId == retry.id }
+                    assertTrue(prior.toString(), prior.error)
+                    AgentResponse("The saved notebook check is complete.")
+                }
+            }
+            chat.retryVisibleFailure(row)
+            chat.retryVisibleFailure(row)
+            chat.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "The saved notebook check is complete." }
+            reopened.activeRuns.first { it.isEmpty() }
+            assertEquals(4, calls.size)
+            assertTrue(alarms.pending().isEmpty())
+            val after = db.load(ticket.session).messages
+            assertEquals(1, after.flatMap { it.toolResults }.count { it == completedTool })
+            assertEquals(1, after.flatMap { it.toolResults }.count { it.name == AlarmTool.NAME && !it.error })
+            assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        } finally {
+            chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            reopened.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    private fun alarmsRunningRowForTest(sql: android.database.sqlite.SQLiteDatabase, session: String): AlarmSlot? =
+        sql.rawQuery("SELECT value FROM metadata WHERE key=?", arrayOf("model-alarm/$session")).use {
+            if (it.moveToFirst()) kotlinx.serialization.json.Json.decodeFromString(AlarmSlot.serializer(), it.getString(0))
+            else null
+        }
 
     @Test fun wakeStopsAfterSixToolRoundsAndBlankReplyThenResumesOnceAfterReopen() = fixture {
         ticket = ticket.makeDue(db)

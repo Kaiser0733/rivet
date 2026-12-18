@@ -1265,6 +1265,7 @@ private fun TurnHeader(
             val label = when {
                 isLastTurn && turn.spec.isStopped && state.runRecovery != null &&
                     state.run?.phase == RunPhase.Paused -> state.run.plainState().replaceFirstChar { it.titlecase() }
+                isLastTurn && turn.spec.isError && state.errorAction == ChatErrorAction.ResumeAlarm -> "Interrupted"
                 turn.spec.isError -> "Failed"
                 turn.spec.isStopped || stoppedNotice -> "Stopped"
                 commandIssue != null -> commandIssue

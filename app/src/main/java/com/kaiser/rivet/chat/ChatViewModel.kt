@@ -42,6 +42,7 @@ import com.kaiser.rivet.agent.ScopedActionReceipts
 import com.kaiser.rivet.agent.withActionReceipt
 import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.agent.AgentLoop
+import com.kaiser.rivet.agent.AgentActivityProjection
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.SecretRedactor
 import com.kaiser.rivet.agent.AgentRole
@@ -3227,13 +3228,23 @@ class ChatViewModel internal constructor(
         val eventId = row.receipt.claimEventId ?: return
         if (row.phase != AlarmPhase.Unknown || ticket.probe ||
             value.currentSessionId != id || unfinishedWake() !== wake) return
+        val wakeIndex = activeMessages.indexOfLast { it === wake }
+        val stop = row.receipt.stop
+        val lostReply = stop == "process-closed" || stop == "service-destroyed" || stop == "android" ||
+            stop?.startsWith("android-") == true ||
+            // Slots already reconciled by older builds have the reason but no stop code.
+            stop == null && row.result == "Rivet closed before saving the alarm reply. The provider may have billed it."
+        val savedWork = lostReply && wakeIndex >= 0 &&
+            AgentActivityProjection().hasSavedToolCompletion(activeMessages, wakeIndex)
         update { state ->
             if (state.streaming || state.alarmRecovery?.eventId == eventId)
                 state else state.copy(
-                error = row.result, interruptedTurn = false, notice = null,
+                error = if (savedWork) "Completed tool steps were saved, but no final reply was saved." else row.result,
+                interruptedTurn = false, notice = null,
                 errorAction = ChatErrorAction.ResumeAlarm,
                 alarmRecovery = AlarmRecovery(ticket.id, eventId, row.openSettings),
-                errorDetails = (state.errorDetails ?: "Review completed work before resuming. A new request may be billed.") +
+                errorDetails = (if (savedWork) row.result + "\n" else "") +
+                    (state.errorDetails ?: "Review completed work before resuming. A new request may be billed.") +
                     "\nAlarm delivery:" + row.receipt.describe(ticket.due) +
                     (row.receipt.stopSdk?.let { "\nAndroid API $it" } ?: ""))
         }

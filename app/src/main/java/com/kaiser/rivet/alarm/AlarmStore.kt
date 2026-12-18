@@ -275,6 +275,7 @@ internal class AlarmStore(
             for (row in slots(db)) {
                 if (row.phase == AlarmPhase.Claimed && row.process != process) {
                     write(db, row.copy(phase = AlarmPhase.Unknown, updated = System.currentTimeMillis(),
+                        receipt = if (row.ticket?.probe == true) row.receipt else row.receipt.copy(stop = "process-closed"),
                         result = when {
                             row.ticket?.probe == true -> AlarmTrial.INTERRUPTED
                             row.receipt.calls == 0 -> "Rivet closed with no recorded provider request for this alarm."

@@ -63,6 +63,19 @@ class AgentActivityProjection {
         rows = visible
     }
 
+    // Reuse the same receipt correlation and completion classifier as the chat timeline.
+    // No live lifecycle cue or success in an earlier turn can attest to this wake.
+    internal fun hasSavedToolCompletion(messages: List<AgentMessage>, after: Int): Boolean =
+        (after + 1 until messages.size).any { index ->
+            val message = messages[index]
+            message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty() &&
+                messages.receiptsForCallsAt(index).values.any { result ->
+                    val value = objectValue(result.content)
+                    value["status"].primitiveContent() !in setOf("already_done", "waiting_for_review", "proposed") &&
+                        resultOutcome(result, value) == ActivityOutcome.Completed
+                }
+        }
+
     private inner class Row(message: AgentMessage) {
         val batch = if (message.role == AgentRole.Assistant && message.toolCalls.isNotEmpty())
             message.toolCalls.filterNot { AlarmTool.handles(it.name) }.takeIf { it.isNotEmpty() }?.let(::CallBatch)
