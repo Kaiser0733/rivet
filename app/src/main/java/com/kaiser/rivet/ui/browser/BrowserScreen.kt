@@ -527,9 +527,18 @@ private fun BrowserOptions(state: BrowserUiState, session: BrowserSession, onBac
                 TextButton(onClick = { memoryPage = true }) { Text("Browser memory") }
                 if (state.agentRunActive && state.agentVisualActive) {
                     TextButton(onClick = {
-                        if (state.driving == BrowserDriving.Agent) session.takeControl() else session.handBack()
-                        onBack()
+                        val changed = if (state.driving == BrowserDriving.Agent) {
+                            session.takeControl()
+                        } else {
+                            session.handBack()
+                        }
+                        if (changed) onBack()
                     }) { Text(if (state.driving == BrowserDriving.Agent) "Take control" else "Hand back") }
+                    state.notice?.let { reason ->
+                        Text(reason, Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 TextButton(onClick = {
                     scope.launch {

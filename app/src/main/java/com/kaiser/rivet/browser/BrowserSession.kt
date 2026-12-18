@@ -855,6 +855,7 @@ class BrowserSession(
         projectPreview: Boolean,
         mode: BrowserOpenMode = BrowserOpenMode.Auto,
     ): BrowserOpenResult {
+        if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
         val page = BrowserChatPage(url)
         markChatBrowserWork(page)
         try {
@@ -891,6 +892,7 @@ class BrowserSession(
     suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false,
                          sourceText: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
+            if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
             val url = BrowserUrlPolicy.normalize(rawUrl)
             requireCurrentAction()
             markActionDispatched()
@@ -1175,6 +1177,7 @@ class BrowserSession(
 
     suspend fun reset(reopen: Boolean = true, clearStorage: Boolean = false): BrowserResetResult {
         requireCurrentAction()
+        if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
         if (!reopen) {
             retireBrowserUse()
             dismissChatPreview()
@@ -2781,29 +2784,51 @@ class BrowserSession(
         if (budget.tier == BrowserTier.ReaderFirst) requestRendererTeardown()
     }
 
-    fun takeControl() {
-        if (!_state.value.agentRunActive || !_state.value.agentVisualActive) return
+    /**
+     * The same handler both ownership pills call. It always produces visible feedback:
+     * a state flip on success, or a plain explanation when the page view cannot hand off yet.
+     */
+    fun takeControl(): Boolean {
+        val state = _state.value
+        if (state.driving == BrowserDriving.User) return true
+        val refusal = when {
+            !state.agentRunActive -> "Rivet isn't driving the browser right now."
+            state.teardownRequested || !state.rendererVisible ->
+                "The page view is closing. Take control again in a moment."
+            !state.agentVisualActive -> "Rivet isn't using the page view right now."
+            else -> null
+        }
+        if (refusal != null) {
+            _state.update { it.copy(notice = refusal) }
+            return false
+        }
         cancelRecovery()
         uploads.invalidate(BrowserUploads.userDriving(), documentChanged = false)
         lastActivityAt = System.currentTimeMillis()
         userControlAt = lastActivityAt
-        _state.update { it.copy(driving = BrowserDriving.User) }
+        _state.update { it.copy(driving = BrowserDriving.User, notice = null) }
         releaseJob?.cancel()
         releaseJob = scope.launch {
             kotlinx.coroutines.delay(BrowserDrivingPolicy.RELEASE_CONTROL_AFTER_MS)
             if (_state.value.driving == BrowserDriving.User) handBack()
         }
+        return true
     }
 
     fun setDriving(userDriving: Boolean) {
         if (userDriving) takeControl() else handBack()
     }
 
-    fun handBack() {
-        if (_state.value.driving == BrowserDriving.User) cancelRecovery()
+    fun handBack(): Boolean {
+        if (_state.value.driving != BrowserDriving.User) {
+            _state.update { it.copy(notice = "Rivet already has control of the browser.") }
+            return true
+        }
+        cancelRecovery()
         releaseJob?.cancel()
         releaseJob = null
         _state.update { it.copy(driving = BrowserDriving.Agent, notice = "Rivet can act again.") }
+        return true
     }
 
     fun confirmDownload() {

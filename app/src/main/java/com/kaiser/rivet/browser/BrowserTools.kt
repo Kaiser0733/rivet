@@ -117,6 +117,13 @@ class BrowserTools private constructor(
         AgentToolError.content("browser_backend_changed"), error = true, summary = "Browser changed")
 
     private suspend fun perform(call: AgentToolCall, prepared: PreparedAgentTool): AgentToolResult {
+        // One common pause fence: while the user drives, only status may answer, so
+        // reset/open/close and every other agent action leave the user's page alone.
+        if (call.name != "browser_status" && session.state.value.driving == BrowserDriving.User) {
+            val result = userDriving(call, "The user is driving the browser. Ask them to hand it back.")
+            updateCard(result)
+            return result
+        }
         val task = if (call.name in cardObservers || call.name == "browser_close") null
             else session.beginBrowserTool(runId)
         var success = false
