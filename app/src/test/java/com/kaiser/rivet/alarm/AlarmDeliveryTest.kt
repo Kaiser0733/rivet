@@ -20,6 +20,7 @@ import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
+import com.kaiser.rivet.chat.SessionRun
 import com.kaiser.rivet.chat.SessionRunRegistry
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
@@ -44,7 +45,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -65,10 +68,12 @@ class AlarmDeliveryTest {
         var config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Notebook",
             "https://cloud.invalid/v1", "small-model")
         var beforeSnapshot: suspend () -> Unit = {}
+        var alarmLoadFailure: String? = null
         val source = object : ProviderRuntimeSource {
             override suspend fun load() = ProviderRuntimeResult.Ready(config, "test-key")
             override suspend fun loadForAlarm(selection: SessionModelSelection): ProviderRuntimeResult {
                 beforeSnapshot()
+                alarmLoadFailure?.let { return ProviderRuntimeResult.Failure(it) }
                 return load()
             }
         }
@@ -1033,6 +1038,125 @@ class AlarmDeliveryTest {
         assertEquals("Successor finished.", db.load(ticket.session).messages.last().text)
     }
 
+    @Test fun successorFiresWhilePredecessorStillClaimedByDeadProcess() = fixture {
+        ticket = ticket.makeDue(db)
+        val original = ticket
+        val args = """{"time":"1min","message":"follow up"}"""
+        reply = { request ->
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(AgentToolCall("next", AlarmTool.NAME, args)))
+            else throw ProviderError.Timeout()
+        }
+        assertFalse(run())
+        val row = checkNotNull(alarms.read(ticket.session))
+        val next = checkNotNull(row.successor)
+        val dueNext = next.copy(due = System.currentTimeMillis() - 1_500L)
+        db.withAlarmDatabase { sql ->
+            val current = checkNotNull(alarmsRunningRowForTest(sql, ticket.session))
+            val value = kotlinx.serialization.json.Json.encodeToString(AlarmSlot.serializer(),
+                current.copy(phase = AlarmPhase.Claimed, process = "fixture-dead-process", successor = dueNext))
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${ticket.session}"))
+        }
+        ticket = dueNext
+        reply = { request ->
+            val wake = request.messages.last { it.provenance == MessageProvenance.Observation && "AI alarm" in it.text }
+            assertTrue(wake.text, "previous alarm wake was interrupted before its reply was saved" in wake.text)
+            val active = checkNotNull(alarms.read(ticket.session))
+            assertEquals(AlarmPhase.Claimed, active.phase)
+            assertEquals(dueNext, active.ticket)
+            assertNull(active.successor)
+            val recovery = active.recoveries.single()
+            assertEquals(original, recovery.ticket)
+            assertEquals(AlarmPhase.Unknown, recovery.phase)
+            assertEquals("process-closed", recovery.receipt.stop)
+            AgentResponse("Successor finished.")
+        }
+        assertFalse(run())
+        val after = checkNotNull(alarms.read(ticket.session))
+        assertEquals(AlarmPhase.Completed, after.phase)
+        assertEquals(dueNext, after.ticket)
+        assertEquals(original, after.recoveries.single().ticket)
+        assertEquals(AlarmPhase.Unknown, after.recoveries.single().phase)
+        assertEquals("process-closed", after.recoveries.single().receipt.stop)
+        assertNull(after.successor)
+        assertTrue(alarms.pending().isEmpty())
+        assertEquals("Successor finished.", db.load(ticket.session).messages.last().text)
+    }
+
+    @Test fun successorProviderLoadFailureBeforeClaimClearsStagedSuccessor() = fixture {
+        ticket = ticket.makeDue(db)
+        val args = """{"time":"1min","message":"follow up"}"""
+        reply = { request ->
+            if (calls.size == 3) AgentResponse(toolCalls = listOf(AgentToolCall("next", AlarmTool.NAME, args)))
+            else throw ProviderError.Timeout()
+        }
+        assertFalse(run())
+        val row = checkNotNull(alarms.read(ticket.session))
+        val next = checkNotNull(row.successor)
+        val dueNext = next.copy(due = System.currentTimeMillis() - 1_500L)
+        db.withAlarmDatabase { sql ->
+            val current = checkNotNull(alarmsRunningRowForTest(sql, ticket.session))
+            val value = kotlinx.serialization.json.Json.encodeToString(AlarmSlot.serializer(),
+                current.copy(successor = dueNext))
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${ticket.session}"))
+        }
+        ticket = dueNext
+        alarmLoadFailure = "Model or sign-in unavailable."
+        val callsBefore = calls.size
+        assertFalse(run())
+        assertEquals(callsBefore, calls.size)
+        val after = checkNotNull(alarms.read(ticket.session))
+        assertNull("pre-claim failure must clear the staged successor", after.successor)
+        assertTrue(alarms.pending().isEmpty())
+        assertNull(alarms.pendingWake(next.id, next.jobId, fromTimer = false))
+        assertEquals(0, shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms
+            .count { it.triggerAtMs == next.due })
+        assertEquals(AlarmPhase.Unknown, after.phase)
+    }
+
+    @Test fun cachedOwnerReopenDoesNotDuplicateSavedWorkDetails() = fixture {
+        ticket = ticket.makeDue(db)
+        dispose()
+        val landed = System.currentTimeMillis()
+        val wake = ticket.event(landed)
+        val previous = db.load(ticket.session).messages
+        val review = AgentToolCall("read-notebook-f5", "browser_status", "{}")
+        val completed = AgentToolResult(review.id, review.name, """{"browser":"open"}""", summary = "Checked notebook")
+        db.save(previous + wake, interrupted = true, ticket.session, alarm = ticket)
+        db.save(previous + wake + AgentMessage.assistant("", listOf(review)) +
+            AgentMessage.tools(listOf(completed)), interrupted = true, ticket.session)
+        alarms.trace(ticket) { receipt -> receipt.provider(false, landed).provider(true, landed) }
+        db.withAlarmDatabase { sql ->
+            val row = checkNotNull(alarmsRunningRowForTest(sql, ticket.session))
+            val value = kotlinx.serialization.json.Json.encodeToString(AlarmSlot.serializer(),
+                row.copy(phase = AlarmPhase.Unknown, result = "Rivet closed before saving the alarm reply. The provider may have billed it.",
+                    receipt = row.receipt.copy(stop = "process-closed")))
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${ticket.session}"))
+        }
+        val reopened = SessionRunRegistry(app)
+        val chat = ChatViewModel(app, reopened.sessions, source, { _, _ -> this }, runRegistry = reopened)
+        try {
+            val first = chat.uiState.first { it.ready && !it.projectLoading && it.errorAction?.name == "ResumeAlarm" }
+            val reason = "Rivet closed before saving the alarm reply. The provider may have billed it."
+            assertEquals(1, first.errorDetails.orEmpty().split(reason).size - 1)
+            assertEquals(1, first.errorDetails.orEmpty().split("Alarm delivery:").size - 1)
+            @Suppress("UNCHECKED_CAST")
+            val flow = ChatViewModel::class.java.getDeclaredField("selectedRun").apply { isAccessible = true }
+                .get(chat) as MutableStateFlow<SessionRun>
+            val run = flow.value
+            run.value = run.value.copy(error = "stale banner copy")
+            val restore = ChatViewModel::class.java.declaredMethods.single { it.name == "restoreWakeFailure" }
+            restore.isAccessible = true
+            suspendCoroutineUninterceptedOrReturn<Unit> { cont -> restore.invoke(chat, run, true, cont) }
+            val again = chat.uiState.value
+            assertTrue(again.errorDetails.orEmpty(), reason in again.errorDetails.orEmpty())
+            assertEquals(1, again.errorDetails.orEmpty().split(reason).size - 1)
+            assertEquals(1, again.errorDetails.orEmpty().split("Alarm delivery:").size - 1)
+        } finally {
+            chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            reopened.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
     @Test fun discardingInterruptedWakeCancelsArmedSuccessor() = fixture {
         ticket = ticket.makeDue(db)
         val args = """{"time":"1hr","message":"chain"}"""
@@ -1054,6 +1178,14 @@ class AlarmDeliveryTest {
         assertTrue(alarms.pending().isEmpty())
         assertNull(jobs.getPendingJob(next.jobId))
         assertEquals(0, shadowOf(manager).scheduledAlarms.count { it.triggerAtMs == next.due })
+
+        // A stale receiver callback for the discarded successor must not send or log anything.
+        val callsBefore = calls.size
+        val messagesBefore = db.load(ticket.session).messages
+        ticket = next
+        assertFalse(run())
+        assertEquals(callsBefore, calls.size)
+        assertEquals(messagesBefore, db.load(ticket.session).messages)
     }
 
     @Test fun lostNetworkAtCommitDefersWithoutASendThenWakesOnce() = fixture {

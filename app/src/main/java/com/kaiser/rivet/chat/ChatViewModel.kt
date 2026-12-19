@@ -3248,15 +3248,24 @@ class ChatViewModel internal constructor(
             val already = state.alarmRecovery?.eventId == eventId &&
                 !(reopen && savedWork && state.error != savedCopy)
             if (state.streaming || already)
-                state else state.copy(
-                error = if (savedWork) savedCopy else row.result,
-                interruptedTurn = false, notice = null,
-                errorAction = ChatErrorAction.ResumeAlarm,
-                alarmRecovery = AlarmRecovery(ticket.id, eventId, row.openSettings),
-                errorDetails = (if (savedWork) row.result + "\n" else "") +
-                    (state.errorDetails ?: "Review completed work before resuming. A new request may be billed.") +
-                    "\nAlarm delivery:" + row.receipt.describe(ticket.due) +
-                    (row.receipt.stopSdk?.let { "\nAndroid API $it" } ?: ""))
+                state else {
+                val existing = state.errorDetails
+                val withoutDelivery = existing?.substringBefore("\nAlarm delivery:")?.trimEnd('\n')
+                val priorCore = withoutDelivery?.let { text ->
+                    if (savedWork && text.startsWith(row.result + "\n")) text.removePrefix(row.result + "\n")
+                    else text
+                }?.takeIf { it.isNotBlank() }
+                    ?: "Review completed work before resuming. A new request may be billed."
+                state.copy(
+                    error = if (savedWork) savedCopy else row.result,
+                    interruptedTurn = false, notice = null,
+                    errorAction = ChatErrorAction.ResumeAlarm,
+                    alarmRecovery = AlarmRecovery(ticket.id, eventId, row.openSettings),
+                    errorDetails = (if (savedWork) row.result + "\n" else "") +
+                        priorCore +
+                        "\nAlarm delivery:" + row.receipt.describe(ticket.due) +
+                        (row.receipt.stopSdk?.let { "\nAndroid API $it" } ?: ""))
+            }
         }
     }
 
@@ -3642,7 +3651,8 @@ class ChatViewModel internal constructor(
                 } else when (val available = providerSource.loadForAlarm(checkNotNull(routeSelection))) {
                     is ProviderRuntimeResult.Ready -> available
                     is ProviderRuntimeResult.Failure -> {
-                        modelAlarms?.finish(alarm, AlarmPhase.Blocked, "Model or sign-in unavailable. No request sent.")
+                        modelAlarms?.finish(alarm, AlarmPhase.Blocked, "Model or sign-in unavailable. No request sent.",
+                            pendingOnly = true)
                         return@admit
                     }
                 }
