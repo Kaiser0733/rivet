@@ -81,10 +81,11 @@ class SessionPresetEntryJiTTest {
             compose.onNode(hasText("Default") and hasText("Use this chat’s original instructions.")).assertIsDisplayed()
             compose.waitUntil(8_000) {
                 shadowOf(Looper.getMainLooper()).idle()
-                compose.onAllNodesWithText(custom.name).fetchSemanticsNodes().isNotEmpty()
+                runCatching {
+                    compose.onNode(androidx.compose.ui.test.hasScrollToIndexAction())
+                        .performScrollToNode(hasText(custom.name))
+                }.isSuccess
             }
-            compose.onNode(androidx.compose.ui.test.hasScrollToIndexAction())
-                .performScrollToNode(hasText(custom.name))
             compose.onNodeWithText(custom.name).assertIsDisplayed().performClick()
             compose.waitUntil(5_000) {
                 shadowOf(Looper.getMainLooper()).idle()
