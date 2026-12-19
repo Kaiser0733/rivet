@@ -22,7 +22,7 @@ class SessionPromptPresetJiTTest {
     private val app = RuntimeEnvironment.getApplication()
     private val custom by lazy {
         val suffix = java.util.UUID.randomUUID().toString().take(8)
-        PromptPreset.custom(null, "Apricots $suffix", "Examples", "Use apricot examples.", "Keep the final line short.")
+        PromptPreset.custom(null, "Apricots $suffix", "Use apricot examples.")
     }
 
     @Test fun oldChatStaysLockedOnDefaultWithoutAnySelectionRecord() = runBlocking<Unit> {
@@ -40,7 +40,7 @@ class SessionPromptPresetJiTTest {
     @Test fun leaseOfFirstSendAndEditorCannotBothWinWithDifferentRevisions() = runBlocking<Unit> {
         val store = CodingSessions(app)
         val id = checkNotNull(store.create(null).id)
-        val changed = BuiltInPrompts.entries.last()
+        val changed = PromptPreset.custom("custom-changed-$id", "Other fixture", "Other prompt.")
         assertTrue(store.selectPromptPreset(id, custom))
         val expected = store.promptForAdmission(id).choice
         val go = CompletableDeferred<Unit>()
@@ -76,7 +76,7 @@ class SessionPromptPresetJiTTest {
         assertEquals(custom.choice(), choice)
         store.lockPromptPresetForRequest(id, choice)
         store.lockPromptPresetForRequest(id, choice)
-        val changed = PromptPreset.custom(custom.id, custom.name, "", "Different body.", "")
+        val changed = PromptPreset.custom(custom.id, custom.name, "Different body.")
         library.save(changed, custom.revision())
         val next = checkNotNull(store.create(null).id)
         assertTrue(store.selectPromptPreset(next, library.custom.first().single { it.id == custom.id }))
@@ -96,7 +96,7 @@ class SessionPromptPresetJiTTest {
         val library = PromptPresetStore(app)
         library.save(custom, null)
         assertTrue(library.withCurrent(custom) { true })
-        val changed = PromptPreset.custom(custom.id, custom.name, "", "Updated examples.", "")
+        val changed = PromptPreset.custom(custom.id, custom.name, "Updated examples.")
         library.save(changed, custom.revision())
         var wrote = false
         assertTrue(runCatching { library.withCurrent(custom) { wrote = true } }.isFailure)
@@ -107,11 +107,11 @@ class SessionPromptPresetJiTTest {
 
     @Test fun reservedAndEquivalentCustomNamesAreRejectedWithoutReplacingRows() = runBlocking<Unit> {
         val library = PromptPresetStore(app)
-        assertTrue(runCatching { library.save(PromptPreset.custom(null, "ＳＴＡＮＤＡＲＤ", "", "Fixture", ""), null) }.isFailure)
+        assertTrue(runCatching { library.save(PromptPreset.custom(null, "ＤＥＦＡＵＬＴ", "Fixture"), null) }.isFailure)
         library.save(custom, null)
         try {
             assertTrue(runCatching {
-                library.save(PromptPreset.custom(null, " ${custom.name.uppercase(java.util.Locale.ROOT)} ", "", "Fixture", ""), null)
+                library.save(PromptPreset.custom(null, " ${custom.name.uppercase(java.util.Locale.ROOT)} ", "Fixture"), null)
             }.isFailure)
             assertEquals(listOf(custom), library.custom.first().filter { it.id == custom.id })
         } finally { library.remove(custom.id, custom.revision()) }

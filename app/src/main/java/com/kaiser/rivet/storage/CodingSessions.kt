@@ -231,6 +231,7 @@ internal class CodingSessions(
 
     suspend fun selectPromptPreset(id: String, selection: PromptPreset?): Boolean = onDatabase { db ->
         header(db, id)
+        if (selection != null && selection.id.startsWith("builtin-")) return@onDatabase false
         db.beginTransaction()
         try {
             val queued = db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1", arrayOf(id))

@@ -44,7 +44,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.kaiser.rivet.R
 import com.kaiser.rivet.chat.ChatViewModel
-import com.kaiser.rivet.storage.BuiltInPrompts
 import com.kaiser.rivet.storage.PromptPreset
 import com.kaiser.rivet.storage.PromptPresetSession
 import com.kaiser.rivet.storage.PromptPresetStore
@@ -81,7 +80,7 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
 
     val selected = state?.preset
     val locked = state?.locked == true
-    val label = selected?.name ?: "Default"
+    val label = selected?.takeIf { it.id.startsWith("custom-") }?.name ?: "Default"
     val palette = composerPalette()
     if (locked) {
         Text("$label · Locked", style = MaterialTheme.typography.labelSmall, color = palette.secondary,
@@ -168,20 +167,18 @@ private fun PresetPicker(chosen: PromptPreset?, custom: List<PromptPreset>, prob
                     Text(it, Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                PresetOption("Default", "Use this chat’s original instructions.", chosen == null, writing) { onPick(null) }
-                PresetGroupLabel("Built-in")
-            }
-            items(BuiltInPrompts.entries, key = { it.id }) { preset ->
-                PresetOption(preset.name, preset.description, chosen == preset, writing) { onPick(preset) }
+                val chosenCustom = chosen?.takeIf { it.id.startsWith("custom-") }
+                PresetOption("Default", "Use this chat’s original instructions.", chosenCustom == null, writing) { onPick(null) }
             }
             if (custom.isNotEmpty() || chosen?.id?.startsWith("custom-") == true) {
                 item { PresetGroupLabel("Your presets") }
             }
             if (chosen != null && chosen.id.startsWith("custom-") && chosen !in custom) {
-                item { PresetOption(chosen.name, "Saved version for this chat.", true, true) {} }
+                item { PresetOption(chosen.name, chosen.promptSummary(), true, true) {} }
             }
             items(custom, key = { it.id }) { preset ->
-                PresetOption(preset.name, preset.description, chosen == preset, writing) { onPick(preset) }
+                val chosenCustom = chosen?.takeIf { it.id.startsWith("custom-") }
+                PresetOption(preset.name, preset.promptSummary(), chosenCustom == preset, writing) { onPick(preset) }
             }
         }
     }
@@ -213,14 +210,14 @@ private fun PresetGroupLabel(text: String) {
 }
 
 @Composable
-private fun PresetOption(name: String, description: String, selected: Boolean, writing: Boolean, onPick: () -> Unit) {
+private fun PresetOption(name: String, subtitle: String, selected: Boolean, writing: Boolean, onPick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .selectable(selected = selected, enabled = !writing, role = Role.RadioButton, onClick = onPick)
         .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.titleSmall)
-            if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodySmall,
+            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                 maxLines = 3, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (selected) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp),
@@ -233,9 +230,7 @@ private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, sa
                          setSaving: (Boolean) -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(original?.name.orEmpty()) }
-    var description by remember { mutableStateOf(original?.description.orEmpty()) }
     var prefix by remember { mutableStateOf(original?.prefix.orEmpty()) }
-    var suffix by remember { mutableStateOf(original?.suffix.orEmpty()) }
     var problem by remember { mutableStateOf<String?>(null) }
     var delete by remember { mutableStateOf(false) }
     fun write(operation: suspend () -> Unit) {
@@ -261,12 +256,8 @@ private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, sa
             problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             OutlinedTextField(name, { if (it.length <= 48) name = it },
                 modifier = Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-            OutlinedTextField(prefix, { if (it.length + suffix.length <= UserPromptChoice.MAX_BYTES) prefix = it },
+            OutlinedTextField(prefix, { if (it.length <= UserPromptChoice.MAX_BYTES) prefix = it },
                 modifier = Modifier.fillMaxWidth(), label = { Text("Prompt") }, minLines = 3, maxLines = 6)
-            OutlinedTextField(description, { if (it.length <= 150) description = it },
-                modifier = Modifier.fillMaxWidth(), label = { Text("Description (optional)") }, singleLine = true)
-            OutlinedTextField(suffix, { if (it.length + prefix.length <= UserPromptChoice.MAX_BYTES) suffix = it },
-                modifier = Modifier.fillMaxWidth(), label = { Text("Closing instructions (optional)") }, maxLines = 3)
             if (original != null) {
                 TextButton(onClick = { delete = true }, enabled = !saving) { Text("Delete preset") }
             }
@@ -274,8 +265,8 @@ private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, sa
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onDone, enabled = !saving) { Text("Cancel") }
             TextButton(onClick = {
-                write { library.save(PromptPreset.custom(original?.id, name, description, prefix, suffix), original?.revision()) }
-            }, enabled = !saving && name.isNotBlank() && (prefix.isNotBlank() || suffix.isNotBlank())) { Text("Save") }
+                write { library.save(PromptPreset.custom(original?.id, name, prefix), original?.revision()) }
+            }, enabled = !saving && name.isNotBlank() && prefix.isNotBlank()) { Text("Save") }
         }
     }
     if (delete && original != null) AlertDialog(onDismissRequest = { if (!saving) delete = false },

@@ -30,7 +30,7 @@ class PresetRevisionWireJiTTest {
         val library = PromptPresetStore(app)
         val sessions = CodingSessions(app)
         val id = checkNotNull(sessions.create(null).id)
-        val original = PromptPreset.custom(null, "Peaches " + id.take(8), "", "Prefer  peaches.\n ", "End here.")
+        val original = PromptPreset.custom(null, "Peaches " + id.take(8), "Prefer  peaches.\n ")
         val updated = original.copy(prefix = "Prefer plums.")
         val turns = listOf(AgentMessage.user("Give one example."))
         val tools = listOf(AgentToolDefinition("read_note", "Read the note", JsonObject(mapOf("type" to JsonPrimitive("object")))))

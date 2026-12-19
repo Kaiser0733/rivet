@@ -15,7 +15,8 @@ import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.http
 import com.kaiser.rivet.provider.providerClient
-import com.kaiser.rivet.storage.BuiltInPrompts
+import com.kaiser.rivet.storage.PromptPreset
+import com.kaiser.rivet.storage.PromptPresetStore
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import java.net.InetAddress
@@ -101,14 +102,16 @@ class RiverCacheHitJiTTest {
                 ProviderRuntimeResult.Ready(river, "fixture")
             }, ::providerClient)
             try {
-                val preset = BuiltInPrompts.entries.single { it.id == "builtin-ptc" }
+                val library = PromptPresetStore(app)
+                val preset = PromptPreset.custom(null, "River fixture", "Batch related work and keep tool results short.")
                 val id = runBlocking { withTimeout(10_000) {
+                    library.save(preset, null)
                     chat.uiState.first { it.ready && !it.projectLoading }
                     val key = checkNotNull(store.create(null).id)
                     store.clearAutoTitle(key)
                     chat.resumeSession(key)
                     chat.uiState.first { it.currentSessionId == key && it.ready && !it.projectLoading }
-                    assertNull(chat.selectPromptPreset(key, preset))
+                    assertNull(chat.selectPromptPreset(key, library.custom.first().single { it.id == preset.id }))
                     assertFalse(store.promptPresetSession(key).locked)
                     key
                 } }

@@ -37,7 +37,7 @@ class UserPromptStoreTest {
         val reopened = CodingSessions(app)
         assertEquals(custom, reopened.userPrompt(first))
         assertEquals(PromptPresetSession(null, locked = true), reopened.promptPresetSession(first))
-        assertEquals(false, reopened.selectPromptPreset(first, BuiltInPrompts.entries.last()))
+        assertEquals(false, reopened.selectPromptPreset(first, null))
     }
 
     @Test fun editorKeepsExactTextAndRejectsUnsupportedOrOversizedInput() {

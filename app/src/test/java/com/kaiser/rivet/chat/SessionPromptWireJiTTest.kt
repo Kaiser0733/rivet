@@ -14,7 +14,6 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.RequestPurpose
 import com.kaiser.rivet.provider.TestResult
-import com.kaiser.rivet.storage.BuiltInPrompts
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.PromptPreset
 import com.kaiser.rivet.storage.PromptPresetStore
@@ -56,15 +55,19 @@ class SessionPromptWireJiTTest {
         val failLoad = AtomicBoolean(true)
         val fixture = WireFixture { throw ProviderError.ProviderMessage("Fixture rejected the request.", 400) }
         val model = ChatViewModel(app, store, routes(failLoad), { _, _ -> fixture })
+        val library = PromptPresetStore(app)
+        val firstPreset = PromptPreset.custom(null, "First $id", "Use the first fixture guidance.")
+        val picked = PromptPreset.custom(null, "Picked $id", "Batch related work and keep tool results short.")
         try {
+            library.save(firstPreset, null)
+            library.save(picked, null)
             ready(model, id)
-            assertNull(model.selectPromptPreset(id, BuiltInPrompts.entries.first()))
+            assertNull(model.selectPromptPreset(id, firstPreset))
             model.send("Before route check.")
             withTimeout(8_000) { model.uiState.first { !it.streaming && it.error != null } }
             idle(model, id)
             assertFalse(store.promptPresetSession(id).locked)
             assertTrue(fixture.requests.isEmpty)
-            val picked = BuiltInPrompts.entries.last()
             assertNull(model.selectPromptPreset(id, picked))
             failLoad.set(false)
             assertTrue(model.send("Actual attempt."))
@@ -74,7 +77,11 @@ class SessionPromptWireJiTTest {
             idle(model, id)
             assertFalse(store.selectPromptPreset(id, null))
             assertEquals(picked.choice(), store.userPrompt(id))
-        } finally { shut(model); Dispatchers.resetMain() }
+        } finally {
+            shut(model)
+            runBlocking { library.custom.first().filter { it.id in setOf(firstPreset.id, picked.id) }.forEach { library.remove(it.id, it.revision()) } }
+            Dispatchers.resetMain()
+        }
     }
 
     @Test fun immutablePresetSurvivesModelSwitchReopenAndManualCompaction() = runBlocking<Unit> {
@@ -83,7 +90,7 @@ class SessionPromptWireJiTTest {
         val id = checkNotNull(store.create(null).id)
         store.rename(id, "Preset wire fixture")
         val library = PromptPresetStore(app)
-        val preset = PromptPreset.custom(null, "Fixture $id", "Test", "Prefix fixture: apricots.", "Suffix fixture: orchards.")
+        val preset = PromptPreset.custom(null, "Fixture $id", "Prefix fixture: apricots.")
         val fixture = WireFixture { req ->
             if (req.purpose == RequestPurpose.Compaction) AgentResponse(text = """{"STATE":["Fixture state"]}""")
             else AgentResponse(text = "Fixture reply")
@@ -98,7 +105,7 @@ class SessionPromptWireJiTTest {
             val a = fixture.nextConversation()
             idle(model, id)
             assertEquals(first.model, a.model)
-            library.save(PromptPreset.custom(preset.id, preset.name, "", "Updated template.", ""), preset.revision())
+            library.save(PromptPreset.custom(preset.id, preset.name, "Updated template."), preset.revision())
             model.setSessionModel(id, SessionModelSelection(first.id, second.model))
             assertTrue(model.send("Keep going."))
             val b = fixture.nextConversation()
@@ -139,7 +146,6 @@ class SessionPromptWireJiTTest {
             assertEquals(a.tools, d.tools)
             assertFalse(d.messages.any { "agent-preset/selected" in it.text })
             assertEquals(1, "\\Q${preset.prefix}\\E".toRegex().findAll(d.system).count())
-            assertTrue(d.system.contains(preset.suffix))
         } finally {
             shut(model)
             library.custom.first().firstOrNull { it.id == preset.id }?.let { library.remove(it.id, it.revision()) }
@@ -151,7 +157,7 @@ class SessionPromptWireJiTTest {
         val lean = first.copy(type = ProviderType.ChatGptPlan, baseUrl = "https://api.openai.com/v1",
             model = "gpt-6.2-astra", reasoning = ReasoningLevel.Max)
         val tools = listOf(AgentToolDefinition("check", "Safe fixture", JsonObject(emptyMap())))
-        val standard = BuiltInPrompts.entries.first().choice()
+        val standard = PromptPreset("builtin-standard", "Standard", "Rivet’s usual guidance.").choice()
         assertEquals(PromptComposition.build(first, false, tools, standard),
             PromptComposition.build(lean, false, tools, standard))
     }

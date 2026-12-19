@@ -98,14 +98,14 @@ class WorkerRouteJiTTest {
     @Test fun anUntickedWorkerCannotResume() = restore { pool = SubagentPoolState() }
     @Test fun aChangedPromptRevisionRequiresANewAssignment() = restore { choice = UserPromptChoice.Blank }
     @Test fun aWorkerUsesTheExactParentPresetBeforeAndAfterResume() {
-        val preset = PromptPreset.custom("custom-worker", "Fixture", "", "Use one apricot example.", "Be brief.")
+        val preset = PromptPreset.custom("custom-worker", "Fixture", "Use one apricot example.")
         restore(preset.choice(), allowed = true) {}
         assertEquals(1, wires.map { it.system }.distinct().size)
-        assertTrue(wires.all { it.system.split(preset.prefix).size == 2 && preset.suffix in it.system })
+        assertTrue(wires.all { it.system.split(preset.prefix).size == 2 })
     }
 
     @Test fun aDifferentRevisionCannotInheritAnExistingWorkersAssignment() {
-        val old = PromptPreset.custom("custom-worker", "Fixture", "", "Exact same prompt.", "")
+        val old = PromptPreset.custom("custom-worker", "Fixture", "Exact same prompt.")
         val updated = old.copy(description = "A different registered revision.")
         assertEquals(old.choice().text, updated.choice().text)
         restore(old.choice()) { choice = updated.choice() }

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
@@ -18,6 +19,8 @@ import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.storage.PromptPreset
+import com.kaiser.rivet.storage.PromptPresetStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -51,6 +54,9 @@ class SessionPresetEntryJiTTest {
             "https://example.invalid/v1", "test-model")
         val providers = ComposerProviderFixture(app, files.newFolder())
         val store = CodingSessions(app)
+        val library = PromptPresetStore(app)
+        val custom = PromptPreset.custom(null, "Draft fixture preset", "Use the draft fixture guidance.")
+        runBlocking { library.save(custom, null) }
         val chat = ChatViewModel(app, store, ProviderRuntimeSource {
             ProviderRuntimeResult.Ready(fixture, "not-a-provider-key")
         }, { _, _ -> error("Opening and choosing a preset must not call any provider") })
@@ -71,21 +77,28 @@ class SessionPresetEntryJiTTest {
             compose.onNodeWithText("No state has been recorded for this chat yet.").assertIsDisplayed()
             compose.onNodeWithText("Close", useUnmergedTree = true).performClick()
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
-            compose.onNodeWithText("Built-in").assertIsDisplayed()
-            compose.onNodeWithText("Standard").assertIsDisplayed().performClick()
+            compose.onNodeWithText("Built-in").assertDoesNotExist()
+            compose.onNode(hasText("Default") and hasText("Use this chat’s original instructions.")).assertIsDisplayed()
+            compose.onNode(androidx.compose.ui.test.hasScrollToIndexAction())
+                .performScrollToNode(hasText(custom.name))
+            compose.onNodeWithText(custom.name).assertIsDisplayed().performClick()
             compose.waitUntil(5_000) {
                 shadowOf(Looper.getMainLooper()).idle()
-                compose.onAllNodesWithText("Standard").fetchSemanticsNodes().size == 1 &&
-                    compose.onAllNodesWithText("Built-in").fetchSemanticsNodes().isEmpty()
+                compose.onAllNodesWithText(custom.name).fetchSemanticsNodes().size == 1 &&
+                    compose.onAllNodesWithText("Manage presets").fetchSemanticsNodes().isEmpty()
             }
-            compose.onNodeWithText("Standard").assertIsDisplayed()
+            compose.onNodeWithText(custom.name).assertIsDisplayed()
             check(runBlocking { store.load().messages.isEmpty() })
+            check(runBlocking { store.userPrompt(requireNotNull(store.load().id)).text == custom.prefix })
         } finally {
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
             providers.model.viewModelScope.cancel()
             providers.close()
             Dispatchers.resetMain()
+            runBlocking {
+                library.custom.first().find { it.id == custom.id }?.let { library.remove(it.id, it.revision()) }
+            }
         }
     }
 }

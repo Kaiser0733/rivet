@@ -96,24 +96,28 @@ class PresetManagementJiTTest {
                 runCatching { compose.onNodeWithContentDescription("System prompt preset").assertIsDisplayed().assertIsEnabled() }.isSuccess
             }
             compose.onNodeWithContentDescription("System prompt preset").performClick()
-            item("Built-in").assertIsDisplayed()
+            item("Built-in").assertDoesNotExist()
             item("Manage presets").assertIsDisplayed().performClick()
             item("Add a preset").performClick()
+            item("Description (optional)").assertDoesNotExist()
+            item("Closing instructions (optional)").assertDoesNotExist()
             item("Cancel").performClick()
             item("Add a preset").performClick()
             field("Name").performTextInput(name)
             field("Prompt").performTextInput(prompt)
             item("Save").performClick()
             // The name alone also matches the editor while the save is in flight.
-            val edit = compose.onNode(hasText("Edit") and hasAnySibling(hasText(name)))
+            val edit = hasText("Edit") and hasAnySibling(hasText(name))
             compose.waitUntil(8_000) {
                 shadowOf(Looper.getMainLooper()).idle()
-                edit.isDisplayed()
+                compose.onAllNodes(edit).fetchSemanticsNodes().isNotEmpty()
             }
-            edit.performClick()
+            compose.onAllNodes(edit)[0].performClick()
             field("Prompt").performTextReplacement("Use cherries.")
             item("Save").performClick()
             waitForText("Done")
+            runBlocking { withTimeout(8_000) { library.custom.first { entries -> entries.any { it.name == name && it.prefix == "Use cherries." } } } }
+            compose.waitForIdle()
             waitForText(name)
             item("Done").performClick()
             assertEquals(null, runBlocking { store.promptPresetSession(id).preset })

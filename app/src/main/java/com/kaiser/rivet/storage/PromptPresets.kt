@@ -28,10 +28,14 @@ private val customPresets = stringPreferencesKey("custom-presets")
 private fun nameKey(name: String) = Normalizer.normalize(name.trim(), Normalizer.Form.NFKC)
     .lowercase(Locale.ROOT)
 
+private val presetJson = Json { ignoreUnknownKeys = true }
+private val reservedPresetNames = setOf(nameKey("Default"))
+
 @Serializable
 internal data class PromptPreset(
     val id: String,
     val name: String,
+    // Legacy stored fields stay solely so locked snapshot revisions keep matching.
     val description: String = "",
     val prefix: String = "",
     val suffix: String = "",
@@ -44,47 +48,42 @@ internal data class PromptPreset(
         UserPromptChoice.edited(UserPromptMode.Custom, text())
     }
 
-    private fun text() = listOf(prefix, suffix).filter(String::isNotBlank).joinToString("\n\n")
+    // Closing instructions are legacy storage only: they stay out of edits and the wire.
+    private fun text() = prefix
+
+    fun promptSummary(): String = prefix.trim().replace(Regex("\\s+"), " ")
 
     fun encode(): String = Json.encodeToString(serializer(), this)
 
     fun revision() = InternalContext.digest("rivet-preset/v1:" + encode())
 
     fun choice(): UserPromptChoice {
+        val revision = revision()
         val selected = when (id) {
+            // Locked legacy built-in snapshots keep their stored runtime semantics. The
+            // standard revision keeps optional guidance stable on lean routes; minimal stays blank.
             "builtin-standard" -> UserPromptChoice.Defaults
             "builtin-minimal" -> UserPromptChoice.Blank
-            else -> UserPromptChoice.edited(UserPromptMode.Custom, text()).also {
-                require(it.mode == UserPromptMode.Custom)
+            else -> {
+                val prompt = text()
+                if (prompt.isBlank()) UserPromptChoice.Blank
+                else UserPromptChoice.edited(UserPromptMode.Custom, prompt).also {
+                    require(it.mode == UserPromptMode.Custom)
+                }
             }
         }
-        return selected.copy(presetRevision = revision())
+        return selected.copy(presetRevision = revision)
     }
 
     override fun toString() = "PromptPreset"
 
     companion object {
-        fun decode(raw: String): PromptPreset = Json.decodeFromString(serializer(), raw)
-        fun custom(id: String?, name: String, description: String, prefix: String, suffix: String) =
-            PromptPreset(id ?: "custom-${UUID.randomUUID()}", name.trim(), description.trim(), prefix, suffix).also {
+        fun decode(raw: String): PromptPreset = presetJson.decodeFromString(serializer(), raw)
+        fun custom(id: String?, name: String, prefix: String) =
+            PromptPreset(id ?: "custom-${UUID.randomUUID()}", name.trim(), "", prefix, "").also {
                 require(it.id.startsWith("custom-") && it.text().isNotBlank())
             }
     }
-}
-
-internal object BuiltInPrompts {
-    val entries = listOf(
-        PromptPreset("builtin-standard", "Standard", "Rivet’s usual guidance."),
-        PromptPreset("builtin-ptc", "PTC", "Batch related work and keep tool results short.",
-            "When the task allows, group independent reads, use bounded batches, and filter or summarize repetitive output. " +
-                "Verify the result before taking a dependent action."),
-        PromptPreset("builtin-minimal", "Minimal", "Keep required rules and omit optional guidance."),
-        PromptPreset("builtin-creator", "Creator", "Explore a design, make a small prototype, and refine it.",
-            "Start by identifying what the user wants people to see or do. Prefer one small working version, then " +
-                "inspect the result and refine it. Use the project's existing design and explain the tradeoffs plainly."),
-    )
-
-    internal val reserved = (entries.map { it.name } + "Default").map(::nameKey).toSet()
 }
 
 internal data class PromptPresetSession(val preset: PromptPreset?, val locked: Boolean)
@@ -100,7 +99,8 @@ internal class PromptPresetStore(context: Context) {
     // Once selected, the chat holds its own snapshot and doesn't read the registry again.
     suspend fun <T> withCurrent(preset: PromptPreset?, select: suspend () -> T): T = edits.withLock {
         if (preset != null) {
-            val current = if (preset.id.startsWith("custom-")) custom.first() else BuiltInPrompts.entries
+            // Legacy built-in snapshots are no longer selectable templates.
+            val current = if (preset.id.startsWith("custom-")) custom.first() else emptyList()
             if (preset !in current) throw PromptPresetChanged()
         }
         select()
@@ -114,7 +114,7 @@ internal class PromptPresetStore(context: Context) {
             val old = entries.firstOrNull { it.id == preset.id }
             require(old?.revision() == replacingRevision) { "The preset changed. Open it again." }
             val name = nameKey(preset.name)
-            require(name !in BuiltInPrompts.reserved &&
+            require(name !in reservedPresetNames &&
                 entries.none { it.id != preset.id && nameKey(it.name) == name }) { "That preset name is already used." }
             require(old != null || entries.size < 24) { "Keep up to 24 custom presets." }
             values[customPresets] = Json.encodeToString(if (old == null) entries + preset else
@@ -136,12 +136,12 @@ internal class PromptPresetStore(context: Context) {
 }
 
 private fun decodePresets(raw: String?): List<PromptPreset> = raw?.let {
-    Json.decodeFromString<List<PromptPreset>>(it).also { entries ->
+    presetJson.decodeFromString<List<PromptPreset>>(it).also { entries ->
         // A full library has room for one imported prompt.
         require(entries.size <= 25 && entries.all { entry -> entry.id.startsWith("custom-") })
         require(entries.map { entry -> entry.id }.distinct().size == entries.size)
         val keys = entries.map { entry -> nameKey(entry.name) }
-        require(keys.distinct().size == keys.size && keys.none { name -> name in BuiltInPrompts.reserved })
+        require(keys.distinct().size == keys.size && keys.none { name -> name in reservedPresetNames })
     }
 }.orEmpty()
 
@@ -169,7 +169,7 @@ private class SavedPromptMigration(private val context: Context) : DataMigration
         val names = entries.map { nameKey(it.name) }.toSet()
         val name = generateSequence(1) { it + 1 }
             .map { if (it == 1) "Saved prompt" else "Saved prompt $it" }.first { nameKey(it) !in names }
-        val imported = PromptPreset.custom(null, name, "", saved.text, "")
+        val imported = PromptPreset.custom(null, name, saved.text)
         return currentData.toMutablePreferences().apply {
             this[customPresets] = Json.encodeToString(entries + imported)
         }

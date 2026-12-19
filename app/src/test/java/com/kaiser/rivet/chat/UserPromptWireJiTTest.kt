@@ -91,7 +91,7 @@ class UserPromptWireJiTTest {
         }
 
         val library = PromptPresetStore(app)
-        val preset = PromptPreset.custom(null, "Stop " + sessionId.take(8), "", exact, "")
+        val preset = PromptPreset.custom(null, "Stop " + sessionId.take(8), exact)
         library.save(preset, null)
         var chat = open()
         try {
