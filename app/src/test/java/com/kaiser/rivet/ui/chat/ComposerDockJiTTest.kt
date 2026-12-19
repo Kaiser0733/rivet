@@ -17,6 +17,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -91,7 +92,7 @@ class ComposerDockJiTTest {
         }
         for ((left, right) in actions.zipWithNext()) assertTrue(left.right <= right.left)
         icon("System prompt preset").performClick()
-        compose.onNodeWithText("Standard").assertIsDisplayed()
+        compose.onNode(hasText("Default") and hasText("Use this chat’s original instructions.")).assertIsDisplayed()
     }
 
     @Test fun modelAndEffortOpenFromTheirSharedLabel() = screen {

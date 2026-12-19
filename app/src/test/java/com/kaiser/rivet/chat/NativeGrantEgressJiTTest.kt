@@ -147,7 +147,10 @@ class NativeGrantEgressJiTTest {
             if (title) assertEquals("Fixture must use a new title-eligible chat", "New session", vm.uiState.value.currentSessionTitle)
             assertTrue(vm.send("Read the fixture note in the shared folder."))
             val final = withTimeout(15_000) {
-                vm.uiState.first { !it.streaming && (title || reachedHttpPath.get()) }
+                vm.uiState.first {
+                    !it.streaming && (if (title) it.messages.any { m -> m.text == "Fixture complete." }
+                    else reachedHttpPath.get())
+                }
             }
             if (title) withTimeout(15_000) { titleFinished.await() }
             assertTrue("The real app grant authorized a neutral read before any revocation", admittedFixtureRead.get())
