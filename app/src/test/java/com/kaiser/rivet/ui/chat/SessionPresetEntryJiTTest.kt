@@ -79,6 +79,10 @@ class SessionPresetEntryJiTTest {
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
             compose.onNodeWithText("Built-in").assertDoesNotExist()
             compose.onNode(hasText("Default") and hasText("Use this chat’s original instructions.")).assertIsDisplayed()
+            compose.waitUntil(8_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                compose.onAllNodesWithText(custom.name).fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNode(androidx.compose.ui.test.hasScrollToIndexAction())
                 .performScrollToNode(hasText(custom.name))
             compose.onNodeWithText(custom.name).assertIsDisplayed().performClick()

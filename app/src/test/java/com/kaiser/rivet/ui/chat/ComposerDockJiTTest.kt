@@ -262,6 +262,7 @@ class ComposerDockJiTTest {
             compose.waitForDisplayed(compose.onNodeWithText("Build a voxel world"))
             walk(chat)
         } finally {
+            runCatching { compose.waitForIdle() }
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
             providers.model.viewModelScope.cancel()
