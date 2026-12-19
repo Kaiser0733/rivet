@@ -65,18 +65,20 @@ internal fun SQLiteDatabase.reportedChatUsage(id: String, earlierMissing: Boolea
 }
 
 // Backfill a *recorded-response* ratio, not a ledger of all billable requests. Older rows
-// have no route proof: use only a self-consistent total or an explicit disjoint input split.
+// have no route proof: require a self-consistent total, an explicit disjoint input split,
+// or a zero read whose ratio cannot depend on the denominator.
 internal fun SQLiteDatabase.recordedCachePair(id: String): Pair<Long, Long>? {
     val reads = Sum()
     val inputs = Sum()
     rawQuery("SELECT input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,total_tokens," +
-        "context_input_tokens,recorded_cache_input FROM usage WHERE session_id=? AND cache_read_tokens IS NOT NULL",
+        "context_input_tokens,recorded_cache_input,reasoning_tokens FROM usage " +
+        "WHERE session_id=? AND cache_read_tokens IS NOT NULL",
         arrayOf(id)).use { rows ->
         while (rows.moveToNext()) {
             val read = rows.count(2) ?: continue
             val write = rows.count(3)
             val input = (if (rows.isNull(6)) historicalCacheInput(
-                rows.count(0), rows.count(1), read, write, rows.count(4), rows.count(5),
+                rows.count(0), rows.count(1), read, write, rows.count(4), rows.count(5), rows.count(7),
             ) else rows.count(6)) ?: continue
             if (input <= 0L || read > input || (write != null && write > input - read)) continue
             reads.add(read)
@@ -87,11 +89,20 @@ internal fun SQLiteDatabase.recordedCachePair(id: String): Pair<Long, Long>? {
 }
 
 private fun historicalCacheInput(
-    input: Long?, output: Long?, read: Long, write: Long?, total: Long?, context: Long?,
+    input: Long?, output: Long?, read: Long, write: Long?, total: Long?, context: Long?, reasoning: Long?,
 ): Long? {
     if (input == null) return null
     if (context != null && context > input && write != null &&
         read <= context - input && write == context - input - read) return context
     if (context != null && context != input) return null
-    return input.takeIf { output != null && total != null && total >= input && total - input == output }
+    if (read == 0L && context != null) return input
+    val knownOutput = output ?: return null
+    val knownTotal = total ?: return null
+    if (knownTotal < input) return null
+    val remainder = knownTotal - input
+    if (remainder == knownOutput) return input
+    // Gemini counts thinking tokens in its total but not in its candidate output.
+    if (reasoning != null && reasoning > 0L && remainder > knownOutput &&
+        remainder - knownOutput == reasoning) return input
+    return null
 }

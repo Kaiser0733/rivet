@@ -52,6 +52,13 @@ class UsageTest {
         assertNull(usage.cacheReadTokens)
         assertNull(usage.cacheCreationTokens)
     }
+    @Test fun topLevelCachedTokensFromCompatibleRoutesAreRead() {
+        val root = Json.parseToJsonElement("""{"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"cached_tokens":80}}""").jsonObject
+        assertEquals(80L, openAiUsage(root)?.cacheReadTokens)
+        val nested = Json.parseToJsonElement("""{"usage":{"prompt_tokens":100,"cached_tokens":50,"prompt_tokens_details":{"cached_tokens":80}}}""").jsonObject
+        assertEquals(80L, openAiUsage(nested)?.cacheReadTokens)
+    }
+
     @Test fun partialCacheUsageDoesNotInventPromptOrTotal() {
         val root = Json.parseToJsonElement("""{"usage":{"prompt_tokens_details":{"cached_tokens":7,"cache_write_tokens":3}}}""").jsonObject
         val usage = openAiUsage(root, documentedCacheWrites = true)!!

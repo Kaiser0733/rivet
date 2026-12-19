@@ -18,6 +18,8 @@ internal fun openAiUsage(root: JsonObject, documentedCacheWrites: Boolean = fals
     val total = usage["total_tokens"].count()
     val cache = usage["prompt_tokens_details"]?.obj()?.get("cached_tokens").count()
         ?: usage["prompt_cache_hit_tokens"].count().takeIf { billingScope == "deepseek" }
+        // Some compatible routes such as Kimi report the cached subset at the usage top level.
+        ?: usage["cached_tokens"].count()
     val reasoning = usage["completion_tokens_details"]?.obj()?.get("reasoning_tokens").count()
     val creation = if (documentedCacheWrites) usage["prompt_tokens_details"]?.obj()?.get("cache_write_tokens").count() else null
     val cost = if (billingScope == "openrouter") (usage["cost"] as? JsonPrimitive)?.doubleOrNull
