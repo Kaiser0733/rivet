@@ -1,5 +1,10 @@
 package com.kaiser.rivet.ui.history
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.Image
@@ -57,6 +62,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -69,6 +75,8 @@ import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ConversationActivity
 import com.kaiser.rivet.ui.workspaceFolderPath
 import com.kaiser.rivet.ui.RivetLayout
+
+private const val DISCORD_INVITE = "https://discord.gg/ZKx6mtDHNn"
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -86,6 +94,7 @@ internal fun RivetSidebar(
     onBuyMeCoffee: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val shortcuts = listOf(Triple("Tools", R.drawable.ic_tools, onOpenTools),
         Triple("Browser", R.drawable.ic_web, onOpenBrowser),
@@ -133,6 +142,9 @@ internal fun RivetSidebar(
             Text("RIVET", Modifier.weight(1f),
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.1.sp))
+            IconButton(onClick = { openDiscordInvite(context) }, modifier = Modifier.size(48.dp)) {
+                Icon(painterResource(R.drawable.ic_discord), "Discord")
+            }
             IconButton(onClick = {
                 searching = !searching
                 if (!searching) {
@@ -276,6 +288,19 @@ internal fun RivetSidebar(
                 }
             }
         }
+    }
+}
+
+private fun openDiscordInvite(context: Context) {
+    try {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(DISCORD_INVITE))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, R.string.support_no_browser, Toast.LENGTH_SHORT).show()
+    } catch (_: SecurityException) {
+        Toast.makeText(context, R.string.support_no_browser, Toast.LENGTH_SHORT).show()
     }
 }
 
