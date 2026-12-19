@@ -171,7 +171,7 @@ internal object AgentToolError {
         tool: AgentToolDefinition?,
     ): AgentToolResult {
         val schema = tool?.parameters ?: return result
-        val required = schema["required"] as? JsonArray ?: return result
+        val required = schema["required"] as? JsonArray ?: emptyList()
         val properties = schema["properties"] as? JsonObject
         val shape = required.mapNotNull { argument ->
             val name = (argument as? JsonPrimitive)?.content ?: return@mapNotNull null

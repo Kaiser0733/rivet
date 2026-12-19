@@ -145,8 +145,8 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
                 ". HTTP downloads use busybox wget; curl is not part of this toolchain.")
     }
     val baseline = listOf(
-        "077ccc558d7af8d08a4d6ef13530d79456c785cee8fdc6ce1d267447d2dc19a3",
-        "b9ca44bc2d8b26c81e4796b3f699eb752775112aa430aeb5ad0b35d3fabe263a",
+        "be85548637d24a9e5ee5ecc62bda573cd63f6d6e1c993d24e571837dfec75824",
+        "adaf6372d42038fc878590f3b169628b7ffeea45c16f4c2e1da2c5047a59b724",
         "54cc5cde9afd7688c90b1f59845c1e184dca71ba49e7287f657191ab3606b511",
     )
     val clock = Regex("""Current time: \d{4}-\d\d-\d\d \d\d:\d\d [^"]+? \([^)"]+\)\.""")
@@ -168,7 +168,7 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
             assertEquals(listOf("set_alarm", "list_alarms", "cancel_alarm"),
                 suffix.map { it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content })
             val bytes = suffix.joinToString(",")
-            assertEquals("26bd9b0e10a46b7af2d90cb4d064bad2e8cd9163a4c32deebfca39fab3b1e0a0",
+            assertEquals("51f9b4a43f2c12749b3e7a5d9bac8db6705bf19490200d6af88abd538ee4059e",
                 WorkspaceText.sha256(bytes.encodeToByteArray()))
             assertTrue(",$bytes]" in timed)
             timed.replaceFirst(",$bytes]", "]")
@@ -177,7 +177,7 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
         val bytes = fixed.encodeToByteArray().size
         println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
-        assertEquals(listOf(21787, 22168, 1183)[i], bytes)
+        assertEquals(listOf(21521, 21902, 1183)[i], bytes)
         // Undo only Batch C's approved run_command delta; keep the previous full-body hashes.
         val prior = if (i == 2) fixed else fixed
             .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",

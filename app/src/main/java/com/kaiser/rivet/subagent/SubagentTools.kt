@@ -199,7 +199,7 @@ internal class SubagentTools(
             put("properties", buildJsonObject {
                 properties.forEach { (k, v) -> put(k, v) }
             })
-            put("required", buildJsonArray { required.forEach { add(JsonPrimitive(it)) } })
+            if (required.isNotEmpty()) put("required", buildJsonArray { required.forEach { add(JsonPrimitive(it)) } })
             put("additionalProperties", false)
         }
 

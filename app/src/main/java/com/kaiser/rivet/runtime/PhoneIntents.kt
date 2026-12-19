@@ -190,7 +190,7 @@ internal class PhoneIntents(
         private fun schema(required: List<String>, vararg properties: Pair<String, JsonObject>) = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { properties.forEach { (key, value) -> put(key, value) } })
-            put("required", buildJsonArray { required.forEach { add(it) } })
+            if (required.isNotEmpty()) put("required", buildJsonArray { required.forEach { add(it) } })
         }
 
         val definitions = listOf(

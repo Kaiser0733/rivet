@@ -704,7 +704,8 @@ class BrowserTools private constructor(
         private fun schema(required: List<String>, vararg fields: Pair<String, JsonObject>) = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { fields.forEach { (name, value) -> put(name, value) } })
-            put("required", JsonArray(required.map(::JsonPrimitive)))
+            // JSON Schema's absent required is the same empty set without paying for it on every turn.
+            if (required.isNotEmpty()) put("required", JsonArray(required.map(::JsonPrimitive)))
             put("additionalProperties", false)
         }
 

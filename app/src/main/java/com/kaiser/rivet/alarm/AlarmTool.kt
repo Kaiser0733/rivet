@@ -40,7 +40,7 @@ internal class AlarmTool(
                 put("properties", buildJsonObject {
                     for (key in fields) put(key, buildJsonObject { put("type", "string") })
                 })
-                put("required", buildJsonArray { fields.forEach { add(JsonPrimitive(it)) } })
+                if (fields.isNotEmpty()) put("required", buildJsonArray { fields.forEach { add(JsonPrimitive(it)) } })
                 put("additionalProperties", false)
             })
 
