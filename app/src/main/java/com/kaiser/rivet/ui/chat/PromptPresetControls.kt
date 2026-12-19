@@ -65,8 +65,8 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
     var managing by remember(sessionId) { mutableStateOf(false) }
     var editing by remember(sessionId) { mutableStateOf<PresetEdit?>(null) }
 
-    LaunchedEffect(library, sessionId, choosing) {
-        if (!choosing) return@LaunchedEffect
+    // Read once with the chat so opening the picker cannot race the DataStore load.
+    LaunchedEffect(library, sessionId) {
         try { library.custom.collect { custom = it } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { problem = "Rivet couldn't open the preset library." }

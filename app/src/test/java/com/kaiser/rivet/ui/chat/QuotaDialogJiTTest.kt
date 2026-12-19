@@ -1,5 +1,6 @@
 package com.kaiser.rivet.ui.chat
 
+import android.os.Looper
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.viewModelScope
@@ -26,6 +27,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -60,17 +62,28 @@ class QuotaDialogJiTTest {
         val providers = ProvidersViewModel(app, SecretKeySpec(ByteArray(32), "AES"))
         try {
             compose.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idle()
                 providers.listState.value.activeId == plan.id && chat.uiState.value.run { ready && !projectLoading }
             }
             assertTrue(chat.send("One reply"))
-            compose.waitUntil(15_000) { chat.uiState.value.run { !streaming && error != null } }
+            compose.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                chat.uiState.value.run { !streaming && error != null }
+            }
             compose.setContent { ChatScreen(chat, providers, {}, {}, {}) }
+            compose.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                compose.onAllNodesWithText("Manage usage").fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithText("Manage usage").assertIsDisplayed()
             compose.onNode(hasAnyAncestor(isDialog()) and hasText("5-hour", substring = true)
                 and hasText("Resets", substring = true)).assertIsDisplayed()
             compose.onNodeWithText("private fixture", substring = true).assertDoesNotExist()
             compose.onNodeWithText("Close").performClick()
-            compose.onNodeWithText("Manage usage").assertDoesNotExist()
+            compose.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                compose.onAllNodesWithText("Manage usage").fetchSemanticsNodes().isEmpty()
+            }
         } finally {
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()

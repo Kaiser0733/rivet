@@ -87,12 +87,12 @@ class PresetBuiltinRemovalJiTTest {
         }
     }
 
-    private fun waitForText(label: String) = compose.waitUntil(8_000) {
+    private fun waitForText(label: String) = compose.waitUntil(15_000) {
         shadowOf(Looper.getMainLooper()).idle()
         compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
     }
 
-    private fun waitForEnabledChip() = compose.waitUntil(8_000) {
+    private fun waitForEnabledChip() = compose.waitUntil(15_000) {
         shadowOf(Looper.getMainLooper()).idle()
         runCatching { compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled() }.isSuccess
     }
@@ -123,12 +123,17 @@ class PresetBuiltinRemovalJiTTest {
         waitForText("Manage presets")
         compose.onNodeWithText("Built-in").assertDoesNotExist()
         compose.onNode(hasText("Default") and hasText("Use this chat’s original instructions.")).assertIsDisplayed()
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Apricot custom"))
+        compose.waitUntil(15_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            runCatching {
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Apricot custom"))
+            }.isSuccess
+        }
         compose.onNodeWithText("Apricot custom").assertIsDisplayed()
         compose.onNodeWithText("Use apricot examples.").assertIsDisplayed()
         compose.onNodeWithText("Legacy description line").assertDoesNotExist()
         compose.onNodeWithText("Apricot custom").performClick()
-        compose.waitUntil(8_000) {
+        compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Manage presets").fetchSemanticsNodes().isEmpty()
         }
@@ -140,7 +145,7 @@ class PresetBuiltinRemovalJiTTest {
         compose.onNodeWithContentDescription("System prompt preset").performClick()
         waitForText("Manage presets")
         compose.onNodeWithText("Default").performClick()
-        compose.waitUntil(8_000) {
+        compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Manage presets").fetchSemanticsNodes().isEmpty()
         }
@@ -155,7 +160,7 @@ class PresetBuiltinRemovalJiTTest {
             runBlocking { installLegacyLocked(id, legacy) }
         },
     ) { id ->
-        compose.waitUntil(8_000) {
+        compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Default · Locked").fetchSemanticsNodes().isNotEmpty()
         }

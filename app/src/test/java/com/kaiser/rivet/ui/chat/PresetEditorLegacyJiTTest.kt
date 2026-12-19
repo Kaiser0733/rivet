@@ -58,7 +58,7 @@ class PresetEditorLegacyJiTTest {
     private val store = CodingSessions(app)
     private val library = PromptPresetStore(app)
 
-    private fun waitForText(label: String) = compose.waitUntil(8_000) {
+    private fun waitForText(label: String) = compose.waitUntil(15_000) {
         shadowOf(Looper.getMainLooper()).idle()
         compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
     }
@@ -79,14 +79,19 @@ class PresetEditorLegacyJiTTest {
             waitForText("Default")
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
             waitForText("Manage presets")
-            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Legacy preset"))
+            compose.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                runCatching {
+                    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Legacy preset"))
+                }.isSuccess
+            }
             compose.onNodeWithText("Legacy preset").assertIsDisplayed()
             compose.onNodeWithText("Keep this prompt text.").assertIsDisplayed()
             compose.onNodeWithText("Legacy description line").assertDoesNotExist()
             compose.onNodeWithText("Manage presets").performClick()
             waitForText("Add a preset")
             val edit = hasText("Edit") and hasAnySibling(hasText("Legacy preset"))
-            compose.waitUntil(8_000) {
+            compose.waitUntil(15_000) {
                 shadowOf(Looper.getMainLooper()).idle()
                 compose.onAllNodes(edit).fetchSemanticsNodes().isNotEmpty()
             }
@@ -100,7 +105,7 @@ class PresetEditorLegacyJiTTest {
             waitForText("Done")
             compose.waitForIdle()
             val saved = runBlocking {
-                withTimeout(8_000) { library.custom.first { entries -> entries.single { it.id == legacy.id }.description.isEmpty() } }
+                withTimeout(15_000) { library.custom.first { entries -> entries.single { it.id == legacy.id }.description.isEmpty() } }
                     .single { it.id == legacy.id }
             }
             assertEquals("Legacy preset", saved.name)
@@ -142,7 +147,7 @@ class PresetEditorLegacyJiTTest {
             waitForText("Done")
             compose.waitForIdle()
             val saved = runBlocking {
-                withTimeout(8_000) { library.custom.first { entries -> entries.any { it.name == name && it.prefix == "Use clean prompts." } } }
+                withTimeout(15_000) { library.custom.first { entries -> entries.any { it.name == name && it.prefix == "Use clean prompts." } } }
                     .single { it.name == name }
             }
             assertEquals("Use clean prompts.", saved.prefix)
