@@ -88,12 +88,13 @@ class RedesignNavigationTest(unittest.TestCase):
         for starter_id in ("voxel-world", "open-city", "my-ai", "idea-lab"):
             self.assertIn(f'"{starter_id}" to R.drawable.ic_starter_', starters)
 
-    def test_tools_is_a_running_first_full_screen_and_terminal_returns_to_tools(self):
+    def test_tools_is_a_running_first_full_screen_and_terminal_returns_to_chat(self):
         app = (UI / "RivetApp.kt").read_text()
         self.assertNotIn("RightSlidePanel(", app)
         self.assertIn("RivetDestination.Tools ->", app)
         self.assertIn("RivetDestination.Terminal ->", app)
-        self.assertIn("onClose = { destination = RivetDestination.Tools }", app)
+        self.assertIn("onClose = { destination = RivetDestination.Chat }", app)
+        self.assertIn("destination == RivetDestination.Terminal -> destination = RivetDestination.Chat", app)
         tools = (UI / "processes/ProcessesScreen.kt").read_text()
         pinned = tools.split("val actions: LazyListScope", 1)[0]
         self.assertNotIn("onOpenChess", tools)
