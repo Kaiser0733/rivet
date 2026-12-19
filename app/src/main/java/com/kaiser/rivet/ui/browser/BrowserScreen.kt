@@ -171,15 +171,16 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
     }
     var pageOptions by remember { mutableStateOf(false) }
     var recoverySettings by remember { mutableStateOf(false) }
+    LaunchedEffect(state.visible) {
+        if (!state.visible) {
+            pageOptions = false
+            recoverySettings = false
+        }
+    }
     val goBack: () -> Unit = {
         if (recoverySettings) recoverySettings = false
         else if (pageOptions) pageOptions = false
-        else scope.launch {
-            try { session.back(userInitiated = true) }
-            catch (error: BrowserFailure) {
-                if (error.code == "browser_no_back") onClose() else session.showError(error)
-            }
-        }
+        else onClose()
     }
     BackHandler(enabled = state.visible, onBack = goBack)
     val context = LocalContext.current
@@ -209,7 +210,15 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                             addressField = { addressField(it, false) },
                             onBack = { scope.launch { runCatching { session.back(userInitiated = true) } } },
                             onForward = { scope.launch { runCatching { session.forward() } } },
-                            onReload = { scope.launch { runCatching { session.reload() } } },
+                            onReload = { scope.launch {
+                                try { session.reload() }
+                                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                catch (error: BrowserFailure) { session.showError(error) }
+                                catch (_: Exception) {
+                                    session.showError(BrowserFailure("browser_reload_failed",
+                                        "The page didn't reload. Try again."))
+                                }
+                            } },
                             onCloseTab = state.activeWindowId?.let { id -> { session.closeWindow(id) } },
                             onShare = state.url.takeUnless { it.isBlank() || it == "about:blank" }?.let { url ->
                                 {
@@ -525,20 +534,18 @@ private fun BrowserOptions(state: BrowserUiState, session: BrowserSession, onBac
             RivetPageHeader("Page options", onBack)
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
                 TextButton(onClick = { memoryPage = true }) { Text("Browser memory") }
-                if (state.agentRunActive && state.agentVisualActive) {
-                    TextButton(onClick = {
-                        val changed = if (state.driving == BrowserDriving.Agent) {
-                            session.takeControl()
-                        } else {
-                            session.handBack()
-                        }
-                        if (changed) onBack()
-                    }) { Text(if (state.driving == BrowserDriving.Agent) "Take control" else "Hand back") }
-                    state.notice?.let { reason ->
-                        Text(reason, Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = {
+                    val changed = if (state.driving == BrowserDriving.Agent) {
+                        session.takeControl()
+                    } else {
+                        session.handBack()
                     }
+                    if (changed) onBack()
+                }) { Text(if (state.driving == BrowserDriving.Agent) "Take control" else "Hand back") }
+                state.notice?.let { reason ->
+                    Text(reason, Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 TextButton(onClick = {
                     scope.launch {

@@ -8,8 +8,8 @@ class RivetDestinationTest {
         assertEquals(RivetDestination.Chat, RivetDestination.Chess.backDestination())
     }
 
-    @Test fun terminalAndWorkerBackReturnToTools() {
-        assertEquals(RivetDestination.Tools, RivetDestination.Terminal.backDestination())
+    @Test fun terminalBackReturnsToChatAndWorkerBackReturnsToTools() {
+        assertEquals(RivetDestination.Chat, RivetDestination.Terminal.backDestination())
         assertEquals(RivetDestination.Tools, RivetDestination.Workers.backDestination())
     }
 

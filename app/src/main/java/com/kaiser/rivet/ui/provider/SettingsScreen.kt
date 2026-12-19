@@ -83,11 +83,14 @@ import com.kaiser.rivet.R
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
+import com.kaiser.rivet.browser.BrowserBackend
 import com.kaiser.rivet.browser.BrowserMemoryLimit
 import com.kaiser.rivet.browser.BrowserMemorySettings
+import com.kaiser.rivet.browser.BrowserSelection
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.ui.RivetOutlinedButton
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.kaiser.rivet.ui.RivetThemeMode
 import com.kaiser.rivet.ui.RivetLayout
 import com.kaiser.rivet.ui.chat.displaySafeText
@@ -143,6 +146,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val browserMemory = remember(context) { BrowserMemorySettings(context) }
     var browserLimit by remember(browserMemory) { mutableStateOf(browserMemory.limit()) }
+    val browserChoice by remember(chat) {
+        chat?.browserRouter?.current ?: MutableStateFlow(BrowserSelection(BrowserBackend.DISABLED))
+    }.collectAsState()
     var savedSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
     val section = savedSection.takeUnless { it == SettingsSection.Credentials }
     var agentFromMemory by rememberSaveable { mutableStateOf(false) }
@@ -211,6 +217,7 @@ fun SettingsScreen(
                             subagentSummary = subagentSummary(subagentState, state.configs),
                             skillSummary = skillCountSummary(skillCatalog),
                             memorySummary = if (hasProject) "${memoryLines.size} saved" else "No project",
+                            browserSummary = browserBackendSummary(browserChoice.backend),
                             browserMemorySummary = browserLimit.label,
                             versionSummary = versionName,
                             onSelect = {
@@ -370,6 +377,7 @@ private fun SectionList(
     subagentSummary: String,
     skillSummary: String,
     memorySummary: String,
+    browserSummary: String,
     browserMemorySummary: String,
     versionSummary: String,
     onSelect: (SettingsSection) -> Unit,
@@ -401,7 +409,7 @@ private fun SectionList(
                     { onSelect(SettingsSection.Subagents) }, true)
                 SectionListItem(R.drawable.ic_appearance, SettingsSection.Appearance.title(), themeSummary,
                     { onSelect(SettingsSection.Appearance) }, true)
-                SectionListItem(R.drawable.ic_browser, SettingsSection.Browser.title(), "Choose app",
+                SectionListItem(R.drawable.ic_browser, SettingsSection.Browser.title(), browserSummary,
                     { onSelect(SettingsSection.Browser) }, true)
                 SectionListItem(R.drawable.ic_browser, SettingsSection.BrowserMemory.title(), browserMemorySummary,
                     { onSelect(SettingsSection.BrowserMemory) }, true)

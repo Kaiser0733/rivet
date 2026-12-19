@@ -134,7 +134,6 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         // with a separate flag.
         var destination by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var projectPickerChat by rememberSaveable { mutableStateOf<String?>(null) }
-        var chessReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var workerBackDestination by rememberSaveable { mutableStateOf(RivetDestination.Tools) }
         var modelsReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
         var installReturn by rememberSaveable { mutableStateOf(RivetDestination.Chat) }
@@ -263,7 +262,6 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
         }
         val openTools = remember { { destination = RivetDestination.Tools } }
         val openChess: () -> Unit = {
-            chessReturn = destination
             destination = RivetDestination.Chess
         }
         val openModels: () -> Unit = {
@@ -292,9 +290,8 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                     installZip = null
                     destination = destination.backDestination(installReturn)
                 }
-                destination == RivetDestination.Chess -> destination = chessReturn
-                destination == RivetDestination.Terminal ->
-                    destination = destination.backDestination()
+                destination == RivetDestination.Chess -> destination = RivetDestination.Chat
+                destination == RivetDestination.Terminal -> destination = RivetDestination.Chat
                 destination == RivetDestination.Workers -> {
                     chatViewModel.closeWorker()
                     destination = workerBackDestination
@@ -409,11 +406,11 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                             gate.value?.sessionId == target) chatViewModel.resumeSession(target)
                                         destination = RivetDestination.Chat
                                     },
-                                    onBack = { destination = chessReturn })
+                                    onBack = { destination = RivetDestination.Chat })
                             }
                             RivetDestination.Terminal -> ProtectedControls {
                                 TerminalPane(chatViewModel.terminalSession, terminalStateLine,
-                                    onClose = { destination = RivetDestination.Tools },
+                                    onClose = { destination = RivetDestination.Chat },
                                     modifier = Modifier.fillMaxSize())
                             }
                             RivetDestination.Workers -> {

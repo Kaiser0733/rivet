@@ -38,6 +38,12 @@ import com.kaiser.rivet.ui.browser.findActivity
 import com.kaiser.rivet.ui.rivetMotionSpec
 import kotlinx.coroutines.launch
 
+internal fun browserBackendSummary(backend: BrowserBackend): String = when (backend) {
+    BrowserBackend.BUILT_IN -> "Using the built-in browser"
+    BrowserBackend.COMPANION -> "Using Rivet Browser"
+    BrowserBackend.DISABLED -> "Browsing is off"
+}
+
 @Composable
 internal fun BrowserDetail(chat: ChatViewModel?) {
     if (chat == null) {

@@ -2270,18 +2270,34 @@ class BrowserSession(
     suspend fun reload(): String = actionLock.withLock {
         readerDirty = true
         historyView = null
+        val target = activeUrl.ifBlank { _state.value.url }
+        if (target.isBlank()) throw BrowserFailure("browser_not_open", "Open a page first.")
         val view = ensureRenderer()
-        loadForInteraction(view, activeUrl)
+        // After idle teardown ensureRenderer attaches a fresh blank view; load that
+        // document once instead of calling reload() on a page it never loaded.
+        if (view.url != target || pageLoading) {
+            loadForInteraction(view, target, waitForExistingLoad = true)
+            return@withLock activeUrl
+        }
         _state.update { it.copy(pageReady = false) }
-        withContext(Dispatchers.Main) {
+        val ready = CompletableDeferred<Unit>()
+        withContext(Dispatchers.Main.immediate) {
             requireCurrentAction()
             requireRenderer(view)
-            markPageAction()
-            markActionDispatched()
-            startedLocation = view.url
-            pageLoading = true
-            navigateReader()
-            view.reload()
+            pageFinished = ready
+            try {
+                markPageAction()
+                markActionDispatched()
+                startedLocation = view.url
+                pageLoading = true
+                navigateReader()
+                view.reload()
+                withTimeoutOrNull(30_000) { awaitReply(view, ready) }
+                    ?: throw BrowserFailure("browser_timeout",
+                        "The page did not finish loading in 30s. Try reader mode or check the server.")
+            } finally {
+                finishNavigationWait(view, ready)
+            }
         }
         activeUrl
     }

@@ -1,6 +1,7 @@
 package com.kaiser.rivet.ui.chess
 
 import android.app.Application
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,7 @@ internal fun ChessRoute(running: Boolean, approval: Boolean, canSend: () -> Bool
 internal fun ChessScreen(model: ChessViewModel, running: Boolean, approval: Boolean,
                          canSend: () -> Boolean, onChat: () -> Unit, onBack: () -> Unit) {
     val state by model.state.collectAsState()
+    BackHandler(onBack = onBack)
     // The game owns the timed turn, not the visible screen. Keep checking live approvals offscreen.
     SideEffect { model.setUiPermit { !approval && canSend() } }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.open() }

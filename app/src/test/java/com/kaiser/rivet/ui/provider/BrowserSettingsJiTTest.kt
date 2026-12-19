@@ -43,13 +43,15 @@ class BrowserSettingsJiTTest {
     @Before fun useTestDispatcher() = Dispatchers.setMain(Dispatchers.Unconfined)
     @After fun restoreDispatcher() = Dispatchers.resetMain()
 
-    @Test fun missingAppShowsWhyAndDoesNotChangeBrowserEvenOnSecondTry() = walk(false)
-    @Test fun missingSelectedAppCanBeExplicitlySwitchedOff() = walk(true)
+    @Test fun missingAppShowsWhyAndDoesNotChangeBrowserEvenOnSecondTry() = walk(null)
+    @Test fun missingSelectedAppCanBeExplicitlySwitchedOff() = walk("companion")
+    @Test fun disabledChoiceShowsBrowsingIsOffInTheListRow() = walk("disabled")
 
-    private fun walk(companionSelected: Boolean) {
+    private fun walk(choice: String?) {
         val app = RuntimeEnvironment.getApplication()
         val prefs = app.getSharedPreferences("browser_backend", Context.MODE_PRIVATE)
-        if (companionSelected) check(prefs.edit().putString("choice", "companion").commit())
+        prefs.edit().clear().commit()
+        if (choice != null) check(prefs.edit().putString("choice", choice).commit())
         val chat = ChatViewModel(app, CodingSessions(app),
             ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
             { _, _ -> error("An engine change cannot start a turn") })
@@ -69,12 +71,19 @@ class BrowserSettingsJiTTest {
             compose.onNodeWithContentDescription("Open sidebar").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithText("Settings").performSemanticsAction(SemanticsActions.OnClick)
             await("Browser memory")
-            tap("Choose app")
+            val expectedSummary = when (choice) {
+                "companion" -> "Using Rivet Browser"
+                "disabled" -> "Browsing is off"
+                else -> "Using the built-in browser"
+            }
+            compose.onNodeWithText("Choose app").assertDoesNotExist()
+            await(expectedSummary)
+            tap(expectedSummary)
             compose.onNodeWithText("Switching closes open pages. Tabs and logins stay separate.")
                 .performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Agent tools work here.").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Only you can browse and sign in here.").performScrollTo().assertIsDisplayed()
-            if (companionSelected) {
+            if (choice == "companion") {
                 await("Using Rivet Browser")
                 tap("Open Rivet Browser")
                 await("Install the matching Rivet Browser app first.")
@@ -82,13 +91,15 @@ class BrowserSettingsJiTTest {
                 tap("Use built-in browser")
                 await("Using the built-in browser")
                 Assert.assertEquals("built_in", prefs.getString("choice", null))
-            } else {
+            } else if (choice == null) {
                 repeat(2) {
                     tap("Use Rivet Browser")
                     await("Install the matching Rivet Browser app first.")
                     await("Using the built-in browser")
                 }
                 Assert.assertFalse(prefs.contains("choice"))
+            } else {
+                Assert.assertEquals("disabled", prefs.getString("choice", null))
             }
             Assert.assertFalse(chat.browser.state.value.visible)
             Assert.assertFalse(chat.browser.state.value.rendererVisible)

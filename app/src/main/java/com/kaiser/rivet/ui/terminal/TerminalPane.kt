@@ -75,6 +75,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaiser.rivet.R
@@ -110,6 +111,7 @@ internal fun TerminalPane(
     modifier: Modifier = Modifier,
 ) {
     val state by session.state.collectAsState()
+    BackHandler(onBack = onClose)
     Column(modifier.fillMaxSize().background(Pane).navigationBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().statusBarsPadding()
