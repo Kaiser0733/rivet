@@ -19,6 +19,7 @@ import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -57,10 +58,21 @@ class MemoryWireIdentityTest {
 
     @Before fun setup() = runBlocking<Unit> {
         Dispatchers.setMain(UnconfinedTestDispatcher())
+        wipeAppState()
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
-        app.getSharedPreferences("workspace", 0).edit().clear().commit()
-        app.getSharedPreferences("project_goals", 0).edit().clear().commit()
+    }
+
+    private fun wipeAppState() {
+        val root = app.dataDir ?: app.filesDir.parentFile ?: return
+        File(root, "shared_prefs").listFiles()?.forEach { file ->
+            if (file.name.endsWith(".xml")) {
+                app.getSharedPreferences(file.name.removeSuffix(".xml"), 0).edit().clear().commit()
+            }
+        }
+        listOf("shared_prefs", "databases", "files", "cache", "no_backup").forEach { name ->
+            File(root, name).listFiles()?.forEach { it.deleteRecursively() }
+        }
     }
 
     @After fun tearDown() = runBlocking<Unit> {
