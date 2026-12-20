@@ -262,13 +262,14 @@ data class BrowserReadResult(
 )
 
 
-/**
- * Session-scoped browser state and agent backend. The WebView is owned by the sheet
- * host and attached here; the session never creates a second renderer.
- */
+private const val HEADLESS_ATTACH_GRACE_MS = 500L
 private const val LOAD_VALVE_NOTICE =
     "The phone cannot handle this project's load; the browser renderer was stopped."
 
+/**
+ * Session-scoped browser state and agent backend. The host attaches a WebView; a headless
+ * one starts only when no host arrives.
+ */
 class BrowserSession(
     private val app: Application,
     private val models: LocalModelManager?,
@@ -326,7 +327,11 @@ class BrowserSession(
     private var activeTitle: String = ""
     @Volatile private var renderer: WebView? = null
     private val liveRenderer get() = renderer?.takeUnless { it === goneRenderer || _state.value.teardownRequested }
+    private var headlessRenderer: WebView? = null
+    private var headlessAttachJob: Job? = null
+    private var headlessReleaseJob: Job? = null
     private var tabLoadJob: Job? = null
+    internal var headlessRendererFactory: (Context) -> WebView = { context -> BrowserWebView(context) }
     /** The view the session last tore down, so a caller can tell "released" from "never mine". */
     private var releasedRenderer: java.lang.ref.WeakReference<WebView>? = null
     private var pendingModal: PendingModal? = null
@@ -403,7 +408,7 @@ class BrowserSession(
         val pending = listOfNotNull(
             baselineJob, periodic, postLoadBudgetJob, teardownWatchdog, releaseJob,
             idleJob, readerSampleJob, paintRecoveryJob, paintWatchdogJob, pendingGoneJob, restartJob, commitProbe,
-            tabLoadJob,
+            headlessAttachJob, headlessReleaseJob, tabLoadJob,
         )
         pending.forEach { it.cancel() }
         pending.forEach { it.join() }
@@ -661,6 +666,10 @@ class BrowserSession(
     fun endSession() {
         uploads.invalidate(BrowserUploads.pageChanged())
         unreportedDeath.set(null)
+        headlessAttachJob?.cancel()
+        headlessAttachJob = null
+        headlessReleaseJob?.cancel()
+        headlessReleaseJob = null
         tabLoadJob?.cancel()
         tabLoadJob = null
         textPage = null
@@ -718,6 +727,7 @@ class BrowserSession(
         scope.launch {
             teardownWatchdog?.join()
             pendingGoneJob?.join()
+            headlessReleaseJob?.join()
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
     }
@@ -2374,12 +2384,14 @@ class BrowserSession(
             }
             checkDocument()
             awaitLaidOut(view)
-            val frame = CompletableDeferred<Unit>()
-            view.postVisualStateCallback(navigation, object : WebView.VisualStateCallback() {
-                override fun onComplete(requestId: Long) { frame.complete(Unit) }
-            })
-            withTimeoutOrNull(4_000) { awaitReply(view, frame) }
-                ?: throw BrowserFailure("browser_page_loading", "The page has not drawn yet. Retry the screenshot after it finishes.")
+            if (view !== headlessRenderer) {
+                val frame = CompletableDeferred<Unit>()
+                view.postVisualStateCallback(navigation, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) { frame.complete(Unit) }
+                })
+                withTimeoutOrNull(4_000) { awaitReply(view, frame) }
+                    ?: throw BrowserFailure("browser_page_loading", "The page has not drawn yet. Retry the screenshot after it finishes.")
+            }
             checkDocument()
             val shot = captureScreenshot(view, check = ::checkDocument)
             _state.update { it.copy(visualScreenshot = shot.path, watchVisible = true) }
@@ -2397,13 +2409,16 @@ class BrowserSession(
         }
     }
 
-    /** Attaches the sheet-hosted WebView. Called on the main thread. */
+    /** Attaches the host-owned WebView. Called on the main thread. */
     fun attach(view: WebView) {
         if (renderer !== view) {
             historyView = null
             resetNativeHistoryOnFinish = false
         }
         if (renderer === view) return
+        headlessAttachJob?.cancel()
+        headlessAttachJob = null
+        val oldHeadless = renderer?.takeIf { it === headlessRenderer }
         uploads.invalidate(BrowserUploads.pageChanged())
         if (BrowserAttachPolicy.onAttach(renderer != null) == BrowserAttachAction.ReleaseFieldOnly) {
             android.util.Log.w("BrowserHost",
@@ -2425,6 +2440,7 @@ class BrowserSession(
         releasedRenderer = null
         readerDirty = true
         renderer = view
+        (view as? BrowserWebView)?.onHumanInput = { onHumanPageInput(it) }
         unsafeNavigation = false
         requestedGet = null
         mainGet = null
@@ -2469,6 +2485,12 @@ class BrowserSession(
                 kotlinx.coroutines.delay(if (_state.value.visible) 3_000L else 5_000L)
                 sampleAndRefreshBudget()
                 if (_state.value.visible) lastActivityAt = System.currentTimeMillis()
+            }
+        }
+        if (oldHeadless != null && oldHeadless !== view) {
+            headlessRenderer = null
+            scope.launch(Dispatchers.Main.immediate) {
+                if (renderer !== oldHeadless) onRendererReleased(oldHeadless) { releaseRenderer(oldHeadless) }
             }
         }
     }
@@ -3573,6 +3595,8 @@ class BrowserSession(
     }
 
     private fun failRenderer(failure: BrowserFailure, recovering: Boolean = false) {
+        headlessAttachJob?.cancel()
+        headlessAttachJob = null
         rendererFailure = failure
         val message = if (recovering) null else browserNoticeCopy(failure.code, failure.message).text
         _state.update { it.copy(pageReady = false, error = message, errorRetry = !recovering,
@@ -3632,6 +3656,7 @@ class BrowserSession(
             watchVisible = it.watchVisible || showWatch || (agentAction && it.agentRunActive),
             agentRendererUse = it.agentRendererUse || agentAction) }
         if (existing != null) return@withContext existing
+        scheduleHeadlessAttach(ready!!)
         try {
             val attached = withTimeoutOrNull(8_000) { ready!!.await() }
                 ?: throw BrowserFailure("browser_renderer_unavailable",
@@ -3647,6 +3672,53 @@ class BrowserSession(
         } finally {
             if (rendererReady === ready) rendererReady = null
         }
+    }
+
+    private fun scheduleHeadlessAttach(ready: CompletableDeferred<WebView>) {
+        headlessAttachJob?.cancel()
+        headlessAttachJob = scope.launch(Dispatchers.Main.immediate) {
+            kotlinx.coroutines.delay(HEADLESS_ATTACH_GRACE_MS)
+            if (renderer == null && rendererReady === ready && !_state.value.teardownRequested &&
+                rendererFailure == null) {
+                attachHeadless(ready)
+            }
+        }
+    }
+
+    private fun attachHeadless(ready: CompletableDeferred<WebView>) {
+        if (renderer != null || rendererReady !== ready || _state.value.teardownRequested ||
+            rendererFailure != null) return
+        val view = try {
+            headlessRendererFactory(headlessWebViewContext(app))
+        } catch (failure: RuntimeException) {
+            android.util.Log.w("BrowserHost", "Headless WebView startup failed", failure)
+            rendererStartFailed(failure)
+            return
+        } catch (failure: OutOfMemoryError) {
+            android.util.Log.w("BrowserHost", "Headless WebView startup ran out of memory", failure)
+            rendererStartFailed(failure)
+            return
+        }
+        val metrics = app.resources.displayMetrics
+        val width = metrics.widthPixels.takeIf { it > 1 } ?: 800
+        val height = metrics.heightPixels.takeIf { it > 1 } ?: 1200
+        view.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY))
+        view.layout(0, 0, width, height)
+        headlessRenderer = view
+        headlessAttachJob = null
+        attach(view)
+    }
+
+    /** The UI host takes over an already-loaded headless view instead of replacing it. */
+    internal fun adoptHeadlessRenderer(): WebView? {
+        val view = headlessRenderer ?: return null
+        if (view !== renderer || _state.value.teardownRequested || rendererFailure != null) return null
+        headlessRenderer = null
+        headlessAttachJob?.cancel()
+        headlessAttachJob = null
+        return view
     }
 
     private fun requireRenderer(view: WebView) {
@@ -4025,6 +4097,22 @@ class BrowserSession(
         _state.update { it.copy(teardownRequested = true, pageReady = false) }
         armTeardownWatchdog()
         android.util.Log.d("BrowserHost", "teardownRequested published state=${teardown.state}")
+        releaseHeadlessAfterTeardown()
+    }
+
+    private fun releaseHeadlessAfterTeardown() {
+        val view = headlessRenderer ?: return
+        if (renderer !== view || !_state.value.teardownRequested) return
+        headlessRenderer = null
+        headlessAttachJob?.cancel()
+        headlessAttachJob = null
+        headlessReleaseJob?.cancel()
+        headlessReleaseJob = scope.launch(Dispatchers.Main.immediate) {
+            if (renderer === view && _state.value.teardownRequested &&
+                view !== pendingGoneView && view !== releasingView) {
+                onRendererReleased(view) { releaseRenderer(view) }
+            }
+        }
     }
 
     private fun setHangValveArmed(armed: Boolean) {
@@ -4104,6 +4192,7 @@ class BrowserSession(
             // clear the live session's state.
             val failure = cleanup()
             if (goneRenderer === view) goneRenderer = null
+            if (headlessRenderer === view) headlessRenderer = null
             android.util.Log.d("BrowserHost",
                 "onRelease stale branch cleanup=${failure == null}")
             if (failure != null) android.util.Log.w("BrowserHost", "Stale renderer cleanup failed", failure)
@@ -4137,6 +4226,9 @@ class BrowserSession(
         scrollLayoutListener = null
         renderer?.let { releasedRenderer = java.lang.ref.WeakReference(it) }
         val processGone = goneRenderer != null
+        if (headlessRenderer === renderer) headlessRenderer = null
+        headlessAttachJob?.cancel()
+        headlessAttachJob = null
         renderer = null
         goneRenderer = null
         commitProbe?.cancel()
