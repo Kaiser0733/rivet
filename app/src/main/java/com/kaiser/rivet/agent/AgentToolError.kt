@@ -32,7 +32,7 @@ internal object AgentToolError {
         "checkpoint_limit" to "Rivet's Undo covers up to 50,000 items and 500 MB per project. Add the biggest generated folder to .rivetignore and retry.",
         "interrupted" to "Inspect workspace state before retrying; the operation outcome is unknown.",
         "outcome_unknown" to "The earlier execution may have changed state. Rivet withheld this replay. Verify the effect and ask the user before a new action.",
-        "already_attempted" to "This action already ran and returned an error. Verify its effects before asking the user for a new action.",
+        "already_attempted" to "This already ran and hit an error, so Rivet won't run it again automatically. Check the current state first, then ask for a new action if it's still needed.",
         "journal_unavailable" to "Rivet could not save a receipt for this action. The action was withheld.",
         "worker_shell_scope_unavailable" to "Rivet cannot enforce this worker’s write scope for shell commands. Use scoped file tools or ask the coordinator to run the command.",
         "unsafe_entry" to "Rivet found a project item it could not safely access. Remove or rename it before retrying.",
