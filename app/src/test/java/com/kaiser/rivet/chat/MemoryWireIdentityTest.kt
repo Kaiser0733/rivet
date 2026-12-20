@@ -17,6 +17,8 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.storage.SubagentPoolStore
+import com.kaiser.rivet.subagent.SubagentPoolState
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import java.io.File
@@ -61,6 +63,7 @@ class MemoryWireIdentityTest {
         wipeAppState()
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()
+        SubagentPoolStore(app).save(SubagentPoolState())
     }
 
     private fun wipeAppState() {
