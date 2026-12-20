@@ -3,6 +3,9 @@ package com.kaiser.rivet.ui.terminal
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +30,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +49,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -182,7 +185,7 @@ internal fun TerminalPane(
         if (state.ended) {
             EndedTerminal(session, state, Modifier.weight(1f))
         } else {
-            TerminalArea(session, state, Modifier.weight(1f))
+            TerminalArea(session, state, onClose, Modifier.weight(1f))
         }
     }
 }
@@ -249,6 +252,7 @@ private fun terminalErrorMessage(code: String?): String? = when (code) {
 private fun TerminalArea(
     session: InteractiveTerminalSession,
     state: InteractiveTerminalState,
+    onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -314,6 +318,8 @@ private fun TerminalArea(
                     onAlt = { alt = it },
                     focusRequester = focusRequester,
                     keyboard = keyboard,
+                    onClose = onClose,
+                    cellWidthPx = cellWidthPx,
                 )
             }
         }
@@ -350,6 +356,8 @@ private fun TerminalGrid(
     onAlt: (Boolean) -> Unit,
     focusRequester: FocusRequester,
     keyboard: androidx.compose.ui.platform.SoftwareKeyboardController?,
+    onClose: () -> Unit,
+    cellWidthPx: Float,
 ) {
     val revision by session.revision.collectAsState()
     val rawInput = remember(revision) { session.rawInputMode() }
@@ -362,9 +370,30 @@ private fun TerminalGrid(
     val listState = rememberLazyListState()
     var follow by remember { mutableStateOf(true) }
     var unseenOutput by remember { mutableStateOf(false) }
+    var selection by remember(emulator) { mutableStateOf<TerminalTextSelection?>(null) }
+    val clipboard = LocalClipboardManager.current
+    val horizontalPaddingPx = with(LocalDensity.current) { 8.dp.toPx() }
+    LaunchedEffect(emulator, revision, columns, totalRows, cellWidthPx, visibleRows) {
+        selection = null
+    }
+    BackHandler(enabled = selection != null) { selection = null }
     fun focusInput() {
         focusRequester.requestFocus()
         keyboard?.show()
+    }
+    fun positionAt(offset: Offset): TerminalTextPosition? {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) return null
+        val item = visible.firstOrNull { offset.y >= it.offset && offset.y < it.offset + it.size }
+            ?: visible.minByOrNull {
+                kotlin.math.abs(offset.y - (it.offset + it.size / 2f))
+            } ?: return null
+        val column = ((offset.x - horizontalPaddingPx) / cellWidthPx).toInt()
+            .coerceIn(0, columns - 1)
+        return TerminalTextPosition(item.index, column)
+    }
+    val handleBack = {
+        if (selection != null) selection = null else onClose()
     }
     fun applyIme(new: String) {
         follow = true
@@ -407,44 +436,89 @@ private fun TerminalGrid(
     }
 
     Box(Modifier.fillMaxSize()) {
-        TerminalSelectionToolbar {
-            SelectionContainer {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize()
-                        // Short taps focus the input without consuming the gesture, so long-press
-                        // selection still receives every pointer event.
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                var pressedAt = 0L
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Final)
-                                    if (event.type == PointerEventType.Press) {
-                                        pressedAt = android.os.SystemClock.uptimeMillis()
-                                    } else if (event.type == PointerEventType.Release &&
-                                        event.changes.any { !it.isConsumed } &&
-                                        android.os.SystemClock.uptimeMillis() - pressedAt in 0..399L) {
-                                        focusInput()
-                                    }
-                                }
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = selection == null,
+            modifier = Modifier.fillMaxSize()
+                // Short taps focus the input without consuming the gesture, so long-press
+                // selection still receives every pointer event.
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        var pressedAt = 0L
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            if (event.type == PointerEventType.Press) {
+                                pressedAt = android.os.SystemClock.uptimeMillis()
+                            } else if (event.type == PointerEventType.Release &&
+                                event.changes.any { !it.isConsumed } &&
+                                android.os.SystemClock.uptimeMillis() - pressedAt in 0..399L) {
+                                if (selection != null) selection = null
+                                focusInput()
                             }
-                        },
-                ) {
-                    items(count = totalRows, key = { it }) { index ->
-                        TerminalLine(
-                            buffer = buffer,
-                            externalRow = index - transcriptRows,
-                            columns = columns,
-                            cursorColumn = if (index == cursorIndex) emulator.cursorCol else -1,
-                            colors = colors,
-                            terminalStyle = terminalStyle,
-                            revision = revision,
-                        )
+                        }
                     }
                 }
+                .pointerInput(emulator, revision, columns, totalRows, cellWidthPx, horizontalPaddingPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val longPress = awaitLongPressOrCancellation(down.id)
+                            ?: return@awaitEachGesture
+                        if ((longPress.position - down.position).getDistance() >= viewConfiguration.touchSlop) {
+                            return@awaitEachGesture
+                        }
+                        val anchor = positionAt(down.position) ?: return@awaitEachGesture
+                        val transcript = buffer.activeTranscriptRows
+                        val word = buffer.wordColumnRange(anchor.row - transcript, anchor.column, columns)
+                        selection = TerminalTextSelection(
+                            TerminalTextPosition(anchor.row, word.first),
+                            TerminalTextPosition(anchor.row, word.last),
+                        )
+                        longPress.consume()
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            positionAt(change.position)?.let { pointer ->
+                                selection = terminalSelectionDrag(anchor.row, word, pointer)
+                            }
+                            change.consume()
+                        }
+                    }
+                },
+        ) {
+            items(count = totalRows, key = { it }) { index ->
+                TerminalLine(
+                    buffer = buffer,
+                    externalRow = index - transcriptRows,
+                    columns = columns,
+                    cursorColumn = if (index == cursorIndex) emulator.cursorCol else -1,
+                    colors = colors,
+                    terminalStyle = terminalStyle,
+                    revision = revision,
+                    selectedColumns = selection?.columnsOn(index, columns),
+                )
             }
         }
-        if (showJumpToBottom(follow, unseenOutput)) {
+        selection?.let {
+            TerminalSelectionBar(
+                onSelectAll = {
+                    buffer.selectAllSelection(columns)?.let { all -> selection = all }
+                },
+                onCopy = {
+                    val current = selection
+                    if (current != null) {
+                        val text = buffer.selectedText(current, columns)
+                        if (text.isNotEmpty()) clipboard.setText(AnnotatedString(text))
+                    }
+                    selection = null
+                },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            )
+        }
+        if (selection == null && showJumpToBottom(follow, unseenOutput)) {
             Surface(
                 onClick = { follow = true; unseenOutput = false },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
@@ -463,8 +537,12 @@ private fun TerminalGrid(
                 .size(1.dp)
                 .focusRequester(focusRequester)
                 .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val native = event.nativeKeyEvent
+                    if (native.keyCode == KeyEvent.KEYCODE_BACK) {
+                        if (event.type == KeyEventType.KeyDown && native.repeatCount == 0) handleBack()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val ctrlNow = ctrl || native.isCtrlPressed
                     val altNow = alt || native.isAltPressed
                     val keyMode = (if (ctrlNow) KeyHandler.KEYMOD_CTRL else 0) or
@@ -512,9 +590,10 @@ private fun TerminalLine(
     colors: IntArray,
     terminalStyle: TextStyle,
     revision: Long,
+    selectedColumns: IntRange?,
 ) {
-    val line = remember(revision, externalRow, columns, cursorColumn) {
-        buildTerminalLine(buffer, externalRow, columns, cursorColumn, colors)
+    val line = remember(revision, externalRow, columns, cursorColumn, selectedColumns) {
+        buildTerminalLine(buffer, externalRow, columns, cursorColumn, colors, selectedColumns)
     }
     Text(
         line,
@@ -532,6 +611,7 @@ private fun buildTerminalLine(
     columns: Int,
     cursorColumn: Int,
     colors: IntArray,
+    selectedColumns: IntRange?,
 ): AnnotatedString {
     val firstRow = -buffer.activeTranscriptRows
     val lastRow = buffer.activeRows - buffer.activeTranscriptRows - 1
@@ -578,6 +658,9 @@ private fun buildTerminalLine(
             var span = SpanStyle(color = foreground)
             if (column == cursorColumn || background != defaultBackground) {
                 span = span.copy(background = background)
+            }
+            if (selectedColumns?.contains(column) == true) {
+                span = span.copy(background = TerminalSelectionColor)
             }
             if (effect and TerminalTextStyle.CHARACTER_ATTRIBUTE_BOLD != 0) {
                 span = span.copy(fontWeight = FontWeight.Bold)
