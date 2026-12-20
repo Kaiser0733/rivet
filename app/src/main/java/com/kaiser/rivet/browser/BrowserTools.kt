@@ -157,6 +157,8 @@ class BrowserTools private constructor(
 
     private fun updateCard(result: AgentToolResult) {
         if (!result.error && result.name in cardObservers) return
+        var retryUrl: String? = null
+        var keepRetry = false
         val reason = when {
             result.summary == USER_DRIVING_SUMMARY -> "You have control of the browser."
             result.error -> {
@@ -167,12 +169,18 @@ class BrowserTools private constructor(
                     else -> (details?.get("required_action") as? JsonPrimitive)?.content
                         ?: "The browser action could not finish."
                 }
+                if (code == "browser_renderer_unavailable") {
+                    retryUrl = (details?.get("url") as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                        ?: session.state.value.chatPage?.url
+                } else if (code == "already_attempted") {
+                    keepRetry = true
+                }
                 browserNoticeCopy(code, detail).text
             }
             result.summary == "Stopped  ${result.name}" -> "The browser action stopped after repeated failures."
             else -> null
         }
-        session.finishChatBrowserWork(runId, reason)
+        session.finishChatBrowserWork(runId, reason, retryUrl = retryUrl, keepRetry = keepRetry)
     }
 
     private suspend fun prepareOpen(

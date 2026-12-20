@@ -11,7 +11,7 @@ class BrowserNoticeCopyTest {
             "The browser viewport is degenerate (1x1 or not laid out). Call browser_reset(reopen=true) to rebuild the renderer.")
         assertFalse(copy.text.contains("browser_reset"))
         assertFalse(copy.text.contains("degenerate"))
-        assertEquals("The page view didn't start. Try again.", copy.text)
+        assertEquals("The browser view isn't available right now.", copy.text)
         assertTrue(copy.retry)
     }
 
