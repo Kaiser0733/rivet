@@ -66,7 +66,12 @@ android {
             signingConfig = signingConfigs.getByName("pinnedDebug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             // CI supplies release signing through these env vars (decoded
             // from GitHub Secrets). With any of them unset the release
             // stays unsigned — never a silent fallback to the debug key.
