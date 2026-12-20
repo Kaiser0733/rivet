@@ -182,7 +182,7 @@ internal fun TerminalPane(
         if (state.ended) {
             EndedTerminal(session, state, Modifier.weight(1f))
         } else {
-            TerminalArea(session, state, Modifier.weight(1f))
+            TerminalArea(session, state, onClose, Modifier.weight(1f))
         }
     }
 }
@@ -249,6 +249,7 @@ private fun terminalErrorMessage(code: String?): String? = when (code) {
 private fun TerminalArea(
     session: InteractiveTerminalSession,
     state: InteractiveTerminalState,
+    onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -314,6 +315,7 @@ private fun TerminalArea(
                     onAlt = { alt = it },
                     focusRequester = focusRequester,
                     keyboard = keyboard,
+                    onClose = onClose,
                 )
             }
         }
@@ -350,6 +352,7 @@ private fun TerminalGrid(
     onAlt: (Boolean) -> Unit,
     focusRequester: FocusRequester,
     keyboard: androidx.compose.ui.platform.SoftwareKeyboardController?,
+    onClose: () -> Unit,
 ) {
     val revision by session.revision.collectAsState()
     val rawInput = remember(revision) { session.rawInputMode() }
@@ -463,8 +466,12 @@ private fun TerminalGrid(
                 .size(1.dp)
                 .focusRequester(focusRequester)
                 .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val native = event.nativeKeyEvent
+                    if (native.keyCode == KeyEvent.KEYCODE_BACK) {
+                        if (event.type == KeyEventType.KeyDown && native.repeatCount == 0) onClose()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val ctrlNow = ctrl || native.isCtrlPressed
                     val altNow = alt || native.isAltPressed
                     val keyMode = (if (ctrlNow) KeyHandler.KEYMOD_CTRL else 0) or
