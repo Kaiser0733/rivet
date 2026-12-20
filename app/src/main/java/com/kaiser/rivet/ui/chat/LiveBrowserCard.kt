@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,8 +93,16 @@ internal fun LiveBrowserCard(browser: BrowserSession, state: BrowserUiState) {
                 ) {
                     val image = frame
                     when {
-                        error != null -> Text(error, modifier = Modifier.padding(14.dp),
-                            style = typography.bodyMedium, color = colors.onSurface)
+                        error != null -> Column(
+                            Modifier.padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(error, style = typography.bodyMedium, color = colors.onSurface)
+                            if (state.chatBrowserRetryUrl != null) {
+                                TextButton(onClick = browser::retryChatBrowser) { Text("Try again") }
+                            }
+                        }
                         image != null -> Image(image, contentDescription = "Browser page preview",
                             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter)
