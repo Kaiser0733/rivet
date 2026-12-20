@@ -208,8 +208,24 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                     trailing = {
                         if (!newTab) BrowserToolbar(
                             addressField = { addressField(it, false) },
-                            onBack = { scope.launch { runCatching { session.back(userInitiated = true) } } },
-                            onForward = { scope.launch { runCatching { session.forward() } } },
+                            onBack = { scope.launch {
+                                try { session.back(userInitiated = true) }
+                                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                catch (error: BrowserFailure) { session.showError(error) }
+                                catch (_: Exception) {
+                                    session.showError(BrowserFailure("browser_error",
+                                        "The browser action could not finish."))
+                                }
+                            } },
+                            onForward = { scope.launch {
+                                try { session.forward(userInitiated = true) }
+                                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                catch (error: BrowserFailure) { session.showError(error) }
+                                catch (_: Exception) {
+                                    session.showError(BrowserFailure("browser_error",
+                                        "The browser action could not finish."))
+                                }
+                            } },
                             onReload = { scope.launch {
                                 try { session.reload() }
                                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -317,7 +333,15 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
             if (state.visible && !pageOptions && !recoverySettings) {
                 if (state.readerMode) {
                     ReaderPane(state.readerText, state.title, Modifier.fillMaxSize()) { url ->
-                        scope.launch { runCatching { session.openVisual(url, userInitiated = true) } }
+                        scope.launch {
+                            try { session.openVisual(url, userInitiated = true) }
+                            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (error: BrowserFailure) { session.showError(error) }
+                            catch (_: Exception) {
+                                session.showError(BrowserFailure("browser_error",
+                                    "The browser action could not finish."))
+                            }
+                        }
                     }
                 } else if (newTab) {
                     BrowserStartPage(
@@ -559,7 +583,17 @@ private fun BrowserOptions(state: BrowserUiState, session: BrowserSession, onBac
                 }) { Text(if (state.readerMode) "Page view" else "Reader view") }
                 OpenInBrowserButton(state.url) { session.handoffUrl(state) }
                 TextButton(enabled = state.url.isNotBlank(), onClick = {
-                    scope.launch { runCatching { session.bookmark() }; onBack() }
+                    scope.launch {
+                        try {
+                            session.bookmark()
+                            onBack()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (error: BrowserFailure) { session.showError(error) }
+                        catch (_: Exception) {
+                            session.showError(BrowserFailure("browser_error",
+                                "The browser action could not finish."))
+                        }
+                    }
                 }) { Text("Save link") }
                 BrowserSwitch("Allow JavaScript", state.allowJs, session::setAllowJs)
                 BrowserSwitch("Block third-party cookies", state.blockThirdParty, session::setBlockThirdParty)

@@ -28,7 +28,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** Typed browser tools. browser_eval is same-origin, synchronous, and bounded. */
@@ -462,7 +461,7 @@ class BrowserTools private constructor(
     }
 
     private suspend fun reset(call: AgentToolCall, args: JsonObject): AgentToolResult {
-        val reopen = args["reopen"]?.jsonPrimitive?.booleanOrNull ?: true
+        val reopen = args.boolOrNull("reopen") ?: true
         val clear = args.bool("clear_storage")
         val result = session.reset(reopen = reopen, clearStorage = clear)
         return value(call, buildJsonObject {
@@ -523,7 +522,7 @@ class BrowserTools private constructor(
     private suspend fun read(call: AgentToolCall, args: JsonObject): AgentToolResult {
         val chunk = args.int("chunk") ?: 0
         val offset = args.int("offset")
-        val visibleOnly = args["visible_only"]?.jsonPrimitive?.booleanOrNull ?: true
+        val visibleOnly = args.boolOrNull("visible_only") ?: true
         val result = try {
             session.read(chunk, visibleOnly, offset, runId)
         } catch (e: BrowserFailure) {
@@ -679,12 +678,26 @@ class BrowserTools private constructor(
         summary = summary, imagePath = imagePath, imageMime = imageMime,
     )
 
-    private fun JsonObject.string(key: String): String = this[key]?.jsonPrimitive?.content.orEmpty()
-    private fun JsonObject.bool(key: String): Boolean = this[key]?.jsonPrimitive?.content?.toBoolean() == true
+    private fun JsonObject.primitive(key: String): JsonPrimitive? {
+        val value = this[key] ?: return null
+        return value as? JsonPrimitive
+            ?: throw BrowserFailure("invalid_arguments", "$key must be a single JSON value.")
+    }
+
+    private fun JsonObject.string(key: String): String = primitive(key)?.content.orEmpty()
+    private fun JsonObject.bool(key: String): Boolean = boolOrNull(key) == true
+    private fun JsonObject.boolOrNull(key: String): Boolean? = primitive(key)?.content?.toBooleanStrictOrNull()
     private val JsonPrimitive.booleanOrNull: Boolean? get() = content.toBooleanStrictOrNull()
-    private fun JsonObject.int(key: String): Int? = this[key]?.jsonPrimitive?.intOrNull
-    private fun JsonObject.stringList(key: String): List<String> =
-        (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+    private fun JsonObject.int(key: String): Int? = primitive(key)?.intOrNull
+    private fun JsonObject.stringList(key: String): List<String> {
+        val value = this[key] ?: return emptyList()
+        val array = value as? JsonArray
+            ?: throw BrowserFailure("invalid_arguments", "$key must be an array.")
+        return array.map {
+            (it as? JsonPrimitive)?.content
+                ?: throw BrowserFailure("invalid_arguments", "$key must contain strings.")
+        }
+    }
 
     companion object {
         private const val USER_DRIVING_SUMMARY = "Browser paused: user driving"
