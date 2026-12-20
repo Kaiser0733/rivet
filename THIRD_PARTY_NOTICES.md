@@ -224,7 +224,7 @@ Rivet includes `terminal-emulator` source from
 [`termux/termux-app`](https://github.com/termux/termux-app), pinned to
 `084d709fbf23ea83b5cb85fd3d795c775be06676`. Upstream's `LICENSE.md`
 makes this library an Apache-2.0 exception to the app's GPLv3 license.
-The Apache-2.0 text is in Rivet's `LICENSE`. Rivet keeps the
+The Apache-2.0 text is reproduced verbatim in Sections 1–9 of Rivet's `LICENSE` (ApacheNC-1.0); the Termux-derived library itself remains under Apache-2.0 as upstream granted it. Rivet keeps the
 `com.termux.terminal` package name, and changed: Gradle packaging,
 native error cleanup, `ParcelFileDescriptor` instead of reflective
 file-descriptor access, and process-group cleanup. Changed files carry a

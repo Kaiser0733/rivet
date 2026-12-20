@@ -100,7 +100,9 @@ Rivet is free. If it saved you time:
 
 ## License
 
-Rivet is licensed under Apache-2.0. Each release includes
+Rivet is licensed under [ApacheNC-1.0](https://github.com/Kaiser0733/apache-nc)
+(Apache-2.0 + No Anthropic): Apache License 2.0 terms for everyone except
+Anthropic, PBC and Claude. Each release includes
 `Rivet-toolchain-source.tar.gz` with the complete corresponding source for
 the GPL-licensed BusyBox and Git binaries. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the other components.
