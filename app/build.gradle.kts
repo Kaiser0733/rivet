@@ -66,7 +66,12 @@ android {
             signingConfig = signingConfigs.getByName("pinnedDebug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             // CI supplies release signing through these env vars (decoded
             // from GitHub Secrets). With any of them unset the release
             // stays unsigned — never a silent fallback to the debug key.
@@ -123,6 +128,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.0")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // DnsOverHttps for the update client's secure-DNS fallback; the core artifact does not carry it.

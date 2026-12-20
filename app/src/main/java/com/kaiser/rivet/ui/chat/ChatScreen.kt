@@ -353,7 +353,9 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
             AssistantFileLinks(
                 identity = identity,
                 resolve = { paths -> chatViewModel.existingProjectFiles(paths, identity) },
-                load = { path, bounds -> chatViewModel.previewProjectFile(path, identity, bounds) },
+                load = { path, displayEdge, bounds ->
+                    chatViewModel.previewProjectFile(path, identity, bounds, displayEdge)
+                },
                 open = { path ->
                     val exists = path in chatViewModel.existingProjectFiles(setOf(path), identity)
                     if (exists && chatViewModel.uiState.value.currentSessionId == session) {
@@ -1694,11 +1696,15 @@ private fun BrowserImage(
 ) {
     val context = LocalContext.current
     val openImage = LocalOpenChatImage.current
-    val preview by key(context, image.source, inline) {
+    val density = LocalDensity.current.density
+    val preview by key(context, image.source, inline, density) {
         produceState<ChatImageState>(ChatImageState.Pending) {
             loadChatImage { bounds ->
-                loadAppChatImage(context, image.source, maxEdge = if (inline) 1280 else 1536,
-                    onImageBounds = bounds)
+                if (inline) {
+                    loadInlineChatImage(context, image.source, density, onImageBounds = bounds)
+                } else {
+                    loadAppChatImage(context, image.source, maxEdge = 1536, onImageBounds = bounds)
+                }
             }
         }
     }
@@ -1852,9 +1858,11 @@ internal fun AssistantMarkdown(text: String, showInlineImages: Boolean = true) {
 @Composable
 private fun ProjectInlineImage(image: ChatMarkdownBlock.Image, path: String, links: AssistantFileLinks,
                                onOpen: (String) -> Unit) {
-    val preview by key(links.identity, path) {
+    val density = LocalDensity.current.density
+    val decodeEdge = remember(density) { inlineImageDecodeEdge(density) }
+    val preview by key(links.identity, path, decodeEdge) {
         produceState<ChatImageState>(ChatImageState.Pending, links) {
-            loadChatImage { bounds -> links.load(path, bounds) }
+            loadChatImage { bounds -> links.load(path, decodeEdge, bounds) }
         }
     }
     ReservedChatImage(preview, displaySafeText(image.alt).ifBlank { "Project image" },
