@@ -30,6 +30,12 @@ class R8KeepRulesTest {
         assertTrue(Modifier.isPublic(method.modifiers))
     }
 
+    @Test fun optionalDesktopReferencesAreDontWarned() {
+        assertTrue(rules.contains("-dontwarn java.lang.management.**"))
+        assertTrue(rules.contains("-dontwarn javax.management.**"))
+        assertTrue(rules.contains("-dontwarn org.slf4j.impl.StaticLoggerBinder"))
+    }
+
     @Test fun serializationLookupMembersStayForAppModels() {
         assertTrue(rules.contains("@kotlinx.serialization.Serializable class com.kaiser.rivet.**"))
         assertTrue(rules.contains("kotlinx.serialization.KSerializer serializer(...);"))

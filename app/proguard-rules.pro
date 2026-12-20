@@ -14,6 +14,12 @@
     public void onToken(java.lang.String);
 }
 
+# JGit's optional JMX monitoring and SLF4J binding lookup reference desktop-only
+# classes absent on Android; JGit runs without them (SLF4J falls back to NOP).
+-dontwarn java.lang.management.**
+-dontwarn javax.management.**
+-dontwarn org.slf4j.impl.StaticLoggerBinder
+
 # kotlinx.serialization finds generated serializers through companion lookup.
 # Models are referenced directly by code; only the lookup members need keeping.
 -if @kotlinx.serialization.Serializable class com.kaiser.rivet.**
