@@ -26,6 +26,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.workspace.FilePreviewResult
+import com.kaiser.rivet.workspace.cappedImageSampleSize
+import com.kaiser.rivet.workspace.inlineImageSampleSize
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +51,24 @@ internal suspend fun loadAppChatImage(
     path: String,
     maxEdge: Int = 2560,
     onImageBounds: suspend (Size) -> Unit = {},
+): FilePreviewResult = loadAppChatImageWith(context, path, onImageBounds) { edge ->
+    cappedImageSampleSize(edge, maxEdge)
+}
+
+internal suspend fun loadInlineChatImage(
+    context: Context,
+    path: String,
+    density: Float,
+    onImageBounds: suspend (Size) -> Unit = {},
+): FilePreviewResult = loadAppChatImageWith(context, path, onImageBounds) { edge ->
+    inlineImageSampleSize(edge, inlineImageDecodeEdge(density), INLINE_IMAGE_MAX_EDGE_PX)
+}
+
+private suspend fun loadAppChatImageWith(
+    context: Context,
+    path: String,
+    onImageBounds: suspend (Size) -> Unit,
+    sampleSize: (Int) -> Int,
 ): FilePreviewResult = withContext(Dispatchers.IO) {
     try {
         val file = appChatFile(context, path) ?: return@withContext FilePreviewResult.Missing
@@ -60,9 +80,7 @@ internal suspend fun loadAppChatImage(
         }
         onImageBounds(Size(options.outWidth, options.outHeight))
         val edge = maxOf(options.outWidth, options.outHeight)
-        var sample = 1
-        while (edge / sample > maxEdge) sample *= 2
-        options.inSampleSize = sample
+        options.inSampleSize = sampleSize(edge)
         options.inJustDecodeBounds = false
         val bitmap = BitmapFactory.decodeFile(file.path, options)
         if (bitmap == null) FilePreviewResult.Unavailable(file.length(), "This image can't be previewed.")

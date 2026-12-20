@@ -1,8 +1,13 @@
 package com.kaiser.rivet.ui.chat
 
+import kotlin.math.ceil
+
 internal const val CHAT_CONTENT_MAX_WIDTH_DP = 748f
 internal const val USER_BUBBLE_MAX_WIDTH_RATIO = 0.702f
 internal const val USER_BUBBLE_MAX_PARENT_FRACTION = 0.82f
+internal const val INLINE_IMAGE_MAX_WIDTH_DP = 320f
+internal const val INLINE_IMAGE_MAX_HEIGHT_DP = 280f
+internal const val INLINE_IMAGE_MAX_EDGE_PX = 1280
 
 internal fun userBubbleMaxWidth(availableWidthDp: Float): Float {
     val width = availableWidthDp.coerceAtLeast(0f)
@@ -26,8 +31,11 @@ internal fun inlineMessageImageSize(
     chatWidth: Float,
     screenHeight: Float,
 ): Pair<Float, Float> {
-    val widthLimit = minOf(chatWidth * 0.55f, 320f)
-    val heightLimit = minOf(screenHeight * 0.46f, 280f)
+    val widthLimit = minOf(chatWidth * 0.55f, INLINE_IMAGE_MAX_WIDTH_DP)
+    val heightLimit = minOf(screenHeight * 0.46f, INLINE_IMAGE_MAX_HEIGHT_DP)
     val scale = minOf(1f, widthLimit / imageWidth, heightLimit / imageHeight)
     return imageWidth * scale to imageHeight * scale
 }
+
+internal fun inlineImageDecodeEdge(density: Float): Int =
+    ceil(INLINE_IMAGE_MAX_WIDTH_DP * density).toInt().coerceIn(1, INLINE_IMAGE_MAX_EDGE_PX)

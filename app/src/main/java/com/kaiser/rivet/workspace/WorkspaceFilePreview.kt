@@ -37,6 +37,7 @@ internal object WorkspaceFilePreview {
     suspend fun read(
         workspace: SafWorkspace,
         relative: String,
+        displayEdge: Int? = null,
         onImageBounds: suspend (Size) -> Unit = {},
     ): FilePreviewResult {
         val path = presentablePath(relative)
@@ -58,9 +59,12 @@ internal object WorkspaceFilePreview {
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
                         if (options.outWidth <= 0 || options.outHeight <= 0) return@withContext null
                         onImageBounds(Size(options.outWidth, options.outHeight))
-                        var sample = 1
-                        while (maxOf(options.outWidth, options.outHeight) / sample > IMAGE_SIDE) sample *= 2
-                        options.inSampleSize = sample
+                        val edge = maxOf(options.outWidth, options.outHeight)
+                        options.inSampleSize = if (displayEdge != null) {
+                            inlineImageSampleSize(edge, displayEdge, IMAGE_SIDE)
+                        } else {
+                            cappedImageSampleSize(edge, IMAGE_SIDE)
+                        }
                         options.inJustDecodeBounds = false
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
                     }
