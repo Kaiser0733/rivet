@@ -86,7 +86,7 @@ class WorkspaceSelection(context: Context, private val viewedTree: StateFlow<Str
                         throw WorkspaceFailure(WorkspaceFailure.Reason.PERMISSION)
                     }
                 }
-                val candidate = SafWorkspace(resolver, uri)
+                val candidate = SafWorkspace(resolver, uri, app)
                 var selected = false
                 try {
                     if (!candidate.stat(WorkspacePath.ROOT).directory) {
@@ -134,7 +134,7 @@ class WorkspaceSelection(context: Context, private val viewedTree: StateFlow<Str
         val readable = resolver.persistedUriPermissions.filter { it.isReadPermission }
         val granted = readable.firstOrNull { it.uri == uri }
             ?: readable.firstOrNull { sameWorkspaceTree(it.uri.toString(), uri.toString()) }
-        SafWorkspace(resolver, granted?.uri ?: uri)
+        SafWorkspace(resolver, granted?.uri ?: uri, app)
     }
 
     suspend fun rememberLocation(workspace: SafWorkspace, directory: WorkspacePath, file: WorkspacePath? = null) = withContext(Dispatchers.IO) {

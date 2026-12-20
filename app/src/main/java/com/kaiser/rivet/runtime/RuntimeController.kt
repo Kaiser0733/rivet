@@ -1218,7 +1218,7 @@ class RuntimeController(
         return mirrors.computeIfAbsent(identity) { WorkspaceMirror(app, workspace) { true } }
     }
 
-    private fun safFor(identity: String) = SafWorkspace(app.contentResolver, Uri.parse(identity))
+    private fun safFor(identity: String) = SafWorkspace(app.contentResolver, Uri.parse(identity), app)
 
     private suspend fun activeMirror(): WorkspaceMirror? {
         val run = currentCoroutineContext()[TurnRunContext] ?: return currentMirror()

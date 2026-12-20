@@ -1,6 +1,7 @@
 package com.kaiser.rivet.workspace
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -25,7 +26,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-class SafWorkspace(private val resolver: ContentResolver, val tree: Uri) {
+class SafWorkspace(
+    private val resolver: ContentResolver,
+    val tree: Uri,
+    private val appContext: Context? = null,
+) {
+    internal fun contextOrNull(): Context? = appContext ?: runCatching {
+        ContentResolver::class.java.getDeclaredField("mContext").apply { isAccessible = true }.get(resolver) as? Context
+    }.getOrNull()
+
     private val mutations = Mutex()
     private val providerIo = Dispatchers.IO.limitedParallelism(2)
     private val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
