@@ -140,7 +140,7 @@ internal class WorkerSessionStore internal constructor(
     private val workspaceFor: (String) -> SafWorkspace? = { null },
 ) : ContextStore {
     constructor(context: Context) : this(SqliteWorkerStoreBackend(context.applicationContext), { identity ->
-        SafWorkspace(context.applicationContext.contentResolver, Uri.parse(identity))
+        SafWorkspace(context.applicationContext.contentResolver, Uri.parse(identity), context.applicationContext)
     })
 
     private val lock = Mutex()

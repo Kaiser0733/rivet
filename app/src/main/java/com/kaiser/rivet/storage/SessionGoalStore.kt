@@ -2,10 +2,10 @@ package com.kaiser.rivet.storage
 
 import android.content.Context
 import com.kaiser.rivet.agent.GoalDocument
+import com.kaiser.rivet.agent.ProjectPrivateStore
 import java.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -17,36 +17,36 @@ internal class SessionGoalStore(context: Context) {
         app.getSharedPreferences("session_goals", Context.MODE_PRIVATE)
     }
 
-    private val projectPreferences by lazy {
-        app.getSharedPreferences("project_goals", Context.MODE_PRIVATE)
-    }
+    private val projectStore = ProjectPrivateStore(app)
 
     suspend fun loadProject(workspaceId: String?, legacy: suspend () -> GoalDocument?): GoalDocument? {
         val key = workspaceId ?: return null
         return withContext(Dispatchers.IO) {
-            projectLock.withLock {
-                val stored = projectPreferences.getString(key, null)
-                if (stored != null) decode(stored)?.let { return@withLock it }
-                legacy().also { saveProjectLocked(key, it) }
+            ProjectPrivateStore.lock.withLock {
+                projectStore.readGoal(key)?.let { return@withLock it }
+                legacy()?.also { goal ->
+                    try {
+                        projectStore.writeGoal(key, goal)
+                    } catch (e: IOException) {
+                        throw IOException("Could not save the project goal", e)
+                    }
+                }
             }
         }
     }
 
     suspend fun saveProject(workspaceId: String, goal: GoalDocument) = withContext(Dispatchers.IO) {
-        projectLock.withLock { saveProjectLocked(workspaceId, goal) }
-    }
-
-    private fun saveProjectLocked(workspaceId: String, goal: GoalDocument?) {
-        val encoded = goal?.let { json.encodeToString(GoalDocument.serializer(), it) }.orEmpty()
-        if (!projectPreferences.edit().putString(workspaceId, encoded).commit()) {
-            throw IOException("Could not save the project goal")
+        ProjectPrivateStore.lock.withLock {
+            try {
+                projectStore.writeGoal(workspaceId, goal)
+            } catch (e: IOException) {
+                throw IOException("Could not save the project goal", e)
+            }
         }
     }
 
     private fun decode(raw: String): GoalDocument? = try { json.decodeFromString(GoalDocument.serializer(), raw) }
         catch (_: IllegalArgumentException) { null }
-
-    private companion object { val projectLock = Mutex() }
 
     suspend fun load(sessionId: String?): GoalDocument? {
         val key = sessionId ?: return null

@@ -69,7 +69,7 @@ internal class AndroidGrantedFolders(context: Context) {
                 throw AgentWorkspaceFailure("grant_revoked")
             }
             if (write && !grant.write) throw AgentWorkspaceFailure("grant_read_only")
-            SafWorkspace(resolver, Uri.parse(grant.treeUri))
+            SafWorkspace(resolver, Uri.parse(grant.treeUri), app)
         }
     }
 
@@ -103,7 +103,7 @@ internal class AndroidGrantedFolders(context: Context) {
         take = { uri, access -> resolver.takePersistableUriPermission(Uri.parse(uri), flags(access)) },
         verify = { raw ->
             val uri = Uri.parse(raw)
-            val workspace = SafWorkspace(resolver, uri)
+            val workspace = SafWorkspace(resolver, uri, app)
             val root = workspace.stat(WorkspacePath.ROOT)
             if (!root.directory) throw WorkspaceFailure(WorkspaceFailure.Reason.NOT_DIRECTORY)
             workspace.displayName()

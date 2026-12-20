@@ -18,6 +18,7 @@ import com.kaiser.rivet.storage.MemoryReviewStatus
 import com.kaiser.rivet.storage.ProjectMemoryReview
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.TestDocumentsProvider
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
@@ -42,6 +43,7 @@ class ProjectMemoryReviewsJiTTest {
     private lateinit var session: String
 
     @Before fun setup() = runBlocking {
+        File(app.filesDir, "project-state").deleteRecursively()
         val info = ProviderInfo().apply {
             authority = tree.authority
             exported = true
@@ -52,7 +54,7 @@ class ProjectMemoryReviewsJiTTest {
         Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info)
         val resolver = app.contentResolver
         resolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        workspace = SafWorkspace(resolver, tree)
+        workspace = SafWorkspace(resolver, tree, app)
         files = ProjectStateFiles(workspace)
         store = CodingSessions(app)
         session = checkNotNull(store.create(project).id)
