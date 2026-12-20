@@ -30,6 +30,7 @@ class ProjectStateFilesTest {
     private val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
     @Before fun setup() {
+        File(RuntimeEnvironment.getApplication().filesDir, "project-state").deleteRecursively()
         val info = ProviderInfo().apply {
             authority = tree.authority
             exported = true
@@ -40,10 +41,10 @@ class ProjectStateFilesTest {
         provider = Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info).get()
         val resolver = RuntimeEnvironment.getApplication().contentResolver
         resolver.takePersistableUriPermission(tree, flags)
-        workspace = SafWorkspace(resolver, tree)
+        workspace = SafWorkspace(resolver, tree, RuntimeEnvironment.getApplication())
     }
 
-    @Test fun projectGoalMigratesOnceAndMemoryStillUsesTheProjectFile() = runBlocking {
+    @Test fun projectGoalAndMemoryUseAppStorageAndLeaveWorkspaceClean() = runBlocking {
         val files = ProjectStateFiles(workspace)
         val goal = GoalDocument.newGoal("ship login", "s1").withProgress("build green", "s1")
         files.write(GoalDocument.PATH, GoalDocument.render(goal))
@@ -56,12 +57,14 @@ class ProjectStateFilesTest {
         assertEquals(goal, SessionGoalStore(RuntimeEnvironment.getApplication())
             .loadProject(tree.toString(), reloaded::loadLegacyGoal))
         assertEquals(2, MemoryFormat.lineCount(reloaded.loadMemory()))
+        assertNull(reloaded.read(MemoryFormat.PATH))
+        assertNull(reloaded.read(GoalDocument.PATH))
 
-        // A user editing the file outside Rivet is the next read, not a cached value.
         val edited = MemoryFormat.render(listOf("stack: Kotlin", "gotcha: generated/ is off limits",
             "convention: use spaces"))
         reloaded.saveMemory(edited)
         assertEquals(3, MemoryFormat.lineCount(ProjectStateFiles(workspace).loadMemory()))
+        assertNull(reloaded.read(MemoryFormat.PATH))
     }
 
     @Test fun aLegacyGoalWithoutSessionBelongsToTheReadingSession() = runBlocking {
