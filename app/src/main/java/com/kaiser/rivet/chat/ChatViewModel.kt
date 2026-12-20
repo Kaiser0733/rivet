@@ -4353,7 +4353,7 @@ class ChatViewModel internal constructor(
                         sessionId != null &&
                             (sessions?.claimAutoTitle(sessionId) == true || sessions?.hasPendingAutoTitle(sessionId) == true)
                     } == true
-                    val archive = sessions?.takeIf { alarm == null && sessionId != null && !restrictedHistory }
+                    val archive = sessions?.takeIf { sessionId != null && !restrictedHistory }
                     val recalling = alarm == null && !chatOnly && goalChain == null && !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
                         turnSupport("archive history") {
                             if (sessionId == null) false else archive?.hasArchiveHistory(sessionId, retryingInterrupted)
@@ -4645,7 +4645,8 @@ class ChatViewModel internal constructor(
                                     val queries = runCatching { Json.parseToJsonElement(call.arguments).jsonObject["queries"]
                                         ?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrDefault(emptyList())
                                     val id = requireNotNull(sessionId)
-                                    val hits = archive.searchArchive(id, queries, excludeLastUser = true)
+                                    // A wake has no new human message, so the last user turn is history, not the prompt.
+                                    val hits = archive.searchArchive(id, queries, excludeLastUser = alarm == null)
                                     archive.pinArchive(id, hits)
                                     AgentToolResult(call.id, call.name,
                                         ArchiveRecall.format(hits).ifBlank { "No matching archive passages." },

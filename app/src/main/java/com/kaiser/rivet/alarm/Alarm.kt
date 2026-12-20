@@ -69,8 +69,7 @@ internal data class AlarmTicket(
             "A previous alarm wake was interrupted before its reply was saved. Its earlier work may be half-done; check before repeating it.\n"
         else ""
         val text = "AI alarm · $timeLabel · ${delay}s late\n$LANDED$at\n" + history +
-            "If browser tools are available, only public HTTPS text works here. " +
-            "No existing tabs or cookies. Report any action needing foreground review.\n" +
+            "Tools and approval modes are the same as a normal turn.\n" +
             "$NOTE${JsonPrimitive(message)}"
         return InternalContext(kind = ALARM_CONTEXT, workspaceId = permit.workspace,
             content = text, digest = InternalContext.digest(text)).event()
