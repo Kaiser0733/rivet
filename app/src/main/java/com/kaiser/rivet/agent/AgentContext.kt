@@ -3,6 +3,8 @@ package com.kaiser.rivet.agent
 import com.kaiser.rivet.subagent.ResultEnvelope
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -26,6 +28,8 @@ internal object AgentContext {
     private const val TOOL_RESULT_TAIL = 1024
     private const val TOOL_RESULT_PRUNE_MARKER = "\n[Tool result middle omitted.]\n"
     private const val WORKER_RESULT_TOOL = "await_subagents"
+    private const val ARGUMENT_EXCERPT_CHARS = 600
+    private val ARGUMENT_EXCERPT_TOOLS = setOf("write_file", "create_file", "apply_patch")
     private val serializer = ListSerializer(AgentMessage.serializer())
     private val secretPattern = Regex("(?i)(sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{20,}|AIza[a-z0-9_-]{20,}|AKIA[A-Z0-9]{16})")
     private val bearerPattern = Regex("(?i)\\bBearer\\s+[a-z0-9._~+/-]{12,}")
@@ -368,6 +372,10 @@ internal object AgentContext {
                 if (bytes in 1..maxBytes) {
                     if (singlePass && (!includeToolBody || group.any { message ->
                             message.text.length > detailLimit ||
+                                message.toolCalls.any { call ->
+                                    val excerpt = toolArgumentExcerpt(call, Int.MAX_VALUE, redactions)
+                                    excerpt != null && excerpt.length > minOf(ARGUMENT_EXCERPT_CHARS, detailLimit)
+                                } ||
                                 message.toolResults.any { it.content.length > TOOL_RESULT_PRUNE_THRESHOLD }
                         })) abbreviated = true
                     row = candidate
@@ -389,7 +397,7 @@ internal object AgentContext {
     /** Reserve whole call/result records first. Share the rest across the conversation,
      * rather than filling the entire helper with a few old tool bodies. */
     private fun digest(groups: List<List<AgentMessage>>, maxBytes: Int, redactions: Collection<String>): String {
-        val header = "[Abbreviated events. Omitted details remain in the conversation.]\n"
+        val header = "[Abbreviated events. Removed messages and tool results are in the archive; search_archive searches them.]\n"
         val gap = "[Additional complete groups omitted.]\n"
         val budget = maxBytes - header.length - gap.length
         require(budget > 0)
@@ -478,6 +486,8 @@ internal object AgentContext {
                     message.toolCalls.forEach { call ->
                         append("TOOL CALL: ").append(clipped(SecretRedactor.redact(call.name, redactions), 160))
                         toolTarget(call, detailLimit, redactions)?.let { append(' ').append(it) }
+                        toolArgumentExcerpt(call, minOf(ARGUMENT_EXCERPT_CHARS, detailLimit), redactions)
+                            ?.let { append(' ').append(it) }
                         append('\n')
                     }
                 }
@@ -517,7 +527,7 @@ internal object AgentContext {
 
     private fun omittedMarker(maxBytes: Int): String? {
         val markers = listOf(
-            "[Earlier removed events omitted; complete history remains stored.]\n",
+            "[Earlier removed events omitted; archived messages and tool results are searchable with search_archive.]\n",
             "[Earlier removed events omitted.]\n",
             "[older omitted]\n",
         )
@@ -576,6 +586,25 @@ internal object AgentContext {
         // Mask the decoded target before clipping can split a registered value.
         if (path != null) return clipped(SecretRedactor.redact(path, redactions), maxChars)
         return null
+    }
+
+    private fun toolArgumentExcerpt(call: AgentToolCall, maxChars: Int,
+                                    redactions: Collection<String>): String? {
+        if (maxChars <= 0 || call.name !in ARGUMENT_EXCERPT_TOOLS) return null
+        val fields = try { Json.parseToJsonElement(call.arguments).jsonObject }
+            catch (_: IllegalArgumentException) { return null }
+        val text = when (call.name) {
+            "write_file", "create_file" ->
+                (fields["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { "content:\n$it" }
+            "apply_patch" -> (fields["edits"] as? JsonArray)?.mapNotNull { edit ->
+                val item = edit as? JsonObject ?: return@mapNotNull null
+                val old = (item["old_text"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+                val new = (item["new_text"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+                "patch:\n$old\n->\n$new"
+            }?.joinToString("\n---\n")
+            else -> null
+        } ?: return null
+        return clipped(SecretRedactor.redact(text, redactions), maxChars)
     }
 
     private fun clipped(value: String, length: Int): String {

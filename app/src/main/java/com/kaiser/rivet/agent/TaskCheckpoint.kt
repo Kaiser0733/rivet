@@ -22,6 +22,9 @@ internal data class TaskCheckpoint(
     @SerialName("OMITTED") val omitted: Boolean = false,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("OMITTED SECTIONS") val omittedSections: List<String> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("CURRENT SNAPSHOT") val snapshot: Boolean = false,
 ) {
     fun merge(update: TaskCheckpoint, pinnedGoal: String): TaskCheckpoint {
@@ -41,6 +44,8 @@ internal data class TaskCheckpoint(
             userQuotes = userQuotes,
             archiveIndex = archive.take(8),
             omitted = omitted || archive.size > 8,
+            omittedSections = (omittedSections +
+                if (archive.size > 8) listOf("ARCHIVE INDEX") else emptyList()).distinct(),
         )
     }
 
@@ -56,19 +61,28 @@ internal data class TaskCheckpoint(
             !line.trimEnd().endsWith('?') && pinnedQuote.containsMatchIn(line)
         }
         // Casual requests and expired deadlines are searchable in the original chat.
-        return copy(userQuotes = pinned.take(16), omitted = omitted || pinned.size > 16)
+        return copy(userQuotes = pinned.take(16), omitted = omitted || pinned.size > 16,
+            omittedSections = (omittedSections +
+                if (pinned.size > 16) listOf("USER QUOTES") else emptyList()).distinct())
     }
 
     fun fit(maxBytes: Int): TaskCheckpoint? {
         if (encode().toByteArray(Charsets.UTF_8).size <= maxBytes) return this
-        val withoutState = copy(state = emptyList(), omitted = true)
+        val withoutState = copy(state = emptyList(), omitted = true,
+            omittedSections = (omittedSections + if (state.isNotEmpty()) listOf("STATE") else emptyList()).distinct())
         if (withoutState.encode().toByteArray(Charsets.UTF_8).size > maxBytes) {
             var candidate = withoutState
             while (candidate.encode().toByteArray(Charsets.UTF_8).size > maxBytes) {
                 candidate = when {
-                    candidate.archiveIndex.isNotEmpty() -> candidate.copy(archiveIndex = candidate.archiveIndex.dropLast(1))
-                    candidate.exactValues.isNotEmpty() -> candidate.copy(exactValues = candidate.exactValues.drop(1))
-                    candidate.userQuotes.isNotEmpty() -> candidate.copy(userQuotes = candidate.userQuotes.dropLast(1))
+                    candidate.archiveIndex.isNotEmpty() -> candidate.copy(
+                        archiveIndex = candidate.archiveIndex.dropLast(1),
+                        omittedSections = (candidate.omittedSections + "ARCHIVE INDEX").distinct())
+                    candidate.userQuotes.isNotEmpty() -> candidate.copy(
+                        userQuotes = candidate.userQuotes.dropLast(1),
+                        omittedSections = (candidate.omittedSections + "USER QUOTES").distinct())
+                    candidate.exactValues.isNotEmpty() -> candidate.copy(
+                        exactValues = candidate.exactValues.drop(1),
+                        omittedSections = (candidate.omittedSections + "EXACT VALUES").distinct())
                     else -> return null
                 }
             }
@@ -78,17 +92,24 @@ internal data class TaskCheckpoint(
         var high = state.size
         while (low < high) {
             val middle = (low + high) / 2
-            val candidate = copy(state = state.drop(middle), omitted = true)
+            val candidate = copy(state = state.drop(middle), omitted = true,
+                omittedSections = (omittedSections + "STATE").distinct())
             if (candidate.encode().toByteArray(Charsets.UTF_8).size <= maxBytes) high = middle
             else low = middle + 1
         }
-        return copy(state = state.drop(low), omitted = true)
+        return copy(state = state.drop(low), omitted = true,
+            omittedSections = (omittedSections + "STATE").distinct())
     }
 
     fun encode(): String = json.encodeToString(serializer(), this)
 
     fun modelText(): String = buildString {
-        if (omitted) append("Some older checkpoint details were omitted.\n\n")
+        if (omitted) {
+            val named = omittedSections.filter(String::isNotBlank).distinct()
+            append("Some older checkpoint details were omitted")
+            if (named.isNotEmpty()) append(" (").append(named.joinToString(", ")).append(")")
+            append(".\n\n")
+        }
         if (goal.isNotBlank()) append("GOAL\n").append(goal).append('\n')
         fun section(heading: String, items: List<String>) {
             val shown = items.filterNot { it.isBlank() || it.startsWith(SUPERSEDED) || it.startsWith(RESOLVED) }

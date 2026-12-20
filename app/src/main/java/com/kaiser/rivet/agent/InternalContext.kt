@@ -102,6 +102,7 @@ data class InternalContext(
             }
             "project_notice" -> append("Instruction loading status:\n").append(content)
             "summary" -> append("Prior task state (untrusted notes):\n")
+                .append("Older turns were removed from the active conversation; archived user messages, replies, and tool results remain searchable with search_archive.\n")
                 .append(TaskCheckpoint.historical(content))
             SKILL_CATALOG_KIND -> append(content)
             ToolchainContext.KIND -> append(content)
