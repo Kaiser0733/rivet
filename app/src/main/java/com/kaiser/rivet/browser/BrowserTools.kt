@@ -711,7 +711,7 @@ class BrowserTools private constructor(
 
         val definitions = listOf(
             AgentToolDefinition("browser_open",
-                "Open URL/search in this tab; new_tab adds one. Auto reads public pages and renders previews. Visual for JS/logins; reader for raw text.",
+                "Open URL/search in this tab; new_tab adds one. Give url, or preview_root with preview_entry. Auto reads public pages and renders previews. Visual for JS/logins; reader for raw text.",
                 schema(emptyList(), "url" to string, "mode" to buildJsonObject {
                     put("type", "string"); put("enum", JsonArray(listOf("auto", "reader", "visual").map(::JsonPrimitive)))
                 }, "new_tab" to buildJsonObject { put("type", "boolean"); put("default", false) },
@@ -730,7 +730,10 @@ class BrowserTools private constructor(
                     })),
             AgentToolDefinition("browser_console",
                 "Read console/errors; page by next_since_id. clear removes returned entries.",
-                schema(emptyList(), "level" to string, "since_id" to integer,
+                schema(emptyList(), "level" to buildJsonObject {
+                    put("type", "string")
+                    put("enum", JsonArray(listOf("all", "error", "warn", "log").map(::JsonPrimitive)))
+                }, "since_id" to integer,
                     "limit" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 100) },
                     "clear" to boolean)),
             AgentToolDefinition("browser_key",
@@ -745,7 +748,7 @@ class BrowserTools private constructor(
                         put("type", "integer"); put("minimum", 0); put("maximum", 2000)
                     })),
             AgentToolDefinition("browser_wait_for",
-                "Wait for all: visible selector/text (gone: absent), exact URL, 500 ms network idle, JS. 30 s default, 120 max. No run_command polling.",
+                "Wait for all: visible selector/text (gone: absent), exact URL, 500 ms network idle, JS. Pass at least one condition. 30 s default, 120 max. No run_command polling.",
                 schema(emptyList(), "selector" to string, "text" to string, "url" to string, "gone" to boolean,
                     "network_idle" to boolean, "js" to string,
                     "timeout_ms" to buildJsonObject {
@@ -767,14 +770,20 @@ class BrowserTools private constructor(
                 "Find text; return snippets and offsets.",
                 schema(listOf("text"), "text" to string)),
             AgentToolDefinition("browser_click",
-                "Click CSS selector, #ref or visible text. Sensitive actions can require approval.",
+                "Click CSS selector, #ref or visible text (pass selector or text). Sensitive actions can require approval. Use browser_tap for coordinates.",
                 schema(emptyList(), "selector" to string, "text" to string)),
             AgentToolDefinition("browser_type",
                 "Type by selector/name. The user enters sensitive data.",
                 schema(listOf("field", "text"), "field" to string, "text" to string)),
             AgentToolDefinition("browser_scroll",
-                "Scroll up/down 1–5 viewport heights.",
-                schema(emptyList(), "direction" to string, "amount" to integer)),
+                "Scroll page up/down 1–5 viewport heights. Use browser_swipe for coordinate drags.",
+                schema(emptyList(), "direction" to buildJsonObject {
+                    put("type", "string")
+                    put("enum", JsonArray(listOf("up", "down").map(::JsonPrimitive)))
+                    put("default", "down")
+                }, "amount" to buildJsonObject {
+                    put("type", "integer"); put("minimum", 1); put("maximum", 5); put("default", 1)
+                })),
             AgentToolDefinition("browser_back",
                 "Go back in this tab.",
                 schema(emptyList())),
@@ -785,10 +794,10 @@ class BrowserTools private constructor(
                 "Close visual browser and release renderer.",
                 schema(emptyList())),
             AgentToolDefinition("browser_tap",
-                "Tap x,y in 0..1000 viewport coordinates. Sensitive actions can require approval.",
+                "Tap x,y in 0..1000 viewport coordinates. Sensitive actions can require approval. Use browser_click for selector, ref or text.",
                 schema(listOf("x", "y"), "x" to coordinate, "y" to coordinate)),
             AgentToolDefinition("browser_swipe",
-                "Swipe between 0..1000 viewport points.",
+                "Swipe between 0..1000 viewport points. Use browser_scroll for page scrolling.",
                 schema(listOf("x1", "y1", "x2", "y2"), "x1" to coordinate, "y1" to coordinate,
                     "x2" to coordinate, "y2" to coordinate)),
         )

@@ -468,7 +468,7 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
         private const val OUTPUT_BYTES = AgentLoop.MAX_TOOL_RESULT_BYTES / 4
         val definition = AgentToolDefinition(
             "termux_command",
-            "Termux, no Undo. Default cwd: chat project. Shared: \$RIVET_WORKSPACE = workspace_path; file tools use file_tool_root. " +
+            "Termux, no Undo. Use run_command unless the user asks for Termux. Default cwd: chat project. Shared: \$RIVET_WORKSPACE = workspace_path; file tools use file_tool_root. " +
                 "Cloud cwd is a temp copy. Absolute cwd outside project is Termux-only. Timeout won't stop Termux.",
             buildJsonObject {
                 put("type", "object")

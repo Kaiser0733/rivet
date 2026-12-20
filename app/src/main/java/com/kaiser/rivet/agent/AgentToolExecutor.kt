@@ -1253,6 +1253,27 @@ class AgentToolExecutor(
         private const val NO_EXTERNAL_UNDO = "\nFiles outside the project have no checkpoint or Undo."
         private val string = buildJsonObject { put("type", "string") }
         private val nonNegativeInteger = buildJsonObject { put("type", "integer"); put("minimum", 0) }
+        private val byteOffset = buildJsonObject {
+            put("type", "integer"); put("minimum", 0); put("description", "UTF-8 byte offset.")
+        }
+        private val lineOffset = buildJsonObject {
+            put("type", "integer"); put("minimum", 0); put("description", "Line offset.")
+        }
+        private val lineTail = buildJsonObject {
+            put("type", "integer"); put("minimum", 1); put("maximum", 500); put("description", "Last N lines.")
+        }
+        private val lineLimit = buildJsonObject {
+            put("type", "integer"); put("minimum", 1); put("maximum", 500); put("description", "Maximum lines.")
+        }
+        private val lineGrep = buildJsonObject { put("type", "string"); put("description", "Literal line filter.") }
+        private val storedOutput = buildJsonObject {
+            put("type", "string"); put("description", "Stored output_id to page instead of running a command.")
+        }
+        private val outputStream = buildJsonObject {
+            put("type", "string")
+            put("enum", JsonArray(listOf("stdout", "stderr").map(::JsonPrimitive)))
+            put("description", "Stream for byte_offset.")
+        }
         private val boolean = buildJsonObject {
             put("type", "boolean")
             put("description", "Ask for confirmation in Basic YOLO.")
@@ -1276,7 +1297,7 @@ class AgentToolExecutor(
             AgentToolDefinition(
                 "read_file",
                 "Read a UTF-8 page. Continue at next_offset (bytes). The hash covers the whole file.",
-                schema(listOf("path"), path, "offset" to nonNegativeInteger),
+                schema(listOf("path"), path, "offset" to byteOffset),
                 guidance = "Read a file before overwriting or patching it, unless you just created or edited it in this session.",
             ),
             AgentToolDefinition("present",
@@ -1311,17 +1332,21 @@ class AgentToolExecutor(
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
             AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
-            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines.",
-                schema(emptyList(), "command" to string, "output_id" to string, "cwd" to string,
+            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work; termux_command only when the user asks for Termux. offset/tail/grep/max_lines select lines.",
+                schema(emptyList(), "command" to string, "output_id" to storedOutput, "cwd" to string,
                     "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", BUILTIN_COMMAND_MAX_MS) },
-                    "offset" to nonNegativeInteger,
-                    "byte_offset" to nonNegativeInteger, "output_stream" to string,
-                    "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
-                    "grep" to string,
-                    "max_lines" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
+                    "offset" to lineOffset,
+                    "byte_offset" to buildJsonObject {
+                        put("type", "integer"); put("minimum", 0)
+                        put("description", "Byte offset into output_id; requires output_id.")
+                    },
+                    "output_stream" to outputStream,
+                    "tail" to lineTail,
+                    "grep" to lineGrep,
+                    "max_lines" to lineLimit,
                     askUser),
                 guidance = ToolGuidance.EXIT_CODE),
-            AgentToolDefinition("spawn_process", "Start a stoppable background command. Use ready_pattern and ready_wait_ms to wait for readiness.",
+            AgentToolDefinition("spawn_process", "Start a stoppable background command. Use ready_pattern and ready_wait_ms to wait for readiness. Use run_command for short foreground commands.",
                 schema(listOf("command"), "command" to string, "cwd" to string,
                     "ready_wait_ms" to buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 10000) },
                     "ready_pattern" to string, askUser),
@@ -1332,10 +1357,10 @@ class AgentToolExecutor(
                     "limit" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", MAX_FETCH_CHARS) })),
             AgentToolDefinition("process_output", "Read background stdout/stderr. offset/tail/grep/max_lines select lines.",
                 schema(listOf("process_id"), processId,
-                    "offset" to nonNegativeInteger,
-                    "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
-                    "grep" to string,
-                    "max_lines" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) })),
+                    "offset" to lineOffset,
+                    "tail" to lineTail,
+                    "grep" to lineGrep,
+                    "max_lines" to lineLimit)),
             AgentToolDefinition("list_processes", "List active Rivet operations and their process IDs.", schema(emptyList())),
             AgentToolDefinition("stop_process", "Stop a Rivet operation by process_id.", schema(listOf("process_id"), processId, askUser)),
             AgentToolDefinition("start_preview", "Serve static files on this device at 127.0.0.1. root is project-relative and entry is relative to root. Use the returned URL.", schema(listOf("entry"), entry, root, askUser)),
