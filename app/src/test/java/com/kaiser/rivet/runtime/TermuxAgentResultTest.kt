@@ -77,21 +77,19 @@ class TermuxAgentResultTest {
         assertTrue(results.all { it.error })
     }
 
-    @Test fun threeDistinctCommandsWithMissingBroadcastsStillLockTheFourthCommand() = runTest {
+    @Test fun threeDistinctCommandsWithMissingBroadcastsDoNotLockTheNextCommand() = runTest {
         val (starts, results) = turn((1..4).map { args("printf 'fixture $it'") }) { true }
-        assertEquals(3, starts)
-        assertEquals(4, results.size)
+        assertEquals(4, starts)
         assertTrue(results.take(3).all { it.error && it.field("error") == "termux_timeout" })
-        assertTrue(results.last().content.contains("stopped after three"))
     }
 
-    @Test fun aTransportFailureCountsBetweenTwoDifferentShellFailures() = runTest {
+    @Test fun aTransportFailureDoesNotLockOtherShellCommands() = runTest {
         val (starts, results) = turn(listOf("exit 2", "true", "exit 15", "true").map(::args)) { it == 2 }
-        assertEquals(3, starts)
-        assertEquals(listOf("termux_nonzero_exit", "termux_timeout", "termux_nonzero_exit"),
-            results.take(3).map { it.field("error") })
-        assertEquals(listOf("2", null, "15"), results.take(3).map { it.field("exit_code") })
-        assertTrue(results.last().content.contains("stopped after three"))
+        assertEquals(4, starts)
+        assertEquals(listOf("termux_nonzero_exit", "termux_timeout", "termux_nonzero_exit", null),
+            results.map { it.field("error") })
+        assertEquals(listOf("2", null, "15", "0"), results.map { it.field("exit_code") })
+        assertFalse(results.last().error)
     }
 
     @Test fun invalidArgumentsDoNotLockOutACorrectedCommand() = runTest {

@@ -965,10 +965,7 @@ class AgentToolExecutor(
             }
             failure?.let {
                 put("error", it)
-                AgentToolError.action(it)?.let { action ->
-                    put("retryable", false)
-                    put("required_action", action)
-                }
+                AgentToolError.action(it)?.let { action -> put("required_action", action) }
             }
             result.exitCode?.let { put("exit_code", it) }
             put("stdout", stdout)

@@ -107,7 +107,7 @@ class BrowserDispatchJiTTest {
         assertEquals("The first call never reached the page", 2, run.prepared.size)
         assertTrue(results.first().error && "browser_tool_timeout" in results.first().content)
         assertFalse(results.last().error)
-        assertEquals(RunToolReceipt(click.name, failed = false), run.receipts.values.single())
+        assertEquals(RunToolReceipt(click.name, failed = false, result = "{}"), run.receipts.values.single())
     }
 
     @Test fun targetRefusalIsRecordedAsNotSent() = runTest {
@@ -124,6 +124,6 @@ class BrowserDispatchJiTTest {
             ok(it)
         }.flatMap { it.toolResults }.single()
         assertFalse(result.error)
-        assertEquals(RunToolReceipt(click.name, failed = false), run.receipts.values.single())
+        assertEquals(RunToolReceipt(click.name, failed = false, result = "{}"), run.receipts.values.single())
     }
 }

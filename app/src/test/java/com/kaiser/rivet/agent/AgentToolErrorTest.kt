@@ -29,9 +29,24 @@ class AgentToolErrorTest {
         assertNull(requiredAction(json))
     }
 
-    @Test fun retryableIsOnlyClaimedWhenThereIsAnAction() {
-        assertTrue(AgentToolError.content("patch").contains("\"retryable\":false"))
+    @Test fun retryableIsNotClaimedContradictorily() {
+        val json = AgentToolError.content("network_error")
+        assertTrue(json.contains("\"required_action\""))
+        assertTrue(!json.contains("retryable"))
         assertTrue(!AgentToolError.content("something_new").contains("retryable"))
+    }
+
+    @Test fun opaqueFailuresCarryACauseAndAction() {
+        for (code in listOf("tool_failed", "workspace_error")) {
+            val action = requiredAction(AgentToolError.content(code))
+            assertNotNull(code, action)
+            assertTrue(code, action!!.isNotBlank())
+        }
+    }
+
+    @Test fun staleAlarmOnlyErrorsAreGone() {
+        assertNull(AgentToolError.action("browser_foreground_required"))
+        assertNull(AgentToolError.action("alarm_review_required"))
     }
 
     @Test fun theCheckpointLimitNamesItsRealNumbersAndTheWayOut() {

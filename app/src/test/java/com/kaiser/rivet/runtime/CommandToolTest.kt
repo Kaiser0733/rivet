@@ -125,7 +125,7 @@ class CommandToolTest {
         val value = Json.parseToJsonElement(result.content).jsonObject
         assertTrue(result.error)
         assertEquals("sync_required", value["error"]!!.jsonPrimitive.content)
-        assertEquals("false", value["retryable"]!!.jsonPrimitive.content)
+        assertNull(value["retryable"])
         assertTrue(value["required_action"]!!.jsonPrimitive.content.contains("reconcile"))
         assertNull(value["exit_code"])
     }
