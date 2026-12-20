@@ -46,9 +46,11 @@ import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -263,9 +265,11 @@ class ComposerDockJiTTest {
             walk(chat)
         } finally {
             runCatching { compose.waitForIdle() }
-            chat.viewModelScope.cancel()
-            chat.runRegistry.scope.cancel()
-            providers.model.viewModelScope.cancel()
+            runBlocking {
+                listOf(chat.viewModelScope, chat.runRegistry.scope, providers.model.viewModelScope).forEach {
+                    it.coroutineContext[Job]?.cancelAndJoin()
+                }
+            }
             providers.close()
             Dispatchers.resetMain()
         }
