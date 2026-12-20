@@ -17,7 +17,7 @@ internal fun browserNoticeCopy(code: String?, message: String): BrowserNoticeCop
     "browser_renderer_blocked" -> BrowserNoticeCopy(
         "There isn't enough memory for the page view. Use reader mode or close another app.", retry = true)
     "browser_renderer_unavailable" -> BrowserNoticeCopy(
-        "The page view didn't start. Try again.", retry = true)
+        "The browser view isn't available right now.", retry = true)
     "browser_renderer_lost" -> BrowserNoticeCopy(
         "The browser closed this page to save memory. Try again.", retry = true)
     // Older failures carried their developer text straight through; never show a
