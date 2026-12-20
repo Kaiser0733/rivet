@@ -1,0 +1,22 @@
+# Conservative hand-written coverage for startup and the main chat screen.
+HSPLcom/kaiser/rivet/RivetApplication;->**(**)**
+HSPLcom/kaiser/rivet/MainActivity;->**(**)**
+HSPLcom/kaiser/rivet/chat/ChatViewModel;->initializeChat()V
+HSPLcom/kaiser/rivet/chat/ChatViewModel;->getUiState()Lkotlinx/coroutines/flow/StateFlow;
+HSPLcom/kaiser/rivet/chat/ChatViewModel;-><init>(Landroid/app/Application;)V
+HSPLcom/kaiser/rivet/chat/SessionRunRegistry;->**(**)**
+HSPLcom/kaiser/rivet/ui/RivetAppKt;->**(**)**
+HSPLcom/kaiser/rivet/ui/ThemeKt;->**(**)**
+HSPLcom/kaiser/rivet/ui/chat/ChatScreenKt;->**(**)**
+HSPLcom/kaiser/rivet/ui/chat/ChatLayoutKt;->**(**)**
+HSPLcom/kaiser/rivet/ui/chat/InlineChatImageKt;->**(**)**
+HSPLcom/kaiser/rivet/ui/chat/ChatMarkdownKt;->**(**)**
+HSPLcom/kaiser/rivet/ui/chat/StreamingAnswerKt;->**(**)**
+HSPLcom/kaiser/rivet/ui/chat/StreamingAnswerRowsKt;->**(**)**
+Lcom/kaiser/rivet/RivetApplication;
+Lcom/kaiser/rivet/MainActivity;
+Lcom/kaiser/rivet/chat/ChatViewModel;
+Lcom/kaiser/rivet/chat/SessionRunRegistry;
+Lcom/kaiser/rivet/ui/RivetAppKt;
+Lcom/kaiser/rivet/ui/ThemeKt;
+Lcom/kaiser/rivet/ui/chat/ChatScreenKt;
