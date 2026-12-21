@@ -127,6 +127,7 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     var job: Job? = null
     var runtimeContext: TurnRunContext? = null
     var userCancelled = false
+    var unhosted = false
     var pauseRequested = false
     var pauseReason = RunPauseReason.User
     var pauseAction: ((RunPauseReason) -> Unit)? = null

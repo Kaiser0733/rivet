@@ -76,7 +76,15 @@ class ManagedProcesses(applicationContext: Context? = null) {
     @Volatile private var activeLimit = MAX_ACTIVE_PROCESSES
 
     private val entries = linkedMapOf<String, Entry>()
-    private data class TurnControl(val title: String?, val stop: () -> Unit, val pause: (RunPauseReason) -> Unit)
+    private data class TurnControl(
+        val title: String?,
+        val stop: () -> Unit,
+        val pause: (RunPauseReason) -> Unit,
+        val onHostFailure: (() -> Unit)?,
+        val needsHost: Boolean,
+        var hosted: Boolean,
+        var hostFailureReported: Boolean = false,
+    )
     private val activeTurns = linkedMapOf<String, TurnControl>()
     private var serviceStarted = false
     private var serviceWaiter: CompletableDeferred<Boolean>? = null
@@ -416,10 +424,12 @@ class ManagedProcesses(applicationContext: Context? = null) {
     }
 
     fun startTurn(context: Context?, title: String?, stop: () -> Unit,
-                  pause: (RunPauseReason) -> Unit): String {
+                  pause: (RunPauseReason) -> Unit, onHostFailure: (() -> Unit)? = null): String {
         val (id, shouldStartService) = synchronized(lock) {
             val id = UUID.randomUUID().toString()
-            activeTurns[id] = TurnControl(title?.take(160), stop, pause)
+            val needsHost = context != null
+            activeTurns[id] = TurnControl(title?.take(160), stop, pause, onHostFailure,
+                needsHost = needsHost, hosted = !needsHost || serviceStarted)
             if (title != null) runTitle = title.take(160)
             // Start the clock as soon as the turn exists. updateRunStatus normally
             // supplies the run's own timestamp a moment later, but a notification
@@ -427,23 +437,45 @@ class ManagedProcesses(applicationContext: Context? = null) {
             if (runStartedAt == 0L) runStartedAt = System.currentTimeMillis()
             turnWakeLock(context)?.acquire(id)
             publishLocked()
-            id to !serviceStarted
+            id to (needsHost && !serviceStarted)
         }
         if (shouldStartService && context != null) {
-            try {
+            val started = try {
                 val appContext = context.applicationContext ?: context
                 val intent = Intent(appContext, PersistentProcessService::class.java)
                     .setAction(PersistentProcessService.ACTION_START)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) appContext.startForegroundService(intent)
-                else appContext.startService(intent)
+                val accepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appContext.startForegroundService(intent)
+                } else appContext.startService(intent)
+                accepted != null
             } catch (e: CancellationException) {
                 throw e
             } catch (failure: Throwable) {
-                // The turn token still belongs to the in-process run if Android rejects promotion.
                 Log.w("RivetChat", "Turn notification dispatch failed: ${failure.javaClass.name}: ${failure.message}")
+                false
+            }
+            if (!started) {
+                val failure = synchronized(lock) {
+                    val control = activeTurns[id] ?: return@synchronized null
+                    if (!control.hosted && !control.hostFailureReported) {
+                        control.hostFailureReported = true
+                        control.onHostFailure ?: control.stop
+                    } else null
+                }
+                failure?.let(::invokeHostFailure)
             }
         }
         return id
+    }
+
+    private fun invokeHostFailure(callback: () -> Unit) {
+        try { callback() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* The host failure is already recorded; cleanup must still run. */ }
+    }
+
+    internal fun turnHostFailed(id: String): Boolean = synchronized(lock) {
+        activeTurns[id]?.let { !it.hosted && it.hostFailureReported } == true
     }
 
     fun stopTurn(id: String) {
@@ -552,13 +584,37 @@ class ManagedProcesses(applicationContext: Context? = null) {
         }
     }
 
-    internal fun onForegroundServiceStarted(started: Boolean) = synchronized(lock) {
-        serviceStarted = started
-        serviceWaiter?.complete(started)
+    internal fun onForegroundServiceStarted(started: Boolean) {
+        val failures = synchronized(lock) {
+            serviceStarted = started
+            serviceWaiter?.complete(started)
+            if (started) {
+                activeTurns.values.forEach { it.hosted = true }
+                emptyList()
+            } else {
+                activeTurns.values.mapNotNull { turn ->
+                    if (!turn.hosted && !turn.hostFailureReported) {
+                        turn.hostFailureReported = true
+                        turn.onHostFailure ?: turn.stop
+                    } else null
+                }
+            }
+        }
+        failures.forEach(::invokeHostFailure)
     }
 
-    internal fun onForegroundServiceStopped() = synchronized(lock) {
-        serviceStarted = false
+    internal fun onForegroundServiceStopped() {
+        val failures = synchronized(lock) {
+            serviceStarted = false
+            activeTurns.values.mapNotNull { turn ->
+                if (turn.needsHost && !turn.hostFailureReported) {
+                    turn.hosted = false
+                    turn.hostFailureReported = true
+                    turn.onHostFailure ?: turn.stop
+                } else null
+            }
+        }
+        failures.forEach(::invokeHostFailure)
     }
 
     internal fun activePersistentCount(): Int = synchronized(lock) {

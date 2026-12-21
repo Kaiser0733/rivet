@@ -3593,6 +3593,7 @@ class ChatViewModel internal constructor(
         val revision = goalChain?.revision ?: goalCommandRevision
         var nextRound: (() -> Unit)? = null
         inGoalRound = goalChain != null
+        owner.unhosted = false
         owner.update { it.copy(streaming = true, turnStartedAt = SystemClock.elapsedRealtime(),
             turnStartedWallClock = System.currentTimeMillis(),
             streamingText = "", streamingReasoning = "",
@@ -3617,6 +3618,7 @@ class ChatViewModel internal constructor(
             }
         }) {
             var turnToken: String? = null
+            var hostFailurePending = false
             var acceptedPersisted = false
             var acceptedWithPin = acceptedUser
             var requestStarted = false
@@ -3710,7 +3712,17 @@ class ChatViewModel internal constructor(
                     stop = { stopRun(owner) }, pause = { pauseRun(owner, it) })
                 else turnSupport("notification startup") {
                     runtimeController.startTurn(owner.sessionDisplayName,
-                        onStop = { stopRun(owner) }, onPause = { pauseRun(owner, it) })
+                        onStop = { stopRun(owner) }, onPause = { pauseRun(owner, it) },
+                        onHostFailure = {
+                            if (turnToken == null) hostFailurePending = true else owner.failUnhosted()
+                        })
+                }
+                val token = turnToken
+                if (alarm == null && (token == null || hostFailurePending ||
+                        managedProcesses.turnHostFailed(token))) {
+                    releaseTurn()
+                    failBeforeStart(FOREGROUND_SERVICE_FAILED, wasInterrupted, ChatErrorAction.RetryTurn)
+                    return@admit
                 }
                 // A failed result write can leave a committed mutation without durable
                 // outcome evidence. Recover it before a new user event can bury the call.
@@ -4927,14 +4939,17 @@ class ChatViewModel internal constructor(
                             if (runRegistry.isActive(owner)) {
                                 if (!stoppedReplySaved) persistTurn(durable, interrupted = alarm == null && !userCancelled)
                                 val pendingProjectChanges = owner.runtimeContext?.commandChangesPending?.get() == true
+                                val unhosted = owner.unhosted
                                 releaseTurn()
                                 owner.update { it.copy(streaming = false, streamingText = "", streamingReasoning = "",
                                     pendingApproval = null, activity = null,
                                     toolLifecycle = emptyList(), commandRunning = false,
-                                    interruptedTurn = alarm == null && !userCancelled && durable.isNotEmpty(),
-                                    errorAction = if (alarm == null && userCancelled && !pendingProjectChanges &&
-                                        durable.retryPrompt() != null) ChatErrorAction.ResumeStopped else null,
-                                    notice = when {
+                                    interruptedTurn = if (unhosted) false else
+                                        alarm == null && !userCancelled && durable.isNotEmpty(),
+                                    errorAction = if (unhosted) ChatErrorAction.RetryTurn else
+                                        if (alarm == null && userCancelled && !pendingProjectChanges &&
+                                            durable.retryPrompt() != null) ChatErrorAction.ResumeStopped else null,
+                                    notice = if (unhosted) null else when {
                                         pendingProjectChanges -> null
                                         else -> "Stopped. Any saved project changes remain."
                                     }) }
@@ -5032,7 +5047,7 @@ class ChatViewModel internal constructor(
             try {
                 runAdmitted()
             } catch (e: CancellationException) {
-                if (wasInterrupted && runRegistry.isActive(owner)) {
+                if (!owner.unhosted && wasInterrupted && runRegistry.isActive(owner)) {
                     if (userCancelled) {
                         withContext(NonCancellable) {
                             try { markTurnInterrupted(false) } catch (_: Exception) { }
@@ -5463,6 +5478,16 @@ class ChatViewModel internal constructor(
     fun cancel() = stop()
 
     private class StoppedReplySaveFailure(cause: Exception) : Exception(cause)
+
+    private fun SessionRun.failUnhosted() {
+        if (!runRegistry.isActive(this) || !value.streaming) return
+        unhosted = true
+        update { it.copy(streaming = false, streamingText = "", streamingReasoning = "",
+            activity = null, pendingApproval = null, toolLifecycle = emptyList(), commandRunning = false,
+            interruptedTurn = false, notice = null, error = FOREGROUND_SERVICE_FAILED,
+            errorAction = ChatErrorAction.RetryTurn, errorDetails = null) }
+        job?.cancel()
+    }
 
     private fun stopRun(owner: SessionRun) {
         owner.stopGeneration++
@@ -6031,6 +6056,8 @@ class ChatViewModel internal constructor(
         internal const val UNSUPPORTED_REASONING_ERROR =
             "This model does not support that reasoning effort. Choose another level to send the same message again."
 
+        internal const val FOREGROUND_SERVICE_FAILED =
+            "Rivet couldn't keep this turn running in the background. Nothing was sent. Try again with Rivet open."
         internal const val INTERRUPTED_TURN_PROMPT =
             "This turn was interrupted — Retry?"
         private const val MAX_LIVE_TOOL_EVENTS = 64
