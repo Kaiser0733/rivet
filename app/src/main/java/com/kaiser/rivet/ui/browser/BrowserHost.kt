@@ -38,6 +38,14 @@ fun BrowserHost(
         AndroidView(
             factory = { context ->
                 val frame = FrameLayout(context)
+                val adopted = session.adoptHeadlessRenderer()
+                if (adopted != null) {
+                    held.view = adopted
+                    (adopted.parent as? ViewGroup)?.removeView(adopted)
+                    frame.addView(adopted, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    return@AndroidView frame
+                }
                 try {
                     val web = object : WebView(context) {
                         override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =

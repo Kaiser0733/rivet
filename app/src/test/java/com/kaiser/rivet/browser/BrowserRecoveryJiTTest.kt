@@ -65,7 +65,16 @@ class BrowserRecoveryJiTTest {
         val loads = mutableListOf<String>()
         var readCount = 0
         var reloads = 0
+        var historyBack: String? = null
         override fun reload() { reloads++ }
+        override fun canGoBack() = historyBack != null
+        override fun goBack() {
+            val target = historyBack ?: return
+            historyBack = null
+            location = target
+            mainRequest(target)
+            webViewClient.onPageFinished(this, target)
+        }
         var crashDuringRead = false
         var hydrating = false
         var interruptedActions = 0
@@ -172,6 +181,45 @@ class BrowserRecoveryJiTTest {
         val result = tool("browser_open", """{"url":"$location","mode":"visual"}""")
         assertFalse(result.toString(), result.has("error"))
         return page
+    }
+
+    @Test fun aHistoryBackStillArmsThePaintWatchdogForItsPage() = runTest {
+        val page = open()
+        session.watch()
+        val previous = "https://example.com/previous"
+        page.historyBack = previous
+        assertEquals(previous, session.back(userInitiated = true))
+        var captures = 0
+        session.paintJsEvaluator = { _, script -> if ("innerText.length" in script) "5000" else "null" }
+        session.paintCapture = {
+            val file = File(app.cacheDir, "history-blank-${++captures}.png")
+            val image = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            image.eraseColor(Color.WHITE)
+            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            image.recycle()
+            BrowserShot(file.absolutePath, 64, 64)
+        }
+        testScheduler.advanceTimeBy(1_700)
+        assertEquals(1, captures)
+    }
+
+    @Test fun aPublicPageReachedByBackStillRecoversAfterRendererDeath() = runTest {
+        val old = open()
+        session.watch()
+        val previous = "https://example.com/previous"
+        old.historyBack = previous
+        assertEquals(previous, session.back(userInitiated = true))
+        assertNull(session.state.value.error)
+
+        old.move(640)
+        old.gone()
+        assertNull("a safe history page showed the failure banner", session.state.value.error)
+        session.onRendererReleased(old) { null }
+        val fresh = attach("BACK_RECOVERED")
+        testScheduler.advanceTimeBy(100)
+        assertEquals(listOf(previous), fresh.loads)
+        assertEquals(640, fresh.lastOffset)
+        assertTrue(tool("browser_read").optString("text").contains("BACK_RECOVERED"))
     }
 
     @Test fun memoryDietDoesNotReplayANativePost() = runTest {

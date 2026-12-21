@@ -51,6 +51,20 @@ class BrowserStatusTest {
         assertTrue(status.hint!!.contains("browser_reset(reopen=true)"))
     }
 
+    @Test fun aRendererStillLoadingIsNotHealthy() = runBlocking {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val session = BrowserSession(app, models = null)
+        val view = WebView(app)
+        view.layout(0, 0, 800, 1200)
+        session.attach(view)
+        view.right = 800
+        view.bottom = 1200
+        val status = session.status()
+        assertTrue(status.alive)
+        assertFalse(status.pageReady)
+        assertFalse("an unloaded view is not a healthy page", status.healthy)
+    }
+
     @Test fun readerOnlyPageIsHealthyAndNamesTheTierCapability() = runBlocking {
         val app: Application = RuntimeEnvironment.getApplication()
         val session = BrowserSession(app, models = null)

@@ -11,7 +11,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeoutOrNull
@@ -250,22 +252,31 @@ class BrowserEngineRegressionTest {
         }
     }
 
-    @Test fun missingHostReturnsAStartFailureAndCanAttachOnTheNextOpen() = runTest {
-        MockWebServer().use { server ->
-            server.enqueue(MockResponse())
-            val url = server.url("/view").toString()
-            val result = open(url)
-            assertEquals("browser_renderer_unavailable", result.optString("error"))
-            assertFalse(session.state.value.rendererVisible)
-            assertFalse(session.state.value.chatBrowserWorking)
-            assertNotNull(session.state.value.chatPage)
-            assertNotNull(session.state.value.error)
-            server.enqueue(MockResponse())
-            val next = async(start = CoroutineStart.UNDISPATCHED) { open(url) }
-            val fresh = attach()
-            assertFalse(next.await().has("error"))
-            assertEquals(1, fresh.loads)
-        }
+    private fun installHeadlessFactory() {
+        val field = runCatching {
+            BrowserSession::class.java.getDeclaredField("headlessRendererFactory")
+        }.getOrNull() ?: return
+        field.isAccessible = true
+        field.set(session, { _: android.content.Context ->
+            PageView().apply {
+                right = 800
+                bottom = 1200
+            }
+        })
+    }
+
+    @Test fun missingHostStartsAHeadlessRendererAndLoadsThePage() = runTest {
+        installHeadlessFactory()
+        val url = "https://example.test/view"
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { open(url) }
+        advanceTimeBy(600)
+        runCurrent()
+        if (!opening.isCompleted) advanceTimeBy(9_000)
+        runCurrent()
+        val result = opening.await()
+        assertFalse(result.toString(), result.has("error"))
+        assertTrue(session.state.value.rendererVisible)
+        assertTrue(session.state.value.pageReady)
     }
 
     @Test fun paintWatchdogSamplesASmallFrameButUserScreenshotKeepsTheViewport() = runTest {
