@@ -841,3 +841,171 @@ in the actual follow-up request without project memory. The tested forced
 floor variant went to 60,307 estimated tokens and sent 23,406 more bytes
 (181,114 vs. 157,708). No compact production change was made. The lower
 boundary needs the owner’s decision before this case can be called accepted.
+
+---
+
+# Alarm + background-turn reliability overhaul — report
+
+Branch: `fix/alarm-root-to-tip` in `.scratch/wt-alarm-root`, started from `a90aea8a`.
+Scope: all turns (normal and alarm wakes), root-to-tip reliability per `hb-alarm-root-brief.md`.
+Cache law: wake wire and turn prefix must stay byte-identical to normal turns.
+
+## Status
+
+| # | Defect | Commit | Parent-red test | CI |
+|---|--------|--------|-----------------|----|
+| 0 | Report skeleton | pending | n/a | n/a |
+| 1 | Partial wake lock for active turns (normal + wake), guaranteed release | pending | pending | pending |
+| 2 | `requestRetryDelay` Network branch always-null bug | pending | pending | pending |
+| 3 | FGS start failure detection | pending | pending | pending |
+| 4 | `onTimeout` correct signature for dataSync | pending | pending | pending |
+| 5 | Retry policy: extended bounded backoff + NetworkCallback, alarm turns, progressed pass-through | pending | pending | pending |
+| 6 | Process-death recovery tests (normal turns) + bounded successor re-arm on dead wakes | pending | pending | pending |
+| 7 | Exact-alarm permission user-facing grant prompt at set time | pending | pending | pending |
+
+## Platform findings
+
+Sources were fetched and saved under `.scratch/alarm-root-research/` on 2026-12-21.
+
+### Exact alarms and the Alarms & reminders access
+
+- Apps targeting Android 12+ need the `SCHEDULE_EXACT_ALARM` special access to set exact
+  alarms. The permission is declared in `app/src/main/AndroidManifest.xml`. Fresh installs
+  targeting Android 13+ are not pre-granted `SCHEDULE_EXACT_ALARM`; a backup/restore to
+  Android 14 also denies it. `canScheduleExactAlarms()` must be checked before scheduling.
+  If revoked, the app stops and all future exact alarms are canceled; the system sends
+  `ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` when it is granted, and the app
+  should check access again and reschedule.
+  Source: <https://developer.android.com/develop/background-work/services/alarms>
+  (saved: `developer.android.com_develop_background-work_services_alarms.txt`).
+- To ask the user, explain why, then launch an intent with
+  `Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM` and a package URI. Source: same guide.
+- `setExactAndAllowWhileIdle()` fires even in Doze; `setAlarmClock()` is never adjusted by
+  low-power modes and exits Doze shortly before firing; `setAndAllowWhileIdle()` is
+  inexact. Exact alarms are not affected by foreground-service background-start
+  restrictions. Source: same guide.
+- **Rivet today:** `AndroidAlarmScheduler.canScheduleExact()` (`alarm/AndroidAlarmScheduler.kt`)
+  checks `canScheduleExactAlarms()`; `register()` falls back to
+  `setAndAllowWhileIdle()` and returns `AlarmSignal.Inexact` when exact access is missing.
+  `AlarmSettingsDetail` (`ui/provider/AlarmSettings.kt`) has an "Open Alarms & reminders"
+  button but only inside Settings. At alarm-set time the model receives
+  `alarmTimingAdvice()` text; the user sees no grant prompt. `ModelAlarmReceiver` handles
+  `ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` and reconciles.
+
+### Foreground services, service types, timeouts
+
+- Android 14+ requires each FGS to declare its type. `Rivet` declares `specialUse` on
+  `AlarmWakeService` and `specialUse|dataSync` on `PersistentProcessService`, with the two
+  `FOREGROUND_SERVICE_*` permissions and the `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` property.
+  Play requires FGS type declarations and `specialUse` subtype review.
+  Sources:
+  <https://developer.android.com/develop/background-work/services/fgs/service-types> and
+  <https://support.google.com/googleplay/android-developer/answer/13392821>
+  (saved `.txt` copies in `.scratch/alarm-root-research/`).
+- Android 15 caps `dataSync` (and `mediaProcessing`) FGS time at 6 hours per rolling 24-hour
+  window across the app, reset when the user brings the app to the foreground. When it
+  expires, the system calls `Service.onTimeout(int startId, int fgsType)` (API 35); the
+  service is no longer foreground and has a few seconds to stop itself or the system throws
+  `RemoteServiceException`. `Service.onTimeout(int startId)` (API 34) is the
+  `shortService` callback; on API 35 it is also called for `shortService`, not for
+  `dataSync`. Source: <https://developer.android.com/develop/background-work/services/fgs/timeout>
+  and <https://developer.android.com/reference/android/app/Service> (saved:
+  `develop_background-work_services_fgs_timeout.txt`, `service.txt` / the reference HTML).
+- Starting an FGS from the background is blocked on Android 12+ unless an exemption
+  applies; one exemption is an exact alarm completing a user-requested action. A
+  `BOOT_COMPLETED` receiver may start an FGS, but Android 15 forbids launching
+  `dataSync` from `BOOT_COMPLETED` (throws `ForegroundServiceStartNotAllowedException`).
+  Source: <https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start>
+  and <https://developer.android.com/about/versions/15/behavior-changes-15>.
+- An FGS keeps process priority but does not hold the CPU awake. A `PARTIAL_WAKE_LOCK` is
+  needed when the screen is off. Doze, however, suspends network access and ignores wake
+  locks; `setAlarmClock()` exits Doze shortly before the alarm, then Doze resumes if the
+  device is left alone. So a wake lock covers screen-off CPU sleep, not Doze's network
+  suspension; battery-exemption status matters for long unattended network turns.
+  Source: <https://developer.android.com/training/monitoring-device-state/doze-standby>
+  (saved: `training_monitoring-device-state_doze-standby.txt`).
+- `android:stopWithTask` defaults to `false`, so removing the task does not automatically
+  stop a started service on AOSP; `Service.onTaskRemoved()` is the callback if cleanup is
+  wanted. Source: <https://developer.android.com/reference/android/app/Service> and
+  <https://developer.android.com/guide/components/activities/process-lifecycle>.
+- Samsung One UI battery management (Sleeping apps / Deep sleeping apps) can stop
+  background work independently of AOSP; this needs a device check, not an assertion from
+  docs. Source:
+  <https://www.samsung.com/us/support/answer/ANS10003442/> (saved screenshot-derived text).
+
+### Process death, boot, network mid-turn
+
+- `ModelAlarmReceiver` handles `BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`, `TIME_SET`,
+  `TIMEZONE_CHANGED`, `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`; `reconcile()` re-arms
+  pending tickets and persisted `JobScheduler` jobs survive reboot. `AlarmStore.claim()`
+  records the claim durably; `AlarmStore.claim`/`reconcile` move a `Claimed` row whose
+  process is gone to `Unknown` with `stop=process-closed` instead of replaying it.
+  Successful tool receipts are journaled in `TurnCheckpoint`/`RunJournal` and replayed
+  as already-completed, never re-dispatched.
+- Network death mid-turn: Doze suspends network; a backgrounded process under screen-off
+  can also lose the radio/socket. Pre-dispatch failures can be retried; an ambiguous
+  possibly-charged POST (request sent, no response) must stay a named stop with Resume, no
+  blind resend. Progressed mid-stream failures pass through as `Network`/`Timeout` for
+  AgentLoop policy.
+
+## Audit map (current chain -> platform rule -> silent break)
+
+| Link | Current mechanism (a90aea8a) | Platform rule | Silent break |
+|------|------------------------------|---------------|--------------|
+| Normal turn host | `ChatViewModel.startTurnNow` (`ChatViewModel.kt:3584`) calls `runtimeController.startTurn` (`3709-3714`) -> `ManagedProcesses.startTurn` (`ManagedProcesses.kt:406-434`) starts `PersistentProcessService` (`ACTION_START`, `dataSync` when only turns are active, `PersistentProcessService.kt:118-124`) | Android 12+ background-start rules; Android 15 `dataSync` 6h cap with `onTimeout(int,int)`; FGS does not keep CPU awake | `startTurn` catches start failure and logs only (`ManagedProcesses.kt:419-432`); turn runs unhosted. No wake lock. `onTimeout(startId)` is the wrong callback for `dataSync`. |
+| Alarm wake host | `ChatViewModel.startTurnNow` passes `context=null` for alarms (`3709`), so no `PersistentProcessService`; `AlarmWakeService` (`specialUse` FGS, `AlarmWakeService.kt:37-41`) hosts `runAlarm` | `specialUse` FGS is legal for a user-visible alarm run; exact-alarm broadcast exempts the FGS start; BOOT_COMPLETED cannot launch `dataSync` | No wake lock; `startForeground` failure caught and only leaves the persisted job (`AlarmWakeService.kt:42-46`); no check that the turn is hosted. |
+| Coroutine scope | `launchRun` uses `runRegistry.scope` (`SessionRunRegistry.kt:26`, `ChatViewModel.kt:3480`) | ViewModel clearing on task removal does not cancel app-level scope | Process death still kills it; no recovery surface on reopen except `restoreWakeFailure` for wakes. |
+| Exact permission | `AndroidAlarmScheduler.register` falls back to inexact (`AndroidAlarmScheduler.kt:114-119`); `AlarmSettingsDetail` button only in Settings | Must check `canScheduleExactAlarms()`; surface + `ACTION_REQUEST_SCHEDULE_EXACT_ALARM` | User never told at set time; silent inexact downgrade. |
+| Retry | `ProviderError.requestRetryDelay` (`ProviderError.kt:108-123`): `Network -> if (connect/dns) null else return null` always returns null; 5 retries, 500ms..10s; `allowRequestRetry = alarm == null` (`ChatViewModel.kt:4521`) | Pre-dispatch DNS/connect/offline retry with bounded backoff + NetworkCallback; ambiguous POST loss stays stop+Resume; progressed mid-stream passes through | Alarm turns never retry; normal turns never retry Network at all; no connectivity wait. |
+| Process death / successor | `AlarmStore.claim`/`reconcile` mark `Unknown`; `promoteSuccessor` only runs on `Completed` + reply (`AlarmStore.kt:271-282, 369`) | Durable wake recovery must never repeat tool side effects; dead wake must re-arm bounded successor | Dead wake leaves `Unknown` with no automatic successor retry. |
+| Wake wire/prompt | `ChatViewModel` builds `alarmTool` and `alarm.event()`; `AgentLoop` gets same tools; wake adds only `ALARM_CONTEXT` observation | Cache law: byte-identical tools array; no wake-specific tool restriction | Guarded by existing wire tests; must remain untouched. |
+
+## Fix list (verified defects, implementation order)
+
+1. **Partial wake lock for active turns (normal + wake), guaranteed release.**
+   Hold `PowerManager.PARTIAL_WAKE_LOCK` for the duration of any active turn, acquired when
+   the turn starts and released in `finally` plus service teardown; cover both
+   `PersistentProcessService` and `AlarmWakeService`, with a shared RAII-style holder.
+2. **`requestRetryDelay` Network branch always-null bug.**
+   Restore `connect`/`dns` retry after checking git history (`b533c2b2` originally returned
+   null for all Network; a later branch change made only non-connect/dns null). Then extend
+   per defect 5.
+3. **FGS start failure detection.**
+   Verify the FGS actually reached foreground for a turn; surface failure as a named stop or
+   visible degraded state, never silently run unhosted. Check both `startForegroundService`
+   failure and `startForeground` failure inside the service.
+4. **`onTimeout` correct signature for `dataSync`.**
+   Override `onTimeout(startId: Int, fgsType: Int)` (API 35) in
+   `PersistentProcessService` (keep `onTimeout(startId)` for shortService parity if
+   needed); on timeout pause/stop cleanly per `AgentRunControl`.
+5. **Retry policy.**
+   Extended bounded backoff + `NetworkCallback` reconnect listening for pre-dispatch
+   failures (DNS/connect/offline between agent steps) for all turns including alarm turns;
+   remove `allowRequestRetry = alarm == null` for the retry path; possibly-charged POST loss
+   (sent, no response) stays named stop + Resume (no blind resend);
+   mid-stream failures after progress pass through as `Network`/`Timeout` for AgentLoop
+   policy; mayHaveRun-without-progress keeps `IncompleteGeneration` (adjust only the
+   progressed path in `ChatGptPlanClient`).
+6. **Process-death recovery tests + bounded successor re-arm on dead wakes.**
+   Prove normal-turn mid-turn process death recovers with zero repeated tool side effects;
+   irrecoverably dead wake re-arms a bounded successor retry alarm with plain retry
+   wording in the bubble.
+7. **Exact-alarm permission user-facing grant prompt at set time.**
+   At alarm-set time, missing/revoked exact permission surfaces plainly with a one-tap
+   grant path; never a silent inexact downgrade.
+
+## Delivery log
+
+- Report skeleton commit: pending.
+- Fix commits, parent-red evidence, and CI run id: pending.
+
+## Device-check procedures for the tester round
+
+Pending (filled after fixes; will cover swipe-out alarm, swipe-out normal turn, reboot
+re-arm, mid-turn kill, airplane-mode toggle, Samsung battery settings, permission prompt).
+
+## Not verified
+
+- Nothing in this skeleton is a completion claim. Device-only behavior (recents swipe,
+  Doze, Samsung battery killer, real radio teardown) is explicitly left for the device
+  checks above.
