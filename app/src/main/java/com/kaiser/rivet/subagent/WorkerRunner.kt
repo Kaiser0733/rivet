@@ -25,7 +25,6 @@ import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.ProjectInstructionSet
 import com.kaiser.rivet.agent.ProjectInstructions
 import com.kaiser.rivet.agent.PromptComposition
-import com.kaiser.rivet.agent.PromptProfile
 import com.kaiser.rivet.agent.MessageProvenance
 import com.kaiser.rivet.storage.UserPromptChoice
 import com.kaiser.rivet.storage.UserPromptMode
@@ -340,8 +339,7 @@ internal class WorkerRunner(
                     if (parentAuthority != null) checkNotNull(receiptLog).write(key, receipt)
                 },
                 secretValues = services.secretValues(),
-                advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
-                    PromptComposition.profile(config) == PromptProfile.Guided,
+                advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults,
                 requestModel = { messages, _, onText ->
                     val request = context.requestFor(messages)
                     val response = metered.streamAgent(

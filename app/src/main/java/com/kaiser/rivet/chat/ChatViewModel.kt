@@ -123,7 +123,6 @@ import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.ProjectInstructions
 import com.kaiser.rivet.agent.PromptSpine
 import com.kaiser.rivet.agent.PromptComposition
-import com.kaiser.rivet.agent.PromptProfile
 import com.kaiser.rivet.agent.ComposedPrompt
 import com.kaiser.rivet.agent.ComposerProjectScope
 import com.kaiser.rivet.agent.ComposerRoutePin
@@ -4521,8 +4520,7 @@ class ChatViewModel internal constructor(
                         allowRequestRetry = alarm == null,
                         retryEmptyResponse = !snapshot.config.nativePlan,
                         secretValues = redactions,
-                        advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
-                            PromptComposition.profile(snapshot.config) == PromptProfile.Guided,
+                        advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults,
                         requestModel = request@{ messages, _, onText ->
                             val built = BrowserShotDelivery.onRetry(context.requestFor(messages), owner.oversizedBrowserShot)
                             val request = if (replayReasoning) built else built.copy(replayReasoning = false)

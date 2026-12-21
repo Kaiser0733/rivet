@@ -20,19 +20,20 @@ class PromptSpineTest {
     private val local = ProviderConfig(id = "fixture-local", type = ProviderType.Local, name = "Display only",
         baseUrl = "local://", model = "Llama-3.2-1B-Instruct.gguf", manualContextWindowTokens = 4096)
 
-    @Test fun leanAndGuidedDifferInOptionalGuidanceOnly() {
-        val lean = PromptComposition.build(strong, true, tools, UserPromptChoice.Defaults)
-        val guided = PromptComposition.build(cheap, true, tools, UserPromptChoice.Defaults)
-        assertEquals(PromptProfile.Lean, PromptComposition.profile(strong))
-        assertEquals(PromptProfile.Guided, PromptComposition.profile(strong.copy(baseUrl = "https://example.invalid/v1")))
-        assertEquals(PromptProfile.Guided, PromptComposition.profile(local))
-        assertEquals(PromptProfile.Guided, PromptComposition.profile(strong.copy(reasoning = ReasoningLevel.Low)))
-        assertEquals(lean.system + "\n\n" + PromptSpine.GUIDED, guided.system)
-        assertEquals(lean.tools, guided.tools)
-        assertEquals(tools.map { it.name to it.parameters }, lean.tools.map { it.name to it.parameters })
-        assertTrue(PromptSpine.GUIDED.toByteArray(Charsets.UTF_8).size < 128)
+    @Test fun cloudRoutesShareTheSameCoreWithoutOptionalGuidance() {
+        val strongPrompt = PromptComposition.build(strong, true, tools, UserPromptChoice.Defaults)
+        val cheapPrompt = PromptComposition.build(cheap, true, tools, UserPromptChoice.Defaults)
+        val alternatePrompt = PromptComposition.build(
+            strong.copy(baseUrl = "https://example.invalid/v1", reasoning = ReasoningLevel.Low),
+            true, tools, UserPromptChoice.Defaults)
+        assertEquals(strongPrompt.system, cheapPrompt.system)
+        assertEquals(strongPrompt.system, alternatePrompt.system)
+        assertEquals(strongPrompt.tools, cheapPrompt.tools)
+        assertEquals(tools.map { it.name to it.parameters }, strongPrompt.tools.map { it.name to it.parameters })
+        assertFalse(strongPrompt.system.contains("Check the actual exit status."))
+        assertTrue(strongPrompt.system.contains("Check results for errors or truncation."))
         listOf("Current project:", "Granted folders:", "Full YOLO", "HOME and TMPDIR", "Today is", "gpt-6.2-astra")
-            .forEach { assertFalse(it, lean.system.contains(it)) }
+            .forEach { assertFalse(it, strongPrompt.system.contains(it)) }
     }
 
     @Test fun blankAndCustomKeepTheSameCoreAndDoNotAddDefaultGuidance() {
@@ -41,8 +42,8 @@ class PromptSpineTest {
         for (route in listOf(strong, cheap, local, local.copy(manualContextWindowTokens = 8192))) {
             val blank = PromptComposition.build(route, true, tools, UserPromptChoice.Blank)
             val chosen = PromptComposition.build(route, true, tools, custom)
-            assertFalse(blank.system.contains(PromptSpine.GUIDED))
-            assertFalse(chosen.system.contains(PromptSpine.GUIDED))
+            assertFalse(blank.system.contains("Check the actual exit status."))
+            assertFalse(chosen.system.contains("Check the actual exit status."))
             assertTrue(blank.system.contains("not permission") || blank.system.contains("not authority"))
             assertEquals(1, Regex(Regex.escape(written)).findAll(chosen.system).count())
             assertEquals(blank.tools, chosen.tools)
