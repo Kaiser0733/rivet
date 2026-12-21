@@ -22,7 +22,7 @@ class WorkerBriefTest {
         assertTrue(text.contains("Open questions:"))
         assertTrue(text.contains("cannot run commands"))
         assertFalse(text.contains("observed command result"))
-        assertTrue(text.contains("cannot start workers"))
+        assertTrue(text.contains("You cannot run commands or start workers."))
     }
 
     @Test fun writeScopeAndOptionalFieldsRender() {
