@@ -7,6 +7,7 @@ import com.kaiser.rivet.alarm.AlarmCheckNotification
 import com.kaiser.rivet.alarm.AlarmJobStop
 import com.kaiser.rivet.alarm.AlarmPermit
 import com.kaiser.rivet.alarm.AlarmPhase
+import com.kaiser.rivet.alarm.AlarmSignal
 import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmSlot
 import com.kaiser.rivet.alarm.AlarmTicket
@@ -14,6 +15,7 @@ import com.kaiser.rivet.alarm.AlarmTool
 import com.kaiser.rivet.alarm.AlarmTrial
 import com.kaiser.rivet.alarm.AndroidAlarmScheduler
 import com.kaiser.rivet.alarm.alarmStamp
+import com.kaiser.rivet.alarm.exactAlarmAccessAllowed
 import kotlinx.coroutines.cancel
 
 import android.util.Size
@@ -376,6 +378,7 @@ data class ChatUiState(
     val backgroundApproval: AgentApprovalRequest? = null,
     val conversationActivity: Map<String, ConversationActivity> = emptyMap(),
     internal val alarmRecovery: AlarmRecovery? = null,
+    internal val alarmExactPrompt: Boolean = false,
 )
 
 enum class ChatErrorAction { OpenSettings, ReviewFolder, RetryProjectChanges, RetryTurn, ResumeAlarm, ResumeStopped, ShowDetails }
@@ -1227,6 +1230,33 @@ class ChatViewModel internal constructor(
 
     internal fun closeAlarmRunner() {
         if (alarmRunner) viewModelScope.cancel()
+    }
+
+    internal fun refreshAlarmExactPrompt() {
+        val owner = selectedState
+        viewModelScope.launch { owner.refreshAlarmExactPrompt() }
+    }
+
+    private suspend fun SessionRun.refreshAlarmExactPrompt() {
+        val id = value.currentSessionId ?: return
+        val alarms = modelAlarms ?: return
+        val allowed = getApplication<Application>().exactAlarmAccessAllowed()
+        fun armedSignals(slot: AlarmSlot): List<AlarmSignal?> = buildList {
+            if (slot.pending != null) add(slot.receipt.signal)
+            if (slot.successor != null) add(slot.successorReceipt.signal)
+            if (slot.retry != null) add(slot.retryReceipt.signal)
+        }
+        var row = alarms.read(id)
+        if (row != null) {
+            val signals = armedSignals(row)
+            val allExact = signals.isNotEmpty() && signals.all { it == AlarmSignal.Exact }
+            if (signals.isNotEmpty() && allExact != allowed) {
+                alarms.reconcile()
+                row = alarms.read(id)
+            }
+        }
+        val show = !allowed && row?.let { armedSignals(it).isNotEmpty() } == true
+        if (value.alarmExactPrompt != show) update { it.copy(alarmExactPrompt = show) }
     }
 
     // Each JobService invocation owns a fresh headless runner, never shared by two jobs.
@@ -4253,7 +4283,8 @@ class ChatViewModel internal constructor(
                         if (goal != null && (goal.id == null || goal.state != GoalState.Active ||
                                 currentRound == null || currentRound >= goal.maxRounds)) null
                         else AlarmTool(alarm.permit, liveScope!!.stamp, goal?.alarmStamp(),
-                            round?.plus(1) ?: goal?.roundsStarted?.plus(1), alarmStore!!, promptSecrets, wake = alarm) {
+                            round?.plus(1) ?: goal?.roundsStarted?.plus(1), alarmStore!!, promptSecrets,
+                            onArmed = { owner.refreshAlarmExactPrompt() }, wake = alarm) {
                             val currentGoal = owner.value.goal.ownedBy(sessionId)
                             ownsLiveRun() && currentGoal?.alarmStamp() == goal?.alarmStamp() &&
                                 currentGoal?.roundsStarted == currentRound && readAutonomyMode() == alarm.permit.mode &&
@@ -4277,6 +4308,7 @@ class ChatViewModel internal constructor(
                                     if (state.currentSessionId == sessionId && state.modelSelection == null)
                                         state.copy(modelSelection = selection) else state
                                 }
+                                owner.refreshAlarmExactPrompt()
                             }) {
                             val live = owner.value.goal.ownedBy(sessionId)
                             ownsLiveRun() && owner.value.currentSessionWorkspaceId == workspaceId &&
@@ -5311,6 +5343,7 @@ class ChatViewModel internal constructor(
                 // The transcript is already durable; a missing metric must not fail the turn.
             }
         }
+        refreshAlarmExactPrompt()
     }
 
     fun retryProjectChanges() {
@@ -6036,7 +6069,10 @@ class ChatViewModel internal constructor(
                 } else if (next.value.alarmRecovery != null) {
                     next.restoreWakeFailure(reopen = true)
                 }
-                if (ticket == generation) onSelected()
+                if (ticket == generation) {
+                    next.refreshAlarmExactPrompt()
+                    onSelected()
+                }
             } catch (e: CancellationException) { throw e
             } catch (_: Exception) {
                 if (ticket == generation) selectedState.update { it.copy(error = "Could not open the session.") }
