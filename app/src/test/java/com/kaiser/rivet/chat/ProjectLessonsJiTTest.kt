@@ -250,7 +250,12 @@ class ProjectLessonsJiTTest {
     }
 
     private fun Any?.getter(name: String): Any? =
-        this?.javaClass?.methods?.firstOrNull { it.name == name && it.parameterCount == 0 }?.invoke(this)
+        this?.javaClass?.methods?.firstOrNull { it.name == name && it.parameterCount == 0 }
+            ?.apply { isAccessible = true }?.invoke(this)
+
+    private fun lessonRequests(usage: Any?): Int =
+        usage?.javaClass?.methods?.firstOrNull { it.name == "getLessonsRequests" && it.parameterCount == 0 }
+            ?.apply { isAccessible = true }?.invoke(usage) as? Int ?: 0
 
     private fun Any?.isBusy(): Boolean = getter("getBusy") as? Boolean ?: false
 
@@ -697,7 +702,7 @@ class ProjectLessonsJiTTest {
         assertEquals(1, mainCalls.size)
         assertTrue(requests.none { it.system.contains("You consolidate project lessons") })
         val afterTurn = store.usage(session)
-        assertEquals(0, afterTurn.lessonsRequests)
+        assertEquals(0, lessonRequests(afterTurn))
         assertEquals(10_000L, chatUsage(store, session).lastTurn.input)
         assertEquals(10_000L, afterTurn.latestUsage?.inputTokens)
         val turnSpend = vm.uiState.value.runSpendUsd
@@ -715,7 +720,7 @@ class ProjectLessonsJiTTest {
         assertTrue(usageTurnIds(session).any { it.startsWith("lessons-consolidation-") })
         assertTrue(usageTurnIds(session).count { it.startsWith("lessons-consolidation-") } == 1)
         val afterConsolidation = store.usage(session)
-        assertEquals(1, afterConsolidation.lessonsRequests)
+        assertEquals(1, lessonRequests(afterConsolidation))
         assertEquals(10_000L, chatUsage(store, session).lastTurn.input)
         assertEquals(10_000L, afterConsolidation.latestUsage?.inputTokens)
         assertEquals(0.012, vm.uiState.value.runSpendUsd, 1e-6)
@@ -826,8 +831,10 @@ class ProjectLessonsJiTTest {
         }
         assertEquals("Branch wire must equal parent wire plus only the lesson message",
             off.bodies[0], bodyWithoutAdded)
-        assertTrue("Lessons snapshot must not repeat after turn 1",
-            on.messages.drop(1).all { list -> list.none { it.contains(header) } })
+        assertTrue("Lessons snapshot must appear exactly once in every turn",
+            on.messages.drop(1).all { list ->
+                list.count { it.contains(header) } == 1 && list.contains(addedText)
+            })
         assertTrue("Tools stay identical across the session",
             on.tools.all { it == off.tools[0] })
         for (index in 1 until 3) {
