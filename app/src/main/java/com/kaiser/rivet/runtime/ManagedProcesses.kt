@@ -58,7 +58,7 @@ data class ManagedProcessInfo(
 )
 
 /** App-process ownership for live commands, loopback previews, and active agent turns. */
-class ManagedProcesses {
+class ManagedProcesses(applicationContext: Context? = null) {
     private data class Entry(
         var info: ManagedProcessInfo,
         val workspaceIdentity: String,
@@ -67,6 +67,9 @@ class ManagedProcesses {
     )
 
     private val lock = Any()
+    private val wakeLockLock = Any()
+    @Volatile private var turnWakeLock: TurnWakeLock? =
+        applicationContext?.let { TurnWakeLock(it.applicationContext ?: it) }
     private val serviceMutex = Mutex()
     // Rule 1's budget, lowered to 1 while the phone is thermally SERIOUS (plan §5 rule 12).
     // Lowering never stops running work; it only refuses new starts.
@@ -373,6 +376,7 @@ class ManagedProcesses {
             }
             val turns = activeTurns.values.map { it.stop }
             activeTurns.clear()
+            turnWakeLock?.releaseAll()
             publishLocked()
             activeEntries to turns
         }
@@ -403,6 +407,14 @@ class ManagedProcesses {
     fun startTurn(context: Context? = null, stop: () -> Unit = {}): String =
         startTurn(context, null, stop, {})
 
+    private fun turnWakeLock(context: Context?): TurnWakeLock? {
+        turnWakeLock?.let { return it }
+        val app = context?.applicationContext ?: context ?: return null
+        return synchronized(wakeLockLock) {
+            turnWakeLock ?: TurnWakeLock(app).also { turnWakeLock = it }
+        }
+    }
+
     fun startTurn(context: Context?, title: String?, stop: () -> Unit,
                   pause: (RunPauseReason) -> Unit): String {
         val (id, shouldStartService) = synchronized(lock) {
@@ -413,6 +425,7 @@ class ManagedProcesses {
             // supplies the run's own timestamp a moment later, but a notification
             // must never lose elapsed time if that update is delayed or skipped.
             if (runStartedAt == 0L) runStartedAt = System.currentTimeMillis()
+            turnWakeLock(context)?.acquire(id)
             publishLocked()
             id to !serviceStarted
         }
@@ -453,8 +466,13 @@ class ManagedProcesses {
                 approvalToken = null
                 approvalDangerous = false
             }
+            turnWakeLock?.release(id)
             publishLocked()
         }
+    }
+
+    internal fun releaseTurnWakeLock() = synchronized(lock) {
+        turnWakeLock?.releaseAll()
     }
 
     /** The persistent notification's public face while a run is active. */
@@ -627,7 +645,7 @@ class ManagedProcesses {
             val app = context.applicationContext ?: context
             if (app is RivetApplication) return app.managedProcesses
             return synchronized(fallbackByApp) {
-                fallbackByApp.getOrPut(app) { ManagedProcesses() }
+                fallbackByApp.getOrPut(app) { ManagedProcesses(app) }
             }
         }
     }

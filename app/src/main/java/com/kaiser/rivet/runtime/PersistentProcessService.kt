@@ -85,6 +85,7 @@ class PersistentProcessService : Service() {
         observeJob?.cancel()
         scope.cancel()
         processes.stopPersistent()
+        processes.releaseTurnWakeLock()
         processes.onForegroundServiceStopped()
         super.onDestroy()
     }

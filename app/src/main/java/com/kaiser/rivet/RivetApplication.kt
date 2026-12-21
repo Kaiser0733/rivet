@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class RivetApplication : Application() {
     private val checkedLaunchUpdate = AtomicBoolean(false)
     internal val phoneCapture by lazy { PhoneCaptureCoordinator(this) }
-    val managedProcesses by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ManagedProcesses() }
+    val managedProcesses by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ManagedProcesses(this) }
 
     internal fun claimLaunchUpdateCheck(): Boolean = checkedLaunchUpdate.compareAndSet(false, true)
 

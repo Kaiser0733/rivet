@@ -37,6 +37,7 @@ ALLOWED_PERMISSIONS = {
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.RECEIVE_BOOT_COMPLETED",
     "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.WAKE_LOCK",
     "com.kaiser.rivet.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
     "com.termux.permission.RUN_COMMAND",
 }
@@ -50,6 +51,7 @@ REQUIRED_PERMISSIONS = {
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.RECEIVE_BOOT_COMPLETED",
     "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.WAKE_LOCK",
 }
 FORBIDDEN_PERMISSIONS = {
     "android.permission.MANAGE_EXTERNAL_STORAGE",
@@ -59,7 +61,6 @@ FORBIDDEN_PERMISSIONS = {
     "android.permission.QUERY_ALL_PACKAGES",
     "android.permission.BIND_ACCESSIBILITY_SERVICE",
     "android.permission.SYSTEM_ALERT_WINDOW",
-    "android.permission.WAKE_LOCK",
 }
 
 
