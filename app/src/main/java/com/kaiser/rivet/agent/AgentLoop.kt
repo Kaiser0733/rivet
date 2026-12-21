@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 import com.kaiser.rivet.provider.ModelRetry
 import com.kaiser.rivet.provider.ProviderError
+import com.kaiser.rivet.provider.isPreDispatchNetwork
 import com.kaiser.rivet.provider.jsonNestingWithinLimit
 import com.kaiser.rivet.provider.requestRetryDelay
 import kotlinx.coroutines.CancellationException
@@ -81,6 +82,7 @@ class AgentLoop(
     private val actionAuthority: ActionAuthority? = null,
     private val advisoryRepeatReminders: Boolean = true,
     private val allowRequestRetry: Boolean = true,
+    private val retryPreDispatchNetwork: Boolean = false,
     private val retryEmptyResponse: Boolean = true,
     private val waitBeforeRetry: suspend (ProviderError, Long) -> Unit = { _, delayMs -> delay(delayMs) },
 ) {
@@ -312,7 +314,9 @@ class AgentLoop(
                     }
                 } catch (error: ProviderError) {
                     // Normalizing a completed reply can strip the last visible tool marker.
-                    if (!allowRequestRetry || (!retryEmptyResponse && error === ProviderError.EmptyResponse)) throw error
+                    val retryNetwork = retryPreDispatchNetwork && error.isPreDispatchNetwork()
+                    if (!allowRequestRetry && !retryNetwork ||
+                        !retryEmptyResponse && error === ProviderError.EmptyResponse) throw error
                     val backoff = error.requestRetryDelay(retries++) ?: throw error
                     streamed.setLength(0)
                     onRequestRetry()

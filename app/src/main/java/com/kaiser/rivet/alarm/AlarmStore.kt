@@ -78,12 +78,30 @@ internal class AlarmStore(
             check(ticket.due <= now && matches(db, ticket.permit))
             check(!db.rawQuery("SELECT 1 FROM composer_inbox WHERE session_id=? LIMIT 1",
                 arrayOf(ticket.session)).use { it.moveToFirst() })
-            val result = if (ticket.probe) "Running the local check · 0 API calls."
-                else "Started. If interrupted, the request may have been billed. No automatic retry."
+            val result = when {
+                ticket.probe -> "Running the local check · 0 API calls."
+                ticket.retryAttempt > 0 -> "Retry started. If interrupted, the request may have been billed. Check progress first."
+                else -> "Started. If interrupted, the request may have been billed. No automatic retry."
+            }
             if (row.pending == ticket) {
                 write(db, row.copy(phase = AlarmPhase.Claimed, updated = now, process = process,
                     receipt = row.receipt.copy(claimedAt = now, offline = false, claimEventId = eventId),
                     result = result))
+                return
+            }
+            if (row.retry == ticket) {
+                check(row.phase == AlarmPhase.Unknown)
+                val previous = row.ticket?.let { old ->
+                    AlarmRecovery(ticket = old, phase = checkNotNull(row.phase), updated = row.updated,
+                        result = row.result, process = row.process, receipt = row.receipt,
+                        openSettings = row.openSettings)
+                }
+                write(db, AlarmSlot(row.permit, ticket = ticket, phase = AlarmPhase.Claimed, updated = now,
+                    process = process, result = result,
+                    receipt = row.retryReceipt.copy(claimedAt = now, offline = false, claimEventId = eventId),
+                    successor = row.successor, successorReceipt = row.successorReceipt,
+                    recoveries = row.recoveries + listOfNotNull(previous),
+                    retryCount = row.retryCount))
                 return
             }
             // A successor fires while its earlier wake may still be unresolved. Move the
@@ -152,9 +170,12 @@ internal class AlarmStore(
                     ticket.session, (messages.lastIndex - index).toString(), ticket.session),
             ).use { it.moveToFirst() }
             if (!matchesTail) return@withAlarmDatabase false
+            val retry = expected.retry
             write(db, expected.copy(phase = AlarmPhase.Claimed, updated = System.currentTimeMillis(),
                 process = process, result = "Resumed from chat.", openSettings = false,
-                receipt = expected.receipt.copy(stop = null, stopSdk = null)))
+                receipt = expected.receipt.copy(stop = null, stopSdk = null),
+                retry = null, retryReceipt = AlarmReceipt()))
+            if (retry != null) scheduler.cancel(retry)
             true
         }
 
@@ -192,7 +213,8 @@ internal class AlarmStore(
             val probe = get(db, TRIAL)?.let { id -> runCatching { slot(db, id) }.getOrNull() }
                 ?.pending?.takeIf { it.probe && matches(it) }
             if (probe != null || fromTimer) probe
-            else pending(db).singleOrNull { !it.probe && matches(it) }
+            else slots(db).flatMap { listOfNotNull(it.pending, it.successor, it.retry) }
+                .singleOrNull { !it.probe && matches(it) }
         }
 
     suspend fun arm(ticket: AlarmTicket) = arm(ticket, null, fromTurn = false)
@@ -214,7 +236,7 @@ internal class AlarmStore(
         if (row?.live == true || row?.successor != null) return@withAlarmDatabase "An alarm is already active."
         val now = System.currentTimeMillis()
         if (ticket.due !in (now + 1)..(now + 30 * DAY)) return@withAlarmDatabase "Choose a future time."
-        val active = slots(db).flatMap { listOfNotNull(it.pending, it.successor) }
+        val active = slots(db).flatMap { listOfNotNull(it.pending, it.successor, it.retry) }
         if (!ticket.probe && active.count { !it.probe } >= 8 || active.any { it.jobId == ticket.jobId }) {
             return@withAlarmDatabase "Too many pending AI alarms."
         }
@@ -226,6 +248,7 @@ internal class AlarmStore(
         if (!ticket.probe && (recent.size >= 16 || recent.count { it.substringAfter(':') == scope } >= 4)) {
             return@withAlarmDatabase "24-hour alarm limit reached (4 per chat, 16 total)."
         }
+        val oldRetry = row?.retry
         val signal = scheduler.register(ticket) ?: return@withAlarmDatabase "Android didn't accept this alarm."
         if (!ticket.probe) put(db, THROTTLE, (recent + "$now:$scope").joinToString(","))
         // Only an accepted alarm pins a default route. A normal chat keeps following the default.
@@ -233,6 +256,7 @@ internal class AlarmStore(
             arrayOf(permit.route.providerId, permit.route.modelId, ticket.session))
         write(db, AlarmSlot(permit, ticket = ticket, phase = AlarmPhase.Pending, updated = now,
             result = "Waiting", receipt = AlarmReceipt(signal)))
+        if (oldRetry != null) scheduler.cancel(oldRetry)
         null
     }
 
@@ -249,7 +273,7 @@ internal class AlarmStore(
             if (row.successor != null) return@withAlarmDatabase "This wake already saved its next alarm."
             val now = System.currentTimeMillis()
             if (next.due !in (now + 1)..(now + 30 * DAY)) return@withAlarmDatabase "Choose a future time."
-            val active = slots(db).flatMap { listOfNotNull(it.pending, it.successor) }
+            val active = slots(db).flatMap { listOfNotNull(it.pending, it.successor, it.retry) }
             if (active.count { !it.probe } >= 8 || active.any { it.jobId == next.jobId } ||
                 wake.jobId == next.jobId) return@withAlarmDatabase "Too many pending AI alarms."
             val recent = get(db, THROTTLE).orEmpty().split(',').filter {
@@ -275,10 +299,26 @@ internal class AlarmStore(
         // Use the durable ticket ID even after a crash in Android registration.
         // Android PendingIntent/JobScheduler identities then replace, not duplicate.
         val signal = scheduler.register(next) ?: return false
+        row.retry?.let(scheduler::cancel)
         write(db, AlarmSlot(next.permit, ticket = next, phase = AlarmPhase.Pending,
             updated = System.currentTimeMillis(), result = "Waiting",
             receipt = row.successorReceipt.copy(signal = signal), recoveries = row.recoveries))
         return true
+    }
+
+    private fun armRetry(db: SQLiteDatabase, row: AlarmSlot, now: Long): AlarmSlot {
+        if (row.phase != AlarmPhase.Unknown || row.retry != null || row.retryCount >= MAX_WAKE_RETRIES) return row
+        val ticket = row.ticket ?: return row
+        if (ticket.probe || row.receipt.stop == "user-stop" || !matches(db, row.permit)) return row
+        val attempt = row.retryCount + 1
+        val retry = ticket.copy(
+            id = UUID.randomUUID().toString(),
+            due = now + WAKE_RETRY_DELAY_MS * attempt,
+            retryOf = ticket.retryOf ?: ticket.id,
+            retryAttempt = attempt,
+        )
+        val signal = scheduler.register(retry) ?: return row
+        return row.copy(retry = retry, retryReceipt = AlarmReceipt(signal), retryCount = attempt)
     }
 
     suspend fun promoteSuccessor(wake: AlarmTicket) {
@@ -300,6 +340,8 @@ internal class AlarmStore(
             if (row.ticket == ticket && row.live) write(db, row.copy(receipt = change(row.receipt)))
             else if (row.successor == ticket) write(db, row.copy(
                 successorReceipt = change(row.successorReceipt)))
+            else if (row.retry == ticket) write(db, row.copy(
+                retryReceipt = change(row.retryReceipt)))
         }
     }
 
@@ -315,9 +357,11 @@ internal class AlarmStore(
             (row.phase != AlarmPhase.Claimed && (row.phase != AlarmPhase.Unknown || row != expectedUnclaimedResume))) {
             return@withAlarmDatabase false
         }
-        write(db, row.copy(phase = AlarmPhase.Unknown, result = result, updated = System.currentTimeMillis(),
+        val now = System.currentTimeMillis()
+        val stopped = row.copy(phase = AlarmPhase.Unknown, result = result, updated = now,
             openSettings = openSettings, receipt = if (stop == null) row.receipt else row.receipt.copy(
-                stop = stop, stopSdk = Build.VERSION.SDK_INT.takeIf { stop == "android" || stop.startsWith("android-") })))
+                stop = stop, stopSdk = Build.VERSION.SDK_INT.takeIf { stop == "android" || stop.startsWith("android-") }))
+        write(db, armRetry(db, stopped, now))
         true
     }
 
@@ -329,10 +373,13 @@ internal class AlarmStore(
                 row.receipt.claimEventId != eventId || row.receipt.replyEventId != null) return@withAlarmDatabase false
             db.execSQL("UPDATE sessions SET interrupted=0 WHERE id=?", arrayOf(session))
             val next = row.successor
+            val retry = row.retry
             write(db, row.copy(phase = AlarmPhase.Cancelled, result = "Discarded by user.",
                 updated = System.currentTimeMillis(), openSettings = false, successor = null,
-                successorReceipt = AlarmReceipt(), recoveries = emptyList()))
+                successorReceipt = AlarmReceipt(), recoveries = emptyList(),
+                retry = null, retryReceipt = AlarmReceipt()))
             if (next != null) scheduler.cancel(next)
+            if (retry != null) scheduler.cancel(retry)
             true
         }
 
@@ -342,6 +389,11 @@ internal class AlarmStore(
         val row = slot(db, ticket.session)
         if (row?.successor == ticket && pendingOnly) {
             write(db, row.copy(successor = null, successorReceipt = AlarmReceipt()))
+            return@withAlarmDatabase true
+        }
+        if (row?.retry == ticket && pendingOnly) {
+            write(db, row.copy(retry = null, retryReceipt = AlarmReceipt()))
+            scheduler.cancel(ticket)
             return@withAlarmDatabase true
         }
         if (row?.ticket != ticket || !row.live || pendingOnly && row.pending == null) return@withAlarmDatabase false
@@ -369,11 +421,29 @@ internal class AlarmStore(
                 if (promoteSuccessor(db, row)) continue
                 var current = row
                 if (current.phase == AlarmPhase.Claimed && current.process != process) {
-                    current = current.copy(phase = AlarmPhase.Unknown, updated = System.currentTimeMillis(),
+                    val now = System.currentTimeMillis()
+                    val stopped = current.copy(phase = AlarmPhase.Unknown, updated = now,
                         receipt = if (current.ticket?.probe == true) current.receipt
                             else current.receipt.copy(stop = "process-closed"),
                         result = processClosedResult(current.ticket, current.receipt.calls))
+                    current = armRetry(db, stopped, now)
                     write(db, current)
+                }
+                current.retry?.let { retry ->
+                    if (current.phase == AlarmPhase.Unknown && matches(db, retry.permit)) {
+                        val beforeDue = System.currentTimeMillis() < retry.due
+                        val signal = scheduler.refreshSignal(retry, replaceJobs,
+                            restoreDueSignal && !retry.probe && (replaceJobs || current.retryReceipt.timerAt == null))
+                        if (beforeDue && signal != null && signal != current.retryReceipt.signal &&
+                            System.currentTimeMillis() < retry.due) {
+                            current = current.copy(retryReceipt = current.retryReceipt.copy(signal = signal))
+                            write(db, current)
+                        }
+                    } else {
+                        current = current.copy(retry = null, retryReceipt = AlarmReceipt())
+                        write(db, current)
+                        scheduler.cancel(retry)
+                    }
                 }
                 // Keep an armed successor scheduled even while the earlier wake is still
                 // unresolved, and across package replacement/clock changes.

@@ -1566,8 +1566,14 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (alarm != null) {
-                            Text(alarm.time?.let { "Alarm · $it" } ?: "Alarm",
+                            Text(alarm.time?.let { if (alarm.retry) "Alarm retry · $it" else "Alarm · $it" }
+                                ?: if (alarm.retry) "Alarm retry" else "Alarm",
                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            if (alarm.retry) {
+                                Text("Retry of an earlier alarm.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             Text(displaySafeText(alarm.text), style = MaterialTheme.typography.bodyMedium)
                         } else if (display.text.isNotBlank()) Text(display.text, style = MaterialTheme.typography.bodyMedium)
                         display.videos.forEach { VideoAttachmentContent(it, Modifier.fillMaxWidth()) }

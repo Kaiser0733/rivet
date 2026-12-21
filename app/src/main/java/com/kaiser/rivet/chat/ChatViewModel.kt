@@ -1255,7 +1255,7 @@ class ChatViewModel internal constructor(
         if (busy()) return true
         val slotBefore = alarms.read(id)
         if (slotBefore?.awaiting(ticket) != true) return false
-        val successorWake = slotBefore.successor == ticket
+        val successorWake = slotBefore.successor == ticket || slotBefore.retry == ticket
         val previousInterrupted = successorWake &&
             (slotBefore.phase == AlarmPhase.Unknown || slotBefore.phase == AlarmPhase.Claimed ||
                 slotBefore.recoveries.isNotEmpty())
@@ -2751,7 +2751,8 @@ class ChatViewModel internal constructor(
 
     private suspend fun SessionRun.startRun(workspace: SafWorkspace, workspaceId: String, title: String,
                                             originalPrompt: String, sessionId: String?, resuming: Boolean,
-                                            anchor: String?, onResume: (RunRecord) -> Unit): String? {
+                                            anchor: String?, freshOnResume: Boolean = false,
+                                            onResume: (RunRecord) -> Unit): String? {
         if (sessionId == null) return null
         val journal = turnSupport("run journal open") { workspaceRunJournal(workspaceId, ProjectStateFiles(workspace)) }
         runJournal = journal
@@ -2778,7 +2779,7 @@ class ChatViewModel internal constructor(
         val next = if (resumed != null) RunMachine.resume(resumed)
         else RunMachine.start(RunMachine.begin(UUID.randomUUID().toString(), workspaceId, title, sessionId = sessionId))
             .copy(toolReceipts = verified?.toolReceipts.orEmpty(), promptDigest = promptDigest, turnAnchor = anchor,
-                ownsActionJournal = !resuming || verified != null)
+                ownsActionJournal = !resuming || verified != null || freshOnResume)
         currentRun = next
         if (journal != null && !saveRunProgress(next)) runJournal = null
         else if (resumed != null && anchor != null) onResume(resumed)
@@ -3863,12 +3864,15 @@ class ChatViewModel internal constructor(
                     return@admit
                 }
                 val prompt = gesture?.task ?: trimmed
-                val anchor = alarm?.let { InternalContext.digest("alarm:" + it.id) }
+                val alarmRetry = alarm?.let { it.retryAttempt > 0 } == true
+                val anchor = alarm?.let { InternalContext.digest("alarm:" + (it.retryOf ?: it.id)) }
                     ?: RunContext.anchor(acceptedWithPin ?: acceptedScope)
                 var resumeNote: AgentMessage? = null
                 val checkpointNotice = turnSupport("run start") {
                     if (workspaceId != null && workspace != null) {
-                        startRun(workspace, workspaceId, prompt, trimmed, sessionId, retryingInterrupted, anchor) { paused ->
+                        startRun(workspace, workspaceId, prompt, trimmed, sessionId,
+                            retryingInterrupted || alarmRetry, anchor,
+                            freshOnResume = alarmRetry) { paused ->
                             if (wasInterrupted) resumeNote = RunContext.note(paused, promptSecrets)
                         }
                     } else {
@@ -3889,7 +3893,9 @@ class ChatViewModel internal constructor(
                     val turnAnchor = if (alarm != null) anchor else (acceptedWithPin ?: acceptedScope)
                         ?.composerTurnId?.let { InternalContext.digest("turn:$it") }
                     turnSupport("action journal") {
-                        ScopedActionReceipts.openCoordinator(localActionJournal(receiptOwner), receiptOwner,
+                        if (alarmRetry) ScopedActionReceipts.openAlarmRetry(
+                            localActionJournal(receiptOwner), receiptOwner, turnAnchor)
+                        else ScopedActionReceipts.openCoordinator(localActionJournal(receiptOwner), receiptOwner,
                             turnAnchor = turnAnchor, resuming = retryingInterrupted)
                     }
                 }
@@ -4531,6 +4537,8 @@ class ChatViewModel internal constructor(
                     val retryWait = com.kaiser.rivet.provider.PreDispatchRetryWait(getApplication())
                     val loop = AgentLoop(
                         actionAuthority = actionAuthority,
+                        allowRequestRetry = alarm == null,
+                        retryPreDispatchNetwork = alarm != null,
                         retryEmptyResponse = !snapshot.config.nativePlan,
                         waitBeforeRetry = retryWait::waitBeforeRetry,
                         secretValues = redactions,
