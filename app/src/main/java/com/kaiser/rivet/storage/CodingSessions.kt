@@ -4,6 +4,7 @@ import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.CompactionNotice
+import com.kaiser.rivet.agent.DurableLessonEvent
 import com.kaiser.rivet.agent.PRESET_SELECTED_KIND
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.resourceDigest
@@ -97,6 +98,7 @@ data class SessionUsage(
     val titleRequests: Int = 0,
     val latestIsTitle: Boolean = false,
     val plan: PlanUsage? = null,
+    val lessonsRequests: Int = 0,
 )
 
 data class ContextEstimate(val tokens: Long?, val source: String)
@@ -1202,6 +1204,22 @@ internal class CodingSessions(
         }
     }
 
+    internal suspend fun lessonEvidenceEvents(workspaceId: String, excludeSessionId: String? = null): List<DurableLessonEvent> =
+        onDatabase { db ->
+            db.rawQuery(
+                "SELECT e.session_id,e.id,e.payload,e.created_at FROM events e " +
+                    "JOIN sessions s ON s.id=e.session_id WHERE s.workspace_id=? AND e.session_id!=? ORDER BY e.id",
+                arrayOf(workspaceId, excludeSessionId.orEmpty()),
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val message = runCatching { decode(cursor.getString(2)) }.getOrNull() ?: continue
+                        add(DurableLessonEvent(cursor.getString(0), cursor.getLong(1), message, cursor.getLong(3)))
+                    }
+                }
+            }
+        }
+
     override suspend fun recordUsage(sessionId: String, turnId: String, providerId: String, model: String,
                             usage: AgentUsage?, requestMessages: List<AgentMessage>,
                             system: String, tools: List<AgentToolDefinition>,
@@ -1227,7 +1245,8 @@ internal class CodingSessions(
                 put("total_tokens", usage?.totalTokens)
                 put("base_count", requestMessages.size)
                 put("base_prefix_hash", hashMessages(requestMessages))
-                if (contextInput != null && !turnId.startsWith("title-") && !turnId.startsWith("compaction-")) {
+                if (contextInput != null && !turnId.startsWith("title-") && !turnId.startsWith("compaction-") &&
+                    !turnId.startsWith("lessons-consolidation-")) {
                     put("base_estimated_tokens", ContextBudget.estimateRequestTokens(
                         AgentRequest(model, requestMessages, system, reasoning, tools)))
                 }
@@ -1255,7 +1274,7 @@ internal class CodingSessions(
         val anchor = db.rawQuery("SELECT context_input_tokens,base_count,base_prefix_hash,system_hash,active_generation " +
             "FROM usage WHERE session_id=? AND provider_id=? AND model=? AND source='reported' " +
             "AND context_input_tokens > 0 AND turn_id NOT LIKE 'compaction-%' AND turn_id NOT LIKE 'title-%' " +
-            "AND turn_id NOT LIKE 'worker-%' " +
+            "AND turn_id NOT LIKE 'worker-%' AND turn_id NOT LIKE 'lessons-consolidation-%' " +
             "ORDER BY id DESC LIMIT 1", arrayOf(sessionId, providerId, model)).use { cursor ->
             if (!cursor.moveToFirst()) null else UsageAnchor(cursor.getLong(0), cursor.getInt(1),
                 if (cursor.isNull(2)) null else cursor.getString(2), cursor.getString(3), cursor.getInt(4))
@@ -1419,7 +1438,7 @@ internal class CodingSessions(
     suspend fun usage(sessionId: String): SessionUsage = onDatabase { db ->
         val sums = usageSums(db, sessionId)
         val latest = db.rawQuery("SELECT $usageFields,source,turn_id FROM usage WHERE session_id=? " +
-            "AND turn_id NOT LIKE 'worker-%' ORDER BY id DESC LIMIT 1",
+            "AND turn_id NOT LIKE 'worker-%' AND turn_id NOT LIKE 'lessons-consolidation-%' ORDER BY id DESC LIMIT 1",
             arrayOf(sessionId)).use { cursor ->
             if (cursor.moveToFirst()) Triple(usageFrom { cursor.longOrNull(it) }, cursor.getString(6), cursor.getString(7))
             else Triple(null, null, null)
@@ -1435,9 +1454,10 @@ internal class CodingSessions(
             reportedRequests = sums.countAt(7),
             unknownRequests = sums.countAt(8),
             titleRequests = sums.countAt(9),
-            compactionRequests = sums.countAt(10),
-            compactionUnknownRequests = sums.countAt(11),
-            compaction = usageFrom { sums[12 + it] },
+            lessonsRequests = sums.countAt(10),
+            compactionRequests = sums.countAt(11),
+            compactionUnknownRequests = sums.countAt(12),
+            compaction = usageFrom { sums[13 + it] },
             latestUsage = latest.first,
             latestInputTokens = latest.first?.inputTokens,
             latestSource = latest.second,
@@ -1879,7 +1899,8 @@ internal class CodingSessions(
 private const val usageFields =
     "input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens"
 private val allRequests = usageFields.split(',') +
-    listOf("context_input_tokens", "source='reported'", "source='unknown'", "turn_id LIKE 'title-%'")
+    listOf("context_input_tokens", "source='reported'", "source='unknown'", "turn_id LIKE 'title-%'",
+        "turn_id LIKE 'lessons-consolidation-%'")
 private val compactRequests = listOf("1", "source='unknown'") + usageFields.split(',')
 private const val compactFilter = "turn_id LIKE 'compaction-%'"
 

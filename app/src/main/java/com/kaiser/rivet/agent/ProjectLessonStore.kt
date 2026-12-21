@@ -3,6 +3,7 @@ package com.kaiser.rivet.agent
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.sync.withLock
 
 internal sealed interface LessonStoreRead {
     data object Missing : LessonStoreRead
@@ -19,6 +20,7 @@ internal class ProjectLessonStore(context: Context) {
         privateStore.setLessonsEnabled(workspaceId, enabled)
 
     fun file(workspaceId: String): File = privateStore.lessonsFile(workspaceId)
+    fun storageKey(workspaceId: String): String = privateStore.workspaceStorageKey(workspaceId)
 
     suspend fun read(workspaceId: String): LessonStoreRead {
         val raw = privateStore.readLessons(workspaceId) ?: return LessonStoreRead.Missing
@@ -51,12 +53,19 @@ internal class ProjectLessonStore(context: Context) {
         return back.store
     }
 
+    suspend fun saveProposal(workspaceId: String, proposal: LessonProposal, now: Long): LessonStore =
+        ProjectPrivateStore.lock.withLock {
+            val current = readOrEmpty(workspaceId) ?: throw IOException("Saved lessons could not be read")
+            write(workspaceId, ProjectLessons.applyProposal(current, proposal, now))
+        }
+
     private fun valid(store: LessonStore, key: String): Boolean {
         if (store.version != ProjectLessons.VERSION || store.workspaceKey != key || store.revision < 0) return false
         if (store.lessons.map { it.id }.toSet().size != store.lessons.size) return false
         return store.lessons.all { lesson ->
             lesson.workspaceKey == key && lesson.id.isNotBlank() && lesson.cue.isNotBlank() &&
                 lesson.rule.isNotBlank() && lesson.confidence.reason.isNotBlank() &&
+                (lesson.source != LessonSource.Consolidated || lesson.evidence.isNotEmpty()) &&
                 lesson.evidence.all { it.sessionId.isNotBlank() && it.eventId > 0 && it.quote.isNotBlank() }
         }
     }

@@ -67,6 +67,11 @@ import com.kaiser.rivet.agent.MovedProjectHistory
 import com.kaiser.rivet.agent.GoalCommand
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.LessonStoreRead
+import com.kaiser.rivet.agent.LessonValidationResult
+import com.kaiser.rivet.agent.ProjectLessonStore
+import com.kaiser.rivet.agent.ProjectLessons
+import com.kaiser.rivet.agent.ProjectLessonsContext
 import com.kaiser.rivet.agent.LegacyMigration
 import com.kaiser.rivet.agent.GoalCreated
 import com.kaiser.rivet.agent.GoalEditKey
@@ -410,6 +415,10 @@ class ChatViewModel internal constructor(
     private val approvals get() = runRegistry.approvals
     internal val approvalLapses get() = approvals.lapses
     private val secrets = SecretStore(app)
+    private val lessonStore = ProjectLessonStore(app)
+    private val _lessonsState = MutableStateFlow(LessonsUiState())
+    internal val lessonsState: StateFlow<LessonsUiState> = _lessonsState.asStateFlow()
+    private var lessonsLoadRevision = 0L
     private val visibility = Any()
     private val autonomyStore = AutonomyStore(app)
     val managedProcesses: ManagedProcesses = ManagedProcesses.forApplication(app)
@@ -2636,6 +2645,179 @@ class ChatViewModel internal constructor(
     internal fun projectMemoryReviews(sessionId: String?) =
         sessionId?.let { sessions?.observeMemoryReviews(it) } ?: flowOf(emptyList())
 
+    fun loadLessons(workspaceId: String?) {
+        val revision = ++lessonsLoadRevision
+        if (workspaceId == null) {
+            _lessonsState.value = LessonsUiState(loading = false)
+            return
+        }
+        _lessonsState.value = LessonsUiState(workspaceId = workspaceId, loading = true)
+        viewModelScope.launch {
+            val loaded = try {
+                readLessons(workspaceId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                LessonsUiState(workspaceId = workspaceId, loading = false,
+                    error = "Rivet couldn't read saved lessons.")
+            }
+            if (revision == lessonsLoadRevision) _lessonsState.value = loaded
+        }
+    }
+
+    private suspend fun readLessons(workspaceId: String): LessonsUiState {
+        if (!lessonStore.enabled(workspaceId)) {
+            return LessonsUiState(workspaceId = workspaceId, enabled = false, loading = false)
+        }
+        return when (val read = lessonStore.read(workspaceId)) {
+            LessonStoreRead.Missing -> LessonsUiState(workspaceId = workspaceId, enabled = true, loading = false)
+            is LessonStoreRead.Loaded -> LessonsUiState(workspaceId = workspaceId, enabled = true,
+                store = read.store, loading = false)
+            LessonStoreRead.Corrupt -> LessonsUiState(workspaceId = workspaceId, enabled = true, loading = false,
+                corrupt = true, error = "Saved lessons couldn't be read. Nothing was changed.")
+        }
+    }
+
+    fun setLessonsEnabled(workspaceId: String, enabled: Boolean) {
+        if (_lessonsState.value.busy) return
+        val revision = ++lessonsLoadRevision
+        _lessonsState.update {
+            if (it.workspaceId == workspaceId) it.copy(busy = true, message = null, error = null)
+            else LessonsUiState(workspaceId = workspaceId, loading = true, enabled = enabled)
+        }
+        viewModelScope.launch {
+            try {
+                lessonStore.setEnabled(workspaceId, enabled)
+                val loaded = readLessons(workspaceId)
+                if (revision == lessonsLoadRevision) _lessonsState.value = loaded
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (revision == lessonsLoadRevision) _lessonsState.update {
+                    if (it.workspaceId == workspaceId) it.copy(busy = false,
+                        error = "Rivet couldn't save the lessons setting. Try again.") else it
+                }
+            }
+        }
+    }
+
+    fun consolidateLessons(workspaceId: String) {
+        val current = _lessonsState.value
+        if (current.busy || current.workspaceId != workspaceId) return
+        val ui = selectedState.value
+        if (ui.streaming || ui.compacting || ui.projectLoading) {
+            _lessonsState.update { if (it.workspaceId == workspaceId)
+                it.copy(error = "Wait for the current turn to finish.") else it }
+            return
+        }
+        val revision = ++lessonsLoadRevision
+        _lessonsState.update { if (it.workspaceId == workspaceId)
+            it.copy(busy = true, proposal = null, message = null, error = null) else it }
+        viewModelScope.launch {
+            fun fail(message: String, corrupt: Boolean = false) {
+                if (revision != lessonsLoadRevision) return
+                _lessonsState.update { state ->
+                    if (state.workspaceId == workspaceId && state.busy)
+                        state.copy(busy = false, corrupt = state.corrupt || corrupt, error = message)
+                    else state
+                }
+            }
+            try {
+                if (!lessonStore.enabled(workspaceId)) {
+                    fail("Project lessons are off for this project.")
+                    return@launch
+                }
+                val store = when (val read = lessonStore.read(workspaceId)) {
+                    LessonStoreRead.Missing -> ProjectLessons.emptyStore(lessonStore.storageKey(workspaceId))
+                    is LessonStoreRead.Loaded -> read.store
+                    LessonStoreRead.Corrupt -> {
+                        fail("Saved lessons couldn't be read. Nothing was changed.", corrupt = true)
+                        return@launch
+                    }
+                }
+                val storePersistence = sessions
+                val sessionId = selectedState.value.currentSessionId
+                val selection = sessionId?.let { storePersistence?.modelSelection(it) }
+                val ready = providerSource.load(selection) as? ProviderRuntimeResult.Ready
+                if (ready == null) {
+                    fail("Choose a model first. Add one in Settings.")
+                    return@launch
+                }
+                val config = ready.config.copy(reasoning = ReasoningLevel.Default)
+                val client = clientFactory(config, ready.apiKey)
+                val events = storePersistence?.lessonEvidenceEvents(workspaceId).orEmpty()
+                val result = ProjectLessonsConsolidation.run(
+                    config, client, store, events, System.currentTimeMillis(),
+                    newId = { "lesson-${UUID.randomUUID()}" },
+                    recordUsage = { request, response ->
+                        val usageSession = sessionId ?: storePersistence?.load()?.id
+                        if (usageSession != null) {
+                            withContext(NonCancellable) {
+                                storePersistence?.recordUsage(
+                                    usageSession, "${ProjectLessons.USAGE_PREFIX}${UUID.randomUUID()}",
+                                    config.id, config.model, response.usage,
+                                    request.messages, request.system, request.tools,
+                                    config.baseUrl, config.type, config.reasoning,
+                                )
+                            }
+                        }
+                    },
+                )
+                if (revision != lessonsLoadRevision) return@launch
+                _lessonsState.update { state ->
+                    if (state.workspaceId != workspaceId) state
+                    else when (result) {
+                        is LessonValidationResult.NoEntry ->
+                            state.copy(busy = false, store = store, message = result.message)
+                        is LessonValidationResult.Proposal ->
+                            state.copy(busy = false, store = store, proposal = result.proposal)
+                        is LessonValidationResult.Rejected ->
+                            state.copy(busy = false, store = store, error = result.message)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                fail("The lessons call timed out. Try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail("The lessons call failed. Check the model connection and try again.")
+            }
+        }
+    }
+
+    fun approveLessons(workspaceId: String) {
+        val state = _lessonsState.value
+        if (state.busy || state.workspaceId != workspaceId) return
+        val proposal = state.proposal ?: return
+        _lessonsState.update { if (it.workspaceId == workspaceId)
+            it.copy(busy = true, message = null, error = null) else it }
+        viewModelScope.launch {
+            try {
+                val saved = lessonStore.saveProposal(workspaceId, proposal, System.currentTimeMillis())
+                _lessonsState.update { current ->
+                    if (current.workspaceId == workspaceId) current.copy(busy = false, store = saved,
+                        proposal = null, message = "Lessons saved.") else current
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IllegalArgumentException) {
+                _lessonsState.update { current ->
+                    if (current.workspaceId == workspaceId) current.copy(busy = false, proposal = null,
+                        error = "Lessons changed. Consolidate again before saving.") else current
+                }
+            } catch (_: Exception) {
+                _lessonsState.update { current ->
+                    if (current.workspaceId == workspaceId) current.copy(busy = false,
+                        error = "Rivet couldn't verify the saved lessons. Try again.") else current
+                }
+            }
+        }
+    }
+
+    fun discardLessons() {
+        _lessonsState.update { if (it.busy) it else it.copy(proposal = null, message = null, error = null) }
+    }
+
     internal fun decideMemoryReview(
         sessionId: String, row: ProjectMemoryReview, decision: MemoryReviewDecision,
     ) {
@@ -4334,6 +4516,13 @@ class ChatViewModel internal constructor(
                             val withGuidance = messages + this
                             addAll(turnSupport("goal and memory context") {
                                 projectDeadline(5_000) { goalMemoryUpdates(withGuidance, workspaceId, workspace) }
+                            }.orEmpty())
+                            addAll(turnSupport("project lessons context") {
+                                if (messages.any { it.isHumanUserTurn }) return@turnSupport emptyList()
+                                if (!lessonStore.enabled(workspaceId)) return@turnSupport emptyList()
+                                val store = (lessonStore.read(workspaceId) as? LessonStoreRead.Loaded)?.store
+                                    ?: return@turnSupport emptyList()
+                                ProjectLessonsContext.admission(messages, workspaceId, store)
                             }.orEmpty())
                         } else {
                             addAll(GoalMemoryContext.updates(messages, null,
