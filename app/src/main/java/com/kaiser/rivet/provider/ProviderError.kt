@@ -114,7 +114,10 @@ internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
         ProviderError.EmptyResponse -> null
         // A reset or timeout can hide an accepted, billable POST. Retry only
         // connection failures that happened before dispatch.
-        is ProviderError.Network -> if (reason == "connect" || reason == "dns") null else return null
+        is ProviderError.Network -> when (reason) {
+            "connect", "dns" -> null
+            else -> return null
+        }
         else -> return null
     }
     if (retryAfter != null && retryAfter > 0) return retryAfter.takeIf { it <= 10_000 }

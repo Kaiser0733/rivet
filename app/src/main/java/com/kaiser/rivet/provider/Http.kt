@@ -18,6 +18,8 @@ import okio.Buffer
 import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -286,6 +288,11 @@ fun networkError(e: IOException): ProviderError = when {
     e.cause is SecurityException -> ProviderError.Network("permission")
     e is UnknownHostException -> ProviderError.Network("dns")
     e is ConnectException -> ProviderError.Network("connect")
+    // OkHttp only wraps ConnectException; Android can surface an unreachable route
+    // from connect() as a plain SocketException before any request bytes are sent.
+    e is NoRouteToHostException -> ProviderError.Network("connect")
+    e is SocketException && e.message?.contains("unreachable", ignoreCase = true) == true ->
+        ProviderError.Network("connect")
     e is SocketTimeoutException -> ProviderError.Timeout("socket")
     e is SSLException -> ProviderError.Network("tls")
     else -> ProviderError.Network(e.javaClass.simpleName)
