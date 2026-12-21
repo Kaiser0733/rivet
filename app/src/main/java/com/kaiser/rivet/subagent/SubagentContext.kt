@@ -83,12 +83,19 @@ object SubagentContext {
         )
     }
 
-    fun resultContent(workerId: String, job: String, envelopeJson: String): String {
+    fun resultContent(
+        workerId: String,
+        job: String,
+        envelopeJson: String,
+        outputId: String? = null,
+    ): String {
         val shortJob = InternalContext.clampUtf8(job.trim(), 256, "…")
         val header = "Subagent finished ($workerId · $shortJob):\n"
         val budget = ResultEnvelope.MAX_PUSH_BYTES - header.toByteArray(Charsets.UTF_8).size
         val redacted = AgentContext.redact(envelopeJson)
-        return header + ResultEnvelope.assembleAwaitResult(listOf(redacted), maxTotalBytes = budget)
+        val reports = if (outputId == null) emptyMap() else mapOf(workerId to outputId)
+        return header + ResultEnvelope.assembleAwaitResult(
+            listOf(redacted), maxTotalBytes = budget, reportIds = reports)
     }
 
     fun resultEvent(
@@ -96,8 +103,9 @@ object SubagentContext {
         workerId: String,
         job: String,
         envelopeJson: String,
+        outputId: String? = null,
     ): AgentMessage {
-        val content = resultContent(workerId, job, envelopeJson)
+        val content = resultContent(workerId, job, envelopeJson, outputId)
         return InternalContext(
             kind = RESULT_KIND,
             workspaceId = workspace,

@@ -15,12 +15,12 @@ import org.junit.Test
 class SubagentContextTest {
     @Test fun pushedAndAwaitedResultsKeepWorkerFindingsWithinTheCoordinatorBudget() {
         val envelope = ResultEnvelope.build("w-1", com.kaiser.rivet.agent.RunPhase.Done,
-            WorkerClaim("long.txt begins here\n" + "λ".repeat(8_000)))
+            WorkerClaim("long.txt begins here\n" + "λ".repeat(30_000)))
         val pushed = SubagentContext.resultContent("w-1", "Inspect long.txt", envelope)
         val awaited = ResultEnvelope.assembleAwaitResult(listOf(envelope))
 
-        assertTrue(pushed.toByteArray().size <= 3072)
-        assertTrue(awaited.toByteArray().size <= 6144)
+        assertTrue(pushed.toByteArray().size <= ResultEnvelope.MAX_PUSH_BYTES)
+        assertTrue(awaited.toByteArray().size <= ResultEnvelope.MAX_AWAIT_BYTES)
         for (result in listOf(pushed, awaited)) {
             assertTrue(result.contains("w-1"))
             assertTrue(result.contains("long.txt begins here"))

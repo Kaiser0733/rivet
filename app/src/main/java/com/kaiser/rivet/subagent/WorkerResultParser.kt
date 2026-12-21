@@ -1,5 +1,7 @@
 package com.kaiser.rivet.subagent
 
+import com.kaiser.rivet.agent.AgentLoop
+
 /** The worker's own words. These are claims, never ground truth. */
 data class WorkerClaim(
     val summary: String,
@@ -10,11 +12,11 @@ data class WorkerClaim(
 
 /**
  * Splits a final message into the contract's three claim sections. Text without
- * headings is treated as a single summary and bounded at 1,500 characters.
+ * headings is treated as a single summary and bounded to the tool-result budget.
  */
 object WorkerResultParser {
-    const val MAX_UNSECTIONED_CHARS = 1_500
-    const val MAX_SECTION_CHARS = 1_500
+    const val MAX_UNSECTIONED_CHARS = AgentLoop.MAX_TOOL_RESULT_BYTES
+    const val MAX_SECTION_CHARS = AgentLoop.MAX_TOOL_RESULT_BYTES
 
     private val heading = Regex(
         """^\s*(?:#{1,6}\s*)?(?:\*\*)?(summary|findings|open questions)\s*:?\s*(?:\*\*)?\s*:?\s*(.*)$""",

@@ -1,5 +1,6 @@
 package com.kaiser.rivet.subagent
 
+import com.kaiser.rivet.agent.AgentContext
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.RunPauseReason
 import com.kaiser.rivet.agent.RunPhase
@@ -55,6 +56,7 @@ internal class SubagentSupervisor(
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val userStoppedWorkers = ConcurrentHashMap.newKeySet<String>()
     private val deliveredWorkerResults = ConcurrentHashMap.newKeySet<String>()
+    private val reportOutputIds = ConcurrentHashMap<String, String>()
     private val liveCloudWorkers = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
@@ -530,10 +532,14 @@ internal class SubagentSupervisor(
         val envelopes = mutableListOf<String>()
         val timedOut = mutableListOf<String>()
         val stillRunning = mutableListOf<String>()
+        val reportIds = mutableMapOf<String, String>()
 
         for (w in currentWorkers) {
             if (w.isTerminal) {
-                w.envelope?.let { envelopes.add(it) }
+                w.envelope?.let { envelope ->
+                    envelopes.add(envelope)
+                    reportOutputId(w.id, envelope)?.let { reportIds[w.id] = it }
+                }
             } else {
                 if (w.id in idsToWatch) {
                     timedOut.add(w.id)
@@ -548,16 +554,32 @@ internal class SubagentSupervisor(
             timedOut = timedOut,
             stillRunning = stillRunning,
             unknownWorkers = unknownIds,
+            reportIds = reportIds,
         )
+    }
+
+    private suspend fun reportOutputId(workerId: String, envelope: String): String? {
+        reportOutputIds[workerId]?.let { return it }
+        val stored = try {
+            services.storeToolResult(AgentContext.redact(envelope))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (stored != null) reportOutputIds[workerId] = stored
+        return stored
     }
 
     fun drainUndeliveredWorkers(): List<WorkerRecord> = workers.values.filter {
         it.isTerminal && it.envelope != null && deliveredWorkerResults.add(it.id)
     }
 
-    fun drainUndeliveredResults(workspaceId: String): List<AgentMessage> =
+    suspend fun drainUndeliveredResults(workspaceId: String): List<AgentMessage> =
         drainUndeliveredWorkers().map { worker ->
-            SubagentContext.resultEvent(workspaceId, worker.id, worker.job, requireNotNull(worker.envelope))
+            val envelope = requireNotNull(worker.envelope)
+            val outputId = reportOutputId(worker.id, envelope)
+            SubagentContext.resultEvent(workspaceId, worker.id, worker.job, envelope, outputId)
         }
 
     fun cancel() {
