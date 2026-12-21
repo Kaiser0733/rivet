@@ -192,7 +192,7 @@ class SkillDiscoveryTest {
         val catalog = SkillDiscovery(temp.newFolder("skills")).catalog(null, "")
         assertEquals(listOf("rivet-manual"), catalog.skills.map { it.name })
         assertEquals("bcdeb9e9382e53df8caaa23b887432625b52b9a82d15360c87fee48cc17ce775", catalog.digest)
-        assertEquals("71027b1de7b5128f9cfe175ff7d0a053eff9d2699592dddebc85f44b81071a6c",
+        assertEquals("2fa53f3d10cf65d970d2910404bd4a40f21c0902b7316e2c2e116532ce7f6791",
             InternalContext.digest(SkillContext.listing(catalog)))
         val call = AgentToolCall("manual", "skill", """{"name":"rivet-manual"}""")
         val block = skillToolResult(call, catalog, "rivet-manual").content

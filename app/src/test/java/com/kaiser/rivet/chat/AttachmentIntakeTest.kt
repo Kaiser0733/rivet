@@ -65,8 +65,9 @@ class AttachmentIntakeTest {
         assertTrue(attachment != null)
         val message = composerMessage("", listOf(attachment!!), null) { it }
         assertFalse(message.text.contains(content))
-        assertTrue(message.text.contains("notes.txt"))
-        assertTrue(message.text.contains("${saved.length()} B"))
+        val observations = message.attachmentObservations.joinToString("\n")
+        assertTrue(observations.contains("notes.txt"))
+        assertTrue(observations.contains("${saved.length()} B"))
     }
 
     @Test fun anOldInlineSharedFileMessageStillLoadsUnchanged() = runTest {

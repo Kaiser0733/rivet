@@ -84,7 +84,7 @@ class TermuxAgentResultTest {
     }
 
     @Test fun aTransportFailureDoesNotLockOtherShellCommands() = runTest {
-        val (starts, results) = turn(listOf("exit 2", "true", "exit 15", "true").map(::args)) { it == 2 }
+        val (starts, results) = turn(listOf("exit 2", "true", "exit 15", "printf ok").map(::args)) { it == 2 }
         assertEquals(4, starts)
         assertEquals(listOf("termux_nonzero_exit", "termux_timeout", "termux_nonzero_exit", null),
             results.map { it.field("error") })

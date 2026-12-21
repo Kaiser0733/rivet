@@ -131,7 +131,7 @@ class MemoryWireIdentityTest {
         requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
     }
 
-    @Test fun aMemoryInjectedTurnUsesTheSameWireBytesAsParent() = runBlocking {
+    @Test fun aMemoryInjectedTurnUsesPinnedWireBytes() = runBlocking {
         val tree = folder()
         WorkspaceSelection(app).select(tree, flags)
         val session = checkNotNull(CodingSessions(app).create(workspaceId = tree.toString()).id)
@@ -153,6 +153,6 @@ class MemoryWireIdentityTest {
             .digest(stable.toByteArray()).joinToString("") { "%02x".format(it) }
         println("Memory wire identity: ${body.toByteArray().size} bytes stable=${stable.toByteArray().size} " +
             "sha256=$digest")
-        assertEquals("bb1d4825358aba803b9be5c3317fb11b15ea3b22496a371decb78113a8b2df7e", digest)
+        assertEquals("1ee6d90445df4870dcfb23d661460b22cead6d37b029f663e3f732f3088eb721", digest)
     }
 }

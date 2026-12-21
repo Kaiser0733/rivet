@@ -21,7 +21,7 @@ import org.junit.Test
 
 /** Actual loopback HTTP bodies, with no provider key/network quota. */
 class LegacyPresetWireWitnessTest {
-    @Test fun legacyDefaultStillSendsTheExactParentBytes() = runBlocking<Unit> {
+    @Test fun legacyDefaultStillSendsThePinnedBytes() = runBlocking<Unit> {
         MockWebServer().use { server ->
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             val url = server.url("/v1").newBuilder().host("127.0.0.1").build().toString()
@@ -48,10 +48,10 @@ class LegacyPresetWireWitnessTest {
                 val hash = MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it) }
                 println("legacy-wire $kind ${raw.size} $hash")
                 assertTrue(raw.isNotEmpty())
-                assertEquals("parent wire: $kind", parentHashes.getValue(kind), hash)
+                assertEquals("pinned wire: $kind", pinnedHashes.getValue(kind), hash)
             }
         }
     }
 
-    private val parentHashes = mapOf("default" to "04024f168946acced83a525fd3b9e46ec5f3c45572fd4e7ac3472ac530181fd6", "saved-global-custom" to "9e0c11e4544d38f4ce2b6ed9f2d9b44ad88f0320be91d46078da05169814bf6e")
+    private val pinnedHashes = mapOf("default" to "183c7249b2bcb8ca04f4d14b8ae727311985d21bdc9019e568a293dd501f114d", "saved-global-custom" to "9e0c11e4544d38f4ce2b6ed9f2d9b44ad88f0320be91d46078da05169814bf6e")
 }

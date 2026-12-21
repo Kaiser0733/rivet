@@ -59,7 +59,8 @@ class ReadVideoTest {
         val results = run.messages.flatMap { it.toolResults }
         assertEquals(3, attempts)
         assertTrue(results.take(3).all { it.error && it.content.contains("path (string)") })
-        assertFalse(results.last().error)
-        assertTrue(results.last().content.contains("Continue without this call."))
+        assertTrue(results.last().error)
+        assertTrue(results.last().content.contains("repeated_call_blocked"))
+        assertTrue(results.last().content.contains("stopped after three failures"))
     }
 }
