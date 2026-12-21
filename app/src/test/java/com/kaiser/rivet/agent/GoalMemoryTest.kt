@@ -83,11 +83,13 @@ class GoalMemoryTest {
         assertTrue(changed.single().internalContext!!.content.contains("paused"))
     }
 
-    @Test fun anEmptyScopedSnapshotRetiresAnOldGoalFromTheRequest() {
+    @Test fun anEmptyScopedSnapshotSupersedesAnOldGoalInTheRequest() {
         val old = GoalDocument.newGoal("finish the tea essay", "chat-a")
         val previous = GoalMemoryContext.updates(emptyList(), "tree://p", old, "")
         val updated = previous + GoalMemoryContext.updates(previous, "tree://p", null, "")
-        assertTrue(modelMessages(updated, "tree://p", enforceWorkspace = true).isEmpty())
+        val wire = modelMessages(updated, "tree://p", enforceWorkspace = true)
+        assertTrue(wire.last().text.contains("There is no current goal or project memory"))
+        assertTrue(wire.last().text.contains("This replaces earlier goal and memory data."))
         assertNull(old.lineForSession("chat-b"))
         assertNotNull(old.lineForSession("chat-a"))
     }

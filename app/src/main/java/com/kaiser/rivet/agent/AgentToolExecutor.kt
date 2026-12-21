@@ -185,9 +185,11 @@ class AgentToolExecutor(
                         } else gitDiff?.invoke(path) ?: throw AgentWorkspaceFailure("runtime_unavailable")
                         var text = diff.text
                         var value = gitDiffValue(diff, text)
+                        val totalLines = diff.text.lineSequence().count()
                         while (value.toString().toByteArray(Charsets.UTF_8).size > AgentLoop.MAX_TOOL_RESULT_BYTES) {
-                            text = text.take(text.length / 2).dropLastWhile { it.isHighSurrogate() }
-                            value = gitDiffValue(diff, text, extraLimit = true)
+                            val half = text.take(text.length / 2).dropLastWhile { it.isHighSurrogate() }
+                            text = half.substringBeforeLast('\n', half)
+                            value = gitDiffValue(diff, text, extraLimit = true, totalLines = totalLines)
                         }
                         success(call, value, "Git diff")
                     }
@@ -561,8 +563,20 @@ class AgentToolExecutor(
                                 result.exitCode?.let { put("exit_code", it) }
                                 put("stdout", result.stdout)
                                 put("stderr", result.stderr)
+                                put("stdout_truncated", result.stdoutTruncated)
+                                put("stderr_truncated", result.stderrTruncated)
+                                if (result.stdoutTruncated) {
+                                    put("stdout_earliest_byte", result.stdoutEarliestByte)
+                                }
+                                if (result.stderrTruncated) {
+                                    put("stderr_earliest_byte", result.stderrEarliestByte)
+                                }
                                 put("stderr_present", result.stderrPresent)
                                 result.readyMatched?.let { put("ready_matched", it) }
+                                if (result.stdoutTruncated || result.stderrTruncated) {
+                                    put("next", "More output may exist. Call process_output with " +
+                                        "process_id \"${result.processId}\" to read it with offset, tail, grep, or max_lines.")
+                                }
                             }, "Started background process")
                         }
                     }
@@ -631,6 +645,11 @@ class AgentToolExecutor(
                             put("returned_lines", slice.returnedLines)
                             slice.nextOffset?.let { put("next_offset", it) }
                             slice.matchedLines?.let { put("matched_lines", it) }
+                            if (output.stdoutStart > 0 || slice.stdoutTruncated ||
+                                output.stderrStart > 0 || slice.stderrTruncated) {
+                                put("next", "Call process_output with offset or tail for more; " +
+                                    "earlier bytes were evicted from the live ring.")
+                            }
                         }, "Read background process output")
                     }
                 }
@@ -965,10 +984,7 @@ class AgentToolExecutor(
             }
             failure?.let {
                 put("error", it)
-                AgentToolError.action(it)?.let { action ->
-                    put("retryable", false)
-                    put("required_action", action)
-                }
+                AgentToolError.action(it)?.let { action -> put("required_action", action) }
             }
             result.exitCode?.let { put("exit_code", it) }
             put("stdout", stdout)
@@ -1056,11 +1072,25 @@ class AgentToolExecutor(
         }
     }
 
-    private fun gitDiffValue(diff: RepositoryDiff, text: String, extraLimit: Boolean = false) = buildJsonObject {
+    private fun gitDiffValue(diff: RepositoryDiff, text: String, extraLimit: Boolean = false,
+                             totalLines: Int? = null) = buildJsonObject {
         put("repository", diff.present)
-        put("diff", text)
+        val lines = text.lineSequence().count()
+        val limited = diff.limited || extraLimit
+        val shown = when {
+            extraLimit -> text + "\n… [diff truncated: showing lines 1-$lines of ${totalLines ?: lines}; " +
+                "call git_diff with a narrower path or read_file for the rest] …"
+            diff.limited -> text + "\n… [diff limited by Rivet; call git_diff with a narrower path " +
+                "or read_file for the rest] …"
+            else -> text
+        }
+        put("diff", shown)
         put("files", diff.files)
-        put("limited", diff.limited || extraLimit)
+        put("limited", limited)
+        if (extraLimit) {
+            put("shown_lines", lines)
+            put("total_lines", totalLines ?: lines)
+        }
     }
 
     private fun shorten(value: String): String {
@@ -1110,19 +1140,30 @@ class AgentToolExecutor(
     }
 
     private fun boundedSearchValue(report: AgentSearchReport): JsonObject {
+        val contextBudget = 240
+        val contextMarker = "… [context clipped]"
         val hits = report.hits.map { hit -> buildJsonObject {
             put("path", hit.path)
             hit.line?.let { put("line", it) }
-            put("context", hit.context.take(240).dropLastWhile { it.isHighSurrogate() })
+            val context = if (hit.context.length <= contextBudget) hit.context else
+                hit.context.take(contextBudget - contextMarker.length).dropLastWhile { it.isHighSurrogate() } + contextMarker
+            put("context", context)
         } }
-        for (count in hits.size downTo 0) {
+        val total = hits.size
+        for (count in total downTo 0) {
             val value = buildJsonObject {
                 put("hits", JsonArray(hits.take(count)))
-                put("limited", report.limited || count < hits.size)
+                put("total_hits", total)
+                put("shown_hits", count)
+                put("limited", report.limited || count < total)
                 put("files_scanned", report.filesScanned)
                 put("entries_visited", report.entriesVisited)
                 put("bytes_scanned", report.bytesScanned)
                 put("skipped", report.skipped)
+                if (count < total) put("omitted_hits", total - count)
+                if (report.limited || count < total) {
+                    put("next", "Results are capped. Narrow the path or query to see the rest.")
+                }
             }
             if (value.toString().toByteArray(Charsets.UTF_8).size <= AgentLoop.MAX_TOOL_RESULT_BYTES) return value
         }
@@ -1256,6 +1297,27 @@ class AgentToolExecutor(
         private const val NO_EXTERNAL_UNDO = "\nFiles outside the project have no checkpoint or Undo."
         private val string = buildJsonObject { put("type", "string") }
         private val nonNegativeInteger = buildJsonObject { put("type", "integer"); put("minimum", 0) }
+        private val byteOffset = buildJsonObject {
+            put("type", "integer"); put("minimum", 0); put("description", "UTF-8 byte offset.")
+        }
+        private val lineOffset = buildJsonObject {
+            put("type", "integer"); put("minimum", 0); put("description", "Line offset.")
+        }
+        private val lineTail = buildJsonObject {
+            put("type", "integer"); put("minimum", 1); put("maximum", 500); put("description", "Last N lines.")
+        }
+        private val lineLimit = buildJsonObject {
+            put("type", "integer"); put("minimum", 1); put("maximum", 500); put("description", "Maximum lines.")
+        }
+        private val lineGrep = buildJsonObject { put("type", "string"); put("description", "Literal line filter.") }
+        private val storedOutput = buildJsonObject {
+            put("type", "string"); put("description", "Stored output_id to page instead of running a command.")
+        }
+        private val outputStream = buildJsonObject {
+            put("type", "string")
+            put("enum", JsonArray(listOf("stdout", "stderr").map(::JsonPrimitive)))
+            put("description", "Stream for byte_offset.")
+        }
         private val boolean = buildJsonObject {
             put("type", "boolean")
             put("description", "Ask for confirmation in Basic YOLO.")
@@ -1279,7 +1341,7 @@ class AgentToolExecutor(
             AgentToolDefinition(
                 "read_file",
                 "Read a UTF-8 page. Continue at next_offset (bytes). The hash covers the whole file.",
-                schema(listOf("path"), path, "offset" to nonNegativeInteger),
+                schema(listOf("path"), path, "offset" to byteOffset),
                 guidance = "Read a file before overwriting or patching it, unless you just created or edited it in this session.",
             ),
             AgentToolDefinition("present",
@@ -1314,17 +1376,21 @@ class AgentToolExecutor(
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
             AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
-            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work. offset/tail/grep/max_lines select lines.",
-                schema(emptyList(), "command" to string, "output_id" to string, "cwd" to string,
+            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work; termux_command only when the user asks for Termux. offset/tail/grep/max_lines select lines.",
+                schema(emptyList(), "command" to string, "output_id" to storedOutput, "cwd" to string,
                     "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", BUILTIN_COMMAND_MAX_MS) },
-                    "offset" to nonNegativeInteger,
-                    "byte_offset" to nonNegativeInteger, "output_stream" to string,
-                    "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
-                    "grep" to string,
-                    "max_lines" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
+                    "offset" to lineOffset,
+                    "byte_offset" to buildJsonObject {
+                        put("type", "integer"); put("minimum", 0)
+                        put("description", "Byte offset into output_id; requires output_id.")
+                    },
+                    "output_stream" to outputStream,
+                    "tail" to lineTail,
+                    "grep" to lineGrep,
+                    "max_lines" to lineLimit,
                     askUser),
                 guidance = ToolGuidance.EXIT_CODE),
-            AgentToolDefinition("spawn_process", "Start a stoppable background command. Use ready_pattern and ready_wait_ms to wait for readiness.",
+            AgentToolDefinition("spawn_process", "Start a stoppable background command. Use ready_pattern and ready_wait_ms to wait for readiness. Use run_command for short foreground commands.",
                 schema(listOf("command"), "command" to string, "cwd" to string,
                     "ready_wait_ms" to buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 10000) },
                     "ready_pattern" to string, askUser),
@@ -1335,10 +1401,10 @@ class AgentToolExecutor(
                     "limit" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", MAX_FETCH_CHARS) })),
             AgentToolDefinition("process_output", "Read background stdout/stderr. offset/tail/grep/max_lines select lines.",
                 schema(listOf("process_id"), processId,
-                    "offset" to nonNegativeInteger,
-                    "tail" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) },
-                    "grep" to string,
-                    "max_lines" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 500) })),
+                    "offset" to lineOffset,
+                    "tail" to lineTail,
+                    "grep" to lineGrep,
+                    "max_lines" to lineLimit)),
             AgentToolDefinition("list_processes", "List active Rivet operations and their process IDs.", schema(emptyList())),
             AgentToolDefinition("stop_process", "Stop a Rivet operation by process_id.", schema(listOf("process_id"), processId, askUser)),
             AgentToolDefinition("start_preview", "Serve static files on this device at 127.0.0.1. root is project-relative and entry is relative to root. Use the returned URL.", schema(listOf("entry"), entry, root, askUser)),

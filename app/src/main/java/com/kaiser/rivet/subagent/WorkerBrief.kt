@@ -45,8 +45,7 @@ data class WorkerBrief(
         appendLine("Findings: concrete facts or artefacts, one per line.")
         appendLine("Open questions: anything the coordinator must decide or verify.")
         appendLine()
-        appendLine("Claim that tests or builds passed only when an observed command result says so.")
-        append("You cannot start workers.")
+        append("You cannot run commands or start workers. Report what files and tool results showed, and what remains unverified.")
     }
 
     fun validationError(): String? {

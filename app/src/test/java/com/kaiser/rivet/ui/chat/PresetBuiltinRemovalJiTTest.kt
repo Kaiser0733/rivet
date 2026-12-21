@@ -16,7 +16,6 @@ import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.PromptComposition
-import com.kaiser.rivet.agent.PromptSpine
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
@@ -200,13 +199,13 @@ class PresetBuiltinRemovalJiTTest {
                 "builtin-standard" -> {
                     assertEquals(com.kaiser.rivet.storage.UserPromptMode.Defaults, choice.mode)
                     assertNotNull(choice.presetRevision)
-                    assertTrue(system.contains(PromptSpine.GUIDED))
-                    // Legacy standard keeps its revision-driven guidance on a lean route too.
-                    assertTrue(PromptComposition.build(lean, false, emptyList(), choice).system.contains(PromptSpine.GUIDED))
+                    assertTrue(system.contains("Help with the user's request."))
+                    assertFalse(system.contains("Check the actual exit status."))
+                    assertEquals(system, PromptComposition.build(lean, false, emptyList(), choice).system)
                 }
                 "builtin-minimal" -> {
                     assertEquals(com.kaiser.rivet.storage.UserPromptMode.Blank, choice.mode)
-                    assertFalse(system.contains(PromptSpine.GUIDED))
+                    assertFalse(system.contains("Check the actual exit status."))
                 }
                 "builtin-ptc" -> {
                     assertEquals(com.kaiser.rivet.storage.UserPromptMode.Custom, choice.mode)

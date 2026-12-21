@@ -25,12 +25,9 @@ class CanonicalContextJiTTest {
 
     @Test fun repeatingIdenticalTextOrSwitchingProviderDoesNotOptInToResume() {
         val same = old.copy()
-        for (defer in listOf(false, true)) {
-            val next = modelMessages(history + same, project, enforceWorkspace = true,
-                deferLiveSnapshots = defer, snapshotAnchor = same)
-            assertTrue(next.none { stale in it.text })
-            assertSame(same, next.last())
-        }
+        val next = modelMessages(history + same, project, enforceWorkspace = true)
+        assertTrue(next.none { stale in it.text })
+        assertSame(same, next.last())
     }
 
     @Test fun closingAndReopeningDoesNotReactivateLegacyJournals() {

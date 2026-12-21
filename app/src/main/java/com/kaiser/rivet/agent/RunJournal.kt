@@ -10,6 +10,8 @@ import java.nio.file.StandardOpenOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -46,6 +48,10 @@ data class RunToolReceipt(
     val failed: Boolean? = null,
     // A local fence refused the effect; not the same as a lost response after dispatch.
     val notDispatched: Boolean = false,
+    // A compact copy of the completed result so a resumed already_done reply keeps its evidence.
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val result: String? = null,
 )
 
 @Serializable

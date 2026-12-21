@@ -36,7 +36,7 @@ class CanonicalObservationTest {
     @Test fun removingLocalMetadataDoesNotDisplaceTheUserOrRewriteTheFrozenPrefix() {
         val state = RuntimeSnapshot.updates(emptyList(), "ws", facts).single()
         val raw = listOf(state, task)
-        val projected = modelMessages(raw, "ws", true, deferLiveSnapshots = true, snapshotAnchor = task)
+        val projected = modelMessages(raw, "ws", true)
         assertEquals(task.copy(composerTurnId = null), projected.last())
         val before = modelMessages(raw, "ws", true, freezeSentPrefix = true)
         val changed = RuntimeSnapshot.updates(raw, "ws", facts.copy(autonomy = AutonomyMode.BasicYolo))

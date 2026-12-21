@@ -1,6 +1,7 @@
 package com.kaiser.rivet.subagent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,8 +20,9 @@ class WorkerBriefTest {
         assertTrue(text.contains("Summary:"))
         assertTrue(text.contains("Findings:"))
         assertTrue(text.contains("Open questions:"))
-        assertTrue(text.contains("observed command result"))
-        assertTrue(text.contains("You cannot start workers."))
+        assertTrue(text.contains("cannot run commands"))
+        assertFalse(text.contains("observed command result"))
+        assertTrue(text.contains("You cannot run commands or start workers."))
     }
 
     @Test fun writeScopeAndOptionalFieldsRender() {

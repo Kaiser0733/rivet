@@ -4,6 +4,7 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AttachmentType
 import com.kaiser.rivet.agent.MediaInput
+import com.kaiser.rivet.agent.attachmentObservation
 import com.kaiser.rivet.chat.MAX_INLINE_MEDIA_BYTES
 import com.kaiser.rivet.chat.hasMediaWire
 import java.io.DataInputStream
@@ -46,14 +47,14 @@ internal object ProviderMediaAttachments {
             }
             return sent to notes.distinct()
         }
-        val prepared = messages.mapIndexed { index, message ->
+        val prepared = messages.flatMapIndexed { index, message ->
             when {
                 index == messages.lastIndex && message.role == AgentRole.User && message.mediaInputs.isNotEmpty() -> {
                     val (sent, notes) = available(message.mediaInputs)
-                    message.copy(text = (listOf(message.text) + notes).filter(String::isNotBlank).joinToString("\n\n"),
-                        mediaInputs = sent)
+                    val cleaned = message.copy(mediaInputs = sent)
+                    if (notes.isEmpty()) listOf(cleaned) else listOf(cleaned, attachmentObservation(notes.joinToString(" ")))
                 }
-                index > latestUser && message.role == AgentRole.Tool -> {
+                index > latestUser && message.role == AgentRole.Tool -> listOf(
                     message.copy(toolResults = message.toolResults.map { result ->
                         if (result.mediaInputs.isEmpty()) return@map result
                         val (sent, notes) = available(result.mediaInputs)
@@ -66,8 +67,8 @@ internal object ProviderMediaAttachments {
                             )
                         }
                     })
-                }
-                else -> message
+                )
+                else -> listOf(message)
             }
         }
         return PreparedMedia(prepared, payloads)

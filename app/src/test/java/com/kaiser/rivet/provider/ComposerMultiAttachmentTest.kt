@@ -2,6 +2,7 @@ package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.MediaInput
+import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.VideoAttachment
 import com.kaiser.rivet.agent.userDisplay
 import com.kaiser.rivet.chat.ComposerAttachment
@@ -26,7 +27,8 @@ class ComposerMultiAttachmentTest {
         assertEquals(listOf("/inbox/photo.jpg"), display.images)
         assertEquals("clip.mp4", display.videos.single().video.name)
         assertEquals(frames.first(), display.videos.single().thumbnail)
-        assertEquals("Compare with the photo\n\n$note", message.text)
+        assertEquals("Compare with the photo", message.text)
+        assertTrue(modelMessages(listOf(message)).any { note in it.text })
         assertEquals(listOf("/inbox/photo.jpg") + frames, message.imagePaths)
     }
 
@@ -71,17 +73,18 @@ class ComposerMultiAttachmentTest {
             ComposerAttachment("details.txt", image = false, fileContext = "Second note"),
         ), sharedImageName = null) { "/inbox/$it" }
         assertEquals(listOf(first, second), accepted.imagePaths)
-        assertEquals("Compare these\n\nFirst note\n\nSecond note", accepted.text)
+        assertEquals("Compare these", accepted.text)
+        val projected = modelMessages(listOf(accepted))
+        assertTrue(projected.any { it.text.contains("First note") && it.text.contains("Second note") })
 
-        val (messages, images) = ProviderVisionAttachments.prepare(listOf(accepted), VisionSupport.Supported) {
+        val (messages, images) = ProviderVisionAttachments.prepare(projected, VisionSupport.Supported) {
             EncodedImage("image/jpeg", if (it == first) "QUJD" else "REVG")
         }
-        val sent = messages.single()
+        val sent = messages.first()
         for (wire in listOf(openAiMessages(sent, images).single(), anthropicMessage(sent, images),
             geminiMessage(sent, images), responsesInputItems(sent, images).single())) {
             val json = wire.toString()
             assertTrue(json.indexOf("QUJD") in 0 until json.indexOf("REVG"))
-            assertTrue("Second note" in json)
         }
     }
 }

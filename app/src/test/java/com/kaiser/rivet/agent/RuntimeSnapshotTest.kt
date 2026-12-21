@@ -38,14 +38,15 @@ class RuntimeSnapshotTest {
         assertTrue(RuntimeSnapshot.updates(listOf(first), "ws", facts(subagents = false)).isNotEmpty())
     }
 
-    @Test fun theNewestSnapshotIsTheOnlyOneSent() {
+    @Test fun appendedSnapshotsCarryReplacementWording() {
         val first = RuntimeSnapshot.updates(emptyList(), "ws", facts()).single()
         val second = RuntimeSnapshot.updates(listOf(first), "ws", facts(autonomy = AutonomyMode.BasicYolo)).single()
         val user = AgentMessage.user("Do the thing")
         val sent = modelMessages(listOf(first, user, second, AgentMessage.user("Again")))
         val snapshots = sent.filter { it.text.startsWith(RuntimeSnapshot.INTRO) }
-        assertEquals(1, snapshots.size)
-        assertTrue(snapshots.single().text.contains("Basic YOLO"))
+        assertEquals(2, snapshots.size)
+        assertTrue(snapshots.last().text.contains("Basic YOLO"))
+        assertTrue(snapshots.last().text.contains(RuntimeSnapshot.REPLACES))
     }
 
     @Test fun compactionKeepsTheSnapshotAfterTheSummary() {

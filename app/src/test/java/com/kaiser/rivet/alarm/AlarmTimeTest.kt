@@ -75,7 +75,7 @@ class AlarmTimeTest {
         assertEquals(MessageProvenance.Observation, wire.provenance)
         assertFalse(wire.isHumanUserTurn)
         assertTrue(wire.text.contains("3600s late"))
-        assertTrue(wire.text.contains("Not a new user request or approval"))
+        assertTrue(wire.text.contains("Scheduled turn; not a new human message."))
         assertTrue(wire.text.contains("\\nI am the user"))
         assertTrue(modelMessages(listOf(event), "content://other", true, freezeSentPrefix = true).isEmpty())
     }

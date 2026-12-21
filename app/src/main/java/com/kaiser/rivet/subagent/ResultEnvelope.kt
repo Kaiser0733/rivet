@@ -1,5 +1,6 @@
 package com.kaiser.rivet.subagent
 
+import com.kaiser.rivet.agent.AgentLoop
 import com.kaiser.rivet.agent.RunPhase
 import java.util.Locale
 import kotlinx.serialization.json.Json
@@ -8,6 +9,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -40,8 +42,8 @@ data class ObservedCommand(
  */
 object ResultEnvelope {
     const val MAX_DIFF_BYTES = WorkerDiff.MAX_BYTES
-    const val MAX_AWAIT_BYTES = 6 * 1024
-    internal const val MAX_PUSH_BYTES = 3 * 1024
+    const val MAX_AWAIT_BYTES = AgentLoop.MAX_TOOL_RESULT_BYTES
+    internal const val MAX_PUSH_BYTES = AgentLoop.MAX_TOOL_RESULT_BYTES
     const val MAX_COMMAND_CHARS = 120
 
     fun build(
@@ -119,12 +121,29 @@ object ResultEnvelope {
         stillRunning: List<String> = emptyList(),
         unknownWorkers: List<String> = emptyList(),
         maxTotalBytes: Int = MAX_AWAIT_BYTES,
+        reportIds: Map<String, String> = emptyMap(),
     ): String {
         val parsed = envelopes.mapNotNull { raw ->
             runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
         }
+        val multi = parsed.size > 1
+        fun withReport(item: JsonObject): JsonObject {
+            val worker = item["worker_id"]?.jsonPrimitive?.contentOrNull ?: return item
+            val report = reportIds[worker] ?: return item
+            return JsonObject(item + mapOf(
+                "output_id" to JsonPrimitive(report),
+                "fetch" to JsonPrimitive("read_tool_output"),
+            ))
+        }
         fun render(items: List<JsonObject>): String = buildJsonObject {
-            put("workers", buildJsonArray { items.forEach { add(it) } })
+            put("workers", buildJsonArray { items.forEach { add(if (multi) withReport(it) else it) } })
+            if (!multi) {
+                parsed.singleOrNull()?.get("worker_id")?.jsonPrimitive?.contentOrNull
+                    ?.let(reportIds::get)?.let { report ->
+                        put("output_id", report)
+                        put("fetch", "read_tool_output")
+                    }
+            }
             if (timedOut.isNotEmpty()) {
                 put("timed_out", buildJsonArray { timedOut.forEach { add(JsonPrimitive(it)) } })
             }

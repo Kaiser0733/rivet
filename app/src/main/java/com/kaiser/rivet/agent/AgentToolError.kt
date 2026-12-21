@@ -18,8 +18,6 @@ internal object AgentToolError {
         it.name.lowercase() to it.message
     }
     private val actions = workspaceActions + mapOf(
-        "browser_foreground_required" to "Only public HTTPS text is available on an alarm. Ask the user to open the page themselves if it needs sign-in or interaction. Do not try through another tool.",
-        "alarm_review_required" to "Not run. Rivet pauses for the user to reopen the chat and tap Resume. After Resume, request fresh approval if the action is still needed.",
         "browser_manual_only" to "Only the user may open Rivet Browser. Do not retry or use another tool to reach the page.",
         "browser_backend_changed" to "The selected browser changed. This action was not sent. Do not retry.",
         "project_timeout" to "This operation timed out. Check the files or process before retrying.",
@@ -68,6 +66,8 @@ internal object AgentToolError {
         "share_unavailable" to "Android couldn't show the share sheet. Check the file or try sharing text from Rivet.",
         "compose_unavailable" to "Android couldn't open a draft. Choose or install an email, messaging, or calendar app.",
         "invalid_arguments" to "The tool arguments did not match this tool's JSON contract. Re-read the argument names and send one complete JSON object.",
+        "tool_failed" to "The tool failed before returning a result. Check its arguments and the current state before retrying.",
+        "workspace_error" to "The tool failed before completing its action. Check the project state, then retry if the action is still needed.",
         "phone_shot_denied" to "Screen capture was declined.",
         "phone_shot_cancelled" to "Screen capture was cancelled.",
         "phone_shot_timeout" to "Screen capture timed out.",
@@ -152,10 +152,7 @@ internal object AgentToolError {
         return buildJsonObject {
             put("error", baseCode)
             workerJob?.let { put("worker", it) }
-            actions[baseCode]?.let {
-                put("retryable", false)
-                put("required_action", it)
-            }
+            actions[baseCode]?.let { put("required_action", it) }
             statusCode?.let { put("status_code", it) }
             // The path that blocked the call, when the failure has one.
             subject?.let { put("path", it) }
@@ -183,10 +180,25 @@ internal object AgentToolError {
             }
             "$name ($label)"
         }.joinToString()
-        val expected = if (shape.isEmpty()) "No arguments are required." else "Required arguments: $shape."
+        val expected = if (shape.isNotEmpty()) "Required arguments: $shape."
+        else when (val hint = tool?.name?.let(::oneOfHint)) {
+            null -> if (properties.isNullOrEmpty()) "No arguments are required."
+            else "Accepted arguments: ${properties.keys.joinToString()}."
+            else -> "Provide one of: $hint."
+        }
         val action = (error["required_action"] as? JsonPrimitive)?.content ?: actions.getValue("invalid_arguments")
         return result.copy(content = JsonObject(error + ("required_action" to JsonPrimitive("$action $expected"))).toString())
     }
+
+    // These tools accept different argument sets for different modes, so an empty
+    // required list does not mean the tool works with no arguments.
+    private val oneOf = mapOf(
+        "run_command" to "command or output_id",
+        "browser_click" to "selector or text",
+        "browser_wait_for" to "selector, text, url, or js",
+    )
+
+    private fun oneOfHint(tool: String): String? = oneOf[tool]
 
     fun details(result: AgentToolResult): JsonObject? = if (result.error) parseJsonObject(result.content) else null
 }

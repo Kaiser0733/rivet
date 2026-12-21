@@ -123,13 +123,11 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
     val first = requests[0].getValue("messages").jsonArray
     assertEquals(first.toList(), requests[1].getValue("messages").jsonArray.take(first.size))
     assertEquals(requests[0]["tools"], requests[1]["tools"])
-    // 3312bd51 after deleting only the one catalogue message and its trailing comma.
-    // Compare the complete body to the older golden after undoing only the reviewed,
+    // Compare the complete body to the pinned baseline after undoing only the reviewed,
     // independently asserted session facts. Neither tool order nor past messages are normalized.
     val stamp = Regex("""Current Rivet state as of \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \(app; supersedes older notes; not permission\)\.""")
     val stateTail = "No subagents in this chat.\\nBrowser: unknown | account: unknown | quota: unknown" +
-        "\\nRun/version: unknown | queue age: unknown | step: unknown" +
-        "\\nGPU/start/ETA/cancellations/score/checkpoint/artifact: unknown.\\nLocal jobs: none verified"
+        " | run/version, queue age, step, GPU jobs: unknown.\\nLocal jobs: none verified"
     fun beforeSnapshot(body: String): String {
         assertEquals(1, stamp.findAll(body).count())
         assertTrue(stateTail in body)
@@ -141,13 +139,13 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
                 "Files: edit the bound project in place; granted folders are outside the project and outside Undo; " +
                     "HOME and TMPDIR are outside the workspace and outside Undo.")
             .replaceFirst(stateTail, "Subagents are available in this chat.")
-            .replaceFirst(". At setup: curl=unknown, wget=unknown.",
+            .replaceFirst(". At setup: curl=unknown, wget=unknown. This replaces earlier toolchain availability data.",
                 ". HTTP downloads use busybox wget; curl is not part of this toolchain.")
     }
     val baseline = listOf(
-        "be85548637d24a9e5ee5ecc62bda573cd63f6d6e1c993d24e571837dfec75824",
-        "adaf6372d42038fc878590f3b169628b7ffeea45c16f4c2e1da2c5047a59b724",
-        "54cc5cde9afd7688c90b1f59845c1e184dca71ba49e7287f657191ab3606b511",
+        "5c4ea605c83044bfb33361c9278bad1bd8d3707ff68c553795d58a3c69f9a2e9",
+        "5c7c1a8de027a380b9922aa676a2cff0d9d71fec5d3103dae6711ed763b36696",
+        "b45846742f74d7740af79b7e6289aed45cbfa546bf201dbe56a6c689c269c3ac",
     )
     val clock = Regex("""Current time: \d{4}-\d\d-\d\d \d\d:\d\d [^"]+? \([^)"]+\)\.""")
     for ((i, body) in bodies.withIndex()) {
@@ -177,7 +175,7 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
         val bytes = fixed.encodeToByteArray().size
         println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
-        assertEquals(listOf(21521, 21902, 1183)[i], bytes)
+        assertEquals(listOf(22987, 23368, 1371)[i], bytes)
         // Undo only Batch C's approved run_command delta; keep the previous full-body hashes.
         val prior = if (i == 2) fixed else fixed
             .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",

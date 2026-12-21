@@ -20,8 +20,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.security.MessageDigest
 
 /** Visible in the transcript and in later model turns, so a cut reply cannot pass for a finished one. */
@@ -119,8 +121,8 @@ class AgentLoop(
         private var mutationsAttempted = 0
         private var mutationsCompleted = 0
         private val toolDefinitions = tools.associateBy { it.name }
-        private val blockedFailures = mutableSetOf<Pair<String, String>>()
-        private var lastFailure: Pair<String, String>? = null
+        private val blockedCalls = mutableMapOf<String, String>()
+        private var lastFailure: Triple<String, String, String>? = null
         private var consecutiveFailures = 0
 
         suspend fun run(): AgentRunResult {
@@ -427,9 +429,9 @@ class AgentLoop(
                 val error = AgentToolError.details(result)
                 val code = (error?.get("error") as? JsonPrimitive)?.content
                 val failure = when {
-                    code == null -> null
-                    call.name != "termux_command" -> call.name to code
-                    code in TERMUX_RUN_FAILURES -> call.name to "Termux"
+                    code == null || code == "invalid_tool_call_id" -> null
+                    call.name != "termux_command" -> Triple(call.name, code, operationKey(call))
+                    code in TERMUX_RUN_FAILURES -> Triple(call.name, "Termux", operationKey(call))
                     else -> null
                 }
                 consecutiveFailures = when {
@@ -438,7 +440,7 @@ class AgentLoop(
                     else -> 1
                 }
                 lastFailure = failure
-                if (consecutiveFailures == 3 && failure != null) blockedFailures += failure
+                if (consecutiveFailures == 3 && failure != null) blockedCalls[failure.third] = failure.second
                 return if (code == "invalid_arguments" && error != null) {
                     AgentToolError.withExpectedArguments(result, error, toolDefinitions[call.name])
                 } else result
@@ -453,20 +455,9 @@ class AgentLoop(
                 toolCalls++
                 lifecycle(call, AgentToolLifecycleStage.Queued)
                 val invalidCode = invalid[call.id]
-                val blockedFailure = if (invalidCode != null) {
-                    invalidCode.takeIf { (call.name to it) in blockedFailures }
-                } else {
-                    blockedFailures.firstOrNull { (name, code) ->
-                        name == call.name && code != "invalid_tool_call_id"
-                    }?.second
-                }
-                blockedFailure?.let { code ->
+                blockedCalls[operationKey(call)]?.let { code ->
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
-                    results += AgentToolResult(
-                        call.id, call.name,
-                        "This tool stopped after three consecutive $code failures. Continue without this call.",
-                        summary = "Stopped  ${call.name}",
-                    )
+                    results += blockedCall(call, code)
                     return null
                 }
                 if (invalidCode != null) {
@@ -738,7 +729,12 @@ class AgentLoop(
                                         pageControl && startSaved && !boundary.mayHaveActed ->
                                             RunToolReceipt(call.name, notDispatched = true)
                                         hasEffect && recorded != null && !uncertainToolResult(recorded) ->
-                                            RunToolReceipt(call.name, recorded.error)
+                                            RunToolReceipt(
+                                                call.name,
+                                                recorded.error,
+                                                result = if (recorded.error) null else
+                                                    receiptResult(SecretRedactor.redact(recorded, secretValues).content),
+                                            )
                                         else -> null
                                     }
                                     if (receipt != null) {
@@ -819,6 +815,7 @@ class AgentLoop(
         )
         // dsh-repeat-tool-reminder thresholds. Advisory only.
         private val REPEAT_REMINDER_THRESHOLDS = setOf(3, 5, 8)
+        private const val RECEIPT_RESULT_BYTES = 4 * 1024
         // UTF-8 bytes of structured result content after tool JSON encoding.
         const val MAX_TOOL_RESULT_BYTES = 24 * 1024
         const val OUTPUT_LIMIT_CONTENT =
@@ -863,7 +860,7 @@ class AgentLoop(
             AgentRole.Tool -> for (result in message.toolResults) {
                 val call = pending[result.callId] ?: continue
                 val receipt = when {
-                    !result.error -> RunToolReceipt(call.name, failed = false)
+                    !result.error -> RunToolReceipt(call.name, failed = false, result = receiptResult(result.content))
                     uncertainToolResult(result) -> RunToolReceipt(call.name)
                     else -> continue
                 }
@@ -885,10 +882,38 @@ class AgentLoop(
         receipt.notDispatched -> stopped(call, "action_revoked").copy(summary = "Not sent · ${call.name}")
         receipt.failed == null -> stopped(call, "outcome_unknown").copy(summary = "Outcome unknown · ${call.name}")
         receipt.failed == true -> stopped(call, "already_attempted").copy(summary = "Already attempted · ${call.name}")
-        else -> AgentToolResult(call.id, call.name,
-            """{"status":"already_done","note":"This action already completed before the interruption. Rivet did not repeat it."}""",
-            summary = "Already done · ${call.name}")
+        else -> {
+            val content = buildJsonObject {
+                put("status", "already_done")
+                put("note", "This action already completed before the interruption. Rivet did not repeat it.")
+                receipt.result?.takeIf(String::isNotBlank)?.let { body ->
+                    put("result", try { Json.parseToJsonElement(body) }
+                    catch (_: IllegalArgumentException) { JsonPrimitive(body) })
+                }
+            }.toString()
+            AgentToolResult(call.id, call.name, content, summary = "Already done · ${call.name}")
+        }
     }
+
+    private fun blockedCall(call: AgentToolCall, code: String): AgentToolResult = AgentToolResult(
+        call.id, call.name,
+        buildJsonObject {
+            put("error", "repeated_call_blocked")
+            put("tool", call.name)
+            put("failed_code", code)
+            put("required_action",
+                "This exact ${call.name} call stopped after three failures ($code). " +
+                    "Change the arguments or continue without this call.")
+        }.toString(),
+        error = true,
+        summary = "Blocked  ${call.name}".take(256),
+    )
+
+    private fun receiptResult(content: String): String? =
+        content.takeIf { it.isNotBlank() }?.let {
+            InternalContext.clampUtf8(it, RECEIPT_RESULT_BYTES,
+                "\n[result excerpt clipped; full result is in the earlier tool message]")
+        }
 
     private fun operationKey(call: AgentToolCall, replay: Boolean = false): String {
         if (!jsonNestingWithinLimit(call.arguments, 32)) {

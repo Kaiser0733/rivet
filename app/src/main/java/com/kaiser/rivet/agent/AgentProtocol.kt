@@ -108,6 +108,7 @@ data class AgentMessage(
     val provenance: MessageProvenance? = null,
     val composerProjectScope: ComposerProjectScope? = null,
     val composerAttachmentPaths: List<String> = emptyList(),
+    val attachmentObservations: List<String> = emptyList(),
     val composerRoute: ComposerRoutePin? = null,
     val composerWorkspaceId: String? = null,
     val composerPack: String? = null,

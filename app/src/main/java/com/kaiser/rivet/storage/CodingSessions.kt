@@ -942,7 +942,7 @@ internal class CodingSessions(
             ).use { cursor -> buildList {
                 while (cursor.moveToNext()) {
                     add(ArchiveRecall.excerpt(cursor.getString(1), cursor.getInt(0),
-                        cursor.getLong(3), cursor.getString(2).take(260)))
+                        cursor.getLong(3), ArchiveRecall.clip(cursor.getString(2), 260, " …[excerpt clipped]")))
                 }
             } }
             ArchiveWindow(hit.source, hit.turn, hit.at, ArchiveRecall.sentence(hit.text, queries), nearby)

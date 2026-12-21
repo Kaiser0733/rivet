@@ -18,6 +18,8 @@ object SubagentContext {
     const val OFF_LINE =
         "Subagents are off in Settings → Subagents. Do not call spawn_subagent unless the user asks to set them up."
 
+    const val REPLACES = "This replaces earlier subagent pool data."
+
     /** A tool handler can exist with an empty, stale or unticked allow-list. */
     fun available(state: SubagentPoolState, configs: List<ProviderConfig>): Boolean =
         SubagentPool.resolve(state, configs).canSpawn
@@ -28,9 +30,10 @@ object SubagentContext {
         coordinatorConfig: ProviderConfig? = null,
     ): String {
         val resolved = SubagentPool.resolve(state, configs)
-        if (!resolved.canSpawn) return resolved.offLine ?: OFF_LINE
+        if (!resolved.canSpawn) return "${resolved.offLine ?: OFF_LINE}\n$REPLACES"
         return buildString {
             appendLine("Subagent pool:")
+            appendLine(REPLACES)
             val activeEntries = if (state.allowAgentChoice) resolved.entries else listOfNotNull(resolved.fixed)
             if (state.allowAgentChoice) {
                 appendLine("Mode: agent may choose (pass model alias below to spawn_subagent)")
@@ -83,12 +86,19 @@ object SubagentContext {
         )
     }
 
-    fun resultContent(workerId: String, job: String, envelopeJson: String): String {
+    fun resultContent(
+        workerId: String,
+        job: String,
+        envelopeJson: String,
+        outputId: String? = null,
+    ): String {
         val shortJob = InternalContext.clampUtf8(job.trim(), 256, "…")
         val header = "Subagent finished ($workerId · $shortJob):\n"
         val budget = ResultEnvelope.MAX_PUSH_BYTES - header.toByteArray(Charsets.UTF_8).size
         val redacted = AgentContext.redact(envelopeJson)
-        return header + ResultEnvelope.assembleAwaitResult(listOf(redacted), maxTotalBytes = budget)
+        val reports = if (outputId == null) emptyMap() else mapOf(workerId to outputId)
+        return header + ResultEnvelope.assembleAwaitResult(
+            listOf(redacted), maxTotalBytes = budget, reportIds = reports)
     }
 
     fun resultEvent(
@@ -96,8 +106,9 @@ object SubagentContext {
         workerId: String,
         job: String,
         envelopeJson: String,
+        outputId: String? = null,
     ): AgentMessage {
-        val content = resultContent(workerId, job, envelopeJson)
+        val content = resultContent(workerId, job, envelopeJson, outputId)
         return InternalContext(
             kind = RESULT_KIND,
             workspaceId = workspace,

@@ -22,7 +22,8 @@ internal object ToolchainContext {
             append(availability.writableEntryPoints.joinToString(", "))
         }
         append(". At setup: curl=").append(availability.downloads.curl.label)
-        append(", wget=").append(availability.downloads.wget.label).append('.')
+        append(", wget=").append(availability.downloads.wget.label)
+        append(". This replaces earlier toolchain availability data.")
     }
 
     fun updates(messages: List<AgentMessage>, workspace: String,

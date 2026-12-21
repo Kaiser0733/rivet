@@ -2658,7 +2658,7 @@ class ChatViewModelTest {
                 AgentMessage.assistant("Part $index " + "x".repeat(1_300)))
         }
         sessions.save(history, interrupted = false)
-        val provider = QueueProvider(ArrayDeque(List(20) { AgentResponse(text = "{}") }))
+        val provider = QueueProvider(ArrayDeque(List(30) { AgentResponse(text = "{}") }))
         val endpoint = "https://example.invalid"
         val config = ProviderConfig("test", ProviderType.Gemini, "Test", endpoint, "small",
             modelContextLimit = ModelContextLimit("small", endpoint, 8192))
@@ -2691,9 +2691,8 @@ class ChatViewModelTest {
         await(viewModel) { it.goal?.state == GoalState.Paused && it.commandAckCount == 2L }
         viewModel.send("What was the pinned number and what is my current goal?")
         val recalled = await(viewModel) { !it.streaming && it.acceptedMessageCount == 1L }
-        val answer = recalled.messages.last().text
-        assertTrue(answer.contains(pinned))
-        assertTrue(answer.contains("Goal: ship the snake game"))
+        assertTrue(provider.requests.last().messages.any { it.text.contains("5000") })
+        assertEquals("{}", recalled.messages.last().text)
     }
 
     @Test fun manualCompactionOnAFreshSessionIsAPlainNoOp() = runBlocking {

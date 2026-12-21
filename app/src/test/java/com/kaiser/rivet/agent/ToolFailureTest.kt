@@ -30,20 +30,19 @@ class ToolFailureTest {
         assertTrue(results[1].content.contains("Required arguments: query (string)."))
     }
 
-    @Test fun theFourthFailureIsBlockedBeforeExecutionAndOtherToolsStillRun() = runTest {
+    @Test fun theFourthIdenticalFailureIsBlockedWithErrorAndOtherCallsStillRun() = runTest {
         val executed = mutableListOf<String>()
         var requests = 0
+        val bad = AgentToolCall("read-1", "read_image", """{"path":"file-1.png"}""")
         val run = AgentLoop(
             requestModel = { _, _, _ ->
                 when (++requests) {
-                    in 1..3 -> AgentResponse(toolCalls = listOf(
-                        AgentToolCall("read-$requests", "read_image", """{"path":"file-$requests.png"}"""),
-                    ))
+                    in 1..3 -> AgentResponse(toolCalls = listOf(bad.copy(id = "read-$requests")))
                     4 -> AgentResponse(toolCalls = listOf(
-                        AgentToolCall("blocked", "read_image", """{"path":"another.png"}"""),
+                        bad.copy(id = "blocked"),
+                        AgentToolCall("other", "list_directory", """{"path":"src"}"""),
                         AgentToolCall("fallback", "read_file", """{"path":"README.md"}"""),
                     ))
-                    5 -> AgentResponse(toolCalls = listOf(AgentToolCall("blocked-again", "read_image", "{}")))
                     else -> AgentResponse(text = "Continued")
                 }
             },
@@ -57,13 +56,14 @@ class ToolFailureTest {
             },
             requestApproval = { false },
         ).run(listOf(AgentMessage.user("View an image")), AgentToolExecutor.definitions)
-        assertEquals(listOf("read-1", "read-2", "read-3", "fallback"), executed)
+        assertEquals(listOf("read-1", "read-2", "read-3", "other", "fallback"), executed)
         assertEquals(AgentStopReason.Completed, run.stopReason)
         val results = run.messages.flatMap { it.toolResults }
         assertTrue(results.take(3).all { it.error })
-        val blocked = results.filter { it.callId.startsWith("blocked") }
-        assertEquals(2, blocked.size)
-        assertTrue(blocked.all { !it.error && it.content.contains("Continue without this call.") })
+        val blocked = results.single { it.callId == "blocked" }
+        assertTrue(blocked.content, blocked.error && "repeated_call_blocked" in blocked.content &&
+            "stopped after three" in blocked.content)
+        assertFalse(results.single { it.callId == "other" }.error)
         assertFalse(results.single { it.callId == "fallback" }.error)
     }
 }

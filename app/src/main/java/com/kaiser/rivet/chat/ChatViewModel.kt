@@ -123,7 +123,6 @@ import com.kaiser.rivet.agent.modelMessages
 import com.kaiser.rivet.agent.ProjectInstructions
 import com.kaiser.rivet.agent.PromptSpine
 import com.kaiser.rivet.agent.PromptComposition
-import com.kaiser.rivet.agent.PromptProfile
 import com.kaiser.rivet.agent.ComposedPrompt
 import com.kaiser.rivet.agent.ComposerProjectScope
 import com.kaiser.rivet.agent.ComposerRoutePin
@@ -4354,7 +4353,7 @@ class ChatViewModel internal constructor(
                         sessionId != null &&
                             (sessions?.claimAutoTitle(sessionId) == true || sessions?.hasPendingAutoTitle(sessionId) == true)
                     } == true
-                    val archive = sessions?.takeIf { alarm == null && sessionId != null && !restrictedHistory }
+                    val archive = sessions?.takeIf { sessionId != null && !restrictedHistory }
                     val recalling = alarm == null && !chatOnly && goalChain == null && !starterOpening && ArchiveRecall.shouldRecall(prompt, hasHistory = true) &&
                         turnSupport("archive history") {
                             if (sessionId == null) false else archive?.hasArchiveHistory(sessionId, retryingInterrupted)
@@ -4371,7 +4370,6 @@ class ChatViewModel internal constructor(
                             }
                         }.orEmpty()
                     } else emptyList()
-                    val recalledAnswer = ArchiveRecall.exactAnswer(prompt, recallWindows)
                     val recalledEvidence = ArchiveRecall.event(ArchiveRecall.format(recallWindows), workspaceId)
                     val redactions = promptSecrets
                     // A verified moved project can compact only the segment visible to the
@@ -4523,14 +4521,8 @@ class ChatViewModel internal constructor(
                         allowRequestRetry = alarm == null,
                         retryEmptyResponse = !snapshot.config.nativePlan,
                         secretValues = redactions,
-                        advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
-                            PromptComposition.profile(snapshot.config) == PromptProfile.Guided,
+                        advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults,
                         requestModel = request@{ messages, _, onText ->
-                            if (recalledAnswer != null) {
-                                val goal = owner.value.goal.ownedBy(sessionId)
-                                    ?.takeIf { ArchiveRecall.asksForGoal(prompt) }?.statusLine()
-                                return@request AgentResponse(text = listOfNotNull(recalledAnswer, goal).joinToString("\n\n"))
-                            }
                             val built = BrowserShotDelivery.onRetry(context.requestFor(messages), owner.oversizedBrowserShot)
                             val request = if (replayReasoning) built else built.copy(replayReasoning = false)
                             lastSystem = request.system
@@ -4646,7 +4638,8 @@ class ChatViewModel internal constructor(
                                     val queries = runCatching { Json.parseToJsonElement(call.arguments).jsonObject["queries"]
                                         ?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrDefault(emptyList())
                                     val id = requireNotNull(sessionId)
-                                    val hits = archive.searchArchive(id, queries, excludeLastUser = true)
+                                    // A wake has no new human message, so the last user turn is history, not the prompt.
+                                    val hits = archive.searchArchive(id, queries, excludeLastUser = alarm == null)
                                     archive.pinArchive(id, hits)
                                     AgentToolResult(call.id, call.name,
                                         ArchiveRecall.format(hits).ifBlank { "No matching archive passages." },
@@ -4765,7 +4758,7 @@ class ChatViewModel internal constructor(
                             }
                         },
                         compactContext = compact@{ candidate, force ->
-                            if (alarm != null || recalledAnswer != null && !force) return@compact candidate
+                            if (alarm != null) return@compact candidate
                             val compacted = try {
                                 if (!requestStarted && !force) {
                                     try {

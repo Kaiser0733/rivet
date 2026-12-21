@@ -159,20 +159,20 @@ class ContextPreparationTest {
         val id = sessions.load().id!!
         val call = AgentToolCall("wait", "await_subagents", "{}")
         val envelope = ResultEnvelope.build("worker-1", RunPhase.Done,
-            WorkerClaim("long.txt begins here\n" + "λ".repeat(9_000)))
+            WorkerClaim("long.txt begins here\n" + "λ".repeat(30_000)))
         val originalResult = """{"workers":[$envelope]}"""
         val history = (1..32).flatMap { index ->
             listOf(AgentMessage.user("Check $index"), AgentMessage.assistant("Checked $index"))
         } + listOf(AgentMessage.user("What did the worker find?"), AgentMessage.assistant("", listOf(call)),
             AgentMessage.tools(listOf(AgentToolResult(call.id, call.name, originalResult))))
         sessions.save(history, interrupted = true)
-        val preparation = preparation(sessions, id, 8192, SummaryProvider())
+        val preparation = preparation(sessions, id, 16384, SummaryProvider())
 
         val retained = preparation.prepare(history, force = true)
 
         val result = retained.last().toolResults.single()
         assertEquals(call.id, result.callId)
-        assertTrue(result.content.toByteArray().size <= 3072)
+        assertTrue(result.content.toByteArray().size <= ResultEnvelope.MAX_PUSH_BYTES)
         assertTrue(result.content.contains("long.txt begins here"))
         assertTrue(result.content.contains("worker-1"))
         assertTrue(preparation.footprint(retained) < preparation.footprint(history))

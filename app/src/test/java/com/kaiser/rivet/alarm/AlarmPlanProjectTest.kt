@@ -496,7 +496,7 @@ class AlarmPlanProjectTest {
             }
             assertEquals(commands.size, shell(bodies.first()).size)
             assertEquals(shell(bodies.first()), shell(bodies[2]))
-            assertTrue("Not a new user request or approval" in bodies[2].toString())
+            assertTrue("Scheduled turn; not a new human message" in bodies[2].toString())
             assertTrue(bodies.take(3).none { "NEW_STATUS_482" in it.toString() })
             assertTrue("NEW_STATUS_482" in bodies[3].toString())
             assertEquals("Read complete", cold.sessions.load(id).messages.last().text)

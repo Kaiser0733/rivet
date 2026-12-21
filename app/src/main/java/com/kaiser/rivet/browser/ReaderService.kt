@@ -26,11 +26,6 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
     suspend fun fetchPage(url: String, visibleOnly: Boolean = true, sourceText: Boolean = false): ReaderPage =
         load(url, visibleOnly, sourceText) { it }
 
-    internal suspend fun fetchForWake(url: String) = load(url, visibleOnly = true, sourceText = false) { target ->
-        val safe = WakeReader.requestUrl(target) ?: throw BrowserFailure("browser_foreground_required")
-        com.kaiser.rivet.agent.requireCurrentAction()
-        safe
-    }
 
     private suspend fun load(url: String, visibleOnly: Boolean, sourceText: Boolean,
                              beforeRequest: suspend (String) -> String): ReaderPage =

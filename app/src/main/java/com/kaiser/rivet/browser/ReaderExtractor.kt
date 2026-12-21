@@ -13,6 +13,9 @@ data class ReaderChunk(
 )
 
 data class ReaderHit(val snippet: String, val offset: Int)
+data class ReaderFindResult(val hits: List<ReaderHit>, val total: Int) {
+    val limited: Boolean get() = hits.size < total
+}
 
 data class ReaderDocument(
     val url: String,
@@ -55,22 +58,29 @@ object ReaderExtractor {
         return ReaderDocument(url, title.ifBlank { url }, text, chunks, needsRenderer)
     }
 
-    fun find(text: String, query: String, limit: Int = 10): List<ReaderHit> {
-        if (query.isBlank()) return emptyList()
+    fun findDetailed(text: String, query: String, limit: Int = 10): ReaderFindResult {
+        if (query.isBlank()) return ReaderFindResult(emptyList(), 0)
         val needle = query.lowercase()
         val lower = text.lowercase()
         val hits = mutableListOf<ReaderHit>()
+        var total = 0
         var from = 0
-        while (hits.size < limit) {
+        while (true) {
             val at = lower.indexOf(needle, from)
             if (at < 0) break
-            val start = (at - 80).coerceAtLeast(0)
-            val end = (at + query.length + 120).coerceAtMost(text.length)
-            hits += ReaderHit(text.substring(start, end).replace(Regex("\\s+"), " ").trim(), at)
+            total++
+            if (hits.size < limit) {
+                val start = (at - 80).coerceAtLeast(0)
+                val end = (at + query.length + 120).coerceAtMost(text.length)
+                hits += ReaderHit(text.substring(start, end).replace(Regex("\\s+"), " ").trim(), at)
+            }
             from = at + needle.length.coerceAtLeast(1)
         }
-        return hits
+        return ReaderFindResult(hits, total)
     }
+
+    fun find(text: String, query: String, limit: Int = 10): List<ReaderHit> =
+        findDetailed(text, query, limit).hits
 
     fun chunkIndexForOffset(textLength: Int, offset: Int): Int =
         offset.coerceIn(0, (textLength - 1).coerceAtLeast(0)) / CHUNK_CHARS

@@ -243,6 +243,34 @@ class AlarmDeliveryTest {
         println("HB_WAKE_TOOLS_BYTES=${wake.size}")
     }
 
+    @Test fun wakeFramingIsPlainAndItsAdvertisedArchiveToolWorks() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { request ->
+            when (calls.size) {
+                3 -> AgentResponse(toolCalls = listOf(
+                    AgentToolCall("archive", "search_archive", """{"queries":["notebook"]}""")))
+                else -> {
+                    val result = request.messages.flatMap { it.toolResults }.single { it.callId == "archive" }
+                    assertTrue(result.content, !result.error && "notebook" in result.content)
+                    assertFalse("workspace_unavailable" in result.content)
+                    AgentResponse("Archive searched.")
+                }
+            }
+        }
+        assertFalse(run())
+        val wake = calls[2]
+        assertEquals(calls[0].tools, wake.tools)
+        assertTrue(wake.tools.any { it.name == "search_archive" })
+        val event = wake.messages.first { it.provenance == MessageProvenance.Observation && "AI alarm" in it.text }
+        assertFalse(event.text,
+            "only public HTTPS" in event.text || "No existing tabs" in event.text ||
+                "foreground review" in event.text || "Not a new user request" in event.text)
+        assertTrue(event.text, "Scheduled turn; not a new human message." in event.text)
+        assertTrue(event.text, "Tools and approval modes are the same as a normal turn." in event.text)
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        assertEquals(4, calls.size)
+    }
+
     @Test fun wakeCanListAndCancelItsStagedSuccessor() = fixture {
         ticket = ticket.makeDue(db)
         val args = """{"time":"1hr","message":"follow up"}"""

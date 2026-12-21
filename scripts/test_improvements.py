@@ -184,9 +184,9 @@ class ImprovementsTest(unittest.TestCase):
                       " ".join(notice.split()))
         context = source("agent/InternalContext.kt")
         self.assertIn("CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND", context)
-        self.assertIn('ALARM_CONTEXT -> append("Not a new user request or approval. ")', context)
+        self.assertIn('ALARM_CONTEXT -> append("Scheduled turn; not a new human message. ")', context)
         self.assertIn("?.takeUnless(InternalContext::localOnly)?.toNativeMessage()", context)
-        self.assertIn("?.takeIf { !it.localOnly() &&", context)
+        self.assertIn("return expanded.mapNotNull { message ->", context)
 
     def test_context_meter_uses_the_active_config_and_updates_with_the_compaction_notice(self):
         chat = source("ui/chat/ChatScreen.kt")
@@ -255,7 +255,7 @@ class ImprovementsTest(unittest.TestCase):
         # This contract is sent through the tool's real description, not repeated in
         # every system prompt. The compact local tool renderer still carries it.
         guidance = source("agent/ToolGuidance.kt")
-        self.assertIn('"present", "read_image" -> tool.guidance', guidance)
+        self.assertIn("val extra = listOf(tool.guidance, short(tool.name))", guidance)
         self.assertIn("tool.copy(description", guidance)
         self.assertIn("ToolGuidance.forWire(tools)", source("agent/PromptComposition.kt"))
         self.assertNotIn("PRESENT_DELIVERABLES_RULE", source("agent/PromptSpine.kt"))

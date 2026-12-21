@@ -4,6 +4,7 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.ProjectImageInput
+import com.kaiser.rivet.agent.attachmentObservation
 import com.kaiser.rivet.agent.evenlySpaced
 import com.kaiser.rivet.agent.videoFramePaths
 import kotlinx.serialization.json.JsonObject
@@ -55,13 +56,16 @@ internal object ProviderVisionAttachments {
         val selectedProject = if (keptProjectFrames == null) projectImages else
             projectImages.filterKeys { it !in frameKeys || it in keptProjectFrames }
         if (support != VisionSupport.Supported) {
-            val prepared = messages.map { message ->
-                if (message.role == AgentRole.Tool && projectImages.isNotEmpty()) {
-                    withProjectImageStatus(message, projectImages, "This model cannot view project images.")
-                } else if (message.role != AgentRole.User || message.imagePaths.isEmpty()) message else {
-                    val note = if (support is VisionSupport.Unsupported) "This model cannot view images."
-                        else "Rivet could not confirm that this model accepts images."
-                    withImageNotes(message, message.imagePaths, note, emptyList())
+            val prepared = messages.flatMap { message ->
+                when {
+                    message.role == AgentRole.Tool && projectImages.isNotEmpty() ->
+                        listOf(withProjectImageStatus(message, projectImages, "This model cannot view project images."))
+                    message.role == AgentRole.User && message.imagePaths.isNotEmpty() -> {
+                        val note = if (support is VisionSupport.Unsupported) "This model cannot view images."
+                            else "Rivet could not confirm that this model accepts images."
+                        withImageObservations(message, message.imagePaths, note, emptyList())
+                    }
+                    else -> listOf(message)
                 }
             }
             val images = if (support is VisionSupport.Unsupported) emptyMap() else trailingImages(messages, encode)
@@ -94,11 +98,22 @@ internal object ProviderVisionAttachments {
             .mapNotNull { path -> encodeFile(path)?.let { path to it } }.toMap()
         val userImages = encoded.mapKeys { userKey(it.key) }
         val missing = latestPaths.filter { it in selectedUserPaths && it !in encoded }
-        val prepared = if (missing.isEmpty() || latestImage == null) withProjectStatus else withProjectStatus.map { message ->
-            if (message === latestImage) {
-                withImageNotes(message, missing, "Shared image no longer available.",
-                    latestImage.imagePaths.filter { it in encoded })
-            } else message
+        val detached = if (latestImage == null) emptyList() else messages.asSequence()
+            .filter { it.role == AgentRole.User && it !== latestImage }
+            .flatMap { it.imagePaths.asSequence() }
+            .filter { it !in framePaths && it !in encoded }
+            .distinct().toList()
+        val notices = if (detached.isEmpty()) "" else
+            "Earlier attached image(s) are no longer attached to this request: " +
+                detached.joinToString(", ") { "inbox/${it.substringAfterLast('/')}" } +
+                ". Only the most recent image is sent; ask to share them again if needed."
+        val prepared = if (latestImage == null) withProjectStatus else withProjectStatus.flatMap { message ->
+            if (message !== latestImage) listOf(message) else {
+                val base = if (missing.isEmpty()) listOf(message) else
+                    withImageObservations(message, missing, "Shared image no longer available.",
+                        latestImage.imagePaths.filter { it in encoded })
+                if (notices.isBlank()) base else base + attachmentObservation(notices)
+            }
         }
         val images = trailingImages(prepared, encode) + projectEncoded + userImages
         return BrowserShotDelivery.project(prepared, images) to images
@@ -124,12 +139,19 @@ internal object ProviderVisionAttachments {
     internal fun historyVideoFrames(messages: List<AgentMessage>): List<String> =
         messages.dropLast(1).flatMap { it.videoFramePaths() }
 
-    private fun withImageNotes(message: AgentMessage, paths: List<String>, note: String, available: List<String>) = message.copy(
-        text = (listOf(message.text) + paths.map { "Shared image: inbox/${it.substringAfterLast('/')}. $note" })
-            .filter(String::isNotBlank).joinToString("\n\n"),
-        userImagePath = available.firstOrNull(),
-        userImagePaths = available.drop(1),
-    )
+    private fun withImageObservations(
+        message: AgentMessage, paths: List<String>, note: String, available: List<String>,
+    ): List<AgentMessage> {
+        val cleaned = message.copy(
+            userImagePath = available.firstOrNull(),
+            userImagePaths = available.drop(1),
+        )
+        if (paths.isEmpty()) return listOf(cleaned)
+        val text = paths.joinToString("\n") {
+            "Shared image: inbox/${it.substringAfterLast('/')}. $note"
+        }
+        return listOf(cleaned, attachmentObservation(text))
+    }
 
     private fun userKey(path: String) = "\u0000shared-image:$path"
 

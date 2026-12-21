@@ -24,7 +24,7 @@ class HContextCardJiTTest {
         val read = card(rows())
         assertTrue(read, "https://sample.invalid" in read && "page text read" in read)
         assertTrue(read, "account: unknown" in read && "quota: unknown" in read)
-        assertTrue(read, "version: unknown" in read && "queue age: unknown" in read && "step: unknown" in read)
+        assertTrue(read, "run/version, queue age, step, GPU jobs: unknown." in read)
         listOf("personal", "90", "99", "private", "claimed", "/user/job").forEach { assertFalse(it in read) }
         for (other in listOf(page.copy(driving = BrowserDriving.User), page.copy(watchSessionId = "elsewhere"),
             page.copy(error = "stopped"), page.copy(teardownRequested = true), page.copy(pageReady = false))) {
@@ -44,7 +44,7 @@ class HContextCardJiTTest {
         assertEquals(observed.last().toolResults.single().content, receipt)
         val current = projection.last().text
         assertTrue(current, "Zero quota does not mean a job stopped" in current)
-        assertTrue(current, "quota: unknown" in current && "step: unknown" in current)
+        assertTrue(current, "quota: unknown" in current && "run/version, queue age, step, GPU jobs: unknown." in current)
         assertFalse("31/50" in current)
         assertEquals(facts, RuntimeSnapshot.live(live, emptyList(), emptyList(), null, null))
     }

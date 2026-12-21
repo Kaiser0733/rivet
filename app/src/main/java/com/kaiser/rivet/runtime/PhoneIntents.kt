@@ -196,7 +196,7 @@ internal class PhoneIntents(
         val definitions = listOf(
             AgentToolDefinition("open_app", "Open a phone app by package ID or common name.",
                 schema(emptyList(), "package" to string, "alias" to string)),
-            AgentToolDefinition("open_url", "Open HTTPS in the user's browser for them to view. Use browser_* for agent web work.",
+            AgentToolDefinition("open_url", "Open an HTTPS URL in the user's browser for them to view.",
                 schema(listOf("url"), "url" to string)),
             AgentToolDefinition("open_file", "Open a project or inbox file in an Android app.",
                 schema(listOf("path"), "path" to string)),
