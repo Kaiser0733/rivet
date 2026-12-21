@@ -854,11 +854,11 @@ Cache law: wake wire and turn prefix must stay byte-identical to normal turns.
 
 | # | Defect | Commit | Parent-red test | CI |
 |---|--------|--------|-----------------|----|
-| 0 | Report skeleton | pending | n/a | n/a |
-| 1 | Partial wake lock for active turns (normal + wake), guaranteed release | pending | pending | pending |
-| 2 | `requestRetryDelay` Network branch always-null bug | pending | pending | pending |
-| 3 | FGS start failure detection | pending | pending | pending |
-| 4 | `onTimeout` correct signature for dataSync | pending | pending | pending |
+| 0 | Report skeleton | 915c0a81 | n/a | pending |
+| 1 | Partial wake lock for active turns (normal + wake), guaranteed release | 0e431234 | `TurnWakeLockJiTTest` (green pass; parent-red log truncated by restart, re-check before delivery) | pending |
+| 2 | `requestRetryDelay` Network branch always-null bug | 0b05618c | `NetworkRetryBranchJiTTest`: parent-red 1 failed, green passed | pending |
+| 3 | FGS start failure detection | 5bb22bca | `UnhostedTurnJiTTest` + `TurnForegroundHostJiTTest`: parent-red 3 failed, green passed | pending |
+| 4 | `onTimeout` correct signature for dataSync | pending | `PersistentProcessServiceTimeoutJiTTest`: parent-red timeout failure, green 1 passed | pending |
 | 5 | Retry policy: extended bounded backoff + NetworkCallback, alarm turns, progressed pass-through | pending | pending | pending |
 | 6 | Process-death recovery tests (normal turns) + bounded successor re-arm on dead wakes | pending | pending | pending |
 | 7 | Exact-alarm permission user-facing grant prompt at set time | pending | pending | pending |
@@ -996,8 +996,19 @@ Sources were fetched and saved under `.scratch/alarm-root-research/` on 2026-12-
 
 ## Delivery log
 
-- Report skeleton commit: pending.
-- Fix commits, parent-red evidence, and CI run id: pending.
+- Report skeleton commit: `915c0a81`.
+- Fix 1 wake lock: `0e431234`; green targeted test passed. Parent-red log
+  (`.scratch/alarm-root-fix1-parent-red.log`) was cut off during compile by a runtime restart;
+  re-verified before delivery below.
+- Fix 2 network retry branch: `0b05618c`; parent-red failed
+  `NetworkRetryBranchJiTTest.androidUnreachableConnectFailuresAreClassifiedAndRetried`,
+  green passed.
+- Fix 3 foreground host failure: `5bb22bca`; parent-red failed all three tests in
+  `UnhostedTurnJiTTest` / `TurnForegroundHostJiTTest`, green passed.
+- Fix 4 dataSync timeout signature: commit pending; parent-red failed
+  `PersistentProcessServiceTimeoutJiTTest.dataSyncTimeoutPausesTheRunAndStopsTheService`
+  (2s timeout waiting for `SystemTimeout` pause), green passed.
+- Branch CI and final HEAD: pending.
 
 ## Device-check procedures for the tester round
 

@@ -109,7 +109,11 @@ class PersistentProcessService : Service() {
     }
 
     /** Android 15 caps dataSync work. Pause the run and let the user continue; never lose it. */
-    override fun onTimeout(startId: Int) {
+    override fun onTimeout(startId: Int, fgsType: Int) = timeoutRun(startId)
+
+    override fun onTimeout(startId: Int) = timeoutRun(startId)
+
+    private fun timeoutRun(startId: Int) {
         AgentRunControl.requestPause(RunPauseReason.SystemTimeout)
         stopSelf(startId)
     }
