@@ -858,8 +858,8 @@ Cache law: wake wire and turn prefix must stay byte-identical to normal turns.
 | 1 | Partial wake lock for active turns (normal + wake), guaranteed release | 0e431234 | `TurnWakeLockJiTTest` (green pass; parent-red log truncated by restart, re-check before delivery) | pending |
 | 2 | `requestRetryDelay` Network branch always-null bug | 0b05618c | `NetworkRetryBranchJiTTest`: parent-red 1 failed, green passed | pending |
 | 3 | FGS start failure detection | 5bb22bca | `UnhostedTurnJiTTest` + `TurnForegroundHostJiTTest`: parent-red 3 failed, green passed | pending |
-| 4 | `onTimeout` correct signature for dataSync | pending | `PersistentProcessServiceTimeoutJiTTest`: parent-red timeout failure, green 1 passed | pending |
-| 5 | Retry policy: extended bounded backoff + NetworkCallback, alarm turns, progressed pass-through | pending | pending | pending |
+| 4 | `onTimeout` correct signature for dataSync | 93c5809f | `PersistentProcessServiceTimeoutJiTTest`: parent-red timeout failure, green 1 passed | pending |
+| 5 | Retry policy: extended bounded backoff + NetworkCallback, alarm turns, progressed pass-through | 8012d448 | `RetryPolicyJiTTest`, `PreDispatchRetryWaitJiTTest`, `AlarmDeliveryTest`, `PlanCacheJiTTest`: parent-red 4 of 7 failed; green 7 passed | pending |
 | 6 | Process-death recovery tests (normal turns) + bounded successor re-arm on dead wakes | pending | pending | pending |
 | 7 | Exact-alarm permission user-facing grant prompt at set time | pending | pending | pending |
 
@@ -1005,15 +1005,67 @@ Sources were fetched and saved under `.scratch/alarm-root-research/` on 2026-12-
   green passed.
 - Fix 3 foreground host failure: `5bb22bca`; parent-red failed all three tests in
   `UnhostedTurnJiTTest` / `TurnForegroundHostJiTTest`, green passed.
-- Fix 4 dataSync timeout signature: commit pending; parent-red failed
+- Fix 4 dataSync timeout signature: `93c5809f`; parent-red failed
   `PersistentProcessServiceTimeoutJiTTest.dataSyncTimeoutPausesTheRunAndStopsTheService`
   (2s timeout waiting for `SystemTimeout` pause), green passed.
+- Fix 5 retry policy: `8012d448`; parent-red (production files from `93c5809f` checked out
+  in-worktree) failed `RetryPolicyJiTTest.preDispatchNetworkFailuresGetExtendedBoundedBackoff`,
+  `PreDispatchRetryWaitJiTTest.offlinePreDispatchFailureWaitsForValidatedNetworkBeforeRetrying`,
+  `AlarmDeliveryTest.wakeRetriesPreDispatchNetworkFailureBeforeAnyProviderRequest`, and
+  `PlanCacheJiTTest.brokenPlanConnectionAfterOutputKeepsTransportErrorAndDoesNotResend`
+  (7 tests, 4 failed). Green passed all 7 targeted tests. Bounds: pre-dispatch `dns`/`connect`
+  retry up to 8 times with 500ms→30s capped exponential backoff (~90s) plus up to 120s of
+  reconnect waiting per turn; other retryable errors keep 5 retries/10s; ambiguous POST
+  loss and timeouts never retry.
 - Branch CI and final HEAD: pending.
 
 ## Device-check procedures for the tester round
 
-Pending (filled after fixes; will cover swipe-out alarm, swipe-out normal turn, reboot
-re-arm, mid-turn kill, airplane-mode toggle, Samsung battery settings, permission prompt).
+These are device checks, not claims. Each needs the named build installed over the
+previous build; no uninstall. Record Android version, One UI version, battery mode and
+whether the screen was off.
+
+1. **Swipe-out alarm (headline).** Set an alarm 2-3 minutes ahead in a chat with a model
+   and a tool the reply needs (e.g. "check the time and answer"). Confirm the alarm bubble
+   shows the landing time and exact note. Lock the screen, swipe Rivet from Recents, leave
+   the phone asleep. Expected: alarm fires at the target time, wake turn finishes with a
+   visible reply in the chat, no Resume tap. Also run once unlocked with screen off.
+2. **Swipe-out normal turn.** Start a long normal turn (a multi-step prompt or a slow
+   command), confirm the persistent notification appears, swipe Rivet from Recents, lock
+   the phone and return after 5+ minutes. Expected: the reply is saved in the chat, not
+   "Connection lost". Repeat while switching the screen off immediately.
+3. **Airplane-mode toggle mid-turn.** Start a turn and a wake turn (alarm due in 1 min with
+   the screen off); after the first request or tool call, enable airplane mode for 20-45
+   seconds, then disable it. Expected: the turn waits/retries inside the same turn with
+   bounded backoff and finishes; if the request may have reached the provider, the stop
+   is named with "may have received this request / didn't resend" and Resume, never a
+   blind resend. After the retry bound the alarm lands as a named stop plus an automatic
+   retry alarm around 1 minute later whose bubble says "Alarm retry" and
+   "Retry of an earlier alarm."; at most two automatic retries.
+4. **Mid-turn process death (`adb shell am kill com.kaiser.rivet` or Recents swipe during
+   a long wake turn).** While a wake turn is running a tool with a visible side effect
+   (e.g. creating a note or running a command), kill the process from adb or swipe it
+   away. Reopen Rivet. Expected: completed tool work is not repeated, a Resume banner
+   names the stop, and an automatic retry alarm is armed (bounded). Tap Resume once and
+   confirm the turn completes with no repeated side effect. Do the same for a normal
+   turn: reopen, Retry/Resume, confirm no repeated write/command.
+5. **Swipe-out + successor chain.** Set an alarm whose wake schedules the next alarm
+   (e.g. "remind me again in 10 minutes"). Swipe out and kill Rivet during the first wake
+   after it saved the next alarm. Expected: the staged next alarm still fires at its time,
+   the earlier wake shows its recovery/Resume, and the chain does not silently die.
+6. **Reboot re-arm.** With pending alarms, reboot the phone without opening Rivet. Expected:
+   alarms fire on time and wake turns complete; the retry/backoff state survives reboot
+   (reconcile refreshes the armed job/timer).
+7. **Exact-alarm permission prompt.** Fresh install or revoke Alarms & reminders for Rivet
+   (Settings > Apps > Rivet > Alarms & reminders OFF). Ask the model to set an alarm.
+   Expected: chat shows plainly "Exact alarms aren't allowed. Android may run this alarm
+   late." with a one-tap "Allow exact alarms" button that opens Android's Alarms &
+   reminders screen; grant it, return, banner disappears. Repeat with permission granted:
+   no prompt and the alarm is exact. Never an unexplained late alarm.
+8. **Samsung battery settings.** Repeat test 1 with sleepy/deep sleeping apps and battery
+   optimization default; record whether Samsung kills the wake host or delays it. If a
+   wake started and the process died with no completion, confirm the app surfaces the
+   plain guidance and does not nag in a loop.
 
 ## Not verified
 

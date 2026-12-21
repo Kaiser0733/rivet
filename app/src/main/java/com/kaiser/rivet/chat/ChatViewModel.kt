@@ -4528,10 +4528,11 @@ class ChatViewModel internal constructor(
                         sessionId?.let { turnSupport("presented file version") { sessions?.presentedHash(it, path) } }
                     }
                     var promptLocked = !promptAdmission.needsPresetLock
+                    val retryWait = com.kaiser.rivet.provider.PreDispatchRetryWait(getApplication())
                     val loop = AgentLoop(
                         actionAuthority = actionAuthority,
-                        allowRequestRetry = alarm == null,
                         retryEmptyResponse = !snapshot.config.nativePlan,
+                        waitBeforeRetry = retryWait::waitBeforeRetry,
                         secretValues = redactions,
                         advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults,
                         requestModel = request@{ messages, _, onText ->

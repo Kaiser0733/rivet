@@ -3,6 +3,8 @@ package com.kaiser.rivet.alarm
 import android.app.AlarmManager
 import android.app.Application
 import android.app.job.JobScheduler
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
@@ -59,6 +61,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -446,6 +449,44 @@ class AlarmDeliveryTest {
         assertFalse(run())
         assertEquals(3, calls.size)
         assertFalse(vm.uiState.value.streaming)
+    }
+
+    @Test fun wakeRetriesPreDispatchNetworkFailureBeforeAnyProviderRequest() = fixture {
+        ticket = ticket.makeDue(db)
+        markNetworkValidated(app)
+        var wakeCalls = 0
+        reply = {
+            wakeCalls++
+            if (wakeCalls == 1) throw ProviderError.Network("dns")
+            AgentResponse("Woke after retry.")
+        }
+        assertFalse(run())
+        assertEquals(4, calls.size)
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        assertEquals("Woke after retry.", db.load(ticket.session).messages.last().text)
+    }
+
+    @Test fun possiblyChargedWakeLossStaysNamedStopAndResumeWithoutResend() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { throw ProviderError.Network("reset") }
+        assertFalse(run())
+        assertEquals(3, calls.size)
+        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+        val shown = vm.uiState.value
+        assertEquals("ResumeAlarm", shown.errorAction?.name)
+        assertTrue(shown.error.orEmpty(), "may have received this request" in shown.error.orEmpty())
+        assertTrue(shown.error.orEmpty(), "Rivet didn't resend it" in shown.error.orEmpty())
+    }
+
+    private fun markNetworkValidated(app: Application) {
+        val manager = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
+        val network = checkNotNull(manager.activeNetwork)
+        val capabilities = ShadowNetworkCapabilities.newInstance().also {
+            val shadowCaps = shadowOf(it)
+            shadowCaps.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            shadowCaps.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        shadowOf(manager).setNetworkCapabilities(network, capabilities)
     }
 
     @Test fun changedAccountRouteRefusesWithoutFallingBack() = fixture {

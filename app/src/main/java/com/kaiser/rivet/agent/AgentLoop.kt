@@ -82,6 +82,7 @@ class AgentLoop(
     private val advisoryRepeatReminders: Boolean = true,
     private val allowRequestRetry: Boolean = true,
     private val retryEmptyResponse: Boolean = true,
+    private val waitBeforeRetry: suspend (ProviderError, Long) -> Unit = { _, delayMs -> delay(delayMs) },
 ) {
     suspend fun run(
         initial: List<AgentMessage>,
@@ -315,7 +316,7 @@ class AgentLoop(
                     val backoff = error.requestRetryDelay(retries++) ?: throw error
                     streamed.setLength(0)
                     onRequestRetry()
-                    delay(backoff)
+                    waitBeforeRetry(error, backoff)
                     if (!workspaceIsCurrent()) throw WorkspaceChangedDuringRetry()
                 }
             }

@@ -152,7 +152,10 @@ internal class ChatGptPlanClient(
                     ProviderError.OutputLimitExceeded(failure.reportedLimitTokens, failure.attemptedTokens, canClamp = false)
                 exchanges == null -> failure
                 // Even a disconnect before the first response byte can hide billed work.
-                exchanges.mayHaveRun() && (failure is ProviderError.Network || failure is ProviderError.Timeout) ->
+                // Once output started, keep the transport error so the turn lands as a
+                // named connection/timeout stop instead of a generic incomplete reply.
+                exchanges.mayHaveRun() && !stream.progressed &&
+                    (failure is ProviderError.Network || failure is ProviderError.Timeout) ->
                     ProviderError.IncompleteGeneration("interrupted stream")
                 failure is ProviderError.IncompleteGeneration && failure.truncatedToolCalls.isNotEmpty() ->
                     ProviderError.IncompleteGeneration(failure.reason, failure.partialText)
@@ -283,6 +286,8 @@ internal class ResponsesAgentStream(
     private val text = StringBuilder()
     private val reasoning = StringBuilder()
     private val toolCalls = sortedMapOf<Int, PendingCall>()
+    @Volatile var progressed: Boolean = false
+        private set
     @Volatile var finalUsage: AgentUsage? = null
         private set
     private var terminalError: ProviderError? = null
@@ -314,12 +319,14 @@ internal class ResponsesAgentStream(
         when (type) {
             "response.output_text.delta", "response.refusal.delta" -> {
                 root["delta"]?.str()?.takeIf { it.isNotEmpty() }?.let { value ->
+                    progressed = true
                     text.append(value); onDelta(value)
                 }
             }
             "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta" -> {
                 (root["delta"]?.str()?.takeIf { it.isNotEmpty() }
                     ?: root["delta"]?.obj()?.get("text")?.str()?.takeIf { it.isNotEmpty() })?.let { value ->
+                    progressed = true
                     reasoning.append(value); onReasoning(value)
                 }
             }
@@ -352,6 +359,7 @@ internal class ResponsesAgentStream(
                 val type = item["type"]?.str()
                 if (type != "function_call") return
                 val index = root["output_index"]?.jsonPrimitive?.intOrNull ?: return
+                progressed = true
                 val pending = toolCalls.getOrPut(index) { PendingCall() }
                 pending.id = item["call_id"]?.str() ?: item["id"]?.str()
                 pending.name = item["name"]?.str()
@@ -375,7 +383,10 @@ internal class ResponsesAgentStream(
             "response.function_call_arguments.delta" -> {
                 val index = root["output_index"]?.jsonPrimitive?.intOrNull ?: return
                 val pending = toolCalls.getOrPut(index) { PendingCall() }
-                root["delta"]?.str()?.let { pending.arguments.append(it) }
+                root["delta"]?.str()?.let { value ->
+                    if (value.isNotEmpty()) progressed = true
+                    pending.arguments.append(value)
+                }
             }
         }
     }
