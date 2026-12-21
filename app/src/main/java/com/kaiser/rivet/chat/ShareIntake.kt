@@ -85,14 +85,17 @@ internal fun composerMessage(
 ): AgentMessage {
     val imageNames = (listOfNotNull(sharedImageName) + attachments.filter { it.image }.map { it.name }).distinct()
     val imagePaths = imageNames.map(resolvePath) + attachments.flatMap { it.frames }
-    val opening = if (text.isBlank() && imageNames.isNotEmpty()) {
-        imageNames.joinToString("\n") { "Attached image: $it" }
-    } else text
-    val body = listOf(opening) + attachments.filterNot { it.image }.map { it.messageText("") }
-    return AgentMessage.user(body.filter(String::isNotBlank).joinToString("\n\n")).copy(
+    val observations = buildList {
+        if (text.isBlank() && imageNames.isNotEmpty()) {
+            imageNames.forEach { add("Attached image: $it") }
+        }
+        attachments.filterNot { it.image }.forEach { add(it.messageText("")) }
+    }.filter(String::isNotBlank)
+    return AgentMessage.user(text).copy(
         userImagePath = imagePaths.firstOrNull(),
         userImagePaths = imagePaths.drop(1),
         mediaInputs = attachments.flatMap { it.media },
         videoAttachments = attachments.mapNotNull { it.video },
+        attachmentObservations = observations,
     )
 }

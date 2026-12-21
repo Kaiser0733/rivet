@@ -32,7 +32,10 @@ internal fun AgentMessage.userDisplay(): UserMessageDisplay {
         val index = paragraphs.lastIndexOf(video.modelNote)
         if (index >= 0) paragraphs.removeAt(index)
     }
-    return UserMessageDisplay(paragraphs.joinToString("\n\n"), images.dropLast(minOf(frameCount, images.size)),
+    val visibleNotes = attachmentObservations.filterNot { note -> videos.any { it.modelNote == note } }
+    val shownText = (listOf(paragraphs.joinToString("\n\n")) + visibleNotes)
+        .filter(String::isNotBlank).joinToString("\n\n")
+    return UserMessageDisplay(shownText, images.dropLast(minOf(frameCount, images.size)),
         videos.map { video ->
             val thumbnail = images.getOrNull(nextFrame).takeIf { video.frameCount > 0 }
             nextFrame += video.frameCount

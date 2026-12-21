@@ -4370,7 +4370,6 @@ class ChatViewModel internal constructor(
                             }
                         }.orEmpty()
                     } else emptyList()
-                    val recalledAnswer = ArchiveRecall.exactAnswer(prompt, recallWindows)
                     val recalledEvidence = ArchiveRecall.event(ArchiveRecall.format(recallWindows), workspaceId)
                     val redactions = promptSecrets
                     // A verified moved project can compact only the segment visible to the
@@ -4525,11 +4524,6 @@ class ChatViewModel internal constructor(
                         advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults &&
                             PromptComposition.profile(snapshot.config) == PromptProfile.Guided,
                         requestModel = request@{ messages, _, onText ->
-                            if (recalledAnswer != null) {
-                                val goal = owner.value.goal.ownedBy(sessionId)
-                                    ?.takeIf { ArchiveRecall.asksForGoal(prompt) }?.statusLine()
-                                return@request AgentResponse(text = listOfNotNull(recalledAnswer, goal).joinToString("\n\n"))
-                            }
                             val built = BrowserShotDelivery.onRetry(context.requestFor(messages), owner.oversizedBrowserShot)
                             val request = if (replayReasoning) built else built.copy(replayReasoning = false)
                             lastSystem = request.system
@@ -4765,7 +4759,7 @@ class ChatViewModel internal constructor(
                             }
                         },
                         compactContext = compact@{ candidate, force ->
-                            if (alarm != null || recalledAnswer != null && !force) return@compact candidate
+                            if (alarm != null) return@compact candidate
                             val compacted = try {
                                 if (!requestStarted && !force) {
                                     try {

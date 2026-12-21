@@ -78,16 +78,17 @@ class SharedImageVisionTest {
             throw AssertionError("A text-only model must never encode the shared image")
         }
 
-        val wire = openAiMessages(messages.single(), images).single().toString()
+        val wire = messages.joinToString("\n") { openAiMessages(it, images).single().toString() }
         assertTrue(wire.contains("inbox/crash.png"))
         assertTrue(wire.contains("cannot view images"))
         assertFalse(wire.contains("image_url"))
+        assertEquals("what's wrong here?", messages.first().text)
     }
 
     @Test fun anUnavailableImageLeavesTheOpeningTextAndAPlainNote() {
         val (messages, images) = ProviderVisionAttachments.prepare(shared, VisionSupport.Supported) { null }
         assertTrue(images.isEmpty())
-        assertTrue(messages.single().text.contains("Shared image no longer available."))
-        assertTrue(messages.single().text.startsWith("what's wrong here?"))
+        assertEquals("what's wrong here?", messages.first().text)
+        assertTrue(messages.drop(1).any { it.text.contains("Shared image no longer available.") })
     }
 }
