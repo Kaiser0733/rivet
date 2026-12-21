@@ -73,6 +73,10 @@ data class BackgroundLaunch(
     val readyMatched: Boolean?,
     val exitCode: Int?,
     val toolchainWarning: String? = null,
+    val stdoutTruncated: Boolean = false,
+    val stderrTruncated: Boolean = false,
+    val stdoutEarliestByte: Long = 0L,
+    val stderrEarliestByte: Long = 0L,
 )
 
 data class ProcessOutputSnapshot(
@@ -1073,14 +1077,24 @@ class RuntimeController(
             ManagedProcessStatus.Failed -> "failed"
             else -> "running"
         }
+        val stdout = snap.stdout.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS)
+        val stderr = snap.stderr.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS)
+        val stdoutTruncated = snap.out.start > 0 || stdout.length < snap.stdout.length
+        val stderrTruncated = snap.err.start > 0 || stderr.length < snap.stderr.length
         return BackgroundLaunch(
             id, status,
-            snap.stdout.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS),
-            snap.stderr.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS),
+            stdout,
+            stderr,
             snap.stderrPresent,
             if (pattern != null) matched else null,
             info?.exitCode,
             toolchainWarning = launch.toolchainWarning,
+            stdoutTruncated = stdoutTruncated,
+            stderrTruncated = stderrTruncated,
+            stdoutEarliestByte = if (stdoutTruncated)
+                (snap.out.end - stdout.toByteArray(Charsets.UTF_8).size).coerceAtLeast(snap.out.start) else snap.out.start,
+            stderrEarliestByte = if (stderrTruncated)
+                (snap.err.end - stderr.toByteArray(Charsets.UTF_8).size).coerceAtLeast(snap.err.start) else snap.err.start,
         )
     }
 

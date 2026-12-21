@@ -56,10 +56,10 @@ class BrowserConsoleBuffer(
             id = nextId++,
             timestampMs = timestampMs,
             level = level,
-            source = source.take(maxSourceChars),
+            source = clip(source, maxSourceChars),
             line = line.coerceAtLeast(0),
-            message = message.take(maxMessageChars),
-            url = url.take(MAX_URL_CHARS),
+            message = clip(message, maxMessageChars),
+            url = clip(url, MAX_URL_CHARS),
         )
         entries.addLast(entry)
         while (entries.size > maxEntries) entries.removeFirst()
@@ -115,6 +115,13 @@ class BrowserConsoleBuffer(
     @Synchronized
     fun clear() {
         entries.clear()
+    }
+
+    private fun clip(value: String, max: Int): String {
+        if (value.length <= max) return value
+        val marker = "…[clipped]"
+        if (max <= marker.length) return value.take(max)
+        return value.take(max - marker.length) + marker
     }
 
     private fun errorCountLocked(): Int = entries.count {

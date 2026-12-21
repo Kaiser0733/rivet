@@ -548,19 +548,23 @@ class BrowserTools private constructor(
     private suspend fun find(call: AgentToolCall, args: JsonObject): AgentToolResult {
         val query = args.string("text")
         if (query.isBlank()) throw BrowserFailure("invalid_arguments", "browser_find needs text.")
-        val hits = try {
-            session.find(query, runId)
+        val found = try {
+            session.findDetailed(query, runId)
         } catch (e: BrowserFailure) {
             if (e.code != "browser_needs_renderer") throw e
             session.escalateForRead()
-            session.find(query, runId)
+            session.findDetailed(query, runId)
         }
+        val hits = found.hits
         return value(call, buildJsonObject {
             put("query", query)
             put("hits", JsonArray(hits.map { hit -> buildJsonObject {
                 put("snippet", hit.snippet); put("offset", hit.offset)
             } }))
-        }, "Found ${hits.size}  in page")
+            put("total", found.total)
+            put("limited", found.limited)
+            if (found.limited) put("next", "Showing the first ${hits.size} of ${found.total} matches; narrow the text to see more.")
+        }, "Found ${hits.size} of ${found.total} in page")
     }
 
     private suspend fun type(call: AgentToolCall, args: JsonObject): AgentToolResult {

@@ -185,9 +185,11 @@ class AgentToolExecutor(
                         } else gitDiff?.invoke(path) ?: throw AgentWorkspaceFailure("runtime_unavailable")
                         var text = diff.text
                         var value = gitDiffValue(diff, text)
+                        val totalLines = diff.text.lineSequence().count()
                         while (value.toString().toByteArray(Charsets.UTF_8).size > AgentLoop.MAX_TOOL_RESULT_BYTES) {
-                            text = text.take(text.length / 2).dropLastWhile { it.isHighSurrogate() }
-                            value = gitDiffValue(diff, text, extraLimit = true)
+                            val half = text.take(text.length / 2).dropLastWhile { it.isHighSurrogate() }
+                            text = half.substringBeforeLast('\n', half)
+                            value = gitDiffValue(diff, text, extraLimit = true, totalLines = totalLines)
                         }
                         success(call, value, "Git diff")
                     }
@@ -561,8 +563,20 @@ class AgentToolExecutor(
                                 result.exitCode?.let { put("exit_code", it) }
                                 put("stdout", result.stdout)
                                 put("stderr", result.stderr)
+                                put("stdout_truncated", result.stdoutTruncated)
+                                put("stderr_truncated", result.stderrTruncated)
+                                if (result.stdoutTruncated) {
+                                    put("stdout_earliest_byte", result.stdoutEarliestByte)
+                                }
+                                if (result.stderrTruncated) {
+                                    put("stderr_earliest_byte", result.stderrEarliestByte)
+                                }
                                 put("stderr_present", result.stderrPresent)
                                 result.readyMatched?.let { put("ready_matched", it) }
+                                if (result.stdoutTruncated || result.stderrTruncated) {
+                                    put("next", "More output may exist. Call process_output with " +
+                                        "process_id \"${result.processId}\" to read it with offset, tail, grep, or max_lines.")
+                                }
                             }, "Started background process")
                         }
                     }
@@ -631,6 +645,11 @@ class AgentToolExecutor(
                             put("returned_lines", slice.returnedLines)
                             slice.nextOffset?.let { put("next_offset", it) }
                             slice.matchedLines?.let { put("matched_lines", it) }
+                            if (output.stdoutStart > 0 || slice.stdoutTruncated ||
+                                output.stderrStart > 0 || slice.stderrTruncated) {
+                                put("next", "Call process_output with offset or tail for more; " +
+                                    "earlier bytes were evicted from the live ring.")
+                            }
                         }, "Read background process output")
                     }
                 }
@@ -1053,11 +1072,25 @@ class AgentToolExecutor(
         }
     }
 
-    private fun gitDiffValue(diff: RepositoryDiff, text: String, extraLimit: Boolean = false) = buildJsonObject {
+    private fun gitDiffValue(diff: RepositoryDiff, text: String, extraLimit: Boolean = false,
+                             totalLines: Int? = null) = buildJsonObject {
         put("repository", diff.present)
-        put("diff", text)
+        val lines = text.lineSequence().count()
+        val limited = diff.limited || extraLimit
+        val shown = when {
+            extraLimit -> text + "\n… [diff truncated: showing lines 1-$lines of ${totalLines ?: lines}; " +
+                "call git_diff with a narrower path or read_file for the rest] …"
+            diff.limited -> text + "\n… [diff limited by Rivet; call git_diff with a narrower path " +
+                "or read_file for the rest] …"
+            else -> text
+        }
+        put("diff", shown)
         put("files", diff.files)
-        put("limited", diff.limited || extraLimit)
+        put("limited", limited)
+        if (extraLimit) {
+            put("shown_lines", lines)
+            put("total_lines", totalLines ?: lines)
+        }
     }
 
     private fun shorten(value: String): String {
@@ -1107,19 +1140,30 @@ class AgentToolExecutor(
     }
 
     private fun boundedSearchValue(report: AgentSearchReport): JsonObject {
+        val contextBudget = 240
+        val contextMarker = "… [context clipped]"
         val hits = report.hits.map { hit -> buildJsonObject {
             put("path", hit.path)
             hit.line?.let { put("line", it) }
-            put("context", hit.context.take(240).dropLastWhile { it.isHighSurrogate() })
+            val context = if (hit.context.length <= contextBudget) hit.context else
+                hit.context.take(contextBudget - contextMarker.length).dropLastWhile { it.isHighSurrogate() } + contextMarker
+            put("context", context)
         } }
-        for (count in hits.size downTo 0) {
+        val total = hits.size
+        for (count in total downTo 0) {
             val value = buildJsonObject {
                 put("hits", JsonArray(hits.take(count)))
-                put("limited", report.limited || count < hits.size)
+                put("total_hits", total)
+                put("shown_hits", count)
+                put("limited", report.limited || count < total)
                 put("files_scanned", report.filesScanned)
                 put("entries_visited", report.entriesVisited)
                 put("bytes_scanned", report.bytesScanned)
                 put("skipped", report.skipped)
+                if (count < total) put("omitted_hits", total - count)
+                if (report.limited || count < total) {
+                    put("next", "Results are capped. Narrow the path or query to see the rest.")
+                }
             }
             if (value.toString().toByteArray(Charsets.UTF_8).size <= AgentLoop.MAX_TOOL_RESULT_BYTES) return value
         }

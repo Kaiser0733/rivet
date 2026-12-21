@@ -1628,12 +1628,15 @@ class BrowserSession(
                 selected.anchor, selected.text, index == document.chunks.lastIndex, if (textPage == null) elementRefs else emptyList())
         }
 
-    suspend fun find(text: String, runId: String? = null): List<ReaderHit> = withReadLock(runId) {
+    suspend fun find(text: String, runId: String? = null): List<ReaderHit> =
+        findDetailed(text, runId).hits
+
+    suspend fun findDetailed(text: String, runId: String? = null): ReaderFindResult = withReadLock(runId) {
         markChatBrowserWork()
         val document = documentForRead(visibleOnly = true)
         if (document.needsRenderer) throw BrowserFailure("browser_needs_renderer",
             "This page needs the renderer for searchable text. Rivet will start a quiet visual session.")
-        ReaderExtractor.find(document.text, text)
+        ReaderExtractor.findDetailed(document.text, text)
     }
 
     private suspend inline fun <T> withReadLock(runId: String?, action: () -> T): T {

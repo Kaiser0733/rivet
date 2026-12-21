@@ -97,10 +97,18 @@ internal object ArchiveRecall {
     fun sentence(source: String, queries: List<String>): String {
         val phrases = queries.take(6).map(::terms).filter { it.isNotEmpty() }
         val lines = source.split(Regex("(?<=[.!?])\\s+|[\\r\\n]+")).filter(String::isNotBlank)
-        return lines.maxByOrNull { line ->
+        val sentence = lines.maxByOrNull { line ->
             val tokens = words.findAll(line.lowercase()).map { it.value }.toSet()
             phrases.maxOfOrNull { phrase -> phrase.count { it in tokens } } ?: 0
-        }.orEmpty().trim().take(480)
+        }.orEmpty().trim()
+        return clip(sentence, 480, " …[sentence clipped]")
+    }
+
+    fun clip(text: String, maxChars: Int, marker: String = " …[clipped]"): String {
+        if (maxChars <= 0) return ""
+        if (text.length <= maxChars) return text
+        val suffix = if (marker.length < maxChars) marker else ""
+        return text.take(maxChars - suffix.length).dropLastWhile { it.isHighSurrogate() } + suffix
     }
 
     fun breadcrumbs(removed: List<AgentMessage>): List<String> = removed.asReversed().asSequence()
