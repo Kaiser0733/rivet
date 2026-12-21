@@ -105,8 +105,19 @@ private fun said(detail: String?): String =
     if (detail.isNullOrBlank()) "" else " The provider said: \"$detail\""
 
 
+// Connection setup failed before any request bytes were sent, so a retry cannot be charged.
+internal fun ProviderError.isPreDispatchNetwork(): Boolean =
+    this is ProviderError.Network && (reason == "connect" || reason == "dns")
+
+private const val PRE_DISPATCH_RETRIES = 8
+private const val STANDARD_RETRIES = 5
+private const val PRE_DISPATCH_MAX_DELAY_MS = 30_000L
+private const val STANDARD_MAX_DELAY_MS = 10_000L
+
 internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
-    if (retries >= 5) return null
+    val preDispatch = isPreDispatchNetwork()
+    val limit = if (preDispatch) PRE_DISPATCH_RETRIES else STANDARD_RETRIES
+    if (retries >= limit) return null
     val retryAfter = when (this) {
         is ProviderError.RateLimited -> retryAfterMs
         is ProviderError.ResourceExhausted -> retryAfterMs
@@ -114,12 +125,13 @@ internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
         ProviderError.EmptyResponse -> null
         // A reset or timeout can hide an accepted, billable POST. Retry only
         // connection failures that happened before dispatch.
-        is ProviderError.Network -> if (reason == "connect" || reason == "dns") null else return null
+        is ProviderError.Network -> if (preDispatch) null else return null
         else -> return null
     }
     if (retryAfter != null && retryAfter > 0) return retryAfter.takeIf { it <= 10_000 }
-    val delay = 500L shl retries
-    return (delay * Random.nextDouble(0.9, 1.1)).toLong().coerceAtMost(10_000)
+    val cap = if (preDispatch) PRE_DISPATCH_MAX_DELAY_MS else STANDARD_MAX_DELAY_MS
+    val delay = (500L shl retries).coerceAtMost(cap)
+    return (delay * Random.nextDouble(0.9, 1.1)).toLong().coerceAtMost(cap)
 }
 
 internal inline fun <T> withFinalUsage(readUsage: () -> AgentUsage?, body: () -> T): T = try {

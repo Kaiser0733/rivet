@@ -3,6 +3,7 @@ package com.kaiser.rivet.chat
 import android.content.Context
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentToolResult
@@ -418,6 +419,32 @@ class PlanCacheJiTTest {
         assertNotNull(state.error)
         val report = state.usage?.diagnostics().orEmpty()
         assertTrue(report, "HTTP accepted: 1" in report && "No terminal receipt: 1" in report)
+    }
+
+    @Test fun brokenPlanConnectionAfterOutputKeepsTransportErrorAndDoesNotResend() = runBlocking<Unit> {
+        open()
+        val body = "data: " + """{"type":"response.output_text.delta","delta":"Partial"}""" +
+            "\n\n: " + "x".repeat(2048) + "\n\n"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body)
+            .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        server.enqueue(answer("Unwanted retry"))
+        val state = send("One reply")
+        assertEquals(1, server.requestCount)
+        assertNotNull(state.error)
+        assertTrue(state.error.orEmpty(), "may have received this request" in state.error.orEmpty())
+        assertTrue(store.load(id).messages.any { it.role == AgentRole.Assistant && "Partial" in it.text })
+    }
+
+    @Test fun brokenPlanConnectionBeforeOutputStaysIncomplete() = runBlocking<Unit> {
+        open()
+        val body = ": " + "x".repeat(2048) + "\n\n"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body)
+            .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        server.enqueue(answer("Unwanted retry"))
+        val state = send("One reply")
+        assertEquals(1, server.requestCount)
+        assertNotNull(state.error)
+        assertTrue(state.error.orEmpty(), "stopped before finishing" in state.error.orEmpty())
     }
 
     @Test fun failedReceiptReachesSettingsWithoutAReopen() = runBlocking<Unit> {

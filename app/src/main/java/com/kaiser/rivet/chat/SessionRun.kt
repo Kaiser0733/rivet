@@ -43,6 +43,7 @@ internal data class SessionRunUi(
     val errorAction: ChatErrorAction? = null,
     val errorDetails: String? = null,
     val alarmRecovery: AlarmRecovery? = null,
+    val alarmExactPrompt: Boolean = false,
     val unsupportedReasoning: UnsupportedReasoningNotice? = null,
     val currentSessionId: String? = null,
     val currentSessionTitle: String? = null,
@@ -127,6 +128,7 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     var job: Job? = null
     var runtimeContext: TurnRunContext? = null
     var userCancelled = false
+    var unhosted = false
     var pauseRequested = false
     var pauseReason = RunPauseReason.User
     var pauseAction: ((RunPauseReason) -> Unit)? = null
@@ -177,6 +179,7 @@ private data class SessionRunSnapshot(
         errorAction = run.errorAction,
         errorDetails = run.errorDetails,
         alarmRecovery = run.alarmRecovery,
+        alarmExactPrompt = run.alarmExactPrompt,
         unsupportedReasoning = run.unsupportedReasoning,
         sessions = screen.sessions,
         currentSessionId = run.currentSessionId,
@@ -248,6 +251,7 @@ private data class SessionRunSnapshot(
                 errorAction = state.errorAction,
                 errorDetails = state.errorDetails,
                 alarmRecovery = state.alarmRecovery,
+                alarmExactPrompt = state.alarmExactPrompt,
                 unsupportedReasoning = state.unsupportedReasoning,
                 currentSessionId = state.currentSessionId,
                 currentSessionTitle = state.currentSessionTitle,

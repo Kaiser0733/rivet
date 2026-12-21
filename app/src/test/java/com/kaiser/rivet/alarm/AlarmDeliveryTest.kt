@@ -3,6 +3,8 @@ package com.kaiser.rivet.alarm
 import android.app.AlarmManager
 import android.app.Application
 import android.app.job.JobScheduler
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
@@ -34,6 +36,7 @@ import com.kaiser.rivet.storage.SessionGoalStore
 import com.kaiser.rivet.storage.SessionModelSelection
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -59,6 +62,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -448,6 +452,44 @@ class AlarmDeliveryTest {
         assertFalse(vm.uiState.value.streaming)
     }
 
+    @Test fun wakeRetriesPreDispatchNetworkFailureBeforeAnyProviderRequest() = fixture {
+        ticket = ticket.makeDue(db)
+        markNetworkValidated(app)
+        var wakeCalls = 0
+        reply = {
+            wakeCalls++
+            if (wakeCalls == 1) throw ProviderError.Network("dns")
+            AgentResponse("Woke after retry.")
+        }
+        assertFalse(run())
+        assertEquals(4, calls.size)
+        assertEquals(AlarmPhase.Completed, alarms.read(ticket.session)?.phase)
+        assertEquals("Woke after retry.", db.load(ticket.session).messages.last().text)
+    }
+
+    @Test fun possiblyChargedWakeLossStaysNamedStopAndResumeWithoutResend() = fixture {
+        ticket = ticket.makeDue(db)
+        reply = { throw ProviderError.Network("reset") }
+        assertFalse(run())
+        assertEquals(3, calls.size)
+        assertEquals(AlarmPhase.Unknown, alarms.read(ticket.session)?.phase)
+        val shown = vm.uiState.value
+        assertEquals("ResumeAlarm", shown.errorAction?.name)
+        assertTrue(shown.error.orEmpty(), "may have received this request" in shown.error.orEmpty())
+        assertTrue(shown.error.orEmpty(), "Rivet didn't resend it" in shown.error.orEmpty())
+    }
+
+    private fun markNetworkValidated(app: Application) {
+        val manager = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
+        val network = checkNotNull(manager.activeNetwork)
+        val capabilities = ShadowNetworkCapabilities.newInstance().also {
+            val shadowCaps = shadowOf(it)
+            shadowCaps.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            shadowCaps.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        shadowOf(manager).setNetworkCapabilities(network, capabilities)
+    }
+
     @Test fun changedAccountRouteRefusesWithoutFallingBack() = fixture {
         ticket = ticket.makeDue(db)
         config = config.copy(baseUrl = "https://other.invalid/v1")
@@ -592,6 +634,104 @@ class AlarmDeliveryTest {
         } finally {
             chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             reopened.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test fun deadProcessWakeReArmsARetryAlarmWithPlainWordingThenCompletes() = fixture {
+        dispose()
+        val original = ticket.makeDue(db)
+        val wake = original.event(System.currentTimeMillis())
+        val previous = db.load(original.session).messages
+        db.save(previous + wake, interrupted = true, original.session, alarm = original)
+        db.withAlarmDatabase { sql ->
+            val row = checkNotNull(alarmsRunningRowForTest(sql, original.session))
+            val value = kotlinx.serialization.json.Json.encodeToString(AlarmSlot.serializer(),
+                row.copy(phase = AlarmPhase.Claimed, process = "dead-process"))
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${original.session}"))
+        }
+        AndroidAlarmScheduler(app).cancel(original)
+        val jobs = app.getSystemService(JobScheduler::class.java)
+        val manager = app.getSystemService(AlarmManager::class.java)
+        alarms.reconcile()
+        val job = checkNotNull(jobs.allPendingJobs.singleOrNull()) { "a dead wake must re-arm a retry alarm" }
+        val token = checkNotNull(job.extras.getString(AndroidAlarmScheduler.ID))
+        val retry = checkNotNull(alarms.pendingWake(token, job.id, fromTimer = false))
+        assertNotEquals(original.id, retry.id)
+        val now = System.currentTimeMillis()
+        assertTrue("retry is a short delay", retry.due in (now + 45_000)..(now + 90_000))
+        assertTrue(shadowOf(manager).scheduledAlarms.any { it.triggerAtMs == retry.due })
+        AndroidAlarmScheduler(app).cancel(retry, includeJob = true)
+        makeRetryDue(original.session, System.currentTimeMillis() - 1_000)
+        ticket = checkNotNull(alarms.pendingWake(token, job.id, fromTimer = false))
+        val sawRetryWording = java.util.concurrent.atomic.AtomicBoolean(false)
+        reply = { request ->
+            val wakeText = request.messages.last {
+                it.provenance == MessageProvenance.Observation && "AI alarm" in it.text
+            }.text
+            if ("automatic retry" in wakeText && "earlier alarm" in wakeText) sawRetryWording.set(true)
+            AgentResponse("Retry finished.")
+        }
+        val cold = SessionRunRegistry(app)
+        try {
+            assertFalse(run(runs = cold))
+        } finally { cold.scope.coroutineContext[Job]?.cancelAndJoin() }
+        assertTrue("retry wake must carry plain retry wording", sawRetryWording.get())
+        assertEquals(AlarmPhase.Completed, alarms.read(original.session)?.phase)
+        assertEquals("Retry finished.", db.load(original.session).messages.last().text)
+    }
+
+    @Test fun deadWakeRetryAlarmsAreBoundedAtTwo() = fixture {
+        dispose()
+        val original = ticket.makeDue(db)
+        val wake = original.event(System.currentTimeMillis())
+        val previous = db.load(original.session).messages
+        db.save(previous + wake, interrupted = true, original.session, alarm = original)
+        db.withAlarmDatabase { sql ->
+            val row = checkNotNull(alarmsRunningRowForTest(sql, original.session))
+            val value = kotlinx.serialization.json.Json.encodeToString(AlarmSlot.serializer(),
+                row.copy(phase = AlarmPhase.Claimed, process = "dead-process"))
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?", arrayOf(value, "model-alarm/${original.session}"))
+        }
+        AndroidAlarmScheduler(app).cancel(original)
+        alarms.reconcile()
+        val jobs = app.getSystemService(JobScheduler::class.java)
+        suspend fun pendingRetry() = jobs.allPendingJobs.singleOrNull()
+            ?.let { job -> job.extras.getString(AndroidAlarmScheduler.ID)?.let { token ->
+                alarms.pendingWake(token, job.id, fromTimer = false)?.let { token to it }
+            } }
+        val (firstToken, first) = checkNotNull(pendingRetry()) { "first retry required" }
+        AndroidAlarmScheduler(app).cancel(first, includeJob = true)
+        makeRetryDue(original.session, System.currentTimeMillis() - 1_000)
+        ticket = checkNotNull(alarms.pendingWake(firstToken, first.jobId, fromTimer = false))
+        reply = { throw ProviderError.Timeout() }
+        val firstRun = SessionRunRegistry(app)
+        try { assertFalse(run(runs = firstRun)) } finally { firstRun.scope.coroutineContext[Job]?.cancelAndJoin() }
+        assertEquals(AlarmPhase.Unknown, alarms.read(original.session)?.phase)
+
+        val (secondToken, second) = checkNotNull(pendingRetry()) { "second retry required" }
+        assertNotEquals(first.id, second.id)
+        AndroidAlarmScheduler(app).cancel(second, includeJob = true)
+        makeRetryDue(original.session, System.currentTimeMillis() - 1_000)
+        ticket = checkNotNull(alarms.pendingWake(secondToken, second.jobId, fromTimer = false))
+        val secondRun = SessionRunRegistry(app)
+        try { assertFalse(run(runs = secondRun)) } finally { secondRun.scope.coroutineContext[Job]?.cancelAndJoin() }
+        assertEquals(AlarmPhase.Unknown, alarms.read(original.session)?.phase)
+        assertNull("a third automatic retry must not be armed", jobs.allPendingJobs.singleOrNull())
+        assertNull(pendingRetry())
+    }
+
+    private suspend fun Fixture.makeRetryDue(session: String, due: Long) {
+        db.withAlarmDatabase { sql ->
+            val key = "model-alarm/$session"
+            val text = sql.rawQuery("SELECT value FROM metadata WHERE key=?", arrayOf(key)).use {
+                check(it.moveToFirst()); it.getString(0)
+            }
+            val root = kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject.toMutableMap()
+            val retry = root["retry"]?.jsonObject?.toMutableMap() ?: error("missing retry ticket")
+            retry["due"] = kotlinx.serialization.json.JsonPrimitive(due)
+            root["retry"] = kotlinx.serialization.json.JsonObject(retry)
+            sql.execSQL("UPDATE metadata SET value=? WHERE key=?",
+                arrayOf(kotlinx.serialization.json.JsonObject(root).toString(), key))
         }
     }
 
