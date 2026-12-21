@@ -41,7 +41,7 @@ class NoDumbingBrowserFindJiTTest {
 
     @Test fun browserFindReportsTotalAndLimited() = runBlocking {
         val app: Application = RuntimeEnvironment.getApplication()
-        val session = BrowserSession(app, models = null).also { this.session = it }
+        val session = BrowserSession(app, models = null).also { this@NoDumbingBrowserFindJiTTest.session = it }
         val text = "needle ".repeat(12)
         val view = object : WebView(app) {
             override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {

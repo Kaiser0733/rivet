@@ -2,10 +2,11 @@ package com.kaiser.rivet.chat
 
 import android.app.Application
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
-import com.kaiser.rivet.provider.AgentResponse
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
@@ -82,8 +83,7 @@ class NoDumbingRecallRouteJiTTest {
 
         assertEquals("From the archive: juniper.", state.messages.last().text)
         val main = provider.requests.firstOrNull {
-            it.purpose != RequestPurpose.Archive && it.purpose != RequestPurpose.Title &&
-                it.tools.isNotEmpty()
+            it.purpose == RequestPurpose.Conversation && it.tools.isNotEmpty()
         }
         assertNotNull("The coding model must receive the recall request", main)
         assertTrue(main!!.messages.any { it.text.contains("juniper") && it.text.contains("Historical archive") })
