@@ -1,25 +1,141 @@
 package com.kaiser.rivet.agent
 
+import android.content.Context
 import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.TextSnapshot
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
+import com.kaiser.rivet.workspace.WorkspaceText
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+
+enum class LegacyMigration { None, Migrated, Failed }
 
 /**
- * Reads project memory, legacy goals, and run journals through SAF.
+ * Project memory, goal migration, and run journals. Memory and goals are app-private;
+ * the workspace keeps only skills, configuration, and run journals.
  */
-class ProjectStateFiles(private val workspace: SafWorkspace) {
-    suspend fun loadLegacyGoal(fallbackSession: String? = null): GoalDocument? = read(GoalDocument.PATH)?.let {
+class ProjectStateFiles internal constructor(
+    private val workspace: SafWorkspace,
+    private val store: ProjectPrivateStore,
+) {
+    constructor(workspace: SafWorkspace, context: Context) : this(workspace, ProjectPrivateStore(context))
+    constructor(workspace: SafWorkspace) : this(workspace, ProjectPrivateStore(contextFor(workspace)))
+
+    private val workspaceId = workspace.tree.toString()
+
+    suspend fun migrateLegacy(): LegacyMigration = withContext(Dispatchers.IO) {
+        ProjectPrivateStore.lock.withLock { migrateLegacyLocked() }
+    }
+
+    private suspend fun migrateLegacyLocked(): LegacyMigration {
+        val privateMemory = try { store.readMemory(workspaceId) }
+        catch (e: CancellationException) { throw e } catch (_: Exception) { return LegacyMigration.Failed }
+        val privateGoal = try { store.readGoal(workspaceId) }
+        catch (e: CancellationException) { throw e } catch (_: Exception) { return LegacyMigration.Failed }
+        val legacyMemory: String?
+        val legacyGoal: String?
+        try {
+            legacyMemory = readLegacy(MemoryFormat.PATH)
+            legacyGoal = readLegacy(GoalDocument.PATH)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return LegacyMigration.Failed }
+        if (legacyMemory == null && legacyGoal == null) return LegacyMigration.None
+        val goalToWrite = if (legacyGoal != null && privateGoal == null) {
+            try { GoalDocument.parse(legacyGoal) } catch (_: Exception) { null } ?: return LegacyMigration.Failed
+        } else null
+        try {
+            if (legacyMemory != null && privateMemory == null) store.writeMemory(workspaceId, legacyMemory)
+            if (goalToWrite != null) store.writeGoal(workspaceId, goalToWrite)
+            if (legacyMemory != null) {
+                val expected = privateMemory ?: legacyMemory
+                if (store.readMemory(workspaceId) != expected) return LegacyMigration.Failed
+            }
+            if (legacyGoal != null) {
+                val expected = privateGoal ?: goalToWrite
+                if (store.readGoal(workspaceId) != expected) return LegacyMigration.Failed
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return LegacyMigration.Failed }
+        try {
+            deleteLegacyIfPresent(MemoryFormat.PATH)
+            deleteLegacyIfPresent(GoalDocument.PATH)
+            removeEmptyRivetDirectory()
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return LegacyMigration.Failed }
+        return LegacyMigration.Migrated
+    }
+
+    private suspend fun readLegacy(relative: String): String? = try {
+        workspace.readTextFile(WorkspacePath.parse(relative)).text
+    } catch (e: WorkspaceFailure) {
+        if (e.reason == WorkspaceFailure.Reason.MISSING) null else throw e
+    }
+
+    private suspend fun deleteLegacyIfPresent(relative: String) {
+        try {
+            workspace.delete(WorkspacePath.parse(relative))
+        } catch (e: WorkspaceFailure) {
+            if (e.reason != WorkspaceFailure.Reason.MISSING) throw e
+        }
+    }
+
+    private suspend fun removeEmptyRivetDirectory() {
+        val path = WorkspacePath.parse(".rivet")
+        val entries = try { workspace.listDirectory(path) } catch (e: WorkspaceFailure) {
+            if (e.reason == WorkspaceFailure.Reason.MISSING) return else throw e
+        }
+        if (entries.isEmpty()) {
+            try { workspace.delete(path) } catch (e: WorkspaceFailure) {
+                if (e.reason != WorkspaceFailure.Reason.MISSING) throw e
+            }
+        }
+    }
+
+    suspend fun loadLegacyGoal(fallbackSession: String? = null): GoalDocument? = readLegacy(GoalDocument.PATH)?.let {
         try { GoalDocument.parse(it, fallbackSession) } catch (_: Exception) { null }
     }
 
-    suspend fun loadMemory(): String = read(MemoryFormat.PATH).orEmpty()
-
-    suspend fun saveMemory(markdown: String) {
-        write(MemoryFormat.PATH, if (markdown.isBlank()) "" else markdown)
+    suspend fun loadMemory(): String {
+        val migration = migrateLegacy()
+        val stored = try {
+            ProjectPrivateStore.lock.withLock { store.readMemory(workspaceId) }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        if (migration == LegacyMigration.Failed && stored == null) {
+            val legacy = try { readLegacy(MemoryFormat.PATH) }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            if (legacy != null) return legacy
+        }
+        return stored.orEmpty()
     }
 
-    internal suspend fun memorySnapshot(): TextSnapshot? = snapshot(WorkspacePath.parse(MemoryFormat.PATH))
+    suspend fun saveMemory(markdown: String) {
+        migrateLegacy()
+        try {
+            ProjectPrivateStore.lock.withLock { store.writeMemory(workspaceId, if (markdown.isBlank()) "" else markdown) }
+        } catch (e: CancellationException) { throw e } catch (e: IOException) {
+            throw WorkspaceFailure(WorkspaceFailure.Reason.PROVIDER)
+        }
+    }
+
+    internal suspend fun memorySnapshot(): TextSnapshot? {
+        val migration = migrateLegacy()
+        val stored = try {
+            ProjectPrivateStore.lock.withLock { store.readMemory(workspaceId) }
+        } catch (e: CancellationException) { throw e } catch (e: IOException) {
+            throw WorkspaceFailure(WorkspaceFailure.Reason.PROVIDER)
+        }
+        val text = stored ?: if (migration == LegacyMigration.Failed) {
+            try { readLegacy(MemoryFormat.PATH) }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        } else null
+        return text?.let(::snapshotOf)
+    }
+
+    private fun snapshotOf(text: String): TextSnapshot {
+        val bytes = text.toByteArray()
+        return TextSnapshot(WorkspacePath.parse(MemoryFormat.PATH), text, WorkspaceText.sha256(bytes), bytes.size.toLong(), null)
+    }
 
     suspend fun appendMemory(facts: List<String>): MemoryFormat.Append =
         appendMemory(facts, expected = null, requireRevision = false)
@@ -27,31 +143,40 @@ class ProjectStateFiles(private val workspace: SafWorkspace) {
     internal suspend fun appendMemory(
         facts: List<String>, expected: String?, requireRevision: Boolean = true,
     ): MemoryFormat.Append {
-        val path = WorkspacePath.parse(MemoryFormat.PATH)
-        val existing = snapshot(path)
-        if (requireRevision && existing?.sha256 != expected) {
-            throw WorkspaceFailure(WorkspaceFailure.Reason.CONFLICT)
+        val migration = migrateLegacy()
+        val legacyFallback = if (migration == LegacyMigration.Failed) {
+            try { readLegacy(MemoryFormat.PATH) }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        } else null
+        try {
+            return ProjectPrivateStore.lock.withLock {
+                val stored = store.readMemory(workspaceId)
+                val existing = stored?.let(::snapshotOf) ?: legacyFallback?.let(::snapshotOf)
+                if (requireRevision && existing?.sha256 != expected) {
+                    throw WorkspaceFailure(WorkspaceFailure.Reason.CONFLICT)
+                }
+                val known = MemoryFormat.facts(existing?.text.orEmpty()).toSet()
+                val fresh = facts.map { it.replace(Regex("\\s+"), " ").trim() }.filterNot { it in known }.distinct()
+                if (fresh.isEmpty() && facts.isNotEmpty() && existing != null) {
+                    return@withLock MemoryFormat.Append.Saved(existing.text, known.size, MemoryFormat.needsGardening(existing.text))
+                }
+                val previous = existing?.text.orEmpty()
+                val validated = MemoryFormat.append(previous, fresh)
+                val result = if (validated is MemoryFormat.Append.Saved && previous.isNotBlank()) {
+                    val updated = previous + (if (previous.endsWith("\n")) "" else "\n") +
+                        fresh.joinToString("") { "- $it\n" }
+                    MemoryFormat.Append.Saved(updated, MemoryFormat.lineCount(updated), MemoryFormat.needsGardening(updated))
+                } else validated
+                if (result is MemoryFormat.Append.Saved) {
+                    requireCurrentAction()
+                    markActionDispatched()
+                    store.writeMemory(workspaceId, result.markdown)
+                }
+                result
+            }
+        } catch (e: CancellationException) { throw e } catch (e: WorkspaceFailure) { throw e } catch (e: IOException) {
+            throw WorkspaceFailure(WorkspaceFailure.Reason.PROVIDER)
         }
-        val known = MemoryFormat.facts(existing?.text.orEmpty()).toSet()
-        val fresh = facts.map { it.replace(Regex("\\s+"), " ").trim() }.filterNot { it in known }.distinct()
-        if (fresh.isEmpty() && facts.isNotEmpty() && existing != null) {
-            return MemoryFormat.Append.Saved(existing.text, known.size, MemoryFormat.needsGardening(existing.text))
-        }
-        val previous = existing?.text.orEmpty()
-        val validated = MemoryFormat.append(previous, fresh)
-        val result = if (validated is MemoryFormat.Append.Saved && previous.isNotBlank()) {
-            // Append rather than rebuild: an independent editor's prose, order and old notes are theirs.
-            val updated = previous + (if (previous.endsWith("\n")) "" else "\n") +
-                fresh.joinToString("") { "- $it\n" }
-            MemoryFormat.Append.Saved(updated, MemoryFormat.lineCount(updated), MemoryFormat.needsGardening(updated))
-        } else validated
-        if (result is MemoryFormat.Append.Saved) {
-            requireCurrentAction()
-            markActionDispatched()
-            ensureParents(path.parent(), memoryWrite = true)
-            write(path, result.markdown, existing, memoryWrite = true)
-        }
-        return result
     }
 
     suspend fun read(relative: String): String? {
@@ -132,5 +257,10 @@ class ProjectStateFiles(private val workspace: SafWorkspace) {
                 workspace.createDirectory(current)
             }
         }
+    }
+
+    private companion object {
+        fun contextFor(workspace: SafWorkspace): Context =
+            workspace.contextOrNull() ?: error("Project state needs an application context")
     }
 }

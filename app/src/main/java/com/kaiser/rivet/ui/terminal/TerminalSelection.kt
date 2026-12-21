@@ -1,135 +1,165 @@
 package com.kaiser.rivet.ui.terminal
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.TextToolbar
-import androidx.compose.ui.platform.TextToolbarStatus
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
+import com.termux.terminal.TerminalBuffer
 
-private data class TerminalSelectionMenu(
-    val rect: Rect,
-    val copy: (() -> Unit)?,
-    val selectAll: (() -> Unit)?,
+internal data class TerminalTextPosition(val row: Int, val column: Int) :
+    Comparable<TerminalTextPosition> {
+    override fun compareTo(other: TerminalTextPosition): Int =
+        compareValuesBy(this, other, TerminalTextPosition::row, TerminalTextPosition::column)
+}
+
+internal data class TerminalTextSelection(
+    val start: TerminalTextPosition,
+    val end: TerminalTextPosition,
 )
 
-/**
- * Minimal selection toolbar for terminal output. Compose still owns the selection
- * handles; this draws only the actions the terminal needs (Copy, Select all) in the
- * existing terminal palette, so selection never depends on a platform ActionMode.
- */
+internal fun TerminalTextSelection.columnsOn(row: Int, columns: Int): IntRange? {
+    if (row < start.row || row > end.row || columns <= 0) return null
+    val first = (if (row == start.row) start.column else 0).coerceIn(0, columns - 1)
+    val last = (if (row == end.row) end.column else columns - 1).coerceIn(0, columns - 1)
+    return if (first <= last) first..last else null
+}
+
+internal fun terminalSelectionDrag(
+    anchorRow: Int,
+    wordRange: IntRange,
+    pointer: TerminalTextPosition,
+): TerminalTextSelection {
+    val wordStart = TerminalTextPosition(anchorRow, wordRange.first)
+    val wordEnd = TerminalTextPosition(anchorRow, wordRange.last)
+    return when {
+        pointer.row == anchorRow && pointer.column in wordRange ->
+            TerminalTextSelection(wordStart, wordEnd)
+        pointer >= wordEnd -> TerminalTextSelection(wordStart, pointer)
+        else -> TerminalTextSelection(pointer, wordEnd)
+    }
+}
+
+internal fun TerminalBuffer.wordColumnRange(
+    externalRow: Int,
+    column: Int,
+    columns: Int,
+): IntRange {
+    val clamped = column.coerceIn(0, columns - 1)
+    val row = getLine(externalRow)
+    if (!isWordCell(row.getCellText(clamped))) return clamped..clamped
+    var first = clamped
+    while (first > 0 && isWordCell(row.getCellText(first - 1))) first--
+    var last = clamped
+    while (last + 1 < columns && isWordCell(row.getCellText(last + 1))) last++
+    return first..last
+}
+
+private fun isWordCell(text: String): Boolean =
+    text.isEmpty() || text.any { !it.isWhitespace() }
+
+internal fun TerminalBuffer.selectAllSelection(columns: Int): TerminalTextSelection? {
+    if (columns <= 0 || activeRows <= 0) return null
+    val transcript = activeTranscriptRows
+    val firstRow = -transcript
+    val lastRow = activeRows - transcript - 1
+    var top: TerminalTextPosition? = null
+    var bottom: TerminalTextPosition? = null
+    for (index in 0 until activeRows) {
+        val row = getLine((index - transcript).coerceIn(firstRow, lastRow))
+        var lastColumn = -1
+        for (column in 0 until columns) {
+            if (row.getCellText(column).any { !it.isWhitespace() }) lastColumn = column
+        }
+        if (lastColumn >= 0) {
+            if (top == null) top = TerminalTextPosition(index, 0)
+            bottom = TerminalTextPosition(index, lastColumn)
+        }
+    }
+    val start = top ?: return null
+    val end = bottom ?: return null
+    return TerminalTextSelection(start, end)
+}
+
+internal fun TerminalBuffer.selectedText(
+    selection: TerminalTextSelection,
+    columns: Int,
+): String {
+    if (columns <= 0 || activeRows <= 0) return ""
+    val transcript = activeTranscriptRows
+    val firstRow = -transcript
+    val lastRow = activeRows - transcript - 1
+    if (lastRow < firstRow) return ""
+    val top = selection.start.row.coerceIn(0, activeRows - 1)
+    val bottom = selection.end.row.coerceIn(top, activeRows - 1)
+    val text = StringBuilder()
+    for (index in top..bottom) {
+        if (index > top) text.append('\n')
+        val row = getLine((index - transcript).coerceIn(firstRow, lastRow))
+        val firstColumn = if (index == top) {
+            selection.start.column.coerceIn(0, columns - 1)
+        } else {
+            0
+        }
+        val lastColumn = if (index == bottom) {
+            selection.end.column.coerceIn(0, columns - 1)
+        } else {
+            columns - 1
+        }
+        val line = StringBuilder()
+        for (column in firstColumn..lastColumn) line.append(row.getCellText(column))
+        while (line.isNotEmpty() && line.last() == ' ') line.setLength(line.length - 1)
+        text.append(line)
+    }
+    return text.toString()
+}
+
 @Composable
-internal fun TerminalSelectionToolbar(content: @Composable () -> Unit) {
-    var menu by remember { mutableStateOf<TerminalSelectionMenu?>(null) }
-    val toolbar = remember {
-        object : TextToolbar {
-            override val status: TextToolbarStatus
-                get() = if (menu == null) TextToolbarStatus.Hidden else TextToolbarStatus.Shown
-
-            override fun showMenu(
-                rect: Rect,
-                onCopyRequested: (() -> Unit)?,
-                onPasteRequested: (() -> Unit)?,
-                onCutRequested: (() -> Unit)?,
-                onSelectAllRequested: (() -> Unit)?,
+internal fun TerminalSelectionBar(
+    onSelectAll: () -> Unit,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = TerminalMenuSurface,
+        border = BorderStroke(1.dp, TerminalMenuLine),
+        shadowElevation = 6.dp,
+    ) {
+        Row {
+            TextButton(
+                onClick = onSelectAll,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             ) {
-                menu = if (onCopyRequested == null && onSelectAllRequested == null) null
-                else TerminalSelectionMenu(rect, onCopyRequested, onSelectAllRequested)
+                Text(
+                    "Select all",
+                    color = TerminalMenuInk,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
-
-            override fun hide() {
-                menu = null
-            }
-        }
-    }
-    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
-        Box(Modifier.fillMaxSize()) {
-            content()
-            menu?.let { shown ->
-                val provider = remember(shown.rect) { TerminalSelectionPosition(shown.rect) }
-                Popup(
-                    popupPositionProvider = provider,
-                    properties = PopupProperties(focusable = false, dismissOnClickOutside = true, dismissOnBackPress = true),
-                    onDismissRequest = { menu = null },
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = TerminalMenuSurface,
-                        border = BorderStroke(1.dp, TerminalMenuLine),
-                        shadowElevation = 6.dp,
-                    ) {
-                        Row {
-                            shown.selectAll?.let { selectAll ->
-                                TextButton(
-                                    onClick = { selectAll() },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                ) {
-                                    Text("Select all", color = TerminalMenuInk,
-                                        style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                            shown.copy?.let { copy ->
-                                TextButton(
-                                    onClick = {
-                                        copy()
-                                        menu = null
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                ) {
-                                    Text("Copy", color = TerminalMenuInk,
-                                        style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        }
-                    }
-                }
+            TextButton(
+                onClick = onCopy,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    "Copy",
+                    color = TerminalMenuInk,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
         }
     }
 }
 
-private class TerminalSelectionPosition(private val rect: Rect) : PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize,
-    ): IntOffset {
-        val gap = 8
-        val above = rect.top.toInt() - popupContentSize.height - gap
-        val below = rect.bottom.toInt() + gap
-        val y = if (below + popupContentSize.height <= windowSize.height) below else above
-        val x = (rect.left + (rect.width - popupContentSize.width) / 2f).toInt()
-        return IntOffset(
-            x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
-            y.coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)),
-        )
-    }
-}
+internal val TerminalSelectionColor = Color(0xFF33415C)
 
 private val TerminalMenuSurface = Color(0xFF17171A)
 private val TerminalMenuLine = Color(0xFF2A2A2E)

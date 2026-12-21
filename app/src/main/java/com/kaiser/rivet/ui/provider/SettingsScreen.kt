@@ -478,7 +478,7 @@ private fun MemoryDetail(
                 Spacer(Modifier.height(16.dp))
                 SectionListItem(R.drawable.ic_processes, "Permissions & spending", "", onOpenAgent, true)
                 UtilityFold(R.drawable.ic_memory, "How memory works") {
-                    Text("Stored in .rivet/memory.md and covered by project checkpoints. AGENTS.md takes priority when they disagree.")
+                    Text("Stored in Rivet's private app storage for this project and covered by project checkpoints. AGENTS.md takes priority when they disagree.")
                     Text("Rivet saves durable facts here when it learns something worth keeping.")
                 }
                 UtilityFold(R.drawable.ic_models, "How compaction works") {

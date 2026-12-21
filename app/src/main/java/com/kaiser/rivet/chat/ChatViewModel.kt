@@ -67,6 +67,7 @@ import com.kaiser.rivet.agent.MovedProjectHistory
 import com.kaiser.rivet.agent.GoalCommand
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.LegacyMigration
 import com.kaiser.rivet.agent.GoalCreated
 import com.kaiser.rivet.agent.GoalEditKey
 import com.kaiser.rivet.agent.GoalRoundDecision
@@ -445,7 +446,7 @@ class ChatViewModel internal constructor(
             runCatching {
                 val restored = com.kaiser.rivet.agent.SafAgentWorkspace(
                     com.kaiser.rivet.workspace.SafWorkspace(
-                        getApplication<Application>().contentResolver, android.net.Uri.parse(ws)))
+                        getApplication<Application>().contentResolver, android.net.Uri.parse(ws), getApplication()))
                 runCatching { restored.createDirectory(directory) }
                 val created = restored.createFile(path)
                 val hash = created.sha256 ?: restored.read(created.path).sha256
@@ -1462,6 +1463,8 @@ class ChatViewModel internal constructor(
         val journal = workspace?.let { workspaceRunJournal(it.tree.toString(), requireNotNull(files)) }
         projectState = files
         runJournal = journal
+        val migration = try { files?.migrateLegacy() ?: LegacyMigration.None }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { LegacyMigration.Failed }
         fun ownsProject() = selectedState === owner && owner.value.currentSessionId == sessionId &&
             owner.value.projectIdentity == identity && owner.runJournal === journal
         val storedProjectGoal = try { readProjectGoal(identity, files) }
@@ -1515,6 +1518,11 @@ class ChatViewModel internal constructor(
                 memoryLines = MemoryFormat.facts(memoryMarkdown),
                 run = visibleRun,
                 runRecovery = recovery,
+                notice = when (migration) {
+                    LegacyMigration.Migrated -> "Moved Rivet's memory for this project into app storage."
+                    LegacyMigration.Failed -> "Rivet couldn't move project memory into app storage. The old files were left in place."
+                    LegacyMigration.None -> it.notice
+                },
                 interruptedTurn = (!obsoletePause && it.interruptedTurn) || recovery != null)
         }
         if (workspace != null) selectedState.refreshRunCheckpoints()

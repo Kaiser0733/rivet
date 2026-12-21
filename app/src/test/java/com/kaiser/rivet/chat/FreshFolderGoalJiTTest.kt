@@ -187,14 +187,19 @@ class FreshFolderGoalJiTTest {
         val legacy = "# Goal\n$objective\n\n## State\nactive"
         files.write(GoalDocument.PATH, legacy)
         val note = "Loaded the workspace memory fixture."
-        files.saveMemory(MemoryFormat.render(listOf(note)))
+        files.write(MemoryFormat.PATH, MemoryFormat.render(listOf(note)))
         val vm = viewModel()
         val selected = vm.waitFor { it.ready && !it.projectLoading &&
             it.currentSessionId == fresh && it.projectIdentity == tree.toString() && note in it.memoryLines }
         assertTrue(selected.messages.isEmpty())
         assertNull("Opening the workspace must not claim an ownerless goal", selected.goal)
+        assertEquals("Moved Rivet's memory for this project into app storage.", selected.notice)
         assertEquals(0, calls.size)
+        assertNull("legacy goal must move out of the workspace", files.read(GoalDocument.PATH))
+        assertNull("memory must stay out of the workspace", files.read(MemoryFormat.PATH))
+        val migrated = SessionGoalStore(app).loadProject(tree.toString()) { null }
+        assertEquals(objective, migrated?.text)
+        assertNull(migrated?.sessionId)
         vm.sendProbe()
-        assertEquals(legacy, files.read(GoalDocument.PATH))
     }
 }

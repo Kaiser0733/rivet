@@ -23,8 +23,10 @@ import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -83,9 +85,11 @@ class RunSpendFooterUiTest {
             compose.onNodeWithText(expected).assertIsDisplayed()
             if (expected.startsWith("Known subtotal")) compose.onNodeWithText("Estimated run cost $0.0017").assertDoesNotExist()
         } finally {
-            chat.viewModelScope.cancel()
-            chat.runRegistry.scope.cancel()
-            providers.viewModelScope.cancel()
+            runBlocking {
+                listOf(chat.viewModelScope, chat.runRegistry.scope, providers.viewModelScope).forEach {
+                    it.coroutineContext[Job]?.cancelAndJoin()
+                }
+            }
         }
     }
 
@@ -139,9 +143,11 @@ class RunSpendFooterUiTest {
             runBlocking { store.clear(id) }
             expect("Cache 100%", false)
         } finally {
-            chat.viewModelScope.cancel()
-            chat.runRegistry.scope.cancel()
-            providers.viewModelScope.cancel()
+            runBlocking {
+                listOf(chat.viewModelScope, chat.runRegistry.scope, providers.viewModelScope).forEach {
+                    it.coroutineContext[Job]?.cancelAndJoin()
+                }
+            }
         }
     }
 
