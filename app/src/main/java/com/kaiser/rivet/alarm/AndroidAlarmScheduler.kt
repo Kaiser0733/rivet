@@ -32,6 +32,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal fun Context.exactAlarmAccessAllowed(): Boolean = runCatching {
+    Build.VERSION.SDK_INT < 31 || getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+}.getOrDefault(false)
+
 internal class AndroidAlarmScheduler(private val context: Context) : AlarmScheduler {
     private val jobs get() = context.getSystemService(JobScheduler::class.java)
     private val alarms get() = context.getSystemService(AlarmManager::class.java)
@@ -57,9 +61,7 @@ internal class AndroidAlarmScheduler(private val context: Context) : AlarmSchedu
         }
     }
 
-    private fun canScheduleExact() = runCatching {
-        Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
-    }.getOrDefault(false)
+    private fun canScheduleExact() = context.exactAlarmAccessAllowed()
 
     private fun job(ticket: AlarmTicket) =
         JobInfo.Builder(ticket.jobId, ComponentName(context, ModelAlarmJob::class.java))

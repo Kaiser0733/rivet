@@ -18,10 +18,13 @@ import kotlinx.serialization.json.JsonPrimitive
 
 internal const val ALARM_CONTEXT = "model_alarm"
 internal const val DAY = 86_400_000L
+internal const val MAX_WAKE_RETRIES = 2
+internal const val WAKE_RETRY_DELAY_MS = 60_000L
 private const val NOTE = "Model's own note: "
 private const val LANDED = "Landed at: "
+private const val RETRY_PREFIX = "This is automatic retry"
 
-internal data class AlarmBubble(val time: String?, val text: String)
+internal data class AlarmBubble(val time: String?, val text: String, val retry: Boolean = false)
 
 internal fun AgentMessage.alarmBubble(): AlarmBubble? {
     val event = validatedContext()?.takeIf { it.kind == ALARM_CONTEXT } ?: return null
@@ -31,7 +34,7 @@ internal fun AgentMessage.alarmBubble(): AlarmBubble? {
         ?.removePrefix(LANDED)?.toLongOrNull()?.let {
             Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
         }
-    return AlarmBubble(time, text)
+    return AlarmBubble(time, text, event.content.lineSequence().any { it.startsWith(RETRY_PREFIX) })
 }
 
 @Serializable
@@ -57,6 +60,8 @@ internal data class AlarmTicket(
     val round: Int?,
     val probe: Boolean = false,
     val id: String = UUID.randomUUID().toString(),
+    val retryOf: String? = null,
+    val retryAttempt: Int = 0,
 ) {
     val session get() = permit.session
     val jobId get() = alarmJobId(id)
@@ -65,9 +70,11 @@ internal data class AlarmTicket(
 
     fun event(at: Long, previousInterrupted: Boolean = false): AgentMessage {
         val delay = ((at - due) / 1000).coerceAtLeast(0)
-        val history = if (previousInterrupted)
-            "A previous alarm wake was interrupted before its reply was saved. Its earlier work may be half-done; check before repeating it.\n"
-        else ""
+        val history = when {
+            retryAttempt > 0 -> "$RETRY_PREFIX $retryAttempt of the earlier alarm. Its earlier work may be half-done; check what already happened before repeating it.\n"
+            previousInterrupted -> "A previous alarm wake was interrupted before its reply was saved. Its earlier work may be half-done; check before repeating it.\n"
+            else -> ""
+        }
         val text = "AI alarm · $timeLabel · ${delay}s late\n$LANDED$at\n" + history +
             "Tools and approval modes are the same as a normal turn.\n" +
             "$NOTE${JsonPrimitive(message)}"
@@ -102,11 +109,14 @@ internal data class AlarmSlot(
     val successor: AlarmTicket? = null,
     val successorReceipt: AlarmReceipt = AlarmReceipt(),
     val recoveries: List<AlarmRecovery> = emptyList(),
+    val retry: AlarmTicket? = null,
+    val retryReceipt: AlarmReceipt = AlarmReceipt(),
+    val retryCount: Int = 0,
 ) {
     val pending get() = ticket?.takeIf { phase == AlarmPhase.Pending }
     val live get() = phase == AlarmPhase.Pending || phase == AlarmPhase.Claimed
-    /** A ticket that is either the slot's pending wake or an armed successor. */
-    fun awaiting(ticket: AlarmTicket) = pending == ticket || successor == ticket
+    /** A ticket that is either the slot's pending wake or an armed successor/retry. */
+    fun awaiting(ticket: AlarmTicket) = pending == ticket || successor == ticket || retry == ticket
 }
 
 internal fun GoalDocument.alarmStamp(): String =

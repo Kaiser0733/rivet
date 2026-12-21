@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import com.kaiser.rivet.R
 import com.kaiser.rivet.chat.SessionRunRegistry
+import com.kaiser.rivet.runtime.ManagedProcesses
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -73,6 +74,7 @@ class AlarmWakeService : Service() {
 
     override fun onDestroy() {
         scope.cancel(AlarmJobStop("service-destroyed"))
+        ManagedProcesses.forApplication(application).releaseTurnWakeLock()
         super.onDestroy()
     }
 

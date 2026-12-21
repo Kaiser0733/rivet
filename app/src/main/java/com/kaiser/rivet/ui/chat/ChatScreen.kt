@@ -1,6 +1,7 @@
 package com.kaiser.rivet.ui.chat
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import com.kaiser.rivet.chat.ContextMeterReading
 import androidx.compose.ui.input.key.Key
@@ -22,6 +23,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.kaiser.rivet.ui.panelEntry
 import com.kaiser.rivet.ui.rivetMotionSpec
 import androidx.compose.ui.draw.clipToBounds
@@ -123,6 +127,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -209,6 +214,15 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                onOpenWorker: ((String) -> Unit)? = null,
                onOpenChess: () -> Unit = {}) {
     val state by chatViewModel.uiState.collectAsState()
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    DisposableEffect(lifecycle, chatViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) chatViewModel.refreshAlarmExactPrompt()
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+    LaunchedEffect(chatViewModel, state.currentSessionId) { chatViewModel.refreshAlarmExactPrompt() }
     // The preview pane can retain its content slot across mode changes.
     val liveAutonomy by rememberUpdatedState(autonomyMode)
     var currentStateOpen by remember(state.currentSessionId, state.currentSessionWorkspaceId, state.projectIdentity) {
@@ -505,6 +519,19 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                     Text("$runningWorkers workers still running. Open a worker to see its progress or stop it.",
                         Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.bodySmall)
+                }
+                if (state.alarmExactPrompt) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Exact alarms aren't allowed. Android may run this alarm late.",
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                    Uri.fromParts("package", context.packageName, null)))
+                            } catch (_: Exception) { }
+                        }) { Text("Allow exact alarms") }
+                    }
                 }
                 if (state.batteryAsk) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -1566,8 +1593,14 @@ internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messag
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (alarm != null) {
-                            Text(alarm.time?.let { "Alarm · $it" } ?: "Alarm",
+                            Text(alarm.time?.let { if (alarm.retry) "Alarm retry · $it" else "Alarm · $it" }
+                                ?: if (alarm.retry) "Alarm retry" else "Alarm",
                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            if (alarm.retry) {
+                                Text("Retry of an earlier alarm.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             Text(displaySafeText(alarm.text), style = MaterialTheme.typography.bodyMedium)
                         } else if (display.text.isNotBlank()) Text(display.text, style = MaterialTheme.typography.bodyMedium)
                         display.videos.forEach { VideoAttachmentContent(it, Modifier.fillMaxWidth()) }

@@ -23,7 +23,7 @@ internal class AlarmTool(
     private val round: Int?,
     private val alarms: AlarmStore,
     private val secrets: List<String>,
-    private val onArmed: () -> Unit = {},
+    private val onArmed: suspend () -> Unit = {},
     private val wake: AlarmTicket? = null,
     private val current: suspend () -> Boolean,
 ) {
@@ -123,9 +123,12 @@ internal class AlarmTool(
                 val reason = if (wake == null) alarms.armFromTurn(ticket, saved) else alarms.stageSuccessor(wake, ticket)
                 if (reason != null) reply(reason)
                 else {
-                    if (wake != null) return@PreparedAgentTool AgentToolResult(call.id, call.name,
-                        "Next alarm ${ticket.id} saved for ${ticket.timeLabel}. It will fire at its scheduled time even if this wake is interrupted.",
-                        summary = "Next alarm saved")
+                    if (wake != null) {
+                        onArmed()
+                        return@PreparedAgentTool AgentToolResult(call.id, call.name,
+                            "Next alarm ${ticket.id} saved for ${ticket.timeLabel}. It will fire at its scheduled time even if this wake is interrupted.",
+                            summary = "Next alarm saved")
+                    }
                     onArmed()
                     val delivery = alarms.read(permit.session)?.takeIf { it.ticket == ticket }?.receipt?.signal
                     AgentToolResult(call.id, call.name,

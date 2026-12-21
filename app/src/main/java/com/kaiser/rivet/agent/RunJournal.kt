@@ -402,6 +402,16 @@ internal class ScopedActionReceipts private constructor(
             return ScopedActionReceipts(journal, record)
         }
 
+        suspend fun openAlarmRetry(journal: RunJournal, sessionId: String, turnAnchor: String?): ScopedActionReceipts {
+            val prior = if (turnAnchor != null) journal.loadForDispatch(COORDINATOR)?.takeIf {
+                it.sessionId == sessionId && it.turnAnchor == turnAnchor &&
+                    it.ownsActionJournal && !it.importedForDisplay
+            } else null
+            val record = prior ?: RunMachine.begin(COORDINATOR, null, "Local action receipts", sessionId = sessionId)
+                .copy(turnAnchor = turnAnchor, ownsActionJournal = true)
+            return ScopedActionReceipts(journal, record)
+        }
+
         suspend fun open(journal: RunJournal, id: String, sessionId: String, resuming: Boolean): ScopedActionReceipts {
             val prior = if (resuming) journal.loadForDispatch(id) else null
             if (prior != null) check(prior.sessionId == sessionId && !prior.importedForDisplay)

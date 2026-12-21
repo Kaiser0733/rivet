@@ -72,6 +72,7 @@ RELEASE_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/re
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <application>
         <service android:name=".alarm.ModelAlarmJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
@@ -255,7 +256,7 @@ class RuntimeManifestTest(unittest.TestCase):
                 'foregroundServiceType="dataSync"'))
         with self.assertRaisesRegex(AssertionError, "unexpected release permissions"):
             verify_release_runtime_manifest(RELEASE_MANIFEST.replace("<application>",
-                '<uses-permission android:name="android.permission.WAKE_LOCK" /><application>'))
+                '<uses-permission android:name="android.permission.CAMERA" /><application>'))
 
     def test_debug_apk_allows_locked_down_file_provider(self):
         verify_apk_runtime_manifest(DEBUG_TREE + DEBUG_FILE_PROVIDER, ALLOWED_PERMISSIONS)

@@ -6,7 +6,9 @@ import androidx.compose.ui.test.onNodeWithText
 import com.kaiser.rivet.agent.AgentActivityProjection
 import com.kaiser.rivet.agent.AgentConversationItem
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.AutonomyMode
+import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.alarm.AlarmPermit
@@ -18,6 +20,7 @@ import java.time.format.DateTimeFormatter
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -38,6 +41,20 @@ class AlarmBubbleJiTTest {
         val label = landed.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
         compose.setContent { MessageRow(restored) }
         compose.onNodeWithText("Alarm · $label").assertIsDisplayed()
+        compose.onNodeWithText(note).assertIsDisplayed()
+    }
+
+    @Test fun automaticRetryWakeSaysPlainlyItIsARetryOfTheEarlierAlarm() {
+        val label = landed.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+        val content = "AI alarm · fixture · 0s late\nLanded at: ${landed.toEpochMilli()}\n" +
+            "This is automatic retry 1 of the earlier alarm. Its earlier work may be half-done; " +
+            "check what already happened before repeating it.\n" +
+            "Tools and approval modes are the same as a normal turn.\nModel's own note: " + JsonPrimitive(note)
+        val retry = InternalContext(kind = ALARM_CONTEXT, workspaceId = null, content = content,
+            digest = InternalContext.digest(content)).event()
+        compose.setContent { MessageRow(retry) }
+        compose.onNodeWithText("Alarm retry · $label").assertIsDisplayed()
+        compose.onNodeWithText("Retry of an earlier alarm.").assertIsDisplayed()
         compose.onNodeWithText(note).assertIsDisplayed()
     }
 
