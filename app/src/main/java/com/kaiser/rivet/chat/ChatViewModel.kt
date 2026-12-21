@@ -1746,11 +1746,12 @@ class ChatViewModel internal constructor(
         path: String,
         identity: String?,
         onImageBounds: suspend (Size) -> Unit = {},
+        displayEdge: Int? = null,
     ): FilePreviewResult {
         if (identity == null) return FilePreviewResult.WrongProject
         return try {
             val workspace = previewWorkspace(identity) ?: return FilePreviewResult.WrongProject
-            val content = WorkspaceFilePreview.read(workspace, path) { bounds ->
+            val content = WorkspaceFilePreview.read(workspace, path, displayEdge) { bounds ->
                 if (previewIdentityMatches(identity)) onImageBounds(bounds)
             }
             if (previewIdentityMatches(identity)) content else FilePreviewResult.WrongProject
