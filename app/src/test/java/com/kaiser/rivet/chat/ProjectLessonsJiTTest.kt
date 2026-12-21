@@ -56,7 +56,6 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.parseToJsonElement
 import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -243,10 +242,12 @@ class ProjectLessonsJiTTest {
             else null
         }
 
-    private fun lessonsState(vm: ChatViewModel): Any? =
-        ChatViewModel::class.java.methods.firstOrNull {
+    private fun lessonsState(vm: ChatViewModel): Any? {
+        val flow = ChatViewModel::class.java.methods.firstOrNull {
             it.name.startsWith("getLessonsState") && it.parameterCount == 0
-        }?.invoke(vm)
+        }?.invoke(vm) ?: return null
+        return flow.getter("getValue")
+    }
 
     private fun Any?.getter(name: String): Any? =
         this?.javaClass?.methods?.firstOrNull { it.name == name && it.parameterCount == 0 }?.invoke(this)
@@ -266,7 +267,11 @@ class ProjectLessonsJiTTest {
     private suspend fun prepareLessons(vm: ChatViewModel, workspaceId: String) {
         val method = ChatViewModel::class.java.methods.firstOrNull {
             it.name == "loadLessons" && it.parameterTypes.contentEquals(arrayOf(String::class.java))
-        } ?: fail("loadLessons path is missing").let { return }
+        }
+        if (method == null) {
+            fail("loadLessons path is missing")
+            return
+        }
         method.invoke(vm, workspaceId)
         withTimeout(10_000) {
             while (true) {
@@ -279,7 +284,11 @@ class ProjectLessonsJiTTest {
     }
 
     private fun callConsolidate(vm: ChatViewModel, workspaceId: String) {
-        val method = consolidateMethod() ?: fail("consolidateLessons path is missing")
+        val method = consolidateMethod()
+        if (method == null) {
+            fail("consolidateLessons path is missing")
+            return
+        }
         method.invoke(vm, workspaceId)
     }
 
@@ -492,7 +501,11 @@ class ProjectLessonsJiTTest {
             assertNotNull(state)
             assertNull("Validator must not produce a proposal for: $bad", state.getter("getProposal"))
             assertNotNull("Rejected output must surface a plain error", state.getter("getError"))
-            val approve = approveMethod() ?: fail("approveLessons path is missing")
+            val approve = approveMethod()
+            if (approve == null) {
+                fail("approveLessons path is missing")
+                return@runBlocking
+            }
             approve.invoke(vm, workspaceId)
             delay(20)
             val reread = Json.parseToJsonElement(storeFile.readText()).jsonObject
@@ -713,9 +726,6 @@ class ProjectLessonsJiTTest {
     @Test fun LessonWireDeltaMatchesDeclaredBytes() = runBlocking {
         val (tree, _) = folder("wire")
         val workspaceId = tree.toString()
-        val key = storageKey(workspaceId)
-        val lesson = lessonJson("lesson-1", key, "fixing failing tests",
-            "Run the failing test before editing code.")
         val expectedBlock = "$header\n- When fixing failing tests: Run the failing test before editing code. " +
             "(confidence: high; evidence: sess0001#7)"
         fun normalizeWire(body: String): String = body
@@ -771,7 +781,7 @@ class ProjectLessonsJiTTest {
                     val bodies = List(turns) {
                         requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
                     }.map(::normalizeWire)
-                    val parsed = bodies.map { parseToJsonElement(it).jsonObject }
+                    val parsed = bodies.map { Json.parseToJsonElement(it).jsonObject }
                     val messages = parsed.map { obj ->
                         obj.getValue("messages").jsonArray.map { it.toString() }
                     }
@@ -784,6 +794,7 @@ class ProjectLessonsJiTTest {
             }
         }
 
+        val reported = mutableListOf<String>()
         val off = arm("off", enabled = false, hasLesson = true)
         val emptyOn = arm("empty-on", enabled = true, hasLesson = false)
         assertEquals("Feature off and enabled-empty must be byte-identical to parent",
@@ -796,13 +807,13 @@ class ProjectLessonsJiTTest {
             "emptyOnBytes=${emptyOn.bodies.single().toByteArray().size} " +
             "offDigest=$offDigest estimatedInputTokens=${com.kaiser.rivet.agent.ContextBudget.estimateRequestTokens(off.requests.single())}"
         println("LESSONS-WIRE $offDigest")
-        assertEquals("Pinned parent wire digest", "PARENT_OFF_DIGEST_PLACEHOLDER", offDigest)
+        assertEquals("Pinned parent wire digest", "11ee177e451b0de3169a319294442843033998d1951d2ae36fa03f6d89bef9ab", offDigest)
 
         val on = arm("on", enabled = true, hasLesson = true, turns = 3)
         assertTrue("Feature on adds exactly one message in turn 1",
             on.messages[0].size == off.messages[0].size + 1)
         val addedText = on.messages[0].first { it !in off.messages[0] }
-        val addedContent = parseToJsonElement(addedText).jsonObject.getValue("content").jsonPrimitive.content
+        val addedContent = Json.parseToJsonElement(addedText).jsonObject.getValue("content").jsonPrimitive.content
         assertEquals("Added message must contain the exact declared block", framing + expectedBlock, addedContent)
         assertTrue("Declared block must stay within 1,200 bytes",
             expectedBlock.toByteArray(Charsets.UTF_8).size <= 1200)

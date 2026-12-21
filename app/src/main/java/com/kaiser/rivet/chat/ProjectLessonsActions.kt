@@ -1,6 +1,7 @@
 package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.DurableLessonEvent
 import com.kaiser.rivet.agent.LessonProposal
 import com.kaiser.rivet.agent.LessonStore
@@ -8,7 +9,6 @@ import com.kaiser.rivet.agent.ProjectLessons
 import com.kaiser.rivet.agent.ProjectLessonsValidator
 import com.kaiser.rivet.agent.LessonValidationResult
 import com.kaiser.rivet.provider.AgentRequest
-import com.kaiser.rivet.provider.AgentResponse
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.RequestPurpose
