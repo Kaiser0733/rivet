@@ -48,8 +48,7 @@ internal object BrowserFieldResolver {
           if(!el) return JSON.stringify({error:'not_found'});
           var type=(el.getAttribute('type')||el.type||'text').toLowerCase();
           var ac=(el.getAttribute('autocomplete')||'').toLowerCase();
-          var hint=(el.getAttribute('name')||'')+' '+(el.getAttribute('placeholder')||'')+' '+
-            (el.getAttribute('aria-label')||'')+' '+ac;
+          var hint=fieldText(el)+' '+ac;
           if(type==='password'||type==='hidden'||/one-time-code|cc-|current-password|new-password/.test(ac)||
             /pass(word|cod)|otp|one.?time|card|cvv|cvc|security.?code/i.test(hint))
             return JSON.stringify({error:'sensitive'});

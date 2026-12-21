@@ -27,4 +27,9 @@ class BrowserFieldResolverTest {
         assertTrue(script.contains("placeholder"))
         assertTrue(!script.contains("includeSelector"))
     }
+
+    @Test fun theSensitiveFieldHintUsesTheSameLabelTextAsResolution() {
+        val script = BrowserFieldResolver.script("Password", "secret", includeSelector = false)
+        assertTrue(script.contains("var hint=fieldText(el)+' '+ac;"))
+    }
 }
