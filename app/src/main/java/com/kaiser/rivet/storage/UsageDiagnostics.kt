@@ -18,6 +18,7 @@ fun SessionUsage.diagnostics(): String = buildString {
     count("Total", totalTokens)
     append("\nTitle-generation requests: ").append(titleRequests).append('\n')
     append("\nCompaction requests: ").append(compactionRequests).append('\n')
+    append("Lessons consolidation requests: ").append(lessonsRequests).append('\n')
     append("Compaction requests without reported context input: ").append(compactionUnknownRequests).append('\n')
     count("Compaction input", compaction?.inputTokens)
     count("Compaction output", compaction?.outputTokens)

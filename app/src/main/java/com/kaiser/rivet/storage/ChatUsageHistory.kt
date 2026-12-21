@@ -25,7 +25,8 @@ internal fun cachePercent(read: Long, input: Long): Int? =
 
 private const val COUNTS = "input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens"
 private const val MAIN_TURN = "turn_id NOT LIKE 'title-%' AND turn_id NOT LIKE 'worker-%' " +
-    "AND turn_id NOT LIKE 'archive-%' AND turn_id NOT LIKE 'compaction-%'"
+    "AND turn_id NOT LIKE 'archive-%' AND turn_id NOT LIKE 'compaction-%' " +
+    "AND turn_id NOT LIKE 'lessons-consolidation-%'"
 
 private fun Cursor.count(column: Int): Long? = if (isNull(column)) null else getLong(column).takeIf { it >= 0 }
 
