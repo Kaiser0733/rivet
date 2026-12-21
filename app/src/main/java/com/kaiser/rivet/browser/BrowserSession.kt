@@ -120,6 +120,7 @@ data class BrowserUiState(
     val chatPage: BrowserChatPage? = null,
     val chatBrowserWorking: Boolean = false,
     val chatBrowserError: String? = null,
+    val chatBrowserRetryUrl: String? = null,
     val rendererGeneration: Long = 0,
     val visualScreenshot: String? = null,
     val tier: BrowserTier = BrowserTier.Normal,
@@ -431,6 +432,7 @@ class BrowserSession(
             watchVisible = it.watchVisible && it.watchSessionId == sessionId, watchSessionId = sessionId,
             chatPage = if (it.watchSessionId == sessionId) it.chatPage else null,
             chatBrowserError = if (it.watchSessionId == sessionId) it.chatBrowserError else null,
+            chatBrowserRetryUrl = if (it.watchSessionId == sessionId) it.chatBrowserRetryUrl else null,
             chatBrowserWorking = false) }
     }
 
@@ -443,17 +445,31 @@ class BrowserSession(
             val target = page ?: it.chatPage
             if (!it.agentRunActive || it.watchSessionId == null || target == null) it
             else it.copy(chatPage = target, chatBrowserWorking = true,
-                chatBrowserError = if (page != null) null else it.chatBrowserError)
+                chatBrowserError = if (page != null) null else it.chatBrowserError,
+                chatBrowserRetryUrl = if (page != null) null else it.chatBrowserRetryUrl)
         }
     }
 
-    @Synchronized internal fun finishChatBrowserWork(runId: String?, reason: String? = null, keepError: Boolean = false) {
+    @Synchronized internal fun finishChatBrowserWork(
+        runId: String?,
+        reason: String? = null,
+        keepError: Boolean = false,
+        retryUrl: String? = null,
+        keepRetry: Boolean = false,
+    ) {
         if (runId != null && !uploads.owns(runId)) return
         _state.update { state ->
             if (!state.agentRunActive || state.watchSessionId == null) state
             else state.copy(chatBrowserWorking = false,
                 chatBrowserError = if (keepError) state.chatBrowserError else reason,
-                chatPage = state.chatPage ?: reason?.let { BrowserChatPage(state.url, state.title) })
+                chatBrowserRetryUrl = when {
+                    keepError || keepRetry -> state.chatBrowserRetryUrl
+                    retryUrl != null -> retryUrl
+                    else -> null
+                },
+                chatPage = state.chatPage ?: reason?.let {
+                    BrowserChatPage(retryUrl ?: state.url, state.title)
+                })
         }
     }
 
@@ -868,13 +884,15 @@ class BrowserSession(
             _state.update {
                 if (it.chatPage !== page) it
                 else it.copy(chatPage = BrowserChatPage(result.url, result.title, result.text.orEmpty().take(320)),
-                    chatBrowserWorking = false)
+                    chatBrowserWorking = false, chatBrowserRetryUrl = null)
             }
             return result
         } catch (failure: BrowserFailure) {
             _state.update {
                 if (it.chatPage !== page) it
-                else it.copy(chatBrowserWorking = false, chatBrowserError = browserNoticeCopy(failure.code, failure.message).text)
+                else it.copy(chatBrowserWorking = false,
+                    chatBrowserError = browserNoticeCopy(failure.code, failure.message).text,
+                    chatBrowserRetryUrl = page.url.takeIf { failure.code == "browser_renderer_unavailable" })
             }
             throw failure
         } catch (cancelled: CancellationException) {
@@ -882,6 +900,47 @@ class BrowserSession(
                 if (it.chatPage !== page) it else it.copy(chatPage = null, chatBrowserWorking = false)
             }
             throw cancelled
+        }
+    }
+
+    /**
+     * The card's explicit Try again. Runs a fresh open, not a replay of the failed tool call,
+     * so the run journal's refusal of the old action does not block the user's own retry.
+     */
+    internal fun retryChatBrowser() {
+        val state = _state.value
+        val url = state.chatBrowserRetryUrl?.takeIf { it.isNotBlank() } ?: return
+        if (!backend.current.value.builtIn || state.chatBrowserWorking) return
+        _state.update {
+            if (it.chatBrowserRetryUrl != url) it
+            else it.copy(chatPage = it.chatPage ?: BrowserChatPage(url), chatBrowserWorking = true,
+                chatBrowserError = null, chatBrowserRetryUrl = null)
+        }
+        scope.launch {
+            try {
+                val result = openVisual(url, userInitiated = false,
+                    projectPreview = BrowserAuthGuard.isLoopback(url), agentAction = true)
+                _state.update {
+                    it.copy(chatPage = BrowserChatPage(result.url, result.title,
+                            result.text.orEmpty().take(320)),
+                        chatBrowserWorking = false, chatBrowserError = null, chatBrowserRetryUrl = null)
+                }
+            } catch (failure: BrowserFailure) {
+                val notice = browserNoticeCopy(failure.code, failure.message)
+                _state.update {
+                    it.copy(chatPage = it.chatPage ?: BrowserChatPage(url),
+                        chatBrowserWorking = false, chatBrowserError = notice.text,
+                        chatBrowserRetryUrl = url.takeIf { failure.code == "browser_renderer_unavailable" })
+                }
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(chatBrowserWorking = false) }
+                throw cancelled
+            } catch (_: Exception) {
+                _state.update {
+                    it.copy(chatPage = it.chatPage ?: BrowserChatPage(url), chatBrowserWorking = false,
+                        chatBrowserError = "The browser action could not finish.", chatBrowserRetryUrl = null)
+                }
+            }
         }
     }
 
@@ -2420,7 +2479,7 @@ class BrowserSession(
             if (view === liveRenderer) onDownloadRequested(url, contentDisposition, mime, contentLength)
         }
         rendererFailure = null
-        _state.update { it.copy(rendererVisible = true, chatBrowserError = null) }
+        _state.update { it.copy(rendererVisible = true, chatBrowserError = null, chatBrowserRetryUrl = null) }
         rendererReady?.complete(view)
         lastRendererStart = System.currentTimeMillis()
         lastActivityAt = System.currentTimeMillis()
@@ -3453,9 +3512,13 @@ class BrowserSession(
     private fun failRenderer(failure: BrowserFailure, recovering: Boolean = false) {
         rendererFailure = failure
         val message = if (recovering) null else browserNoticeCopy(failure.code, failure.message).text
-        _state.update { it.copy(pageReady = false, error = message, errorRetry = !recovering,
-            chatBrowserWorking = recovering && it.chatBrowserWorking,
-            chatBrowserError = if (it.chatPage != null) message else null) }
+        _state.update {
+            it.copy(pageReady = false, error = message, errorRetry = !recovering,
+                chatBrowserWorking = recovering && it.chatBrowserWorking,
+                chatBrowserError = if (it.chatPage != null) message else null,
+                chatBrowserRetryUrl = if (!recovering && failure.code == "browser_renderer_unavailable")
+                    it.chatPage?.url else null)
+        }
         rendererEnded.complete(failure)
         rendererReady?.completeExceptionally(failure)
         requestRendererTeardown()

@@ -1,0 +1,41 @@
+# JNI entry points are linked by Java_com_kaiser_rivet_<class>_<method>.
+-keepclasseswithmembernames,includedescriptorclasses class com.kaiser.rivet.local.LlamaBridge {
+    native <methods>;
+}
+-keepclasseswithmembernames,includedescriptorclasses class com.kaiser.rivet.runtime.CommandNative {
+    native <methods>;
+}
+-keepclasseswithmembernames,includedescriptorclasses class com.termux.terminal.JNI {
+    native <methods>;
+}
+
+# LlamaBridge.nativeGenerate calls this method through JNI GetMethodID.
+-keepclassmembers class com.kaiser.rivet.local.LlamaBridge$generate$callback$1 {
+    public void onToken(java.lang.String);
+}
+
+# JGit's optional JMX monitoring and SLF4J binding lookup reference desktop-only
+# classes absent on Android; JGit runs without them (SLF4J falls back to NOP).
+-dontwarn java.lang.management.**
+-dontwarn javax.management.**
+-dontwarn org.slf4j.impl.StaticLoggerBinder
+
+# kotlinx.serialization finds generated serializers through companion lookup.
+# Models are referenced directly by code; only the lookup members need keeping.
+-if @kotlinx.serialization.Serializable class com.kaiser.rivet.**
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
+}
+-if @kotlinx.serialization.Serializable class com.kaiser.rivet.** {
+    static **$* *;
+}
+-keepclassmembers class <2>$<3> {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-if @kotlinx.serialization.Serializable class com.kaiser.rivet.** {
+    public static ** INSTANCE;
+}
+-keepclassmembers class <1> {
+    public static <1> INSTANCE;
+    kotlinx.serialization.KSerializer serializer(...);
+}

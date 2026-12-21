@@ -9,7 +9,7 @@ internal class AssistantFileLinks(
     val identity: String?,
     val resolve: suspend (Set<String>) -> Set<String>,
     val open: suspend (String) -> Boolean,
-    val load: suspend (String, suspend (Size) -> Unit) -> FilePreviewResult,
+    val load: suspend (String, Int?, suspend (Size) -> Unit) -> FilePreviewResult,
 )
 
 internal val LocalAssistantFileLinks = staticCompositionLocalOf<AssistantFileLinks?> { null }
