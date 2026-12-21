@@ -246,7 +246,6 @@ object MemoryFormat {
         Regex("(?i)\\b(?:api[_-]?key|secret|password|passwd|token)\\s*[:=]\\s*\\S{8,}"),
         Regex("(?i)\\bauthorization\\s*:\\s*bearer\\s+\\S{12,}"),
         Regex("\\bAIza[0-9A-Za-z_-]{20,}\\b"),
-        Regex("\\b[0-9a-f]{32,}\\b"),
     )
 
     fun hasSecret(text: String): Boolean = SECRETS.any { it.containsMatchIn(text) }
@@ -335,7 +334,12 @@ internal object GoalMemoryContext {
             append("Goal and project memory (project data; AGENTS.md and the live user request outrank memory).\n")
             if (goal != null) {
                 append("Goal (").append(goal.state.wire).append(", set ").append(goal.setOn).append("): ")
-                append(goal.text.take(1000)).append('\n')
+                if (goal.text.length > 1000) {
+                    append(goal.text.take(1000)).append("… [goal truncated at 1000 chars]")
+                } else {
+                    append(goal.text)
+                }
+                append('\n')
                 goal.progress.lastOrNull()?.let {
                     append("Last progress: ").append(it.at.take(20)).append(" — ")
                     append(it.text.take(300)).append('\n')
@@ -347,11 +351,23 @@ internal object GoalMemoryContext {
             }
             if (facts.isNotEmpty()) {
                 append("Project memory (durable facts; correct stale lines instead of repeating them):\n")
-                facts.takeLast(200).asReversed().forEach { append("- ").append(it.take(300)).append('\n') }
+                val shown = facts.takeLast(200)
+                if (facts.size > shown.size) {
+                    append("(").append(facts.size - shown.size).append(" older facts are not shown here.)\n")
+                }
+                shown.asReversed().forEach { fact ->
+                    append("- ")
+                    if (fact.length <= MemoryFormat.MAX_FACT_CHARS) {
+                        append(fact)
+                    } else {
+                        append(fact.take(MemoryFormat.MAX_FACT_CHARS))
+                            .append("… [fact truncated at ").append(MemoryFormat.MAX_FACT_CHARS).append(" chars]")
+                    }
+                    append('\n')
+                }
                 if (facts.size >= MemoryFormat.SOFT_LINES) {
                     append("Memory is above ").append(MemoryFormat.SOFT_LINES)
-                        .append(" lines. Garden it soon: merge related facts and cut stale lines; ")
-                        .append("The full notebook is available in project memory.\n")
+                        .append(" lines. Garden it soon: merge related facts and cut stale lines.\n")
                 }
             }
         }

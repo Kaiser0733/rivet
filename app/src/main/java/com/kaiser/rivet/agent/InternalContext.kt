@@ -254,7 +254,7 @@ private fun InternalContext.toNativeMessage(): AgentMessage {
         else -> MessageProvenance.Evidence
     }
     val text = if (kind == GoalMemoryContext.KIND && content.isBlank()) {
-        "There is no current goal or project memory for this session."
+        "There is no current goal or project memory for this session. This replaces earlier goal and memory data."
     } else modelText()
     return attributedMessage(text, source)
 }

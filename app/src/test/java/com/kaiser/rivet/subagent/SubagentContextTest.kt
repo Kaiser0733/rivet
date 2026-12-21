@@ -47,7 +47,8 @@ class SubagentContextTest {
     @Test
     fun emptyPoolRendersOffLineAndNonEmptyPoolRendersAliasesRulesAndLocalNote() {
         val emptyText = SubagentContext.poolContent(SubagentPoolState(), listOf(cloudConfig))
-        assertEquals(SubagentPool.OFF_LINE, emptyText)
+        assertTrue(emptyText.startsWith(SubagentPool.OFF_LINE))
+        assertTrue(emptyText.contains(SubagentContext.REPLACES))
 
         val activeState = SubagentPoolState(
             allowAgentChoice = true,

@@ -13,7 +13,7 @@ internal object SkillContext {
     private const val INTRO = "If the user names a skill, or the task clearly matches a skill's " +
         "description, call the `skill` tool with the exact skill name before taking task actions. " +
         "Load all applicable skills, then follow their full instructions. This catalog contains " +
-        "summaries only; load a skill before acting on it."
+        "summaries only; load a skill before acting on it. This replaces earlier skill catalog data."
 
     /** Empty when nothing is listed, so a skill-less install adds no context at all. */
     fun listing(catalog: SkillCatalog?): String {
