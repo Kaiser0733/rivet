@@ -64,16 +64,16 @@ class SkillContextTest {
             catalog(skill("notes", description = "Write release notes."))).size)
     }
 
-    @Test fun onlyTheNewestCatalogReachesTheModel() {
+    @Test fun appendedCatalogsCarryReplacementWording() {
         val first = SkillContext.updates(emptyList(), "ws", catalog(skill("notes", "Old words.")))
         val second = SkillContext.updates(first, "ws", catalog(skill("notes", "New words.")))
         val messages = listOf(AgentMessage.user("Do the thing")) + first + second
 
         val model = modelMessages(messages, "ws", enforceWorkspace = true)
         val catalogs = model.filter { it.text.contains("<available_skills>") }
-        assertEquals(1, catalogs.size)
-        assertTrue(catalogs.single().text.contains("New words."))
-        assertFalse(catalogs.single().text.contains("Old words."))
+        assertEquals(2, catalogs.size)
+        assertTrue(catalogs.last().text.contains("New words."))
+        assertTrue(catalogs.all { it.text.contains("replaces earlier skill catalog data") })
     }
 
     @Test fun oversizedCatalogIsTruncatedBelowTheContextLimit() {

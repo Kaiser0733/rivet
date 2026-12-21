@@ -21,7 +21,4 @@ internal object ToolGuidance {
         else -> ""
     }
 
-    fun render(tools: List<AgentToolDefinition>): String =
-        tools.asSequence().map { it.guidance.trim() }.filter { it.isNotEmpty() }
-            .distinct().joinToString("\n\n")
 }

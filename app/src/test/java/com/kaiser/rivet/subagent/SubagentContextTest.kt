@@ -71,7 +71,7 @@ class SubagentContextTest {
     }
 
     @Test
-    fun poolUpdatesAreDigestDiffedAndModelMessagesKeepsOnlyNewestPoolAndAllResults() {
+    fun poolUpdatesAreDigestDiffedAndModelMessagesKeepsSnapshotsAndAllResults() {
         val initial = SubagentContext.poolUpdates(emptyList(), workspace, SubagentPoolState(), listOf(cloudConfig))
         assertEquals(1, initial.size)
         assertNotNull(initial.single().validatedContext())
@@ -80,7 +80,7 @@ class SubagentContextTest {
         val unchanged = SubagentContext.poolUpdates(initial, workspace, SubagentPoolState(), listOf(cloudConfig))
         assertTrue(unchanged.isEmpty())
 
-        // Changing pool state emits a new snapshot; modelMessages keeps only the newest pool snapshot.
+        // Changing pool state emits a new snapshot; modelMessages keeps snapshots and results.
         val nextState = SubagentPoolState(
             allowAgentChoice = false,
             fixed = PoolEntry(cloudConfig.id, cloudConfig.model),
@@ -98,13 +98,15 @@ class SubagentContextTest {
         val transcript = initial + updated + result1 + result2
         val wire = modelMessages(transcript, workspace, enforceWorkspace = true)
 
-        // 1 newest pool snapshot + 2 result events = 3 model messages.
-        assertEquals(3, wire.size)
-        assertFalse(wire[0].text.contains(SubagentPool.OFF_LINE))
-        assertTrue(wire[0].text.contains("Mode: fixed:"))
-        assertTrue(wire[1].text.contains("Subagent finished (w-1 · Check auth)"))
-        assertTrue(wire[2].text.contains("Subagent finished (w-2 · Check api)"))
-        assertFalse("Secrets in result envelopes must be redacted", wire[2].text.contains("sk-abcdefghijklmnopqrstuv"))
+        // Appended pool snapshots carry replacement wording; both result events stay.
+        assertEquals(4, wire.size)
+        assertTrue(wire[0].text.contains(SubagentPool.OFF_LINE))
+        assertTrue(wire[0].text.contains(SubagentContext.REPLACES))
+        assertTrue(wire[1].text.contains("Mode: fixed:"))
+        assertTrue(wire[1].text.contains(SubagentContext.REPLACES))
+        assertTrue(wire[2].text.contains("Subagent finished (w-1 · Check auth)"))
+        assertTrue(wire[3].text.contains("Subagent finished (w-2 · Check api)"))
+        assertFalse("Secrets in result envelopes must be redacted", wire[3].text.contains("sk-abcdefghijklmnopqrstuv"))
 
         // Compaction projection retains the newest subagent_pool snapshot.
         val projected = ProjectContext.projection(

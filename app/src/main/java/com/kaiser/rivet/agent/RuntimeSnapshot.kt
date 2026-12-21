@@ -54,9 +54,7 @@ internal object RuntimeSnapshot {
             BrowserEvidence.Page -> append(" (page ready; text unverified)")
             BrowserEvidence.Unknown -> Unit
         }
-        append(" | account: unknown | quota: unknown")
-        append("\nRun/version: unknown | queue age: unknown | step: unknown")
-        append("\nGPU/start/ETA/cancellations/score/checkpoint/artifact: unknown.")
+        append(" | account: unknown | quota: unknown | run/version, queue age, step, GPU jobs: unknown.")
         if (facts.browserEvidence == BrowserEvidence.Read) {
             append("\nZero quota does not mean a job stopped. Verify status separately.")
         }
