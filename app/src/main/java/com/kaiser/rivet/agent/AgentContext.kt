@@ -527,7 +527,7 @@ internal object AgentContext {
 
     private fun omittedMarker(maxBytes: Int): String? {
         val markers = listOf(
-            "[Earlier removed events omitted; archived messages and tool results are searchable with search_archive.]\n",
+            "[Earlier removed events omitted; search_archive retrieves them.]\n",
             "[Earlier removed events omitted.]\n",
             "[older omitted]\n",
         )
