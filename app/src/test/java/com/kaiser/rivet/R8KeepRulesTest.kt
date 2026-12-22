@@ -30,6 +30,24 @@ class R8KeepRulesTest {
         assertTrue(Modifier.isPublic(method.modifiers))
     }
 
+    @Test fun browserIpcAidlInterfacesAndStubsStayNamed() {
+        val aidl = listOf(
+            File("browser-ipc/src/main/aidl/com/kaiser/rivet/browser/ipc"),
+            File("../browser-ipc/src/main/aidl/com/kaiser/rivet/browser/ipc"),
+        ).first { it.isDirectory }
+        val interfaces = aidl.listFiles { file -> file.extension == "aidl" }!!
+            .map { file ->
+                Regex("""\binterface\s+(\w+)""").find(file.readText())!!.groupValues[1]
+            }
+        assertTrue(interfaces.isNotEmpty())
+        for (name in interfaces) {
+            val type = "com.kaiser.rivet.browser.ipc.$name"
+            assertTrue("missing keep rule for $type", rules.contains("-keep interface $type { *; }"))
+            assertTrue("missing keep rule for $type\$Stub", rules.contains("-keep class $type\$Stub { *; }"))
+            assertTrue("missing keep rule for $type\$Stub\$Proxy", rules.contains("-keep class $type\$Stub\$Proxy { *; }"))
+        }
+    }
+
     @Test fun optionalDesktopReferencesAreDontWarned() {
         assertTrue(rules.contains("-dontwarn java.lang.management.**"))
         assertTrue(rules.contains("-dontwarn javax.management.**"))
