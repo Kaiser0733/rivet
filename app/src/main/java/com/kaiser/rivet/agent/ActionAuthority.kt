@@ -76,3 +76,6 @@ internal suspend fun actionDispatchContext(): CoroutineContext =
 internal suspend fun markActionDispatched() {
     currentCoroutineContext()[ActionDispatch]?.markDispatch()
 }
+
+internal suspend fun actionMayHaveActed(): Boolean =
+    currentCoroutineContext()[ActionDispatch]?.mayHaveActed == true

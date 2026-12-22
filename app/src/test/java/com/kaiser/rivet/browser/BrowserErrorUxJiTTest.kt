@@ -100,6 +100,21 @@ class BrowserErrorUxJiTTest {
         }
     }
 
+    private fun failRendererStart() {
+        repeat(2) {
+            if (!session.state.value.chatBrowserWorking) return
+            val generation = session.state.value.rendererGeneration
+            session.rendererStartFailed(IllegalStateException("fixture renderer unavailable"))
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (session.state.value.chatBrowserWorking &&
+                session.state.value.rendererGeneration == generation &&
+                System.nanoTime() < deadline) {
+                idle()
+                Thread.sleep(2)
+            }
+        }
+    }
+
     private fun failVisualOpen(target: String = url): AgentToolResult {
         val call = AgentToolCall("open", "browser_open", """{"mode":"visual","url":"$target"}""")
         val result = AtomicReference<AgentToolResult>()
@@ -107,7 +122,7 @@ class BrowserErrorUxJiTTest {
             val job = launch(start = CoroutineStart.UNDISPATCHED) {
                 result.set(tools.prepare(call)!!.execute())
             }
-            session.rendererStartFailed(IllegalStateException("fixture renderer unavailable"))
+            failRendererStart()
             job.join()
         }
         return result.get()
@@ -142,7 +157,7 @@ class BrowserErrorUxJiTTest {
             session.state.value.chatBrowserWorking
         }
         assertNull(session.state.value.chatBrowserError)
-        session.rendererStartFailed(IllegalStateException("fixture renderer still unavailable"))
+        failRendererStart()
         compose.waitUntil(5_000) {
             idle()
             session.state.value.chatBrowserError == unavailable && !session.state.value.chatBrowserWorking
