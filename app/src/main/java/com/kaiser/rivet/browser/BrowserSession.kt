@@ -31,6 +31,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import com.kaiser.rivet.local.LocalModelManager
+import com.kaiser.rivet.agent.actionMayHaveActed
 import com.kaiser.rivet.agent.actionDispatchContext
 import com.kaiser.rivet.agent.actionIsCurrent
 import com.kaiser.rivet.agent.markActionDispatched
@@ -351,6 +352,7 @@ class BrowserSession(
         } else null
     }
     private var rendererFailure: BrowserFailure? = null
+    private var rendererStartFailure: BrowserFailure? = null
     private val unreportedDeath = java.util.concurrent.atomic.AtomicReference<BrowserFailure?>()
     private var rendererEnded = CompletableDeferred<BrowserFailure>()
     private var rendererReady: CompletableDeferred<WebView>? = null
@@ -682,6 +684,7 @@ class BrowserSession(
     fun endSession() {
         uploads.invalidate(BrowserUploads.pageChanged())
         unreportedDeath.set(null)
+        rendererStartFailure = null
         headlessAttachJob?.cancel()
         headlessAttachJob = null
         headlessReleaseJob?.cancel()
@@ -1272,6 +1275,7 @@ class BrowserSession(
         rotationScroll.clear()
         lastPaintedFrame = null
         rendererFailure = null
+        rendererStartFailure = null
         unreportedDeath.set(null)
         pageLoading = false
         readerDirty = true
@@ -3648,12 +3652,22 @@ class BrowserSession(
     }
 
     internal fun rendererStartFailed(cause: Throwable) {
+        if (rendererStartFailure != null) return
         // WebView providers sometimes wrap the allocation failure in a RuntimeException.
         val oom = generateSequence(cause) { it.cause }.take(8).any { it is OutOfMemoryError }
-        failRenderer(if (oom) BrowserFailure("browser_renderer_oom",
+        val failure = if (oom) BrowserFailure("browser_renderer_oom",
             "Rivet ran out of memory starting the page view. Close an unused app and reopen the page. Reader mode can fetch public text.")
         else BrowserFailure("browser_renderer_unavailable",
-            "The page renderer could not start. Check the system WebView provider, then reopen the page or use reader mode."))
+            "The page renderer could not start. Check the system WebView provider, then reopen the page or use reader mode.")
+        val ready = rendererReady
+        if (ready != null && !ready.isCompleted) {
+            rendererStartFailure = failure
+            headlessAttachJob?.cancel()
+            headlessAttachJob = null
+            ready.completeExceptionally(failure)
+        } else {
+            failRenderer(failure)
+        }
     }
 
     private fun failRenderer(failure: BrowserFailure, recovering: Boolean = false) {
@@ -3715,28 +3729,69 @@ class BrowserSession(
         textPage = null
         if (agentAction) markChatBrowserWork()
         val existing = renderer
-        val ready = if (existing == null) CompletableDeferred<WebView>() else null
-        rendererReady = ready
-        _state.update { it.copy(rendererVisible = true, chatBrowserError = null, error = null,
-            rendererGeneration = if (ready != null) it.rendererGeneration + 1 else it.rendererGeneration,
-            watchVisible = it.watchVisible || showWatch || (agentAction && it.agentRunActive),
-            agentRendererUse = it.agentRendererUse || agentAction) }
-        if (existing != null) return@withContext existing
-        scheduleHeadlessAttach(ready!!)
-        try {
-            val attached = withTimeoutOrNull(8_000) { ready!!.await() }
-                ?: throw BrowserFailure("browser_renderer_unavailable",
-                    "The page renderer did not start in 8s. Try again or open the page in reader mode.")
-            awaitLaidOut(attached)
-            attached
-        } catch (failure: BrowserFailure) {
-            if (failure.code == "browser_renderer_unavailable" && rendererFailure !== failure) failRenderer(failure)
-            throw observed(failure)
-        } catch (cancelled: CancellationException) {
-            if (rendererReady === ready && !_state.value.teardownRequested) requestRendererTeardown()
-            throw cancelled
-        } finally {
-            if (rendererReady === ready) rendererReady = null
+        if (existing != null) {
+            rendererReady = null
+            _state.update { it.copy(rendererVisible = true, chatBrowserError = null, error = null,
+                watchVisible = it.watchVisible || showWatch || (agentAction && it.agentRunActive),
+                agentRendererUse = it.agentRendererUse || agentAction) }
+            return@withContext existing
+        }
+        var retried = false
+        while (true) {
+            rendererFailure = null
+            rendererStartFailure = null
+            val ready = CompletableDeferred<WebView>()
+            rendererReady = ready
+            _state.update { it.copy(rendererVisible = true, chatBrowserError = null, error = null,
+                rendererGeneration = it.rendererGeneration + 1,
+                watchVisible = it.watchVisible || showWatch || (agentAction && it.agentRunActive),
+                agentRendererUse = it.agentRendererUse || agentAction) }
+            scheduleHeadlessAttach(ready)
+            try {
+                val attached = withTimeoutOrNull(8_000) { ready.await() }
+                    ?: throw BrowserFailure("browser_renderer_unavailable",
+                        "The page renderer did not start in 8s. Try again or open the page in reader mode.")
+                awaitLaidOut(attached)
+                return@withContext attached
+            } catch (failure: BrowserFailure) {
+                val startFailure = rendererStartFailure
+                rendererStartFailure = null
+                // An action may already have reached the page; a second start could double-execute it.
+                if (startFailure != null && !retried && !actionMayHaveActed()) {
+                    retried = true
+                    releaseFailedStartRenderer()
+                    continue
+                }
+                if (startFailure != null) failRenderer(startFailure)
+                else if (failure.code == "browser_renderer_unavailable" && rendererFailure !== failure) failRenderer(failure)
+                throw observed(failure)
+            } catch (cancelled: CancellationException) {
+                rendererStartFailure?.let {
+                    rendererStartFailure = null
+                    failRenderer(it)
+                }
+                if (rendererReady === ready && !_state.value.teardownRequested) requestRendererTeardown()
+                throw cancelled
+            } finally {
+                if (rendererReady === ready) rendererReady = null
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("renderer start loop cannot finish")
+    }
+
+    private suspend fun releaseFailedStartRenderer() {
+        headlessAttachJob?.cancel()
+        headlessAttachJob = null
+        if (renderer == null) return
+        requestRendererTeardown()
+        val released = withTimeoutOrNull(2_500) {
+            while (renderer != null || _state.value.teardownRequested) delay(50)
+            true
+        } == true
+        if (!released) {
+            renderer?.let { releaseRenderer(it) }
+            finishRendererTeardown(null)
         }
     }
 
@@ -3768,13 +3823,29 @@ class BrowserSession(
         val metrics = app.resources.displayMetrics
         val width = metrics.widthPixels.takeIf { it > 1 } ?: 800
         val height = metrics.heightPixels.takeIf { it > 1 } ?: 1200
-        view.measure(
-            android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
-            android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY))
-        view.layout(0, 0, width, height)
-        headlessRenderer = view
-        headlessAttachJob = null
-        attach(view)
+        try {
+            view.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, width, height)
+            headlessRenderer = view
+            headlessAttachJob = null
+            attach(view)
+        } catch (failure: RuntimeException) {
+            android.util.Log.w("BrowserHost", "Headless WebView attach failed", failure)
+            headlessAttachFailed(view, failure)
+        } catch (failure: OutOfMemoryError) {
+            android.util.Log.w("BrowserHost", "Headless WebView attach ran out of memory", failure)
+            headlessAttachFailed(view, failure)
+        }
+    }
+
+    private fun headlessAttachFailed(view: WebView, failure: Throwable) {
+        if (renderer !== view) {
+            if (headlessRenderer === view) headlessRenderer = null
+            destroyDetachedView(view)
+        }
+        rendererStartFailed(failure)
     }
 
     /** The UI host takes over an already-loaded headless view instead of replacing it. */
