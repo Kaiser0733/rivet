@@ -65,7 +65,7 @@ class KidRendererHostJiTTest {
             shadowOf(Looper.getMainLooper()).idle()
             result != null
         }
-        assertEquals("The constructor was not reached exactly once", 1, FailingWebView.attempts)
+        assertEquals("The constructor must be attempted exactly twice (one retry)", 2, FailingWebView.attempts)
         assertFalse(session.state.value.rendererVisible)
         assertEquals("live job", session.state.value.watchSessionId)
         assertEquals("https://example.test/jobs/live", session.state.value.chatPage?.url)
