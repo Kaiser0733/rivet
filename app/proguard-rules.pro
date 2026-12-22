@@ -20,6 +20,14 @@
 -dontwarn javax.management.**
 -dontwarn org.slf4j.impl.StaticLoggerBinder
 
+# AIDL interfaces cross the APK boundary by Binder descriptor and reply shape.
+-keep interface com.kaiser.rivet.browser.ipc.IBrowserClientEvents { *; }
+-keep class com.kaiser.rivet.browser.ipc.IBrowserClientEvents$Stub { *; }
+-keep class com.kaiser.rivet.browser.ipc.IBrowserClientEvents$Stub$Proxy { *; }
+-keep interface com.kaiser.rivet.browser.ipc.IRivetBrowser { *; }
+-keep class com.kaiser.rivet.browser.ipc.IRivetBrowser$Stub { *; }
+-keep class com.kaiser.rivet.browser.ipc.IRivetBrowser$Stub$Proxy { *; }
+
 # kotlinx.serialization finds generated serializers through companion lookup.
 # Models are referenced directly by code; only the lookup members need keeping.
 -if @kotlinx.serialization.Serializable class com.kaiser.rivet.**
