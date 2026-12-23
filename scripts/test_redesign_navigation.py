@@ -41,7 +41,7 @@ class RedesignNavigationTest(unittest.TestCase):
         settings = (UI / "provider/SettingsScreen.kt").read_text()
         self.assertNotIn("settingsSheetState", app)
         self.assertIn("RivetDestination.Settings ->", app)
-        for name in ("Account & providers", "Phone access", "Skills", "Memory & compaction",
+        for name in ("Account & providers", "Phone access", "Skills", "Compaction",
                      "Subagents", "Appearance", "Send feedback", "About"):
             self.assertIn(f'"{name}"', settings)
         self.assertIn("SettingsGroup {", settings)
@@ -171,7 +171,7 @@ class RedesignNavigationTest(unittest.TestCase):
 
     def test_secondary_forms_use_pages_and_message_actions_stay_in_the_transcript(self):
         settings = (UI / "provider/SettingsScreen.kt").read_text()
-        for page in ("GitHubConnect", "EditMemory"):
+        for page in ("GitHubConnect", "Compaction"):
             self.assertIn(f"SettingsSection.{page} ->", settings)
         subagents = (UI / "provider/SubagentsSettings.kt").read_text()
         self.assertNotIn("DropdownMenu(", subagents)
