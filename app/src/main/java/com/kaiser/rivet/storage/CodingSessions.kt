@@ -4,7 +4,6 @@ import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.CompactionNotice
-import com.kaiser.rivet.agent.DurableLessonEvent
 import com.kaiser.rivet.agent.PRESET_SELECTED_KIND
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.resourceDigest
@@ -98,7 +97,6 @@ data class SessionUsage(
     val titleRequests: Int = 0,
     val latestIsTitle: Boolean = false,
     val plan: PlanUsage? = null,
-    val lessonsRequests: Int = 0,
 )
 
 data class ContextEstimate(val tokens: Long?, val source: String)
@@ -1204,22 +1202,6 @@ internal class CodingSessions(
         }
     }
 
-    internal suspend fun lessonEvidenceEvents(workspaceId: String, excludeSessionId: String? = null): List<DurableLessonEvent> =
-        onDatabase { db ->
-            db.rawQuery(
-                "SELECT e.session_id,e.id,e.payload,e.created_at FROM events e " +
-                    "JOIN sessions s ON s.id=e.session_id WHERE s.workspace_id=? AND e.session_id!=? ORDER BY e.id",
-                arrayOf(workspaceId, excludeSessionId.orEmpty()),
-            ).use { cursor ->
-                buildList {
-                    while (cursor.moveToNext()) {
-                        val message = runCatching { decode(cursor.getString(2)) }.getOrNull() ?: continue
-                        add(DurableLessonEvent(cursor.getString(0), cursor.getLong(1), message, cursor.getLong(3)))
-                    }
-                }
-            }
-        }
-
     override suspend fun recordUsage(sessionId: String, turnId: String, providerId: String, model: String,
                             usage: AgentUsage?, requestMessages: List<AgentMessage>,
                             system: String, tools: List<AgentToolDefinition>,
@@ -1245,8 +1227,7 @@ internal class CodingSessions(
                 put("total_tokens", usage?.totalTokens)
                 put("base_count", requestMessages.size)
                 put("base_prefix_hash", hashMessages(requestMessages))
-                if (contextInput != null && !turnId.startsWith("title-") && !turnId.startsWith("compaction-") &&
-                    !turnId.startsWith("lessons-consolidation-")) {
+                if (contextInput != null && !turnId.startsWith("title-") && !turnId.startsWith("compaction-")) {
                     put("base_estimated_tokens", ContextBudget.estimateRequestTokens(
                         AgentRequest(model, requestMessages, system, reasoning, tools)))
                 }
@@ -1454,10 +1435,9 @@ internal class CodingSessions(
             reportedRequests = sums.countAt(7),
             unknownRequests = sums.countAt(8),
             titleRequests = sums.countAt(9),
-            lessonsRequests = sums.countAt(10),
-            compactionRequests = sums.countAt(11),
-            compactionUnknownRequests = sums.countAt(12),
-            compaction = usageFrom { sums[13 + it] },
+            compactionRequests = sums.countAt(10),
+            compactionUnknownRequests = sums.countAt(11),
+            compaction = usageFrom { sums[12 + it] },
             latestUsage = latest.first,
             latestInputTokens = latest.first?.inputTokens,
             latestSource = latest.second,
@@ -1899,13 +1879,13 @@ internal class CodingSessions(
 private const val usageFields =
     "input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens"
 private val allRequests = usageFields.split(',') +
-    listOf("context_input_tokens", "source='reported'", "source='unknown'", "turn_id LIKE 'title-%'",
-        "turn_id LIKE 'lessons-consolidation-%'")
+    listOf("context_input_tokens", "source='reported'", "source='unknown'", "turn_id LIKE 'title-%'")
 private val compactRequests = listOf("1", "source='unknown'") + usageFields.split(',')
 private const val compactFilter = "turn_id LIKE 'compaction-%'"
 
 private fun aggregateSql(fields: List<String>) =
-    "SELECT " + fields.joinToString { "SUM($it)" } + " FROM usage WHERE session_id=?"
+    "SELECT " + fields.joinToString { "SUM($it)" } +
+        " FROM usage WHERE session_id=? AND turn_id NOT LIKE 'lessons-consolidation-%'"
 
 // Keep both one-row aggregates on one snapshot without testing the compaction pattern for each token column.
 private val usageAggregates = "SELECT * FROM (${aggregateSql(allRequests)}) " +
@@ -1930,7 +1910,8 @@ private fun usageSums(db: SQLiteDatabase, id: String): List<Long?> {
     }
     // SQLite aborts the entire SELECT on a single SUM overflow. Keep the other totals exact.
     val fields = allRequests + compactRequests.map { "CASE WHEN $compactFilter THEN $it END" }
-    return db.rawQuery("SELECT ${fields.joinToString()} FROM usage WHERE session_id=?", arrayOf(id)).use { cursor ->
+    return db.rawQuery("SELECT ${fields.joinToString()} FROM usage WHERE session_id=? " +
+        "AND turn_id NOT LIKE 'lessons-consolidation-%'", arrayOf(id)).use { cursor ->
         val sums = MutableList<Long?>(cursor.columnCount) { null }
         val overflowed = BooleanArray(sums.size)
         while (cursor.moveToNext()) {

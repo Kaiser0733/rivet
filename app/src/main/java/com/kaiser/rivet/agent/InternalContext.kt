@@ -39,14 +39,10 @@ data class InternalContext(
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
                 CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND, MemoryProposalDeclined.KIND,
                 StarterBrief.KIND, REPEAT_REMINDER_KIND, TimeContext.KIND, ArchiveRecall.KIND, MovedProjectHistory.FENCE,
-                TurnContext.ENVIRONMENT_KIND, TurnContext.DELEGATED_KIND, PRESET_SELECTED_KIND,
-                ProjectLessons.KIND) ||
+                TurnContext.ENVIRONMENT_KIND, TurnContext.DELEGATED_KIND, PRESET_SELECTED_KIND) ||
             content.toByteArray(Charsets.UTF_8).size > MAX_CONTENT_BYTES ||
             digest != (if (kind == "project_snapshot") digest(encodeFiles(projectFiles)) else digest(content)) || order !in 0..255 ||
             workspaceId?.length?.let { it > 8192 } == true) return false
-        if (kind == ProjectLessons.KIND &&
-            (content.toByteArray(Charsets.UTF_8).size > ProjectLessons.MAX_BLOCK_BYTES ||
-                !content.startsWith(ProjectLessons.HEADER))) return false
         if (kind == "project" && content.toByteArray(Charsets.UTF_8).size > ProjectInstructions.PER_FILE_BYTES) return false
         if (kind == "summary" && content.toByteArray(Charsets.UTF_8).size > TaskState.MAX_BYTES) return false
         if (workspaceId != null && workspaceId.isBlank()) return false
@@ -111,7 +107,6 @@ data class InternalContext(
             SKILL_CATALOG_KIND -> append(content)
             ToolchainContext.KIND -> append(content)
             GoalMemoryContext.KIND -> append("This replaces earlier goal and memory data.\n").append(content)
-            ProjectLessons.KIND -> append(content)
             RunContext.KIND -> append(content)
             StarterBrief.KIND -> {
                 append("The user chose this starter in Rivet. Use the brief to open the conversation. ")
@@ -342,7 +337,7 @@ internal object ProjectContext {
             data != null && data.kind in setOf(SKILL_CATALOG_KIND, ToolchainContext.KIND,
                 GoalMemoryContext.KIND, RuntimeSnapshot.KIND, "rollback",
                 SubagentContext.POOL_KIND, StarterBrief.KIND, TurnContext.DELEGATED_KIND,
-                TurnContext.ENVIRONMENT_KIND, TimeContext.KIND, ProjectLessons.KIND)
+                TurnContext.ENVIRONMENT_KIND, TimeContext.KIND)
         }?.validatedContext()
         val prefix = mutableListOf<AgentMessage>()
         val workspace = workspaceOverride ?: latestProject?.workspaceId ?: priorSummary?.workspaceId
@@ -358,7 +353,7 @@ internal object ProjectContext {
         }
         // Skills, goal, memory, subagent pool and availability are snapshots, not deltas; keep
         // the newest of each through compaction even when a project has no AGENTS.md file.
-        for (kind in listOf(StarterBrief.KIND, SKILL_CATALOG_KIND, GoalMemoryContext.KIND, ProjectLessons.KIND,
+        for (kind in listOf(StarterBrief.KIND, SKILL_CATALOG_KIND, GoalMemoryContext.KIND,
             "rollback", ToolchainContext.KIND, SubagentContext.POOL_KIND, TurnContext.DELEGATED_KIND)) {
             source.lastOrNull { it.validatedContext()?.let { data ->
                 data.kind == kind && (data.workspaceId == workspace || kind == StarterBrief.KIND &&

@@ -33,7 +33,7 @@ internal fun footerTurnCount(usage: SessionUsage?): Int {
     // Usage also records title generation and compaction. They are requests, not
     // user turns, and the local title pass would otherwise double the footer count.
     val requests = usage.reportedRequests + usage.unknownRequests -
-        usage.titleRequests - usage.compactionRequests - usage.lessonsRequests
+        usage.titleRequests - usage.compactionRequests
     return requests.coerceAtLeast(0)
 }
 

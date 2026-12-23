@@ -81,10 +81,8 @@ import com.kaiser.rivet.storage.SessionUsage
 import com.kaiser.rivet.storage.diagnostics
 import com.kaiser.rivet.R
 import com.kaiser.rivet.agent.AutonomyMode
-import com.kaiser.rivet.agent.ProjectLessons
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
-import com.kaiser.rivet.chat.LessonsUiState
 import com.kaiser.rivet.browser.BrowserBackend
 import com.kaiser.rivet.browser.BrowserMemoryLimit
 import com.kaiser.rivet.browser.BrowserMemorySettings
@@ -106,7 +104,7 @@ import kotlinx.coroutines.launch
 
 internal enum class SettingsSection {
     Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills, Plugins,
-    Updates, About, Usage, EditMemory, Browser, BrowserMemory, Alarms, Lessons,
+    Updates, About, Usage, EditMemory, Browser, BrowserMemory, Alarms,
     Credentials, // Keep old Android saved instance state deserializable.
 }
 
@@ -155,7 +153,6 @@ fun SettingsScreen(
     val section = savedSection.takeUnless { it == SettingsSection.Credentials }
     val chatUi = chat?.uiState?.collectAsState()?.value
     val workspaceId = chatUi?.projectIdentity
-    val lessonsState = chat?.lessonsState?.collectAsState()?.value ?: LessonsUiState()
     var agentFromMemory by rememberSaveable { mutableStateOf(false) }
     var selectedSkill by rememberSaveable { mutableStateOf<String?>(null) }
     val shownSkill = skillCatalog?.skills?.firstOrNull { it.name == selectedSkill }
@@ -167,7 +164,7 @@ fun SettingsScreen(
             section == SettingsSection.GitHub -> savedSection = SettingsSection.Providers
             section == SettingsSection.Updates || section == SettingsSection.Usage -> savedSection = SettingsSection.About
             section == SettingsSection.Agent && agentFromMemory -> savedSection = SettingsSection.Memory
-            section == SettingsSection.EditMemory || section == SettingsSection.Lessons -> savedSection = SettingsSection.Memory
+            section == SettingsSection.EditMemory -> savedSection = SettingsSection.Memory
             section != null -> savedSection = null
             else -> onClose()
         }
@@ -176,11 +173,6 @@ fun SettingsScreen(
     LaunchedEffect(Unit) { onRefreshSkills() }
     LaunchedEffect(section) {
         if (section == SettingsSection.Skills) onRefreshSkills()
-    }
-    LaunchedEffect(section, workspaceId) {
-        if (section == SettingsSection.Memory || section == SettingsSection.Lessons) {
-            chat?.loadLessons(workspaceId)
-        }
     }
     var deleteTarget by remember { mutableStateOf<ProviderConfig?>(null) }
 
@@ -271,18 +263,6 @@ fun SettingsScreen(
                             agentFromMemory = true
                             savedSection = SettingsSection.Agent
                         },
-                        lessonsEnabled = lessonsState.enabled,
-                        lessonsActive = ProjectLessons.active(lessonsState.store?.lessons.orEmpty()).size,
-                        onOpenLessons = { savedSection = SettingsSection.Lessons },
-                    )
-                    SettingsSection.Lessons -> LessonsDetail(
-                        state = lessonsState,
-                        hasProject = hasProject && workspaceId != null,
-                        canConsolidate = chatUi?.let { !it.streaming && !it.compacting && !it.projectLoading } == true,
-                        onToggle = { enabled -> workspaceId?.let { chat?.setLessonsEnabled(it, enabled) } },
-                        onConsolidate = { workspaceId?.let { chat?.consolidateLessons(it) } },
-                        onApprove = { workspaceId?.let { chat?.approveLessons(it) } },
-                        onDiscard = { chat?.discardLessons() },
                     )
                     SettingsSection.EditMemory -> MemoryEditor(memoryMarkdown) { text ->
                         onUpdateMemory(text)
@@ -380,7 +360,6 @@ internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.Alarms -> "Alarms"
     SettingsSection.Subagents -> "Subagents"
     SettingsSection.Memory -> "Memory & compaction"
-    SettingsSection.Lessons -> "Project lessons"
     SettingsSection.Credentials -> "Settings"
     SettingsSection.GitHub -> "GitHub"
     SettingsSection.GitHubConnect -> "Connect GitHub"
@@ -486,9 +465,6 @@ private fun MemoryDetail(
     onEditMemory: () -> Unit,
     onForget: (Int) -> Unit,
     onOpenAgent: () -> Unit,
-    lessonsEnabled: Boolean,
-    lessonsActive: Int,
-    onOpenLessons: () -> Unit,
 ) {
     DetailScroll {
         UtilityColumns(
@@ -502,13 +478,6 @@ private fun MemoryDetail(
             },
             trailing = {
                 Spacer(Modifier.height(16.dp))
-                SectionListItem(R.drawable.ic_skills, "Lessons",
-                    when {
-                        !hasProject -> "No project"
-                        !lessonsEnabled -> "Off"
-                        lessonsActive == 0 -> "No lessons yet"
-                        else -> "$lessonsActive active"
-                    }, onOpenLessons, true)
                 SectionListItem(R.drawable.ic_processes, "Permissions & spending", "", onOpenAgent, true)
                 UtilityFold(R.drawable.ic_memory, "How memory works") {
                     Text("Stored in Rivet's private app storage for this project and covered by project checkpoints. AGENTS.md takes priority when they disagree.")
