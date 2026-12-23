@@ -96,6 +96,7 @@ import com.kaiser.rivet.agent.ArchiveWindow
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.projectImageRead
 import com.kaiser.rivet.agent.projectVideoRead
+import com.kaiser.rivet.browser.BrowserBackend
 import com.kaiser.rivet.browser.BrowserBookmarkPath
 import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
@@ -4175,6 +4176,12 @@ class ChatViewModel internal constructor(
                         val index = messages.indexOfLast { it.isHumanUserTurn }
                         val tail = if (index >= 0 && anchor != null && RunContext.anchor(messages[index]) == anchor)
                             messages.subList(index, messages.size) else emptyList()
+                        val browserAccess = when (browserRouter.current.value.backend) {
+                            BrowserBackend.BUILT_IN -> if (browserTools != null) RuntimeSnapshot.BrowserAccess.BuiltInAvailable
+                                else RuntimeSnapshot.BrowserAccess.BuiltInUnavailable
+                            BrowserBackend.COMPANION -> RuntimeSnapshot.BrowserAccess.CompanionManualOnly
+                            BrowserBackend.DISABLED -> RuntimeSnapshot.BrowserAccess.Disabled
+                        }
                         val facts = RuntimeSnapshot.Facts(
                             project = if (workspaceId == null) null else owner.value.projectName ?: "the bound project",
                             grants = grantPaths,
@@ -4182,6 +4189,7 @@ class ChatViewModel internal constructor(
                             autonomy = turnAutonomy,
                             subagents = canOfferWorkers && SubagentContext.available(runPool, configs),
                             diagnostics = RuntimeDiagnostics.observations(tail, workspaceId),
+                            browserAccess = browserAccess,
                         )
                         val live = RuntimeSnapshot.live(facts, tail, managedProcesses.activeForWorkspace(workspaceId),
                             runBrowser?.state?.value, sessionId)

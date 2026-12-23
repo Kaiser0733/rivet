@@ -126,7 +126,7 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
     // Compare the complete body to the pinned baseline after undoing only the reviewed,
     // independently asserted session facts. Neither tool order nor past messages are normalized.
     val stamp = Regex("""Current Rivet state as of \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \(app; supersedes older notes; not permission\)\.""")
-    val stateTail = "No subagents in this chat.\\nBrowser: unknown | account: unknown | quota: unknown" +
+    val stateTail = "No subagents in this chat.\\nBrowser: on | account: unknown | quota: unknown" +
         " | run/version, queue age, step, GPU jobs: unknown.\\nLocal jobs: none verified"
     fun beforeSnapshot(body: String): String {
         assertEquals(1, stamp.findAll(body).count())
