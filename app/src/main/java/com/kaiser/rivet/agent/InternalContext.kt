@@ -34,10 +34,10 @@ data class InternalContext(
     fun valid(): Boolean {
         if (version != 1 || kind !in setOf(ALARM_CONTEXT, "project", "project_notice", "project_snapshot", "summary",
                 SKILL_CATALOG_KIND, SKILL_INVOCATION_KIND, ToolchainContext.KIND,
-                GoalMemoryContext.KIND, RunContext.KIND, RuntimeSnapshot.KIND, "rollback",
+                GoalContext.KIND, RunContext.KIND, RuntimeSnapshot.KIND, "rollback",
                 SubagentContext.POOL_KIND, SubagentContext.RESULT_KIND, CompactionNotice.KIND,
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
-                CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND, MemoryProposalDeclined.KIND,
+                CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND,
                 StarterBrief.KIND, REPEAT_REMINDER_KIND, TimeContext.KIND, ArchiveRecall.KIND, MovedProjectHistory.FENCE,
                 TurnContext.ENVIRONMENT_KIND, TurnContext.DELEGATED_KIND, PRESET_SELECTED_KIND) ||
             content.toByteArray(Charsets.UTF_8).size > MAX_CONTENT_BYTES ||
@@ -46,9 +46,9 @@ data class InternalContext(
         if (kind == "project" && content.toByteArray(Charsets.UTF_8).size > ProjectInstructions.PER_FILE_BYTES) return false
         if (kind == "summary" && content.toByteArray(Charsets.UTF_8).size > TaskState.MAX_BYTES) return false
         if (workspaceId != null && workspaceId.isBlank()) return false
-        if (kind !in setOf(ALARM_CONTEXT, "summary", GoalMemoryContext.KIND, CompactionNotice.KIND,
+        if (kind !in setOf(ALARM_CONTEXT, "summary", GoalContext.KIND, CompactionNotice.KIND,
                 CompactionNotice.RESTORE_KIND, CompactionNotice.COMMAND_KIND, CompactionNotice.APPROVAL_KIND,
-                CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND, MemoryProposalDeclined.KIND,
+                CompactionNotice.GOAL_UPDATE_KIND, CompactionNotice.IMAGE_KIND,
                 REPEAT_REMINDER_KIND, RuntimeSnapshot.KIND, SKILL_CATALOG_KIND, SKILL_INVOCATION_KIND, TimeContext.KIND,
                 ArchiveRecall.KIND, TurnContext.ENVIRONMENT_KIND, PRESET_SELECTED_KIND) && workspaceId == null) return false
         if (removed && content.isNotEmpty()) return false
@@ -106,7 +106,11 @@ data class InternalContext(
                 .append(TaskCheckpoint.historical(content))
             SKILL_CATALOG_KIND -> append(content)
             ToolchainContext.KIND -> append(content)
-            GoalMemoryContext.KIND -> append("This replaces earlier goal and memory data.\n").append(content)
+            GoalContext.KIND -> if (content.isBlank()) {
+                append("This replaces earlier goal data. There is no current goal for this session.")
+            } else {
+                append("This replaces earlier goal data.\n").append(content)
+            }
             RunContext.KIND -> append(content)
             StarterBrief.KIND -> {
                 append("The user chose this starter in Rivet. Use the brief to open the conversation. ")
@@ -269,14 +273,11 @@ private fun InternalContext.toNativeMessage(): AgentMessage {
         TurnContext.DELEGATED_KIND -> MessageProvenance.Delegated
         else -> MessageProvenance.Evidence
     }
-    val text = if (kind == GoalMemoryContext.KIND && content.isBlank()) {
-        "There is no current goal or project memory for this session. This replaces earlier goal and memory data."
-    } else modelText()
-    return attributedMessage(text, source)
+    return attributedMessage(modelText(), source)
 }
 
 private fun InternalContext.localOnly() =
-    CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND || kind == MovedProjectHistory.FENCE ||
+    CompactionNotice.isNotice(kind) || kind == MovedProjectHistory.FENCE ||
         kind == RunContext.KIND || kind == PRESET_SELECTED_KIND
 
 private fun AgentMessage.nativeCopy(): AgentMessage? {
@@ -298,13 +299,6 @@ fun modelMessages(messages: List<AgentMessage>, workspace: String? = null,
         else message.contextForWorkspace(workspace, enforceWorkspace)
             ?.takeUnless(InternalContext::localOnly)?.toNativeMessage()
     }
-}
-
-internal object MemoryProposalDeclined {
-    const val KIND = "memory_proposal_declined"
-    const val MESSAGE = "Memory not updated — proposal declined"
-
-    fun event() = InternalContext(kind = KIND, content = MESSAGE, digest = InternalContext.digest(MESSAGE)).event()
 }
 
 internal object ProjectContext {
@@ -335,7 +329,7 @@ internal object ProjectContext {
         val latestRetained = source.lastOrNull { message ->
             val data = message.validatedContext()
             data != null && data.kind in setOf(SKILL_CATALOG_KIND, ToolchainContext.KIND,
-                GoalMemoryContext.KIND, RuntimeSnapshot.KIND, "rollback",
+                GoalContext.KIND, RuntimeSnapshot.KIND, "rollback",
                 SubagentContext.POOL_KIND, StarterBrief.KIND, TurnContext.DELEGATED_KIND,
                 TurnContext.ENVIRONMENT_KIND, TimeContext.KIND)
         }?.validatedContext()
@@ -351,9 +345,9 @@ internal object ProjectContext {
                 data.workspaceId == workspace && data.kind == "project_notice" } == true }
                 ?.takeIf { it.internalContext!!.content.isNotBlank() }?.let { prefix += it }
         }
-        // Skills, goal, memory, subagent pool and availability are snapshots, not deltas; keep
+        // Skills, goal, subagent pool and availability are snapshots, not deltas; keep
         // the newest of each through compaction even when a project has no AGENTS.md file.
-        for (kind in listOf(StarterBrief.KIND, SKILL_CATALOG_KIND, GoalMemoryContext.KIND,
+        for (kind in listOf(StarterBrief.KIND, SKILL_CATALOG_KIND, GoalContext.KIND,
             "rollback", ToolchainContext.KIND, SubagentContext.POOL_KIND, TurnContext.DELEGATED_KIND)) {
             source.lastOrNull { it.validatedContext()?.let { data ->
                 data.kind == kind && (data.workspaceId == workspace || kind == StarterBrief.KIND &&

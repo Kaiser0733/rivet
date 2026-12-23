@@ -38,7 +38,7 @@ class SkillBuiltInIndexTest {
             assertEquals(ref.description, skill.description)
             assertEquals(skill.body, index.preview(ref))
             if (ref.id == "rivet-manual") {
-                assertEquals("b89d5b3d69a8f5da0aad0ac7ef5eb7f713dccca0f8dc3488c3392e61ace39303", ref.sha256)
+                assertEquals("48e10d5e50b815046993bcc7fd5276efc472d523c533175c22fe2f23ca155a63", ref.sha256)
             } else {
                 assertTrue(skill.body.toByteArray().size in 1..256)
                 assertTrue(skill.allowedTools.isEmpty())

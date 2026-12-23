@@ -156,11 +156,14 @@ class ChatViewModelTest {
         assertEquals(com.kaiser.rivet.agent.AgentRole.Context, context.role)
     }
 
-    @Test fun memoryContractStaysWithTheActualTool() {
+    @Test fun projectMemoryAndRememberToolAreGone() {
         val instruction = ChatViewModel.systemInstruction(workspace = true, model = "test-model")
         val tools = com.kaiser.rivet.agent.ToolGuidance.forWire(com.kaiser.rivet.agent.AgentToolExecutor.definitions)
         assertFalse(instruction.contains(".rivet/memory.md"))
-        assertTrue(tools.single { it.name == "remember" }.description.contains("lasting decisions, constraints or preferences"))
+        assertFalse(instruction.contains("project memory", ignoreCase = true))
+        assertTrue(tools.none { it.name == "remember" })
+        assertTrue(tools.none { it.description.contains("durable project fact", ignoreCase = true) })
+        assertTrue(tools.none { it.description.contains("project memory", ignoreCase = true) })
     }
 
     private val models = mutableListOf<ChatViewModel>()
@@ -4318,7 +4321,7 @@ class ChatViewModelTest {
             String::class.java, List::class.java, com.kaiser.rivet.agent.ComposedPrompt::class.java)
             .apply { isAccessible = true }
         fun goal(text: String) = com.kaiser.rivet.agent.InternalContext(
-            kind = com.kaiser.rivet.agent.GoalMemoryContext.KIND, content = text,
+            kind = com.kaiser.rivet.agent.GoalContext.KIND, content = "Goal (active, set 2026-12-01): " + text,
             digest = com.kaiser.rivet.agent.InternalContext.digest(text),
         ).event()
         val completed = (1..6).flatMap { n ->

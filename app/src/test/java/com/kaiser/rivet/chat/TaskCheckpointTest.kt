@@ -7,7 +7,9 @@ import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.ContextBudget
-import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.GoalContext
+import com.kaiser.rivet.agent.GoalDocument
+import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.TaskCheckpoint
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.modelMessages
@@ -202,12 +204,12 @@ class TaskCheckpointTest {
         val secret = "opaqueVALUE-test-only"
         val path = "p".repeat(152) + secret
         val rows = buildList {
-            addAll(GoalMemoryContext.updates(emptyList(), "project", null, "- old-memory"))
+            addAll(GoalContext.updates(emptyList(), "project", GoalDocument(text = "old-memory", state = GoalState.Active, setOn = "2026-12-01")))
             add(AgentMessage.user("Keep all file names intact."))
             add(AgentMessage.assistant("", listOf(AgentToolCall("read", "read_file", """{"path":"$path"}"""))))
             add(AgentMessage.tools(listOf(AgentToolResult("read", "read_file", "blocked", error = true))))
             repeat(180) { i -> add(AgentMessage.assistant("row-$i " + "हिंदी📝".repeat(400) + " end-$i")) }
-            addAll(GoalMemoryContext.updates(emptyList(), "project", null, "- current-memory"))
+            addAll(GoalContext.updates(emptyList(), "project", GoalDocument(text = "current-memory", state = GoalState.Active, setOn = "2026-12-01")))
             add(AgentMessage.user("Continue"))
             add(AgentMessage.assistant("Reviewed"))
         }
@@ -266,7 +268,7 @@ class TaskCheckpointTest {
             add(AgentMessage.assistant("", listOf(AgentToolCall("read", "read_file", "{}"))))
             add(AgentMessage.tools(listOf(AgentToolResult("read", "read_file", "x".repeat(260_000)))))
         }
-        val history = rows + GoalMemoryContext.updates(rows, "project", null, "- current-memory")
+        val history = rows + GoalContext.updates(rows, "project", GoalDocument(text = "current-memory", state = GoalState.Active, setOn = "2026-12-01"))
         val provider = SummaryProvider("""{"STATE":["Reviewed"]}""")
         val prep = largeManual(ProjectionStore(), provider)
         val next = prep.prepare(history, force = true, reason = "manual")

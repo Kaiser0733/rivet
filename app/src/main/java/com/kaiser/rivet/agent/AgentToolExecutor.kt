@@ -116,10 +116,6 @@ interface AgentWorkspace {
     suspend fun delete(path: String, approved: WorkspaceStructuralStamp)
 }
 
-internal fun memoryReview(facts: List<String>): String =
-    "Save to ${MemoryFormat.PATH}. Future chats and workers in this project can use these facts.\n\n" +
-        facts.joinToString("\n") { "+ - $it" }
-
 private val OUTPUT_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 private const val MAX_FETCH_CHARS = 16_000
 class AgentToolExecutor(
@@ -135,8 +131,6 @@ class AgentToolExecutor(
     private val skills: SkillCatalog? = null,
     // Skills a `/name` gesture already loaded for this turn; the tool must not repeat them.
     private val loadedSkills: Set<String> = emptySet(),
-    // Durable project memory writes; null when no project is open. Refusals are tool errors.
-    private val rememberMemory: (suspend (String) -> MemoryFormat.Append)? = null,
     private val readCommandOutput: (suspend (String, String?) -> CommandOutputCache.CachedOutput?)? = null,
     private val readToolOutput: (suspend (String) -> String?)? = null,
     private val readProcessOutput: (suspend (String, String?, Int?, Int?, String?, Int?) -> ProcessOutputSnapshot?)? = null,
@@ -152,7 +146,6 @@ class AgentToolExecutor(
     private val externalDeletes: ExternalDeleteGuard? = null,
     private val currentSessionId: () -> String? = { null },
     private val currentTurnId: String? = null,
-    private val memoryTargetIsCurrent: () -> Boolean = { true },
     private val loadSkill: (suspend (AgentToolCall, String) -> AgentToolResult)? = null,
     private val pluginRead: ((AgentToolCall) -> PreparedAgentTool)? = null,
 ) {
@@ -161,7 +154,6 @@ class AgentToolExecutor(
             return invalid(call, FileScopeRegistry.WORKER_SHELL_SCOPE_UNAVAILABLE)
         }
         if (call.arguments.toByteArray().size > MAX_ARGUMENT_BYTES) return invalid(call, "arguments_too_large")
-        if (reservedMemoryMutation(call)) return invalid(call, "reserved_memory")
         return try {
             when (call.name) {
                 "git_status" -> {
@@ -317,25 +309,6 @@ class AgentToolExecutor(
                     PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
                         execute(call) {
                             loadSkill?.invoke(call, args.name) ?: skillToolResult(call, skills, args.name, loadedSkills)
-                        }
-                    }
-                }
-                "remember" -> {
-                    if (worker) return invalid(call, "unknown_tool")
-                    val args = json.decodeFromString<RememberArgs>(call.arguments)
-                    val fact = args.fact.replace(Regex("\\s+"), " ").trim()
-                    require(fact.isNotEmpty() && fact.length <= MemoryFormat.MAX_FACT_CHARS)
-                    if (MemoryFormat.hasSecret(fact)) return invalid(call, "secret")
-                    val writer = rememberMemory ?: throw AgentWorkspaceFailure("unsupported")
-                    val detail = memoryReview(listOf(fact))
-                    mutation(call, "Update project memory", detail, fact.length * 2 + 512,
-                        memoryFact = fact) {
-                        when (val result = writer(fact)) {
-                            is MemoryFormat.Append.Saved -> success(call, buildJsonObject {
-                                put("lines", result.lines)
-                                put("garden", result.garden)
-                            }, "Project memory saved")
-                            is MemoryFormat.Append.Refused -> failure(call, result.code)
                         }
                     }
                 }
@@ -802,7 +775,6 @@ class AgentToolExecutor(
         resultPathChars: Int,
         destructivePath: String? = null,
         modelRequestsApproval: Boolean = false,
-        memoryFact: String? = null,
         externalProtection: ExternalDeleteProtection? = null,
         action: suspend () -> AgentToolResult,
     ): PreparedAgentTool {
@@ -831,10 +803,7 @@ class AgentToolExecutor(
             basicAutonomyRisk = if (destructivePath == null && !external) BasicAutonomyRisk.Routine
                 else BasicAutonomyRisk.Elevated,
             modelRequestsApproval = modelRequestsApproval,
-            memoryFact = memoryFact,
-            validateTarget = {
-                (memoryFact == null || memoryTargetIsCurrent()) && (!external || externalTargetsAreCurrent(call))
-            },
+            validateTarget = { !external || externalTargetsAreCurrent(call) },
         ) { execute(call) { action() } }
     }
 
@@ -1179,26 +1148,8 @@ class AgentToolExecutor(
         val content: String? = null,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
     )
-    private fun reservedMemoryMutation(call: AgentToolCall): Boolean = reservedMutation(call) { name, path, newName, destination ->
-        MemoryMutationGuard.isReservedMemoryMutation(name, path, newName, destination)
-    }
-
-    private fun reservedMutation(
-        call: AgentToolCall,
-        check: (String, String?, String?, String?) -> Boolean,
-    ): Boolean = try {
-        val value = json.parseToJsonElement(call.arguments).jsonObject
-        check(
-            call.name,
-            value["path"]?.jsonPrimitive?.contentOrNull,
-            value["new_name"]?.jsonPrimitive?.contentOrNull,
-            value["destination"]?.jsonPrimitive?.contentOrNull,
-        )
-    } catch (_: Exception) { false }
-
     @Serializable private data class SearchArgs(val query: String, val path: String = "")
     @Serializable private data class SkillArgs(val name: String)
-    @Serializable private data class RememberArgs(val fact: String = "")
     @Serializable private data class WriteArgs(
         val path: String,
         val content: String,
@@ -1365,7 +1316,6 @@ class AgentToolExecutor(
             ),
             AgentToolDefinition("skill", "Load an installed skill before using it. Read resources relative to its returned base.",
                 schema(listOf("name"), "name" to string)),
-            AgentToolDefinition("remember", "Save a durable project fact. Excludes secrets, transcripts and task progress.", schema(listOf("fact"), "fact" to string)),
             AgentToolDefinition("write_file", "Replace a text file if its SHA-256 matches.",
                 schema(listOf("path", "content", "expected_sha256"), path, "content" to string, "expected_sha256" to string, askUser)),
             AgentToolDefinition("apply_patch", "Apply ordered, exact unique text replacements sequentially; each later edit sees earlier edits, and all edits validate before the final write if the file hash matches.",

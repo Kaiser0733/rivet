@@ -35,8 +35,8 @@ Open Browser from the sidebar to read or interact with a page. Settings → Brow
 
 Workers can handle parts of a job in parallel. Open Tools → Subagents or tap a worker's row in chat to read its result and status. Choose the available worker models in Settings. Workers start read-only. A worker with an assigned write scope can edit paths within that scope.
 
-## Memory and Undo
+## Compaction and Undo
 
-Settings → Memory & compaction shows saved memory and compaction controls. Compaction shortens the context a model receives. The chat history stays available.
+Settings → Compaction shows compaction controls. Compaction shortens the context a model receives. The chat history stays available.
 
 After a project edit, the chat can show a changed-files row with Undo. Rivet checks the current files before restoring its checkpoint so newer edits stay safe. If a checkpoint could not be recorded, Rivet says Undo is unavailable. Project checkpoints cover project files. An external delete can have its own saved copy if the tool reports that Undo is available. External writes have no Undo.

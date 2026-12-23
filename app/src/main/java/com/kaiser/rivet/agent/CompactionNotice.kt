@@ -32,6 +32,6 @@ internal object CompactionNotice {
 internal fun AgentMessage.isTranscriptEvent(): Boolean {
     if (role != AgentRole.Context) return internalContext == null
     val kind = internalContext?.kind
-    return (CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND ||
+    return (CompactionNotice.isNotice(kind) ||
         kind == com.kaiser.rivet.alarm.ALARM_CONTEXT) && validatedContext() != null
 }

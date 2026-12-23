@@ -71,7 +71,7 @@ private fun manifest(json: JsonObject, bodies: MutableMap<String, Skill>,
     val tools = json.items("tools", 4).map {
         val tool = it.fields("id", "description", "steps")
         val name = newId(tool)
-        checkPack(name !in setOf("skill", "remember", "present"), "Reserved tool name.")
+        checkPack(name !in setOf("skill", "present"), "Reserved tool name.")
         val steps = tool.items("steps", 4).map(::readStep)
         checkPack(steps.isNotEmpty(), "Tool needs a read step.")
         PackTool(name, tool.label("description", 240), steps)

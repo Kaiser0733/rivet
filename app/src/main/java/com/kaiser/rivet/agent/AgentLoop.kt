@@ -72,8 +72,6 @@ class AgentLoop(
     private val onOutputLimitObserved: suspend (ProviderError.OutputLimitExceeded) -> Unit = { },
     private val applyOutputLimit: suspend (Int) -> Unit = { },
     private val onRequestRetry: () -> Unit = {},
-    private val queueMemoryReview: (suspend (AgentToolCall, String) -> AgentToolResult)? = null,
-    private val recordMemoryFailure: (suspend (String) -> Unit)? = null,
     private val resumeReceipts: Map<String, RunToolReceipt> = emptyMap(),
     private val journalTool: suspend (String, RunToolReceipt) -> Unit = { _, _ -> },
     private val canPersistOptionalContext: (suspend (List<AgentMessage>) -> Boolean)? = null,
@@ -419,10 +417,6 @@ class AgentLoop(
                 // A SAF mutation can finish inside its non-cancellable commit section.
                 // Persist its correlated result even if cancellation arrived at that boundary.
                 append(toolMessage)
-                if (toolMessage.toolResults.any { !it.error && it.name == "remember" &&
-                        it.summary == "Project memory saved" }) {
-                    append(InternalContext.commandReply("Project memory", "Saved.", workspace = null))
-                }
                 if (repeatReminders.isNotEmpty()) {
                     repeatReminders.forEach { append(it) }
                     repeatReminders.clear()
@@ -548,29 +542,6 @@ class AgentLoop(
                     return null
                 }
                 val asking = decision == ApprovalDecision.AskUser
-                val memoryFact = prepared.memoryFact
-                if (memoryFact != null && SecretRedactor.redact(memoryFact, secretValues) != memoryFact) {
-                    results += stopped(call, "secret")
-                    lifecycle(call, AgentToolLifecycleStage.Blocked)
-                    return null
-                }
-                if (memoryFact != null && asking) {
-                    // This is a local draft, not a granted effect and not a suspended provider turn.
-                    // Leave generic, expiring tool approvals completely unchanged.
-                    val queued = try {
-                        when {
-                            queueMemoryReview == null -> stopped(call, "memory_review_unavailable")
-                            !workspaceIsCurrent() || actionAuthority?.isLive() == false ||
-                                !prepared.validateTarget() -> stopped(call, "workspace_changed")
-                            else -> queueMemoryReview.invoke(call, memoryFact)
-                        }
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { stopped(call, "memory_review_unavailable") }
-                    results += queued
-                    lifecycle(call, if (queued.error) AgentToolLifecycleStage.Blocked
-                        else AgentToolLifecycleStage.AwaitingApproval)
-                    return null
-                }
                 val review = ActionReview()
                 val approval = if (asking) approvalFor(call, prepared)?.copy(actionReview = review) else null
                 val rejection = if (!asking) null else {
@@ -635,8 +606,7 @@ class AgentLoop(
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { "checkpoint_unavailable" }
                 } else null
-                val mutationBlocker = checkpointBlocker.takeUnless { prepared.memoryFact != null }
-                // Memory append retains its existing best-effort checkpoint policy.
+                val mutationBlocker = checkpointBlocker
                 val acquiredMutation = prepared.effect.requiresCheckpoint && checkpointBlocker == null
                 val executedResult = AtomicReference<AgentToolResult?>()
                 var checkpointRecorded = false
@@ -773,11 +743,6 @@ class AgentLoop(
                 val redacted = SecretRedactor.redact(reported, secretValues)
                 val bounded = boundResult(call, redacted, prepared.resultContentLimitBytes)
                 results += bounded
-                if (bounded.error && prepared.memoryFact != null && recordMemoryFailure != null) {
-                    try { recordMemoryFailure.invoke(prepared.memoryFact) }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { /* The tool result still records that the fact was not saved. */ }
-                }
                 if (!bounded.error) recordProvenance(
                     call, redacted, createdPaths, createdDirectories, movedExistingPaths,
                 )

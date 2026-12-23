@@ -39,71 +39,40 @@ class GoalMemoryTest {
         assertNull(parseGoalCommand("please /goal this"))
     }
 
-    @Test fun memoryAppendRefusesSecretsAndGardensAtTheThreshold() {
-        assertTrue(MemoryFormat.append("", "api_key = sk-live-abcdefghijklmnop")
-            is MemoryFormat.Append.Refused)
-        val saved = MemoryFormat.append("", "Kotlin 2.1, Compose BOM 2025.03") as MemoryFormat.Append.Saved
-        assertTrue(saved.markdown.contains("Kotlin 2.1"))
-        assertEquals(1, saved.lines)
-
-        val overSoft = MemoryFormat.render((1..MemoryFormat.SOFT_LINES).map { "fact $it" })
-        assertTrue(MemoryFormat.needsGardening(overSoft))
-        val softAppend = MemoryFormat.append(overSoft, "new fact") as MemoryFormat.Append.Saved
-        assertTrue(softAppend.garden)
-
-    }
-
-    @Test fun rememberingBeyond400FactsSavesAndCompactsDuplicates() {
-        val facts = (1..400).map { "fact $it" }
-        val saved = MemoryFormat.append(MemoryFormat.render(facts + "fact 1"), "new fact")
-            as MemoryFormat.Append.Saved
-        assertTrue(saved.garden)
-        assertEquals(facts + "new fact", MemoryFormat.facts(saved.markdown))
-    }
-
-    @Test fun forgetAndEditStayLineBased() {
-        val memory = MemoryFormat.render(listOf("stack: Kotlin", "gotcha: don't edit generated"))
-        val forgotten = MemoryFormat.forget(memory, 0)
-        assertFalse(forgotten.contains("stack: Kotlin"))
-        assertTrue(forgotten.contains("gotcha"))
-        assertTrue(MemoryFormat.replaceAll(memory, "- stack: Kotlin\n- secret = abcdefgh")
-            is MemoryFormat.Append.Refused)
-    }
-
     @Test fun contextIsResentOnlyWhenTheSnapshotChanges() {
         val goal = GoalDocument.newGoal("ship it", "s1")
         val messages = mutableListOf<AgentMessage>()
-        val first = GoalMemoryContext.updates(messages, "tree://p", goal, "- stack: Kotlin")
+        val first = GoalContext.updates(messages, "tree://p", goal)
         assertEquals(1, first.size)
         messages += first
-        assertTrue(GoalMemoryContext.updates(messages, "tree://p", goal, "- stack: Kotlin").isEmpty())
-        val changed = GoalMemoryContext.updates(messages, "tree://p", goal.withState(GoalState.Paused, "s1"),
-            "- stack: Kotlin")
+        assertTrue(GoalContext.updates(messages, "tree://p", goal).isEmpty())
+        val changed = GoalContext.updates(messages, "tree://p", goal.withState(GoalState.Paused, "s1"))
         assertEquals(1, changed.size)
         assertTrue(changed.single().internalContext!!.content.contains("paused"))
     }
 
     @Test fun anEmptyScopedSnapshotSupersedesAnOldGoalInTheRequest() {
         val old = GoalDocument.newGoal("finish the tea essay", "chat-a")
-        val previous = GoalMemoryContext.updates(emptyList(), "tree://p", old, "")
-        val updated = previous + GoalMemoryContext.updates(previous, "tree://p", null, "")
-        val wire = modelMessages(updated, "tree://p", enforceWorkspace = true)
-        assertTrue(wire.last().text.contains("There is no current goal or project memory"))
-        assertTrue(wire.last().text.contains("This replaces earlier goal and memory data."))
+        val previous = GoalContext.updates(emptyList(), "tree://p", old)
+        val cleared = GoalContext.updates(previous, "tree://p", null)
+        assertEquals(1, cleared.size)
+        val wire = modelMessages(previous + cleared, "tree://p", enforceWorkspace = true)
+        assertTrue(wire.last().text.contains("There is no current goal"))
+        assertTrue(wire.last().text.contains("This replaces earlier goal data."))
         assertNull(old.lineForSession("chat-b"))
         assertNotNull(old.lineForSession("chat-a"))
     }
 
-    @Test fun goalMemoryStaysValidAtMaxFactsAndWithoutWorkspace() {
-        val goal = GoalDocument.newGoal("ship safely", "s1")
-        val hugeMemory = (1..200).joinToString("\n") { i -> "- fact $i: ${"é".repeat(280)}" }
-        val bounded = GoalMemoryContext.content(goal, hugeMemory)
+    @Test fun goalContextStaysValidAtMaximumTextAndWithoutWorkspace() {
+        val goal = GoalDocument.newGoal("G".repeat(1200), "s1")
+        val bounded = GoalContext.content(goal)
         assertTrue(bounded.toByteArray(Charsets.UTF_8).size <= InternalContext.MAX_CONTENT_BYTES)
+        assertTrue("goal truncated" in bounded)
 
-        val boundMsg = GoalMemoryContext.updates(emptyList(), "tree://p", goal, hugeMemory).single()
+        val boundMsg = GoalContext.updates(emptyList(), "tree://p", goal).single()
         assertNotNull(boundMsg.validatedContext())
 
-        val sessionOnly = GoalMemoryContext.updates(emptyList(), null, goal, "").single()
+        val sessionOnly = GoalContext.updates(emptyList(), null, goal).single()
         assertNotNull(sessionOnly.validatedContext())
     }
 
@@ -121,17 +90,4 @@ class GoalMemoryTest {
         assertEquals("2026-10-15", parsed!!.setOn)
     }
 
-    @Test fun diffShowsTheExactAddedMemoryLine() {
-        val before = "# Project memory\n\n- old\n"
-        val after = "# Project memory\n\n- old\n- new\n"
-        val diff = MemoryFormat.diff(before, after)
-        assertTrue(diff.contains("+ - new"))
-        assertFalse(diff.contains("- - old"))
-    }
-
-    @Test fun diffShowsAllLinesForANewNotebook() {
-        val diff = MemoryFormat.diff("", "# Project memory\n\n- first\n")
-        assertTrue(diff.contains("+ # Project memory"))
-        assertTrue(diff.contains("+ - first"))
-    }
 }

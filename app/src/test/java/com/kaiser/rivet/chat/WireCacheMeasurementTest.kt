@@ -8,8 +8,6 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.ContextBudget
-import com.kaiser.rivet.agent.MemoryFormat
-import com.kaiser.rivet.agent.ProjectStateFiles
 import com.kaiser.rivet.agent.PromptComposition
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
@@ -80,7 +78,6 @@ class WireCacheMeasurementTest {
             File.createTempFile("measure-agents", ".md", app.cacheDir).apply { writeText("Follow the fixture guide.\n") })
         docs.nodes["note"] = TestDocumentsProvider.Node("note.txt", "root", false,
             File.createTempFile("measure-note", ".txt", app.cacheDir).apply { writeText("Pear tree") })
-        ProjectStateFiles(workspace).saveMemory(MemoryFormat.render(listOf("Remember the pear tree.")))
         MockWebServer().use { server ->
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             val config = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Fixture",

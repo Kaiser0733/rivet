@@ -89,8 +89,6 @@ class AgentActivityProjection {
             AgentRole.Context -> message.validatedContext()?.let { context ->
                 when {
                     context.kind == com.kaiser.rivet.alarm.ALARM_CONTEXT -> AgentConversationItem.Message(message)
-                    context.kind == MemoryProposalDeclined.KIND ->
-                        AgentConversationItem.SystemNotice(MemoryProposalDeclined.MESSAGE)
                     CompactionNotice.isNotice(context.kind) ->
                         AgentConversationItem.SystemNotice(CompactionNotice.display(context.content),
                             message.goalCreated.takeIf { context.kind == CompactionNotice.COMMAND_KIND })
@@ -184,10 +182,6 @@ class AgentActivityProjection {
         val exit = value["exit_code"].primitiveContent()?.toIntOrNull()
         val error = value["error"].primitiveContent()
         val outcomeDetail = when {
-            call.name == "remember" && value["status"].primitiveContent() in setOf("waiting_for_review", "proposed") ->
-                "Review queued; not saved at this step"
-            call.name == "remember" && result?.error == false && value["lines"].primitiveContent() != null ->
-                "Note saved"
             call.name == "run_command" && exit != null && exit != 0 &&
                 value["runtime_observation"].primitiveContent() == RuntimeDiagnostics.SSL_LOADER ->
                 "Exit $exit · stderr reports Python _ssl load failure"
@@ -326,7 +320,6 @@ class AgentActivityProjection {
     }
 
     private fun title(name: String): String = when (name) {
-        "remember" -> "Project memory"
         "spawn_subagent" -> "Start worker"
         "await_subagents" -> "Await worker"
         "present" -> "Present files"

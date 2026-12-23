@@ -52,31 +52,6 @@ class ActionBoundaryJiTTest {
         }
     }
 
-    @Test fun yoloMemoryDoesNotWriteAfterGrantWithdrawal() = runTest {
-        val call = AgentToolCall("memo", "remember", """{"fact":"Fixture fact"}""")
-        var current = true
-        var requests = 0
-        var writes = 0
-        val loop = AgentLoop(
-            requestModel = { _, _, _ -> if (requests++ == 0) AgentResponse(toolCalls = listOf(call))
-                else AgentResponse(text = "Proposed") },
-            prepareTool = { requested ->
-                PreparedAgentTool(requested, AgentApprovalRequest(requested, "Update memory", "Fixture fact"),
-                    effect = AgentToolEffect.WorkspaceMutation, memoryFact = "Fixture fact") {
-                    writes++
-                    AgentToolResult(requested.id, requested.name, "{}")
-                }
-            },
-            requestApproval = { error("YOLO memory must not ask") },
-            workspaceIsCurrent = { current },
-            journalTool = { _, receipt -> if (receipt.failed == null) current = false },
-        )
-        val result = loop.run(listOf(AgentMessage.user("Remember one harmless fact")), emptyList(),
-            currentAutonomyMode = { AutonomyMode.Yolo })
-        assertEquals("A pending review is not a durable write permission", 0, writes)
-        assertEquals(AgentStopReason.WorkspaceChanged, result.stopReason)
-    }
-
     @Test fun legacyProjectReceiptCannotReplacePrivateReceipt() = runTest {
         val privateStorage = DirectoryRunStorage(temp.newFolder("private"))
         val projectStorage = DirectoryRunStorage(temp.newFolder("project"))

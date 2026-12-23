@@ -9,7 +9,6 @@ import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ProjectInstructions
-import com.kaiser.rivet.agent.ProjectStateFiles
 import com.kaiser.rivet.runtime.ManagedProcesses
 import com.kaiser.rivet.runtime.MirrorFailure
 import com.kaiser.rivet.runtime.RunCheckpointGate
@@ -87,10 +86,6 @@ internal object ChatSupervisorServices {
         projectInstructions = projectInstructions,
         namedSkill = namedSkill,
         retainSkill = retainSkill,
-        loadMemoryMarkdown = {
-            val files = ProjectStateFiles(workspace)
-            files.loadMemory()
-        },
         toolchainAvailability = { runtime.toolchainAvailability() },
         terminalStateLine = { runtime.terminalStateLine(managedProcesses.activeCount()) },
         browserContextLine = { browser?.contextLine() },

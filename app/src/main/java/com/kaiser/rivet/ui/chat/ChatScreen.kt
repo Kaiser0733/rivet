@@ -477,15 +477,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         onDismiss = chatViewModel::dismissExternalUndo,
                         modifier = Modifier.fillMaxWidth())
                 }
-                key(chatViewModel, state.currentSessionId) {
-                    val sessionId = state.currentSessionId
-                    val notes = remember { chatViewModel.projectMemoryReviews(sessionId) }
-                    val reviews by notes.collectAsState(initial = emptyList())
-                    if (sessionId != null) ProjectMemoryReviewCard(reviews,
-                        canApply = !state.streaming && !state.projectLoading && !state.compacting) { row, decision ->
-                        chatViewModel.decideMemoryReview(sessionId, row, decision)
-                    }
-                }
                 val modelSelector: (@Composable () -> Unit)? =
                     if (providers.configs.isNotEmpty()) {
                         {

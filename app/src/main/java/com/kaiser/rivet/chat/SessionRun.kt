@@ -74,8 +74,6 @@ internal data class SessionRunUi(
     val goal: GoalDocument? = null,
     val goalLine: String? = null,
     val goalAttachOffer: Boolean = false,
-    val memoryMarkdown: String = "",
-    val memoryLines: List<String> = emptyList(),
     val run: RunRecord? = null,
     val runRecovery: String? = null,
     val spendLabel: String? = null,
@@ -118,7 +116,6 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     var goalIgnitionPending = false
     var goalIgnitionStopGeneration = 0L
     @Volatile var stopGeneration = 0L
-    var memoryMarkdown: String = ""
     var currentRun: RunRecord? = null
     var activeSupervisor: SubagentSupervisor? = null
     var lastPruneSeen: Int = 0
@@ -216,8 +213,6 @@ private data class SessionRunSnapshot(
         goal = run.goal,
         goalLine = run.goalLine,
         goalAttachOffer = run.goalAttachOffer,
-        memoryMarkdown = run.memoryMarkdown,
-        memoryLines = run.memoryLines,
         run = run.run,
         runRecovery = run.runRecovery,
         userPricePerMillionUsd = screen.userPricePerMillionUsd,
@@ -282,8 +277,6 @@ private data class SessionRunSnapshot(
                 goal = state.goal,
                 goalLine = state.goalLine,
                 goalAttachOffer = state.goalAttachOffer,
-                memoryMarkdown = state.memoryMarkdown,
-                memoryLines = state.memoryLines,
                 run = state.run,
                 runRecovery = state.runRecovery,
                 spendLabel = state.spendLabel,

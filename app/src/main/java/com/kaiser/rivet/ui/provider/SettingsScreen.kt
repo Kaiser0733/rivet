@@ -103,8 +103,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal enum class SettingsSection {
-    Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, Memory, GitHub, GitHubConnect, Skills, Plugins,
-    Updates, About, Usage, EditMemory, Browser, BrowserMemory, Alarms,
+    Providers, Appearance, Agent, Phone, PhoneAddOn, Subagents, GitHub, GitHubConnect, Skills, Plugins,
+    Updates, About, Usage, Compaction, Browser, BrowserMemory, Alarms,
     Credentials, // Keep old Android saved instance state deserializable.
 }
 
@@ -128,11 +128,6 @@ fun SettingsScreen(
     onRefreshSkills: suspend () -> Unit = {},
     onLoadSkillFiles: suspend (Skill) -> List<String> = { emptyList() },
     onInstallSkill: () -> Unit = {},
-    memoryLines: List<String> = emptyList(),
-    memoryMarkdown: String = "",
-    hasProject: Boolean = false,
-    onUpdateMemory: (String) -> Unit = {},
-    onForgetMemoryLine: (Int) -> Unit = {},
     userPricePerMillionUsd: Double? = null,
     onSaveSpendPrice: (Double?) -> Unit = {},
     onOpenModels: () -> Unit = {},
@@ -153,7 +148,6 @@ fun SettingsScreen(
     val section = savedSection.takeUnless { it == SettingsSection.Credentials }
     val chatUi = chat?.uiState?.collectAsState()?.value
     val workspaceId = chatUi?.projectIdentity
-    var agentFromMemory by rememberSaveable { mutableStateOf(false) }
     var selectedSkill by rememberSaveable { mutableStateOf<String?>(null) }
     val shownSkill = skillCatalog?.skills?.firstOrNull { it.name == selectedSkill }
     val back: () -> Unit = {
@@ -163,8 +157,6 @@ fun SettingsScreen(
             section == SettingsSection.GitHubConnect -> if (!gitHubState.busy) savedSection = SettingsSection.GitHub
             section == SettingsSection.GitHub -> savedSection = SettingsSection.Providers
             section == SettingsSection.Updates || section == SettingsSection.Usage -> savedSection = SettingsSection.About
-            section == SettingsSection.Agent && agentFromMemory -> savedSection = SettingsSection.Memory
-            section == SettingsSection.EditMemory -> savedSection = SettingsSection.Memory
             section != null -> savedSection = null
             else -> onClose()
         }
@@ -218,14 +210,10 @@ fun SettingsScreen(
                             autonomySummary = autonomyDisplayName(autonomyMode),
                             subagentSummary = subagentSummary(subagentState, state.configs),
                             skillSummary = skillCountSummary(skillCatalog),
-                            memorySummary = if (hasProject) "${memoryLines.size} saved" else "No project",
                             browserSummary = browserBackendSummary(browserChoice.backend),
                             browserMemorySummary = browserLimit.label,
                             versionSummary = versionName,
-                            onSelect = {
-                                agentFromMemory = false
-                                savedSection = it
-                            },
+                            onSelect = { savedSection = it },
                             onSendFeedback = onSendFeedback,
                         )
                     }
@@ -254,20 +242,7 @@ fun SettingsScreen(
                         browserMemory.setLimit(limit)
                         browserLimit = limit
                     }
-                    SettingsSection.Memory -> MemoryDetail(
-                        lines = memoryLines,
-                        hasProject = hasProject,
-                        onEditMemory = { savedSection = SettingsSection.EditMemory },
-                        onForget = onForgetMemoryLine,
-                        onOpenAgent = {
-                            agentFromMemory = true
-                            savedSection = SettingsSection.Agent
-                        },
-                    )
-                    SettingsSection.EditMemory -> MemoryEditor(memoryMarkdown) { text ->
-                        onUpdateMemory(text)
-                        savedSection = SettingsSection.Memory
-                    }
+                    SettingsSection.Compaction -> CompactionDetail()
                     SettingsSection.Agent -> AgentDetail(
                         autonomyMode = autonomyMode,
                         autonomySaving = autonomySaving,
@@ -359,11 +334,10 @@ internal fun SettingsSection.title(): String = when (this) {
     SettingsSection.PhoneAddOn -> "Phone access add-on"
     SettingsSection.Alarms -> "Alarms"
     SettingsSection.Subagents -> "Subagents"
-    SettingsSection.Memory -> "Memory & compaction"
+    SettingsSection.Compaction -> "Compaction"
     SettingsSection.Credentials -> "Settings"
     SettingsSection.GitHub -> "GitHub"
     SettingsSection.GitHubConnect -> "Connect GitHub"
-    SettingsSection.EditMemory -> "Edit project memory"
     SettingsSection.Skills -> "Skills"
     SettingsSection.Plugins -> "Plugins"
     SettingsSection.Updates -> "Updates"
@@ -378,7 +352,6 @@ private fun SectionList(
     autonomySummary: String,
     subagentSummary: String,
     skillSummary: String,
-    memorySummary: String,
     browserSummary: String,
     browserMemorySummary: String,
     versionSummary: String,
@@ -401,8 +374,8 @@ private fun SectionList(
                     { onSelect(SettingsSection.Skills) }, true)
                 SectionListItem(R.drawable.ic_tools, SettingsSection.Plugins.title(), "Local packs",
                     { onSelect(SettingsSection.Plugins) }, true)
-                SectionListItem(R.drawable.ic_memory, SettingsSection.Memory.title(), memorySummary,
-                    { onSelect(SettingsSection.Memory) }, false)
+                SectionListItem(R.drawable.ic_models, SettingsSection.Compaction.title(), "",
+                    { onSelect(SettingsSection.Compaction) }, false)
             }
         },
         trailing = {
@@ -459,68 +432,11 @@ private fun SectionListItem(
 }
 
 @Composable
-private fun MemoryDetail(
-    lines: List<String>,
-    hasProject: Boolean,
-    onEditMemory: () -> Unit,
-    onForget: (Int) -> Unit,
-    onOpenAgent: () -> Unit,
-) {
+private fun CompactionDetail() {
     DetailScroll {
-        UtilityColumns(
-            leading = {
-                val status = when {
-                    !hasProject -> "Open a project to view its memory."
-                    lines.isEmpty() -> "No facts saved"
-                    else -> "${lines.size} saved"
-                }
-                UtilityLead(R.drawable.ic_memory, "Project memory", status)
-            },
-            trailing = {
-                Spacer(Modifier.height(16.dp))
-                SectionListItem(R.drawable.ic_processes, "Permissions & spending", "", onOpenAgent, true)
-                UtilityFold(R.drawable.ic_memory, "How memory works") {
-                    Text("Stored in Rivet's private app storage for this project and covered by project checkpoints. AGENTS.md takes priority when they disagree.")
-                    Text("Rivet saves durable facts here when it learns something worth keeping.")
-                }
-                UtilityFold(R.drawable.ic_models, "How compaction works") {
-                    Text("Rivet compacts older conversation history to make room in the model's context.")
-                }
-                Spacer(Modifier.height(12.dp))
-                if (hasProject) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RivetOutlinedButton(onClick = onEditMemory) {
-                            Text(if (lines.isEmpty()) "Write memory" else "Edit")
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    lines.forEachIndexed { index, line ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text(displaySafeText(line), modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = { onForget(index) }) { Text("Forget") }
-                        }
-                    }
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun MemoryEditor(markdown: String, onSave: (String) -> Unit) {
-    var draft by remember(markdown) { mutableStateOf(markdown) }
-    DetailScroll {
-        Text("One durable fact per line. No secrets, transcripts, or task progress.",
-            style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(
-            value = draft,
-            onValueChange = { draft = it },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 360.dp),
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        )
-        RivetOutlinedButton(onClick = { onSave(draft) }) { Text("Save") }
+        UtilityFold(R.drawable.ic_models, "How compaction works") {
+            Text("Rivet compacts older conversation history to make room in the model's context.")
+        }
     }
 }
 

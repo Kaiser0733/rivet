@@ -14,23 +14,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
-/** Project memory and goal files live under filesDir, keyed by the stable SAF tree URI. */
+/** Project goals live under filesDir, keyed by the stable SAF tree URI. */
 internal class ProjectPrivateStore(context: Context) {
     private val app = context.applicationContext
     private val root = File(app.filesDir, ROOT_DIR)
     private val legacyGoals = app.getSharedPreferences("project_goals", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    fun memoryFile(workspaceId: String): File = File(File(root, key(workspaceId)), "memory.md")
     fun goalFile(workspaceId: String): File = File(File(root, key(workspaceId)), "goal.json")
-    suspend fun readMemory(workspaceId: String): String? = withContext(Dispatchers.IO) {
-        val file = memoryFile(workspaceId)
-        if (!file.exists()) null else file.readText()
-    }
-
-    suspend fun writeMemory(workspaceId: String, markdown: String) = withContext(Dispatchers.IO) {
-        writeVerified(memoryFile(workspaceId), markdown.toByteArray())
-    }
 
     suspend fun readGoal(workspaceId: String): GoalDocument? = withContext(Dispatchers.IO) {
         migrateLegacyPrefGoal(workspaceId)

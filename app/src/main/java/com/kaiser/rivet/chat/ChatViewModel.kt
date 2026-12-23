@@ -68,8 +68,7 @@ import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.MovedProjectHistory
 import com.kaiser.rivet.agent.GoalCommand
 import com.kaiser.rivet.agent.GoalDocument
-import com.kaiser.rivet.agent.GoalMemoryContext
-import com.kaiser.rivet.agent.LegacyMigration
+import com.kaiser.rivet.agent.GoalContext
 import com.kaiser.rivet.agent.GoalCreated
 import com.kaiser.rivet.agent.GoalEditKey
 import com.kaiser.rivet.agent.GoalRoundDecision
@@ -79,7 +78,6 @@ import com.kaiser.rivet.agent.matches
 import com.kaiser.rivet.agent.GoalTool
 import com.kaiser.rivet.agent.goalRoundDecision
 import com.kaiser.rivet.agent.renderGoalRoundPrompt
-import com.kaiser.rivet.agent.MemoryFormat
 import com.kaiser.rivet.agent.PreparedAgentTool
 import com.kaiser.rivet.agent.ProjectRunStorage
 import com.kaiser.rivet.agent.DirectoryRunStorage
@@ -253,8 +251,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
-import com.kaiser.rivet.storage.MemoryReviewStatus
-import com.kaiser.rivet.storage.ProjectMemoryReview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -363,8 +359,6 @@ data class ChatUiState(
     val goal: GoalDocument? = null,
     val goalLine: String? = null,
     val goalAttachOffer: Boolean = false,
-    val memoryMarkdown: String = "",
-    val memoryLines: List<String> = emptyList(),
     val run: RunRecord? = null,
     val runRecovery: String? = null,
     val userPricePerMillionUsd: Double? = null,
@@ -1054,9 +1048,6 @@ class ChatViewModel internal constructor(
     private var sessionGoal: GoalDocument?
         get() = selectedState.sessionGoal
         set(value) { selectedState.sessionGoal = value }
-    private var memoryMarkdown: String
-        get() = selectedState.memoryMarkdown
-        set(value) { selectedState.memoryMarkdown = value }
     private var currentRun: RunRecord?
         get() = selectedState.currentRun
         set(value) { selectedState.currentRun = value }
@@ -1202,7 +1193,7 @@ class ChatViewModel internal constructor(
                     if (cached != null) return@launch
                     owner.restoreWakeFailure(reopen = true)
                     if (ticket == generation && !owner.value.streaming) {
-                        turnSupport("conversation project state") { refreshGoalMemory(workspace, restored.id) }
+                        turnSupport("conversation project state") { refreshGoal(workspace, restored.id) }
                     }
                     // A turn that finished before the process died leaves its checkpoint on
                     // disk; the Undo row has to come back with the conversation.
@@ -1313,7 +1304,6 @@ class ChatViewModel internal constructor(
         if (goal?.alarmStamp() != ticket.goal || goal != null &&
             (goal.state != GoalState.Active || ticket.round != goal.roundsStarted + 1 ||
                 goal.roundsStarted >= goal.maxRounds)) return block("Goal changed or at its limit. No request sent.")
-        val memory = files?.loadMemory().orEmpty()
         val page = db.transcriptBefore(id)
         // The one-use test chat has no visible sidebar. Don't scan unrelated real
         // conversations in a cold receiver's eight-second budget.
@@ -1340,12 +1330,11 @@ class ChatViewModel internal constructor(
                 messages = page.messages, hasOlderMessages = page.olderCursor != null,
                 transcriptCursor = page.olderCursor, transcriptPriorTurns = page.turnsBeforeOpen,
                 transcriptNoticeId = page.latestId, usage = usage, goal = goal,
-                goalLine = goal.lineForSession(id), memoryMarkdown = memory, memoryLines = MemoryFormat.facts(memory),
+                goalLine = goal.lineForSession(id),
             )
             it.sessionGoal = goals.session
             it.projectGoal = goals.project
             it.projectState = files
-            it.memoryMarkdown = memory
         }
         selectedRun.value = owner
         val event = ticket.event(System.currentTimeMillis(), previousInterrupted = previousInterrupted)
@@ -1484,7 +1473,7 @@ class ChatViewModel internal constructor(
         owner.workers.value = owner.workers.value.filterNot { it.id in ids } + recovered
     }
 
-    private suspend fun refreshGoalMemory(workspace: SafWorkspace?, sessionId: String?) {
+    private suspend fun refreshGoal(workspace: SafWorkspace?, sessionId: String?) {
         val owner = selectedState
         val identity = workspace?.tree?.toString()
         if (owner.value.currentSessionId != sessionId || owner.value.projectIdentity != identity) return
@@ -1492,16 +1481,12 @@ class ChatViewModel internal constructor(
         val journal = workspace?.let { workspaceRunJournal(it.tree.toString(), requireNotNull(files)) }
         projectState = files
         runJournal = journal
-        val migration = try { files?.migrateLegacy() ?: LegacyMigration.None }
-            catch (e: CancellationException) { throw e } catch (_: Exception) { LegacyMigration.Failed }
         fun ownsProject() = selectedState === owner && owner.value.currentSessionId == sessionId &&
             owner.value.projectIdentity == identity && owner.runJournal === journal
         val storedProjectGoal = try { readProjectGoal(identity, files) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         val storedSessionGoal = try { sessionGoals.load(sessionId)?.takeIf { it.state != GoalState.Dropped } }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        val memory = try { files?.loadMemory().orEmpty() }
-            catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
         if (!ownsProject()) return
         val run = if (selectedState.value.streaming) currentSessionRun() else {
             try {
@@ -1523,7 +1508,6 @@ class ChatViewModel internal constructor(
         lateWorkerWriteWatch?.cancel()
         projectGoal = storedProjectGoal
         sessionGoal = storedSessionGoal
-        memoryMarkdown = memory
         val goal = projectGoal.ownedBy(sessionId) ?: sessionGoal.ownedBy(sessionId)
         if (!selectedState.value.streaming) {
             currentRun = run.takeUnless { obsoletePause }
@@ -1543,15 +1527,8 @@ class ChatViewModel internal constructor(
         selectedState.update {
             it.copy(goal = goal, goalLine = goal.lineForSession(sessionId),
                 goalAttachOffer = workspace != null && projectGoal == null && sessionGoal != null,
-                memoryMarkdown = memoryMarkdown,
-                memoryLines = MemoryFormat.facts(memoryMarkdown),
                 run = visibleRun,
                 runRecovery = recovery,
-                notice = when (migration) {
-                    LegacyMigration.Migrated -> "Moved Rivet's memory for this project into app storage."
-                    LegacyMigration.Failed -> "Rivet couldn't move project memory into app storage. The old files were left in place."
-                    LegacyMigration.None -> it.notice
-                },
                 interruptedTurn = (!obsoletePause && it.interruptedTurn) || recovery != null)
         }
         if (workspace != null) selectedState.refreshRunCheckpoints()
@@ -1735,7 +1712,7 @@ class ChatViewModel internal constructor(
                 }
                 target.job?.join()
                 if (selectedState === target && target.value.projectIdentity == identity && !target.value.streaming) {
-                    turnSupport("conversation project state") { refreshGoalMemory(workspace, id) }
+                    turnSupport("conversation project state") { refreshGoal(workspace, id) }
                     if (selectedState === target && target.value.projectIdentity == identity) rehydrateUndo(identity)
                 }
             } catch (e: CancellationException) { throw e
@@ -2354,8 +2331,8 @@ class ChatViewModel internal constructor(
             (if (archiveAvailable) listOf(ArchiveRecall.definition) else emptyList()) +
             (if (!moved && value.currentSessionId != null) listOf(GoalTool.definition) else emptyList())
         val state = value
-        val refreshed = if (moved) messages else messages + GoalMemoryContext.updates(messages, workspaceId,
-            state.goal.ownedBy(state.currentSessionId), state.memoryMarkdown)
+        val refreshed = if (moved) messages else messages + GoalContext.updates(messages, workspaceId,
+            state.goal.ownedBy(state.currentSessionId))
         return coordinatorRequest(config, workspaceId, refreshed, PromptComposition.build(config, hasWorkspace, tools, choice))
     }
 
@@ -2592,159 +2569,8 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun updateMemory(content: String) {
-        viewModelScope.launch {
-            val message = tryEditMemory(content)
-            selectedState.update {
-                if (message == null) it.copy(notice = "Memory updated.", error = null)
-                else it.copy(notice = null, error = message)
-            }
-        }
-    }
-
-    fun forgetMemoryLine(index: Int) {
-        viewModelScope.launch {
-            try {
-                val files = projectState ?: return@launch
-                val next = MemoryFormat.forget(memoryMarkdown, index)
-                val checkpoint = beginMemoryCheckpoint()
-                if (checkpoint == null) {
-                    selectedState.update { it.copy(error = "Rivet couldn't prepare a memory checkpoint. Try again.") }
-                    return@launch
-                }
-                files.saveMemory(next)
-                memoryMarkdown = next
-                // Repaint the Settings list as soon as the file write succeeds; the
-                // checkpoint bookkeeping below can take a moment on a large project.
-                selectedState.update { it.copy(memoryMarkdown = next,
-                    memoryLines = MemoryFormat.facts(next), notice = "Memory line forgotten.") }
-                finishMemoryCheckpoint(checkpoint)
-            } catch (e: CancellationException) { throw e
-            } catch (_: Exception) {
-                selectedState.update { it.copy(error = "Rivet couldn't update project memory.") }
-            }
-        }
-    }
-
-    private suspend fun beginMemoryCheckpoint(): String? {
-        val workspaceId = selectedState.value.currentSessionWorkspaceId ?: return null
-        return try {
-            runtimeController.beginRunCheckpoint(workspaceId, "memory-${UUID.randomUUID()}", 0,
-                "Before memory edit")
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-    }
-
-    private suspend fun finishMemoryCheckpoint(id: String?) {
-        if (id == null) return
-        val workspaceId = selectedState.value.currentSessionWorkspaceId ?: return
-        try { runtimeController.finishRunCheckpoint(workspaceId, id) }
-        catch (e: CancellationException) { throw e } catch (_: Exception) { }
-        selectedState.refreshRunCheckpoints()
-    }
-
-    private suspend fun tryEditMemory(content: String): String? {
-        val files = projectState ?: return "Open a project before editing project memory."
-        if (content.length > 400_000) return "Project memory is too large to edit here."
-        return when (val result = MemoryFormat.replaceAll(memoryMarkdown, content)) {
-            is MemoryFormat.Append.Refused -> when (result.code) {
-                "secret" -> "Refused: secrets never go into project memory."
-                else -> "Rivet couldn't update project memory."
-            }
-            is MemoryFormat.Append.Saved -> {
-                val checkpoint = beginMemoryCheckpoint()
-                    ?: return "Rivet couldn't prepare a memory checkpoint. Try again."
-                files.saveMemory(result.markdown)
-                memoryMarkdown = result.markdown
-                selectedState.update { it.copy(memoryMarkdown = result.markdown,
-                    memoryLines = MemoryFormat.facts(result.markdown)) }
-                finishMemoryCheckpoint(checkpoint)
-                null
-            }
-        }
-    }
-
-    internal fun projectMemoryReviews(sessionId: String?) =
-        sessionId?.let { sessions?.observeMemoryReviews(it) } ?: flowOf(emptyList())
-
-    internal fun decideMemoryReview(
-        sessionId: String, row: ProjectMemoryReview, decision: MemoryReviewDecision,
-    ) {
-        val owner = selectedState.takeIf { it.value.currentSessionId == sessionId } ?: return
-        val store = sessions ?: return
-        viewModelScope.launch {
-            try {
-                val uri = Uri.parse(row.project)
-                val workspace = workspaceSelection.openTree(uri).takeIf { it.tree == uri }
-                suspend fun current(): Boolean =
-                    owner === selectedState && owner.value.currentSessionId == sessionId &&
-                    !owner.value.streaming && !owner.value.compacting && !owner.value.projectLoading &&
-                    sameWorkspaceTree(owner.value.currentSessionWorkspaceId, row.project) &&
-                    store.memoryBinding(sessionId, row.project) == row.binding &&
-                    projectGrant(workspace)?.let { it.isWritePermission && it.persistedTime == row.grantTime } == true &&
-                    owner === selectedState && !owner.value.streaming && !owner.value.compacting &&
-                    owner.value.currentSessionId == sessionId
-                ProjectMemoryReviewActions.decide(store, sessionId, row, decision,
-                    workspace?.let(::ProjectStateFiles), ::current) { event, saved ->
-                    if (saved != null && owner.value.projectIdentity == row.project) owner.memoryMarkdown = saved
-                    owner.update { state ->
-                        if (state.currentSessionId != sessionId) state else state.appendTranscript(event).let {
-                            if (saved == null || it.projectIdentity != row.project) it
-                            else it.copy(memoryMarkdown = saved, memoryLines = MemoryFormat.facts(saved))
-                        }
-                    }
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-                owner.update { it.copy(notice = "Project memory not saved: ${row.fact}. Try again.") }
-            }
-        }
-    }
-
-    private suspend fun saveRememberedFacts(
-        workspace: SafWorkspace, sessionId: String?, fact: String,
-    ): MemoryFormat.Append = ProjectMemoryReviewActions.writes.withLock {
-        val address = workspace.tree.toString()
-        if (sessionId != null && sessions?.pendingMemoryReviews(sessionId)?.any {
-                it.project == address && it.fact == fact
-            } == true) return@withLock MemoryFormat.Append.Refused("memory_already_waiting")
-        val files = ProjectStateFiles(workspace)
-        val result = files.appendMemory(listOf(fact))
-        if (result is MemoryFormat.Append.Saved && selectedState.value.projectIdentity == address) {
-            projectState = files
-            memoryMarkdown = result.markdown
-            selectedState.update { it.copy(memoryMarkdown = result.markdown, memoryLines = MemoryFormat.facts(result.markdown)) }
-        }
-        result
-    }
-
-    private suspend fun proposeMemory(
-        workspace: SafWorkspace, sessionId: String?, projectLabel: String?, grantTime: Long?,
-        fact: String, failed: Boolean, stillCurrent: suspend () -> Boolean,
-    ): Boolean {
-        val store = sessions ?: return false
-        val id = sessionId ?: return false
-        val time = grantTime ?: return false
-        val project = workspace.tree.toString()
-        val binding = store.memoryBinding(id, project) ?: return false
-        var unreadable = false
-        val snapshot = try { ProjectStateFiles(workspace).memorySnapshot() }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { unreadable = true; null }
-        if (!stillCurrent()) return false
-        return store.queueMemoryReview(id, ProjectMemoryReview(
-            UUID.randomUUID().toString(), project, projectLabel.orEmpty().take(96).ifBlank { "this project" },
-            time, binding, snapshot?.sha256, fact,
-            if (failed || unreadable) MemoryReviewStatus.Failed else MemoryReviewStatus.Waiting,
-            when {
-                unreadable -> ProjectMemoryReviewActions.NOTEBOOK_CHANGED
-                failed -> "Rivet couldn't confirm that the note was saved."
-                else -> null
-            },
-        ))
-    }
-
-    private suspend fun SessionRun.goalMemoryUpdates(candidate: List<AgentMessage>, workspaceId: String,
-                                          workspace: SafWorkspace): List<AgentMessage> {
+    private suspend fun SessionRun.goalUpdates(candidate: List<AgentMessage>, workspaceId: String,
+                                       workspace: SafWorkspace): List<AgentMessage> {
         val updates = mutableListOf<AgentMessage>()
         try {
             val files = ProjectStateFiles(workspace)
@@ -2752,18 +2578,15 @@ class ChatViewModel internal constructor(
             val project = readProjectGoal(workspaceId, files)
             val session = sessionGoals.load(sessionId).ownedBy(sessionId)
             val goal = project.ownedBy(sessionId) ?: session
-            val memory = files.loadMemory()
             projectState = files
             projectGoal = project
             sessionGoal = session
-            memoryMarkdown = memory
             update {
-                if (it.goal == goal && it.memoryMarkdown == memory) it
+                if (it.goal == goal) it
                 else it.copy(goal = goal, goalLine = goal.lineForSession(it.currentSessionId),
-                    memoryMarkdown = memory, memoryLines = MemoryFormat.facts(memory),
                     goalAttachOffer = project == null && session != null)
             }
-            updates += GoalMemoryContext.updates(candidate, workspaceId, goal, memory)
+            updates += GoalContext.updates(candidate, workspaceId, goal)
             pendingRollback?.let { text ->
                 val content = text.take(500)
                 updates += InternalContext(kind = "rollback", workspaceId = workspaceId,
@@ -4174,11 +3997,6 @@ class ChatViewModel internal constructor(
                             projectVideoRead(selectedWorkspace, File(getApplication<Application>().cacheDir, "video-input"),
                                 snapshot.config, path, inputs, images = visionSupport() == VisionSupport.Supported)
                         } else null,
-                        rememberMemory = { fact -> saveRememberedFacts(selectedWorkspace, sessionId, fact) },
-                        memoryTargetIsCurrent = {
-                            owner.value.currentSessionWorkspaceId == projectId && owner.value.projectIdentity == workspaceId &&
-                                projectGrantIsCurrent(write = true)
-                        },
                         externalDeletes = externalDeletes,
                         currentSessionId = { sessionId },
                         currentTurnId = externalTurnId,
@@ -4382,12 +4200,11 @@ class ChatViewModel internal constructor(
                                     configs, snapshot.config))
                             }
                             val withGuidance = messages + this
-                            addAll(turnSupport("goal and memory context") {
-                                projectDeadline(5_000) { goalMemoryUpdates(withGuidance, workspaceId, workspace) }
+                            addAll(turnSupport("goal context") {
+                                projectDeadline(5_000) { goalUpdates(withGuidance, workspaceId, workspace) }
                             }.orEmpty())
                         } else {
-                            addAll(GoalMemoryContext.updates(messages, null,
-                                sessionGoal.ownedBy(sessionId), ""))
+                            addAll(GoalContext.updates(messages, null, sessionGoal.ownedBy(sessionId)))
                         }
                     }
                     suspend fun initialContext(messages: List<AgentMessage>): List<AgentMessage> = buildList {
@@ -4733,9 +4550,8 @@ class ChatViewModel internal constructor(
                             }
                         },
                         requestApproval = { request ->
-                            val projectName = current.projectName?.takeIf { request.call.name == "remember" }
-                            val title = listOfNotNull(owner.sessionDisplayName, projectName).joinToString(" · ")
-                            approvals.await(request.copy(sessionId = sessionId, sessionTitle = title), owner)
+                            approvals.await(request.copy(sessionId = sessionId,
+                                sessionTitle = owner.sessionDisplayName), owner)
                         },
                         resumeReceipts = if (usesProjectJournal) currentSessionRun()?.toolReceipts.orEmpty()
                             else localReceipts?.attempts.orEmpty(),
@@ -4744,27 +4560,6 @@ class ChatViewModel internal constructor(
                                 checkNotNull(owner.currentSessionRun())
                                 owner.persistToolReceipt(key, receipt)
                             } else checkNotNull(localReceipts).write(key, receipt)
-                        },
-                        queueMemoryReview = workspace?.let { selected ->
-                            { call, fact ->
-                                val queued = proposeMemory(selected, sessionId, owner.value.projectName,
-                                    admittedProject?.persistedTime, fact, failed = false) {
-                                    ownsLiveRun() && projectGrantIsCurrent(write = true) &&
-                                        dataScopeIsCurrent() && owner.value.currentSessionWorkspaceId == projectId
-                                }
-                                if (queued) AgentToolResult(call.id, call.name,
-                                    """{"status":"waiting_for_review","note":"Not saved yet. The user can review it later."}""",
-                                    summary = "Project memory waiting for review")
-                                else AgentToolResult(call.id, call.name,
-                                    AgentToolError.content("memory_review_unavailable"), error = true)
-                            }
-                        },
-                        recordMemoryFailure = workspace?.let { selected ->
-                            { fact -> proposeMemory(selected, sessionId, owner.value.projectName,
-                                admittedProject?.persistedTime, fact, failed = true) {
-                                ownsLiveRun() && projectGrantIsCurrent(write = true) &&
-                                    dataScopeIsCurrent() && owner.value.currentSessionWorkspaceId == projectId
-                            } }
                         },
                         describeDestructive = { request -> executor?.describeDestructive(request) ?: request },
                         // The run holds its live SAF handle; changing the visible screen is not a stop.
@@ -6064,7 +5859,7 @@ class ChatViewModel internal constructor(
                 attachRun(next)
                 if (cached == null) {
                     next.restoreWakeFailure(reopen = true)
-                    turnSupport("conversation project state") { refreshGoalMemory(workspace, selected.id) }
+                    turnSupport("conversation project state") { refreshGoal(workspace, selected.id) }
                     if (ticket == generation) rehydrateUndo(workspace?.tree?.toString())
                 } else if (next.value.alarmRecovery != null) {
                     next.restoreWakeFailure(reopen = true)
@@ -6139,7 +5934,7 @@ class ChatViewModel internal constructor(
                 }
 
         private val MUTATION_TOOLS = setOf("write_file", "apply_patch", "create_file", "create_directory",
-            "rename_path", "move_path", "delete_path", "run_command", "download_file", "remember")
+            "rename_path", "move_path", "delete_path", "run_command", "download_file")
         internal fun systemInstruction(
             workspace: Boolean,
             model: String,

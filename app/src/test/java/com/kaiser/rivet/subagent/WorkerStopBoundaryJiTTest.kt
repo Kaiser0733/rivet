@@ -11,6 +11,7 @@ import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
+import com.kaiser.rivet.runtime.ToolchainAvailability
 import com.kaiser.rivet.runtime.CheckpointBackend
 import com.kaiser.rivet.runtime.RunCheckpointGate
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,7 +67,11 @@ class WorkerStopBoundaryJiTTest {
             approvals = AgentApprovalGate(), checkpointGate = gate,
             poolState = { SubagentPoolState(entries = listOf(PoolEntry(config.id, config.model))) },
             coordinatorConfig = { config },
-            loadMemoryMarkdown = { waiting.complete(Unit); resume.await(); "" },
+            toolchainAvailability = {
+                waiting.complete(Unit)
+                kotlinx.coroutines.runBlocking { resume.await() }
+                ToolchainAvailability()
+            },
             workspaceIsCurrent = {
                 if (holdNext.compareAndSet(true, false)) {
                     admitting.complete(Unit)

@@ -54,7 +54,6 @@ class ChatProcessGroupsTest {
         assertEquals(ProcessActivityKind.Subagents, ProcessActivityKind.fromToolName("swarm"))
         assertEquals(ProcessActivityKind.Plan, ProcessActivityKind.fromToolName("todo_write"))
         assertEquals(ProcessActivityKind.Plan, ProcessActivityKind.fromToolName("create_goal"))
-        assertEquals(ProcessActivityKind.Plan, ProcessActivityKind.fromToolName("remember"))
         assertEquals(ProcessActivityKind.Questions, ProcessActivityKind.fromToolName("ask_user_question"))
         assertEquals(ProcessActivityKind.Questions, ProcessActivityKind.fromToolName("request_user_input"))
         assertEquals(ProcessActivityKind.Questions, ProcessActivityKind.fromToolName("ask_user"))
