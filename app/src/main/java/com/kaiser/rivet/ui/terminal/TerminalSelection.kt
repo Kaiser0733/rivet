@@ -25,6 +25,49 @@ internal data class TerminalTextSelection(
     val end: TerminalTextPosition,
 )
 
+
+internal enum class TerminalSelectionHandle { Start, End }
+
+internal data class TerminalRowSpan(val top: Float, val height: Float)
+
+internal data class TerminalHandleAnchor(
+    val handle: TerminalSelectionHandle,
+    val position: TerminalTextPosition,
+    val x: Float,
+    val y: Float,
+)
+
+internal fun TerminalTextSelection.dragHandle(
+    handle: TerminalSelectionHandle,
+    pointer: TerminalTextPosition,
+): TerminalTextSelection = when (handle) {
+    TerminalSelectionHandle.Start -> copy(start = minOf(pointer, end))
+    TerminalSelectionHandle.End -> copy(end = maxOf(pointer, start))
+}
+
+internal fun TerminalTextSelection.handleAnchors(
+    cellWidthPx: Float,
+    horizontalPaddingPx: Float,
+    rows: Map<Int, TerminalRowSpan>,
+): List<TerminalHandleAnchor> = buildList {
+    rows[start.row]?.let { row ->
+        add(TerminalHandleAnchor(
+            handle = TerminalSelectionHandle.Start,
+            position = start,
+            x = horizontalPaddingPx + start.column * cellWidthPx,
+            y = row.top + row.height,
+        ))
+    }
+    rows[end.row]?.let { row ->
+        add(TerminalHandleAnchor(
+            handle = TerminalSelectionHandle.End,
+            position = end,
+            x = horizontalPaddingPx + (end.column + 1) * cellWidthPx,
+            y = row.top + row.height,
+        ))
+    }
+}
+
 internal fun TerminalTextSelection.columnsOn(row: Int, columns: Int): IntRange? {
     if (row < start.row || row > end.row || columns <= 0) return null
     val first = (if (row == start.row) start.column else 0).coerceIn(0, columns - 1)
