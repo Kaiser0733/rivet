@@ -10,9 +10,23 @@ import kotlinx.serialization.json.JsonPrimitive
 internal object BrowserShotDelivery {
     private const val NOTE = "No screenshot attached. Use browser_read or browser_find for page text."
 
-    fun latest(messages: List<AgentMessage>): AgentToolResult? =
-        messages.lastOrNull()?.takeIf { it.role == AgentRole.Tool }?.toolResults
-            ?.lastOrNull { it.name == "browser_shot" }
+    /**
+     * The trailing tool row may be followed only by injected Context annotations (for example a
+     * refreshed runtime snapshot on an interrupted-turn retry). Those annotations do not end the
+     * active tool loop; the screenshot still belongs to the last tool result.
+     */
+    internal fun trailingToolIndex(messages: List<AgentMessage>): Int =
+        messages.indices.lastOrNull { index ->
+            val message = messages[index]
+            message.role != AgentRole.Context &&
+                !(message.role == AgentRole.User && message.provenance != null)
+        }?.takeIf { messages[it].role == AgentRole.Tool } ?: -1
+
+    fun latest(messages: List<AgentMessage>): AgentToolResult? {
+        val index = trailingToolIndex(messages)
+        if (index < 0) return null
+        return messages[index].toolResults.lastOrNull { it.name == "browser_shot" }
+    }
 
     fun attached(messages: List<AgentMessage>, images: Map<String, EncodedImage>): String? =
         latest(messages)?.takeIf { it.callId in images }?.imagePath
@@ -20,7 +34,7 @@ internal object BrowserShotDelivery {
     fun project(
         messages: List<AgentMessage>,
         images: Map<String, EncodedImage>,
-        index: Int = messages.lastIndex,
+        index: Int = trailingToolIndex(messages),
     ): List<AgentMessage> {
         val row = messages.getOrNull(index) ?: return messages
         if (row.toolResults.none { it.name == "browser_shot" && it.imagePath != null }) return messages

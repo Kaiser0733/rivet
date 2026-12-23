@@ -20,8 +20,9 @@ internal object ProviderVisionAttachments {
      * Older screenshots keep their JSON path so a cleaned shot file cannot break a turn.
      */
     fun trailingImageResults(messages: List<AgentMessage>): List<AgentToolResult> {
-        val last = messages.lastOrNull()?.takeIf { it.role == AgentRole.Tool } ?: return emptyList()
-        return last.toolResults.filter { !it.imagePath.isNullOrBlank() }
+        val index = BrowserShotDelivery.trailingToolIndex(messages)
+        if (index < 0) return emptyList()
+        return messages[index].toolResults.filter { !it.imagePath.isNullOrBlank() }
     }
 
     fun trailingImages(

@@ -98,11 +98,16 @@ class CredentialsWithoutDemoJiTTest {
             compose.onNodeWithText("Account & providers").assertIsDisplayed()
             test { section ->
                 val saved = compose.runOnIdle { registry.value.performSave() }
-                val providerEntries = saved.values.flatten().count { (it as? State<*>)?.value == SettingsSection.Providers }
+                fun savedSection(value: Any?): Any? = (value as? State<*>)?.value
+                fun isProviders(value: Any?): Boolean {
+                    val section = savedSection(value)
+                    return section == "Providers" || section == SettingsSection.Providers
+                }
+                val providerEntries = saved.values.flatten().count(::isProviders)
                 assertEquals("Expected the actual Settings section in the saveable state", 1, providerEntries)
                 val previousVersion = saved.mapValues { (_, values) ->
                     values.map { value ->
-                        if ((value as? State<*>)?.value == SettingsSection.Providers) mutableStateOf(section) else value
+                        if (isProviders(value)) mutableStateOf(section.name) else value
                     }
                 }
                 compose.runOnIdle { active.value = false }

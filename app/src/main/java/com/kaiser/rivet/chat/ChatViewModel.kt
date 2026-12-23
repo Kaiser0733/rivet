@@ -3701,8 +3701,7 @@ class ChatViewModel internal constructor(
                 }
                 val gesture = selectedSkill?.let { skillGesture(trimmed, SkillCatalog(listOf(it), emptyList(), it.revision())) }
                 val expectedRevision = acceptedScope?.composerSkillRevision
-                if (!retryingInterrupted && expectedRevision != null && gesture?.skill?.revision() != expectedRevision &&
-                    gesture?.skill?.source?.kind != SkillRootKind.Bundled) {
+                if (!retryingInterrupted && expectedRevision != null && gesture?.skill?.revision() != expectedRevision) {
                     failBeforeStart("Selected skill changed or was disabled. Choose it again. Nothing was sent.", wasInterrupted)
                     return@admit
                 }
