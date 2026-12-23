@@ -6,6 +6,7 @@ import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.ToolCallJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -260,10 +261,9 @@ internal fun anthropicMessage(
             if (replayReasoning) reasoningBlocks(message, model).forEach(::add)
             if (message.text.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", message.text) })
             message.toolCalls.forEach { call ->
-                val input = parseJsonObject(call.arguments)
-                    ?: throw ProviderError.InvalidResponse("invalid tool input")
                 add(buildJsonObject {
-                    put("type", "tool_use"); put("id", call.id); put("name", call.name); put("input", input)
+                    put("type", "tool_use"); put("id", call.id); put("name", call.name)
+                    put("input", ToolCallJson.replayObject(call.arguments))
                 })
             }
         })
@@ -447,9 +447,6 @@ internal class AnthropicAgentStream(
         }
         val calls = tools.values.map { tool ->
             val arguments = tool.fragments.toString().ifEmpty { tool.initial.toString() }
-            if (!jsonNestingWithinLimit(arguments, 32) || parseJsonObject(arguments) == null) {
-                throw ProviderError.InvalidResponse("invalid tool input")
-            }
             AgentToolCall(tool.id, tool.name, arguments)
         }
         AgentResponse(text.toString(), calls, transportState(), usage, reasoning())

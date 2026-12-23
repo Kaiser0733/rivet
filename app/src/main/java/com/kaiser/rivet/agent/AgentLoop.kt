@@ -27,6 +27,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.security.MessageDigest
 
+/** Rejected malformed/schema-invalid tool calls allowed in one agent turn (initial attempt + two feedback retries). */
+internal const val TOOL_ARGUMENT_ATTEMPT_LIMIT = 3
+
 /** Visible in the transcript and in later model turns, so a cut reply cannot pass for a finished one. */
 internal const val INCOMPLETE_REPLY_SUFFIX = "\n\n[Reply incomplete — the stream ended before it finished.]"
 
@@ -125,6 +128,8 @@ class AgentLoop(
         private val blockedCalls = mutableMapOf<String, String>()
         private var lastFailure: Triple<String, String, String>? = null
         private var consecutiveFailures = 0
+        private var rejectedArgumentAttempts = 0
+        private var lastRejectedArgumentDetail: String? = null
 
         suspend fun run(): AgentRunResult {
             while (true) {
@@ -276,7 +281,19 @@ class AgentLoop(
         private suspend fun applyResponse(response: AgentResponse): AgentRunResult? {
             modelIterations++
             val invalid = mutableMapOf<String, String>()
-            val calls = normalizeCalls(response.toolCalls, invalid)
+            val argumentFailures = mutableMapOf<String, ToolCallJson.Check.Invalid>()
+            val normalized = normalizeCalls(response.toolCalls, invalid)
+            val calls = normalized.map { call ->
+                if (call.id in invalid) return@map call
+                val schema = toolDefinitions[call.name]?.parameters
+                when (val checked = ToolCallJson.check(call, schema)) {
+                    is ToolCallJson.Check.Valid -> checked.call
+                    is ToolCallJson.Check.Invalid -> {
+                        argumentFailures[call.id] = checked
+                        checked.call
+                    }
+                }
+            }
             val assistant = AgentMessage.assistant(
                 text = response.text,
                 toolCalls = calls,
@@ -285,7 +302,7 @@ class AgentLoop(
             )
             append(assistant)
             if (calls.isEmpty()) return result(AgentStopReason.Completed)
-            return ToolBatch(calls, invalid).execute()
+            return ToolBatch(calls, invalid, argumentFailures).execute()
         }
 
         private suspend fun requestOnce(streamed: StringBuffer): AgentResponse {
@@ -394,8 +411,10 @@ class AgentLoop(
         private inner class ToolBatch(
             private val calls: List<AgentToolCall>,
             private val invalid: Map<String, String>,
+            private val argumentFailures: Map<String, ToolCallJson.Check.Invalid>,
         ) {
             private val results = mutableListOf<AgentToolResult>()
+            private var argumentExhaustion: String? = null
 
             private fun pending(code: String) = calls.drop(results.size).map { stopped(it, code) }
 
@@ -407,6 +426,13 @@ class AgentLoop(
                         stopReason = executeCall(call)
                         results.getOrNull(index)?.let { results[index] = recordToolOutcome(call, it) }
                         if (stopReason != null) break
+                        if (argumentExhaustion != null) {
+                            val done = results.mapTo(hashSetOf()) { it.callId }
+                            for (pendingCall in calls.drop(results.size)) {
+                                if (pendingCall.id !in done) results += stopped(pendingCall, "invalid_arguments")
+                            }
+                            break
+                        }
                     }
                 } catch (e: CancellationException) {
                     results += pending("cancelled")
@@ -417,6 +443,13 @@ class AgentLoop(
                 // A SAF mutation can finish inside its non-cancellable commit section.
                 // Persist its correlated result even if cancellation arrived at that boundary.
                 append(toolMessage)
+                argumentExhaustion?.let { detail ->
+                    throw ProviderError.InvalidResponse(
+                        "tool argument recovery exhausted after $TOOL_ARGUMENT_ATTEMPT_LIMIT attempts: $detail",
+                        userText = "The model's tool call returned arguments Rivet could not safely use after " +
+                            "$TOOL_ARGUMENT_ATTEMPT_LIMIT attempts. Last error: $detail Retry sends the request again.",
+                    )
+                }
                 if (repeatReminders.isNotEmpty()) {
                     repeatReminders.forEach { append(it) }
                     repeatReminders.clear()
@@ -453,6 +486,18 @@ class AgentLoop(
                 }
                 toolCalls++
                 lifecycle(call, AgentToolLifecycleStage.Queued)
+                argumentFailures[call.id]?.let { rejected ->
+                    lifecycle(call, AgentToolLifecycleStage.Failed)
+                    val base = ToolCallJson.rejectionBase(rejected.detail, rejected.received)
+                    results += AgentToolResult(call.id, call.name, base.toString(), error = true,
+                        summary = "Invalid arguments · ${call.name}".take(256))
+                    rejectedArgumentAttempts++
+                    lastRejectedArgumentDetail = "${rejected.call.name}: ${rejected.detail}"
+                    if (rejectedArgumentAttempts >= TOOL_ARGUMENT_ATTEMPT_LIMIT) {
+                        argumentExhaustion = lastRejectedArgumentDetail
+                    }
+                    return null
+                }
                 val invalidCode = invalid[call.id]
                 blockedCalls[operationKey(call)]?.let { code ->
                     lifecycle(call, AgentToolLifecycleStage.Blocked)
@@ -759,15 +804,12 @@ class AgentLoop(
         val usedIds = idCounts.keys.toMutableSet()
         return calls.mapIndexed { index, call ->
             val ambiguous = call.id.isBlank() || idCounts.getValue(call.id) > 1
-            val tooDeep = !jsonNestingWithinLimit(call.arguments, 32)
-            if (!ambiguous && !tooDeep) return@mapIndexed call
+            if (!ambiguous) return@mapIndexed call
             var id = call.id
-            if (ambiguous) {
-                var suffix = index + 1
-                do { id = "_rivet_invalid_${suffix++}" } while (!usedIds.add(id))
-            }
-            invalid[id] = if (ambiguous) "invalid_tool_call_id" else "invalid_arguments"
-            call.copy(id = id, arguments = if (tooDeep) "{}" else call.arguments)
+            var suffix = index + 1
+            do { id = "_rivet_invalid_${suffix++}" } while (!usedIds.add(id))
+            invalid[id] = "invalid_tool_call_id"
+            call.copy(id = id)
         }
     }
 

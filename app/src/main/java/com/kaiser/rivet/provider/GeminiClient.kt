@@ -8,10 +8,12 @@ import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.ToolCallJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -248,12 +250,10 @@ internal fun geminiMessage(
                     textSignature?.let { put("thoughtSignature", it) }
                 })
                 message.toolCalls.forEach { call ->
-                    val args = parseJsonObject(call.arguments)
-                        ?: throw ProviderError.InvalidResponse("invalid function arguments")
                     add(buildJsonObject {
                         put("functionCall", buildJsonObject {
                             if (!call.id.startsWith(GEMINI_LOCAL_ID_PREFIX)) put("id", call.id)
-                            put("name", call.name); put("args", args)
+                            put("name", call.name); put("args", ToolCallJson.replayObject(call.arguments))
                         })
                         signatures[call.id]?.str()?.let { put("thoughtSignature", it) }
                     })
@@ -340,9 +340,13 @@ internal class GeminiAgentStream(
                 val name = function["name"]?.str()?.takeIf { it.isNotBlank() }
                     ?: throw ProviderError.InvalidResponse("function name missing")
                 val args = function["args"]?.let { value ->
-                    value.obj() ?: throw ProviderError.InvalidResponse("invalid function arguments")
-                } ?: buildJsonObject {}
-                calls += AgentToolCall(id, name, args.toString())
+                    when (value) {
+                        is JsonObject -> value.toString()
+                        is JsonPrimitive -> if (value is JsonNull) "{}" else value.content
+                        else -> value.toString()
+                    }
+                } ?: "{}"
+                calls += AgentToolCall(id, name, args)
                 part["thoughtSignature"]?.str()?.let { signatures[id] = it }
             }
         }

@@ -6,6 +6,7 @@ import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.ToolCallJson
 import com.kaiser.rivet.agent.AgentUsage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -242,7 +243,7 @@ internal fun responsesInputItems(
             put("type", "function_call")
             put("call_id", call.id)
             put("name", call.name)
-            put("arguments", call.arguments)
+            put("arguments", ToolCallJson.replayText(call.arguments))
         }) }
     }
     AgentRole.Tool -> buildList {
