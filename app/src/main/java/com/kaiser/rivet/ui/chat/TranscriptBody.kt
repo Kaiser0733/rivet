@@ -45,8 +45,12 @@ internal fun transcriptBodyRows(
     for (turn in turns) {
         val open = !turn.spec.canFold || turn.eventId in expanded
         add(TranscriptBodyRow.Header(turn, open))
-        val start = if (open) 0 else turn.processBodySize
-        for (i in start until turn.parts.size) add(TranscriptBodyRow.Part(turn, i, turn.parts[i]))
+        // Folding hides tool/process rows only. Every answer and notice stays visible in order,
+        // even when a model writes text alongside a tool call before the last process part.
+        turn.parts.forEachIndexed { i, part ->
+            if (!open && part is TurnPart.Process) return@forEachIndexed
+            add(TranscriptBodyRow.Part(turn, i, part))
+        }
         for (file in files[turn.userItem?.messageIndex].orEmpty()) add(TranscriptBodyRow.File(turn.eventId, file))
     }
 }

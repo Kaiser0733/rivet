@@ -39,7 +39,7 @@ import org.robolectric.annotation.Config
 class TranscriptScrollTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun scrollingUpLoadsOlderMessagesWithoutFollowingTheLiveTurn() {
+    @Test fun scrollingUpDoesNotLoadOlderMessagesAndTapLoadsThemWithoutFollowingTheLiveTurn() {
         val app: Application = RuntimeEnvironment.getApplication()
         val browser = BrowserSession(app, models = null)
         val list = LazyListState()
@@ -60,6 +60,8 @@ class TranscriptScrollTest {
         compose.runOnIdle { assertEquals(0, loads) }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         drag(direction = 1f, steps = 2)
+        compose.runOnIdle { assertEquals("scroll-up must not auto-load older history", 0, loads) }
+        compose.onNodeWithText("Load earlier messages").performClick()
         compose.runOnIdle { assertEquals(1, loads) }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         compose.onNodeWithText("First question").assertExists()

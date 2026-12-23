@@ -65,15 +65,17 @@ class ScrollGlitchJiTTest {
         }
     }
 
-    @Test fun aSlowDragAcrossAToolOnlyPageKeepsTheSameTextAtTheSamePixel() {
+    @Test fun tappingLoadEarlierKeepsTheSameTextAtTheSamePixelAfterTheDatabasePageArrives() {
         open()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         dragTowardOlder()
-        check(olderRequests > 0) { "The gesture never reached the page boundary" }
+        check(olderRequests == 0) { "Scrolling up must not auto-load older history" }
         val before = textTop("Move 0")
         assertNotNull("No readable row beside the page boundary", before)
+        compose.onNodeWithText("Load earlier messages").performClick()
+        check(olderRequests > 0) { "The tap never reached the page boundary" }
 
-        // Deliver the real database page after the finger is up: no gesture can move this anchor now.
+        // Deliver the real database page after the tap: the anchor must not move.
         pageIn()
         val after = textTop("Move 0")
         assertEquals("Reading Move 0; after loading the previous 100 events: ${visibleLabels()}", before, after)
