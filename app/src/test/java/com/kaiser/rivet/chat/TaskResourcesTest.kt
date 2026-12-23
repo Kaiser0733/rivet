@@ -8,6 +8,7 @@ import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillRootKind
+import com.kaiser.rivet.agent.resourceDigest
 import com.kaiser.rivet.agent.SkillSource
 import com.kaiser.rivet.agent.validatedContext
 import com.kaiser.rivet.plugin.PluginPackStore
@@ -32,6 +33,7 @@ class TaskResourcesTest {
     private val call = AgentToolCall("guide", "skill", "{}")
     private fun runtime(pin: ComposerRoutePin = route, budget: Int = 8192) =
         TaskResources(saved, "tree", pin, { name -> skill?.takeIf { it.name == name } }, store, project, budget)
+
 
     private suspend fun admit() {
         val access = ActionDataScope.capture(scope, emptyList())
@@ -109,5 +111,40 @@ class TaskResourcesTest {
         assertTrue(resources.loader(emptySet())(call, "guide").error)
         assertFalse(resources.retain(skill!!))
         assertTrue(runtime(route.copy(modelId = "other")).restore())
+    }
+
+    @Test fun staleBundledSkillAndMissingSkillPinsAreDroppedSilently() = runTest {
+        admit()
+        skill = Skill("rivet-manual", "Manual.", "Body.", source = SkillSource("rivet-skills", SkillRootKind.Bundled))
+        val resources = runtime()
+        assertTrue(resources.restore())
+        assertTrue(resources.retain(skill!!))
+        // The app's bundled manual changed across an update: drop that pin instead of blocking.
+        skill = skill!!.copy(body = "Updated bundled manual.")
+        assertTrue(runtime().restore())
+        assertTrue(saved.resources("tree", route.resourceDigest()).orEmpty().none { it.name == "rivet-manual" })
+        // A skill removed from a project is gone, not a replacement: drop its stale pin too.
+        skill = Skill("gone", "Gone.", "Body.", source = SkillSource("project", SkillRootKind.ProjectRivet))
+        val removed = runtime()
+        assertTrue(removed.restore())
+        assertTrue(removed.retain(skill!!))
+        skill = null
+        assertTrue(runtime().restore())
+        assertTrue(saved.resources("tree", route.resourceDigest()).orEmpty().none { it.name == "gone" })
+    }
+
+    @Test fun disabledSkillPinStillBlocksWithItsOwnReason() = runTest {
+        admit()
+        skill = Skill("guide", "Test.", "One.", source = SkillSource("private", SkillRootKind.Global))
+        val resources = runtime()
+        assertTrue(resources.restore())
+        assertTrue(resources.retain(skill!!))
+        // lookup returns null because the user disabled the skill; raw discovery still finds it.
+        val disabled = TaskResources(saved, "tree", route, { null }, store, project, 8192,
+            rawLookup = { skill })
+        val outcome = disabled.restoreOutcome()
+        assertTrue(outcome is TaskResources.Restore.Blocked)
+        assertTrue((outcome as TaskResources.Restore.Blocked).message.contains("disabled"))
+        assertFalse(disabled.restore())
     }
 }

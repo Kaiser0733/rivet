@@ -108,6 +108,10 @@ internal enum class SettingsSection {
     Credentials, // Keep old Android saved instance state deserializable.
 }
 
+/** Restore by enum name so an app update that removes a settings page falls back to the root. */
+internal fun settingsSectionForSavedName(name: String?): SettingsSection? =
+    name?.let { saved -> SettingsSection.entries.firstOrNull { it.name == saved } }
+
 @Composable
 fun SettingsScreen(
     viewModel: ProvidersViewModel,
@@ -144,7 +148,10 @@ fun SettingsScreen(
     val browserChoice by remember(chat) {
         chat?.browserRouter?.current ?: MutableStateFlow(BrowserSelection(BrowserBackend.DISABLED))
     }.collectAsState()
-    var savedSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    var savedSectionName by rememberSaveable(key = "rivet.settings.section.name") {
+        mutableStateOf<String?>(null)
+    }
+    val savedSection = settingsSectionForSavedName(savedSectionName)
     val section = savedSection.takeUnless { it == SettingsSection.Credentials }
     val chatUi = chat?.uiState?.collectAsState()?.value
     val workspaceId = chatUi?.projectIdentity
@@ -153,11 +160,11 @@ fun SettingsScreen(
     val back: () -> Unit = {
         when {
             shownSkill != null -> selectedSkill = null
-            section == SettingsSection.PhoneAddOn -> savedSection = SettingsSection.Phone
-            section == SettingsSection.GitHubConnect -> if (!gitHubState.busy) savedSection = SettingsSection.GitHub
-            section == SettingsSection.GitHub -> savedSection = SettingsSection.Providers
-            section == SettingsSection.Updates || section == SettingsSection.Usage -> savedSection = SettingsSection.About
-            section != null -> savedSection = null
+            section == SettingsSection.PhoneAddOn -> savedSectionName = SettingsSection.Phone.name
+            section == SettingsSection.GitHubConnect -> if (!gitHubState.busy) savedSectionName = SettingsSection.GitHub.name
+            section == SettingsSection.GitHub -> savedSectionName = SettingsSection.Providers.name
+            section == SettingsSection.Updates || section == SettingsSection.Usage -> savedSectionName = SettingsSection.About.name
+            section != null -> savedSectionName = null
             else -> onClose()
         }
     }
@@ -213,7 +220,7 @@ fun SettingsScreen(
                             browserSummary = browserBackendSummary(browserChoice.backend),
                             browserMemorySummary = browserLimit.label,
                             versionSummary = versionName,
-                            onSelect = { savedSection = it },
+                            onSelect = { savedSectionName = it?.name },
                             onSendFeedback = onSendFeedback,
                         )
                     }
@@ -229,7 +236,7 @@ fun SettingsScreen(
                         setup = {
                             ProviderSetup(viewModel, onOpenModels, showActions = active == null)
                         },
-                        onOpenGitHub = { savedSection = SettingsSection.GitHub },
+                        onOpenGitHub = { savedSectionName = SettingsSection.GitHub.name },
                     )
                     SettingsSection.Appearance -> AppearanceDetail(
                         themeMode = themeMode,
@@ -251,9 +258,9 @@ fun SettingsScreen(
                         userPricePerMillionUsd = userPricePerMillionUsd,
                         onSaveSpendPrice = onSaveSpendPrice,
                         subagentSummary = subagentSummary(subagentState, state.configs),
-                        onOpenSubagents = { savedSection = SettingsSection.Subagents },
+                        onOpenSubagents = { savedSectionName = SettingsSection.Subagents.name },
                     )
-                    SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { savedSection = SettingsSection.PhoneAddOn })
+                    SettingsSection.Phone -> PhoneAccessDetail(onOpenAddOn = { savedSectionName = SettingsSection.PhoneAddOn.name })
                     SettingsSection.PhoneAddOn -> PhoneAddOnDetail()
                     SettingsSection.Alarms -> AlarmSettingsDetail()
                     SettingsSection.Subagents -> {
@@ -275,13 +282,13 @@ fun SettingsScreen(
                         gitAvailable = gitHubState.gitAvailable,
                         busy = gitHubState.busy,
                         error = gitHubState.error,
-                        onConnect = { savedSection = SettingsSection.GitHubConnect },
+                        onConnect = { savedSectionName = SettingsSection.GitHubConnect.name },
                         onDisconnect = viewModel::disconnectGitHub,
                     )
                     SettingsSection.GitHubConnect -> GitHubConnect(
                         state = gitHubState,
                         onConnect = viewModel::connectGitHub,
-                        onConnected = { savedSection = SettingsSection.GitHub },
+                        onConnected = { savedSectionName = SettingsSection.GitHub.name },
                     )
                     SettingsSection.Plugins -> PluginSettings(
                         projectForChat = { chat?.pluginProject() },
@@ -302,8 +309,8 @@ fun SettingsScreen(
                     SettingsSection.Updates -> DetailScroll { UpdatesSection(versionName) }
                     SettingsSection.About -> AboutDetail(
                         versionName = versionName,
-                        onShowUsage = { savedSection = SettingsSection.Usage },
-                        onOpenUpdates = { savedSection = SettingsSection.Updates },
+                        onShowUsage = { savedSectionName = SettingsSection.Usage.name },
+                        onOpenUpdates = { savedSectionName = SettingsSection.Updates.name },
                     )
                 }
             }

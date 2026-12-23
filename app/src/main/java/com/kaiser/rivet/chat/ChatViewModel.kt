@@ -926,7 +926,8 @@ class ChatViewModel internal constructor(
         project: PluginProject?, config: ProviderConfig, accessKey: String,
     ): TaskResources {
         return TaskResources(id?.let(::dataEpochs), accessKey, route,
-            { name -> namedSkill(workspace, name) }, packs, project, config.skillBudgetBytes())
+            { name -> namedSkill(workspace, name) }, packs, project, config.skillBudgetBytes(),
+            rawLookup = { name -> skillDiscovery.lookup(workspace?.let(::SafAgentWorkspace), name) })
     }
 
     private suspend fun SessionRun.maySwitchModel(
@@ -2438,11 +2439,11 @@ class ChatViewModel internal constructor(
                     }
                 } else null
                 val resources = taskResources(sessionId, workspace, route, plugin, snapshot.config, access)
-                val restored = resources.restore(owner.activeMessages) { origin ->
+                val restored = resources.restoreOutcome(owner.activeMessages) { origin ->
                     owner.maySwitchModel(sessionId, selection, origin, route)
                 }
-                if (!restored) {
-                    owner.failBeforeStart(TaskResources.RESELECT)
+                if (restored is TaskResources.Restore.Blocked) {
+                    owner.failBeforeStart(restored.message)
                     return@launchRun
                 }
                 val authority = ActionAuthority(
@@ -3699,7 +3700,8 @@ class ChatViewModel internal constructor(
                 }
                 val gesture = selectedSkill?.let { skillGesture(trimmed, SkillCatalog(listOf(it), emptyList(), it.revision())) }
                 val expectedRevision = acceptedScope?.composerSkillRevision
-                if (!retryingInterrupted && expectedRevision != null && gesture?.skill?.revision() != expectedRevision) {
+                if (!retryingInterrupted && expectedRevision != null && gesture?.skill?.revision() != expectedRevision &&
+                    gesture?.skill?.source?.kind != SkillRootKind.Bundled) {
                     failBeforeStart("Selected skill changed or was disabled. Choose it again. Nothing was sent.", wasInterrupted)
                     return@admit
                 }
@@ -3822,14 +3824,14 @@ class ChatViewModel internal constructor(
                 }
                 val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
                     admittedProvider, plugin, snapshot.config, access)
-                val restored = resources.restore(activeMessages) { origin ->
+                val restored = resources.restoreOutcome(activeMessages) { origin ->
                     sessionId != null && alarm == null && !retryingInterrupted && goalChain == null &&
                         !starterOpening && acceptedUser?.isHumanUserTurn == true &&
                         owner.maySwitchModel(sessionId, selectedAtStart, origin, admittedProvider)
                 }
-                if (!restored) {
+                if (restored is TaskResources.Restore.Blocked) {
                     sessionId?.let(commandShells::forget)
-                    failBeforeStart(TaskResources.RESELECT, wasInterrupted)
+                    failBeforeStart(restored.message, wasInterrupted)
                     return@admit
                 }
                 if (gesture != null && !resources.retain(gesture.skill)) {
