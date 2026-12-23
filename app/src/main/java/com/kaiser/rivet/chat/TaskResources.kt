@@ -11,6 +11,7 @@ import com.kaiser.rivet.agent.InternalContext
 import com.kaiser.rivet.agent.SKILL_INVOCATION_KIND
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
+import com.kaiser.rivet.agent.SkillRootKind
 import com.kaiser.rivet.agent.isHumanUserTurn
 import com.kaiser.rivet.agent.renderForModel
 import com.kaiser.rivet.agent.requireCurrentAction
@@ -60,7 +61,14 @@ internal class TaskResources(
     private val packs: PluginPackStore,
     private val project: PluginProject?,
     private val budget: Int,
+    /** Raw discovery pass before user preferences, used to tell a disabled skill from a removed one. */
+    private val rawLookup: suspend (String) -> Skill? = lookup,
 ) {
+    sealed interface Restore {
+        data object Ok : Restore
+        data class Blocked(val message: String) : Restore
+    }
+
     private val recipient = route.resourceDigest()
     private val pins = ConcurrentHashMap.newKeySet<EpochResource>()
 
@@ -75,19 +83,117 @@ internal class TaskResources(
     suspend fun restore(
         history: List<AgentMessage> = emptyList(),
         maySwitch: suspend (ComposerRoutePin) -> Boolean = { false },
-    ): Boolean = checked {
-        val store = epochs ?: return@checked true
+    ): Boolean = restoreOutcome(history, maySwitch) is Restore.Ok
+
+    suspend fun restoreOutcome(
+        history: List<AgentMessage> = emptyList(),
+        maySwitch: suspend (ComposerRoutePin) -> Boolean = { false },
+    ): Restore = try {
+        restoreChecked(history, maySwitch)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        Restore.Blocked("Rivet couldn't verify this chat's saved skills, plugins or connection. Nothing was sent.")
+    }
+
+    private suspend fun restoreChecked(
+        history: List<AgentMessage>,
+        maySwitch: suspend (ComposerRoutePin) -> Boolean,
+    ): Restore {
+        val store = epochs ?: return Restore.Ok
         val epoch = store.snapshot(scope)
-        val saved = epoch.resources ?: return@checked true
-        pins.addAll(saved.resources)
-        if (!current()) return@checked false
-        if (saved.route == recipient) return@checked true
+        val saved = epoch.resources ?: return Restore.Ok
+        val kept = mutableListOf<EpochResource>()
+        val stale = mutableListOf<EpochResource>()
+        var failure: String? = null
+        for (pin in saved.resources) {
+            if (pin.pack != null) {
+                kept += pin
+                continue
+            }
+            val skill = lookup(pin.name)
+            when {
+                skill == null -> {
+                    if (rawLookup(pin.name) == null) {
+                        // A skill removed from the app/project is a stale reference, not a send blocker.
+                        stale += pin
+                    } else {
+                        kept += pin
+                        failure = failure ?: "This chat used skill \"${pin.name}\", which is disabled. " +
+                            "Re-enable it or start a new chat. Nothing was sent."
+                    }
+                }
+                skill.revision() == pin.digest -> kept += pin
+                skill.source?.kind == SkillRootKind.Bundled -> {
+                    // Built-in skills ship with the app and may change across updates. The old pin
+                    // must not brick an existing chat; drop it and let a future reload pin the new copy.
+                    stale += pin
+                }
+                else -> {
+                    kept += pin
+                    failure = failure ?: "This chat used skill \"${pin.name}\" at a different version. " +
+                        "Choose the skill again or start a new chat. Nothing was sent."
+                }
+            }
+        }
+        var active = epoch
+        if (stale.isNotEmpty()) {
+            val pruned = try {
+                store.replaceResources(scope, epoch, saved.route, kept)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (pruned != null) active = pruned
+        }
+        pins.clear()
+        pins.addAll(kept)
+        failure?.let { return Restore.Blocked(it) }
+        blockingReason()?.let { return Restore.Blocked(it) }
+        val live = active.resources ?: return Restore.Ok
+        if (live.route == recipient) return Restore.Ok
         // A failed send can follow the original prompt. Match the digest, not the last row.
         val previous = history.asReversed().asSequence()
             .filter { it.isHumanUserTurn }.mapNotNull { it.composerRoute }.distinct()
             .firstOrNull { it.resourceDigest() == saved.route }
-            ?: store.lastRecipient(scope, saved.route) ?: return@checked false
-        maySwitch(previous) && store.moveRecipient(scope, epoch, route)
+            ?: store.lastRecipient(scope, saved.route)
+            ?: return Restore.Blocked("This chat's model, provider or account changed. " +
+                "Switch back to the original connection or start a new chat. Nothing was sent.")
+        if (!maySwitch(previous)) return Restore.Blocked("This chat's model, provider or account changed. " +
+            "Switch back to the original connection or start a new chat. Nothing was sent.")
+        if (!store.moveRecipient(scope, active, route)) return Restore.Blocked(
+            "This chat's model, provider or account changed. " +
+                "Switch back to the original connection or start a new chat. Nothing was sent.")
+        return Restore.Ok
+    }
+
+    private suspend fun blockingReason(): String? {
+        for (pin in pins) {
+            val ref = pin.pack ?: continue
+            if (project == null || project.stamp != ref.scope) {
+                return "This chat used a plugin from a different project. " +
+                    "Reopen its folder or start a new chat. Nothing was sent."
+            }
+            if (!project.current()) {
+                return "This chat's project access changed. Reopen the folder and try again. Nothing was sent."
+            }
+            val pack = try {
+                withContext(Dispatchers.IO) { packs.resolve(ref) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return "This chat used a plugin that is disabled or missing. " +
+                "Re-enable it or start a new chat. Nothing was sent."
+            if (pack.digest != pin.digest) {
+                return "This chat used plugin \"${pin.name}\" at a different version. " +
+                    "Re-enable it or start a new chat. Nothing was sent."
+            }
+        }
+        if (!current()) return "This chat's saved skills or plugins changed. " +
+            "Choose them again or start a new chat. Nothing was sent."
+        return null
     }
 
     suspend fun current(): Boolean = checked {
@@ -163,9 +269,5 @@ internal class TaskResources(
             return result
         }
         return { call, name -> oneAtATime.withLock { load(call, name) } }
-    }
-
-    companion object {
-        const val RESELECT = "Check the selected provider and any skills or plugins used in this chat. Nothing was sent."
     }
 }

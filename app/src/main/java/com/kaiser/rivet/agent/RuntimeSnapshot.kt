@@ -19,6 +19,9 @@ internal object RuntimeSnapshot {
     // Evidence class only, never page text, a guessed identity or an inferred remote job.
     enum class BrowserEvidence { Unknown, Page, Read }
 
+    /** What the model may actually do with the browser in this turn; never inferred from a page. */
+    enum class BrowserAccess { Unknown, BuiltInAvailable, BuiltInUnavailable, CompanionManualOnly, Disabled }
+
     data class Facts(
         val project: String?,
         val grants: List<String>,
@@ -29,6 +32,7 @@ internal object RuntimeSnapshot {
         val jobs: List<String> = emptyList(),
         val diagnostics: String = "",
         val browserEvidence: BrowserEvidence = BrowserEvidence.Unknown,
+        val browserAccess: BrowserAccess = BrowserAccess.Unknown,
     )
 
     private fun label(value: String) =
@@ -48,7 +52,20 @@ internal object RuntimeSnapshot {
         append(approval(facts.autonomy)).append('\n')
         append(filePolicy(facts.project != null)).append('\n')
         append(if (facts.subagents) "Subagents are available in this chat." else "No subagents in this chat.")
-        append("\nBrowser: ").append(facts.browserOrigin ?: "unknown")
+        append("\nBrowser: ")
+        when (facts.browserAccess) {
+            BrowserAccess.Unknown -> append(facts.browserOrigin ?: "unknown")
+            BrowserAccess.BuiltInAvailable -> {
+                append("on")
+                facts.browserOrigin?.let { append("; page ").append(it) }
+            }
+            BrowserAccess.BuiltInUnavailable -> {
+                append("off")
+                facts.browserOrigin?.let { append("; page ").append(it) }
+            }
+            BrowserAccess.CompanionManualOnly -> append("agent off")
+            BrowserAccess.Disabled -> append("off")
+        }
         when (facts.browserEvidence) {
             BrowserEvidence.Read -> append(" (page text read; not a live job check)")
             BrowserEvidence.Page -> append(" (page ready; text unverified)")

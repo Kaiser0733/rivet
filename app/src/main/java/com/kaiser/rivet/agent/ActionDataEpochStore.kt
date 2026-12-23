@@ -128,6 +128,31 @@ internal class ActionDataEpochStore(private val root: File) {
             }
         }
 
+    /**
+     * Atomically replace one protected resource list (pruning stale app-owned or removed pins).
+     * Uses the v1 pin when the last resource is gone so the scope stamp remains protected.
+     */
+    suspend fun replaceResources(
+        scope: String,
+        expected: EpochPin,
+        route: String,
+        resources: List<EpochResource>,
+    ): EpochPin? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val name = key(scope)
+            if (readPin(name) != expected) return@withLock null
+            val prior = expected.resources ?: return@withLock null
+            if (prior.route != route || resources.size > 64) return@withLock null
+            if (resources.isEmpty()) {
+                writer.write(name, format + expected.stamp)
+                EpochPin(expected.stamp, null)
+            } else {
+                val next = ResourcePin(route, resources)
+                if (writeResources(name, expected.stamp, next)) EpochPin(expected.stamp, next) else null
+            }
+        }
+    }
+
     private suspend fun writeResources(name: String, stamp: String, next: ResourcePin): Boolean {
         val text = protectedFormat + stamp + "\n" + Json.encodeToString(ResourcePin.serializer(), next)
         if (text.toByteArray().size > MAX_BYTES) return false

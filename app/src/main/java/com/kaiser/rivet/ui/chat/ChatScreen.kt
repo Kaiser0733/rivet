@@ -868,9 +868,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         (if (state.notice != null) 1 else 0) +
         (if (state.error != null) 1 else 0) +
         (if (state.unsupportedReasoning != null) 1 else 0)
-    var scrollingToStart by remember { mutableStateOf(false) }
     var lastDragWasOlder by remember { mutableStateOf(false) }
-    val requestOlder by rememberUpdatedState(onLoadOlder)
     var lastAcceptedCount by rememberSaveable { mutableStateOf(state.acceptedMessageCount) }
     var lastCommandCount by rememberSaveable { mutableStateOf(state.commandAckCount) }
     var userScrolling by remember { mutableStateOf(false) }
@@ -883,7 +881,6 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
                     lastDragWasOlder = available.y > 0f
-                    scrollingToStart = lastDragWasOlder
                     if (available.y > 0f && listState.canScrollBackward) {
                         pausedTurnStart = liveTurnStart
                     }
@@ -891,17 +888,6 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     followBottom = false
                 }
                 return Offset.Zero
-            }
-        }
-    }
-    LaunchedEffect(listState, hasOlder, state.transcriptStart) {
-        if (hasOlder) androidx.compose.runtime.snapshotFlow {
-            scrollingToStart && listState.firstVisibleItemIndex <= 3
-        }.collect { atStart ->
-            if (atStart) {
-                scrollingToStart = false
-                followBottom = false
-                requestOlder()
             }
         }
     }

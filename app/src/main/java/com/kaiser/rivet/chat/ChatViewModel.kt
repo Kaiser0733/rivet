@@ -96,6 +96,7 @@ import com.kaiser.rivet.agent.ArchiveWindow
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.projectImageRead
 import com.kaiser.rivet.agent.projectVideoRead
+import com.kaiser.rivet.browser.BrowserBackend
 import com.kaiser.rivet.browser.BrowserBookmarkPath
 import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
@@ -926,7 +927,8 @@ class ChatViewModel internal constructor(
         project: PluginProject?, config: ProviderConfig, accessKey: String,
     ): TaskResources {
         return TaskResources(id?.let(::dataEpochs), accessKey, route,
-            { name -> namedSkill(workspace, name) }, packs, project, config.skillBudgetBytes())
+            { name -> namedSkill(workspace, name) }, packs, project, config.skillBudgetBytes(),
+            rawLookup = { name -> skillDiscovery.lookup(workspace?.let(::SafAgentWorkspace), name) })
     }
 
     private suspend fun SessionRun.maySwitchModel(
@@ -2438,11 +2440,11 @@ class ChatViewModel internal constructor(
                     }
                 } else null
                 val resources = taskResources(sessionId, workspace, route, plugin, snapshot.config, access)
-                val restored = resources.restore(owner.activeMessages) { origin ->
+                val restored = resources.restoreOutcome(owner.activeMessages) { origin ->
                     owner.maySwitchModel(sessionId, selection, origin, route)
                 }
-                if (!restored) {
-                    owner.failBeforeStart(TaskResources.RESELECT)
+                if (restored is TaskResources.Restore.Blocked) {
+                    owner.failBeforeStart(restored.message)
                     return@launchRun
                 }
                 val authority = ActionAuthority(
@@ -3822,14 +3824,14 @@ class ChatViewModel internal constructor(
                 }
                 val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
                     admittedProvider, plugin, snapshot.config, access)
-                val restored = resources.restore(activeMessages) { origin ->
+                val restored = resources.restoreOutcome(activeMessages) { origin ->
                     sessionId != null && alarm == null && !retryingInterrupted && goalChain == null &&
                         !starterOpening && acceptedUser?.isHumanUserTurn == true &&
                         owner.maySwitchModel(sessionId, selectedAtStart, origin, admittedProvider)
                 }
-                if (!restored) {
+                if (restored is TaskResources.Restore.Blocked) {
                     sessionId?.let(commandShells::forget)
-                    failBeforeStart(TaskResources.RESELECT, wasInterrupted)
+                    failBeforeStart(restored.message, wasInterrupted)
                     return@admit
                 }
                 if (gesture != null && !resources.retain(gesture.skill)) {
@@ -4173,6 +4175,12 @@ class ChatViewModel internal constructor(
                         val index = messages.indexOfLast { it.isHumanUserTurn }
                         val tail = if (index >= 0 && anchor != null && RunContext.anchor(messages[index]) == anchor)
                             messages.subList(index, messages.size) else emptyList()
+                        val browserAccess = when (browserRouter.current.value.backend) {
+                            BrowserBackend.BUILT_IN -> if (browserTools != null) RuntimeSnapshot.BrowserAccess.BuiltInAvailable
+                                else RuntimeSnapshot.BrowserAccess.BuiltInUnavailable
+                            BrowserBackend.COMPANION -> RuntimeSnapshot.BrowserAccess.CompanionManualOnly
+                            BrowserBackend.DISABLED -> RuntimeSnapshot.BrowserAccess.Disabled
+                        }
                         val facts = RuntimeSnapshot.Facts(
                             project = if (workspaceId == null) null else owner.value.projectName ?: "the bound project",
                             grants = grantPaths,
@@ -4180,6 +4188,7 @@ class ChatViewModel internal constructor(
                             autonomy = turnAutonomy,
                             subagents = canOfferWorkers && SubagentContext.available(runPool, configs),
                             diagnostics = RuntimeDiagnostics.observations(tail, workspaceId),
+                            browserAccess = browserAccess,
                         )
                         val live = RuntimeSnapshot.live(facts, tail, managedProcesses.activeForWorkspace(workspaceId),
                             runBrowser?.state?.value, sessionId)
