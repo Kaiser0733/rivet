@@ -14,45 +14,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
-/** Project memory and goal files live under filesDir, keyed by the stable SAF tree URI. */
+/** Project goals live under filesDir, keyed by the stable SAF tree URI. */
 internal class ProjectPrivateStore(context: Context) {
     private val app = context.applicationContext
     private val root = File(app.filesDir, ROOT_DIR)
     private val legacyGoals = app.getSharedPreferences("project_goals", Context.MODE_PRIVATE)
-    private val lessonSettings = app.getSharedPreferences("project_lessons", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    fun memoryFile(workspaceId: String): File = File(File(root, key(workspaceId)), "memory.md")
     fun goalFile(workspaceId: String): File = File(File(root, key(workspaceId)), "goal.json")
-    fun lessonsFile(workspaceId: String): File = File(File(root, key(workspaceId)), "lessons.json")
-    internal fun workspaceStorageKey(workspaceId: String): String = key(workspaceId)
-
-    fun lessonsEnabled(workspaceId: String): Boolean =
-        lessonSettings.getBoolean("enabled-${key(workspaceId)}", false)
-
-    suspend fun setLessonsEnabled(workspaceId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
-        if (!lessonSettings.edit().putBoolean("enabled-${key(workspaceId)}", enabled).commit()) {
-            throw IOException("Could not save the lessons setting")
-        }
-    }
-
-    suspend fun readMemory(workspaceId: String): String? = withContext(Dispatchers.IO) {
-        val file = memoryFile(workspaceId)
-        if (!file.exists()) null else file.readText()
-    }
-
-    suspend fun writeMemory(workspaceId: String, markdown: String) = withContext(Dispatchers.IO) {
-        writeVerified(memoryFile(workspaceId), markdown.toByteArray())
-    }
-
-    suspend fun readLessons(workspaceId: String): String? = withContext(Dispatchers.IO) {
-        val file = lessonsFile(workspaceId)
-        if (!file.exists()) null else file.readText()
-    }
-
-    suspend fun writeLessons(workspaceId: String, text: String) = withContext(Dispatchers.IO) {
-        writeVerified(lessonsFile(workspaceId), text.toByteArray())
-    }
 
     suspend fun readGoal(workspaceId: String): GoalDocument? = withContext(Dispatchers.IO) {
         migrateLegacyPrefGoal(workspaceId)

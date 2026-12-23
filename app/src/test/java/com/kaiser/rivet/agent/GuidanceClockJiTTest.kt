@@ -42,18 +42,6 @@ class GuidanceClockJiTTest {
         assertEquals(1, wire(listOf(project(), project(scope = "other")), scope = "other").size)
     }
 
-    @Test fun guidanceCopiesDoNotReappearInMemoryButIndependentFactsDo() {
-        val memory = "- " + rule + "\n- Keep the red chart."
-        val guidance = listOf(project())
-        val now = guidance + GoalMemoryContext.updates(guidance, ws, null, memory)
-        assertEquals(1, wire(now).count { it.text.contains(rule) })
-        assertTrue(wire(now).any { it.text.contains("Keep the red chart.") })
-        val removed = now + ProjectContext.updates(now, ws, ProjectInstructionSet("", emptyList(), false))
-        val restored = GoalMemoryContext.updates(removed, ws, null, memory)
-        assertTrue(restored.single().validatedContext()!!.content.contains(rule))
-        assertTrue(GoalMemoryContext.updates(removed + restored, ws, null, memory).isEmpty())
-    }
-
     private fun clock(iso: String) = Clock.fixed(Instant.parse(iso), ZoneId.of("Asia/Kolkata"))
 
     @Test fun clockDoesNotChurnOnOrdinaryMinuteChangesOrReopen() {

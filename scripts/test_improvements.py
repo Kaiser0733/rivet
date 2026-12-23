@@ -179,11 +179,11 @@ class ImprovementsTest(unittest.TestCase):
         self.assertIn("owner.publishCompactionNotices()", source("chat/ChatViewModel.kt"))
         notice = source("agent/CompactionNotice.kt")
         self.assertIn("val kind = internalContext?.kind", notice)
-        self.assertIn("(CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND || "
+        self.assertIn("(CompactionNotice.isNotice(kind) || "
                       "kind == com.kaiser.rivet.alarm.ALARM_CONTEXT) && validatedContext() != null",
                       " ".join(notice.split()))
         context = source("agent/InternalContext.kt")
-        self.assertIn("CompactionNotice.isNotice(kind) || kind == MemoryProposalDeclined.KIND", context)
+        self.assertIn("CompactionNotice.isNotice(kind) ||", context)
         self.assertIn('ALARM_CONTEXT -> append("Scheduled turn; not a new human message. ")', context)
         self.assertIn("?.takeUnless(InternalContext::localOnly)?.toNativeMessage()", context)
         self.assertIn("return expanded.mapNotNull { message ->", context)
@@ -213,7 +213,7 @@ class ImprovementsTest(unittest.TestCase):
 
     def test_settings_values_wrap_in_the_weighted_column(self):
         settings = source("ui/provider/SettingsScreen.kt")
-        rows = settings.split("private fun SectionListItem(", 1)[1].split("private fun MemoryDetail", 1)[0]
+        rows = settings.split("private fun SectionListItem(", 1)[1].split("private fun CompactionDetail", 1)[0]
         self.assertIn("UtilityRow(iconRes, title, summary", rows)
         row = source("ui/UtilitySurfaces.kt").split("internal fun UtilityRow(", 1)[1].split("internal fun UtilityLead(", 1)[0]
         self.assertLess(row.index("Column(Modifier.weight(1f))"), row.index("Text(value"))

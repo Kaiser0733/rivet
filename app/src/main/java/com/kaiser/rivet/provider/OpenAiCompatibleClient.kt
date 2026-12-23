@@ -6,6 +6,7 @@ import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.ToolCallJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -277,7 +278,7 @@ internal fun openAiMessages(
         if (message.toolCalls.isNotEmpty()) put("tool_calls", buildJsonArray {
             message.toolCalls.forEach { call -> add(buildJsonObject {
                 put("id", call.id); put("type", "function")
-                put("function", buildJsonObject { put("name", call.name); put("arguments", call.arguments) })
+                put("function", buildJsonObject { put("name", call.name); put("arguments", ToolCallJson.replayText(call.arguments)) })
             }) }
         })
     })

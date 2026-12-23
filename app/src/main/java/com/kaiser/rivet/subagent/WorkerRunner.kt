@@ -19,8 +19,6 @@ import com.kaiser.rivet.agent.AgentToolLifecycleStage
 import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.AutonomyMode
-import com.kaiser.rivet.agent.GoalMemoryContext
-import com.kaiser.rivet.agent.MemoryFormat
 import com.kaiser.rivet.agent.ProjectContext
 import com.kaiser.rivet.agent.ProjectInstructionSet
 import com.kaiser.rivet.agent.ProjectInstructions
@@ -98,7 +96,6 @@ internal class RunServices(
     val skills: () -> SkillCatalog? = { null },
     val namedSkill: (suspend (String) -> Skill?)? = null,
     val retainSkill: suspend (Skill) -> Boolean = { true },
-    val loadMemoryMarkdown: suspend () -> String = { "" },
     val toolchainAvailability: () -> ToolchainAvailability = { ToolchainAvailability() },
     val terminalStateLine: () -> String? = { null },
     val browserContextLine: () -> String? = { null },
@@ -240,23 +237,9 @@ internal class WorkerRunner(
                 services.workspaceId,
                 services.toolchainAvailability(),
             )
-            val memoryMarkdown = try {
-                services.loadMemoryMarkdown()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                ""
-            }
-            // Goal is deliberately excluded from workers (§3.7); only project memory is passed.
-            val memoryEvents = GoalMemoryContext.updates(
-                messages = messages + projectEvents,
-                workspace = services.workspaceId,
-                goal = null,
-                memory = memoryMarkdown,
-            )
             val environment = TurnContext.environmentUpdate(messages, services.terminalStateLine(),
                 withContext(coordinatorContext) { services.browserContextLine() }, services.workspaceId)
-            return projectEvents + toolchainEvents + memoryEvents + listOfNotNull(environment)
+            return projectEvents + toolchainEvents + listOfNotNull(environment)
         }
 
         val loadedTranscript = if (resuming) {
@@ -425,10 +408,7 @@ internal class WorkerRunner(
 
                         // A worker write outside its scope (or with no scope at all) is
                         // refused here, before the loop can build a user approval card.
-                        val scopeRefusal = if (basePrepared.memoryFact != null) {
-                            services.checkpointGate.scopeRegistry.checkWrite(currentWorker.id,
-                                listOf(WorkspacePath.parse(MemoryFormat.PATH)))
-                        } else if (basePrepared.effect.changesWorkspace) {
+                        val scopeRefusal = if (basePrepared.effect.changesWorkspace) {
                             services.checkpointGate.scopeBlocker(currentWorker.id, call)
                         } else null
                         if (scopeRefusal != null) {

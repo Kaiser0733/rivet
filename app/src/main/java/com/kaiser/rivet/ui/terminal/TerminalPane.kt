@@ -1,6 +1,7 @@
 package com.kaiser.rivet.ui.terminal
 
 import android.view.KeyEvent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -43,6 +45,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -50,9 +53,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -60,10 +65,14 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.SpanStyle
@@ -79,6 +88,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaiser.rivet.R
@@ -435,7 +445,8 @@ private fun TerminalGrid(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    var boxCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { boxCoordinates = it }) {
         LazyColumn(
             state = listState,
             userScrollEnabled = selection == null,
@@ -499,6 +510,22 @@ private fun TerminalGrid(
                     terminalStyle = terminalStyle,
                     revision = revision,
                     selectedColumns = selection?.columnsOn(index, columns),
+                )
+            }
+        }
+        selection?.let { selected ->
+            val spans = listState.layoutInfo.visibleItemsInfo.associate { item ->
+                item.index to TerminalRowSpan(item.offset.toFloat(), item.size.toFloat())
+            }
+            selected.handleAnchors(cellWidthPx, horizontalPaddingPx, spans).forEach { anchor ->
+                TerminalSelectionHandleView(
+                    anchor = anchor,
+                    color = MaterialTheme.colorScheme.primary,
+                    parentCoordinates = { boxCoordinates },
+                    positionAt = ::positionAt,
+                    onDrag = { handle, pointer ->
+                        selection = selection?.dragHandle(handle, pointer)
+                    },
                 )
             }
         }
@@ -578,6 +605,77 @@ private fun TerminalGrid(
                 capitalization = KeyboardCapitalization.None, keyboardType = KeyboardType.Ascii,
                 imeAction = androidx.compose.ui.text.input.ImeAction.Default),
         )
+    }
+}
+
+@Composable
+private fun TerminalSelectionHandleView(
+    anchor: TerminalHandleAnchor,
+    color: Color,
+    parentCoordinates: () -> LayoutCoordinates?,
+    positionAt: (Offset) -> TerminalTextPosition?,
+    onDrag: (TerminalSelectionHandle, TerminalTextPosition) -> Unit,
+) {
+    val density = LocalDensity.current
+    val width = 24.dp
+    val height = 26.dp
+    val widthPx = with(density) { width.toPx() }
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val currentAnchor by rememberUpdatedState(anchor)
+    val currentPositionAt by rememberUpdatedState(positionAt)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val description = if (anchor.handle == TerminalSelectionHandle.Start) {
+        "Selection start handle"
+    } else {
+        "Selection end handle"
+    }
+    Box(
+        Modifier
+            .offset {
+                IntOffset((currentAnchor.x - widthPx / 2f).roundToInt(), currentAnchor.y.roundToInt())
+            }
+            .size(width, height)
+            .semantics { contentDescription = description }
+            .onGloballyPositioned { coordinates = it }
+            .pointerInput(anchor.handle) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val handle = currentAnchor.handle
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val handleCoordinates = coordinates
+                        val parent = parentCoordinates()
+                        if (handleCoordinates != null && parent != null &&
+                            handleCoordinates.isAttached && parent.isAttached) {
+                            val boxPoint = parent.localPositionOf(handleCoordinates, change.position)
+                            currentPositionAt(boxPoint)?.let { pointer -> currentOnDrag(handle, pointer) }
+                        }
+                        change.consume()
+                    }
+                }
+            },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val radius = w * 0.36f
+            val cx = w / 2f
+            val cy = h - radius
+            val drop = Path().apply {
+                moveTo(cx, 0f)
+                cubicTo(cx, cy - radius, cx + radius, cy - radius, cx + radius, cy)
+                arcTo(Rect(cx - radius, cy - radius, cx + radius, cy + radius), 0f, 180f, false)
+                cubicTo(cx - radius, cy - radius, cx, cy - radius, cx, 0f)
+                close()
+            }
+            drawPath(drop, color)
+        }
     }
 }
 

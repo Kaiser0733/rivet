@@ -24,7 +24,7 @@ data class ModelInfo(
 
 data class TestResult(val ok: Boolean, val message: String)
 
-enum class RequestPurpose { Conversation, Archive, Compaction, Chess, Lessons }
+enum class RequestPurpose { Conversation, Archive, Compaction, Chess }
 
 data class AgentRequest(
     val model: String,

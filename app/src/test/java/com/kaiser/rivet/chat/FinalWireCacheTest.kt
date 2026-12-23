@@ -126,7 +126,7 @@ class FinalWireCacheTest {
     )
 
     private fun memory(rows: List<AgentMessage>, fact: String) =
-        GoalMemoryContext.updates(rows, null, null, "- $fact")
+        GoalContext.updates(rows, null, GoalDocument(text = fact, state = GoalState.Active, setOn = "2026-12-01"))
 
     @Test fun terminalCompanionInstallDoesNotChangeAnySentRequestBytes() = runBlocking {
         val workspace = "terminal-fixture-workspace"

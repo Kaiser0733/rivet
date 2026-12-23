@@ -3,12 +3,13 @@ package com.kaiser.rivet.chat
 import android.app.Application
 import android.content.Intent
 import android.content.pm.ProviderInfo
+import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.lifecycle.viewModelScope
-import com.kaiser.rivet.agent.MemoryFormat
+import com.kaiser.rivet.agent.AgentResponse
+import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.ProjectStateFiles
 import com.kaiser.rivet.provider.AgentRequest
-import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.provider.ModelInfo
 import com.kaiser.rivet.provider.OpenAiCompatibleClient
 import com.kaiser.rivet.provider.ProviderClient
@@ -19,8 +20,14 @@ import com.kaiser.rivet.storage.AgentSessionStore
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SubagentPoolStore
 import com.kaiser.rivet.subagent.SubagentPoolState
+import com.kaiser.rivet.ui.provider.SettingsSection
+import com.kaiser.rivet.ui.provider.title
+import com.kaiser.rivet.workspace.SafWorkspace
 import com.kaiser.rivet.workspace.TestDocumentsProvider
+import com.kaiser.rivet.workspace.WorkspaceFailure
+import com.kaiser.rivet.workspace.WorkspacePath
 import com.kaiser.rivet.workspace.WorkspaceSelection
+import com.kaiser.rivet.workspace.WorkspaceText
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -38,7 +45,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -51,7 +58,7 @@ import org.robolectric.annotation.Config
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
-class MemoryWireIdentityTest {
+class MemoryRemovalJiTTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
     private val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
@@ -85,8 +92,8 @@ class MemoryWireIdentityTest {
         } finally { Dispatchers.resetMain() }
     }
 
-    private fun folder(): android.net.Uri {
-        val authority = "com.kaiser.rivet.memwire"
+    private fun folder(name: String): Uri {
+        val authority = "com.kaiser.rivet.memremove.$name"
         val info = ProviderInfo().apply {
             this.authority = authority
             exported = true
@@ -96,6 +103,12 @@ class MemoryWireIdentityTest {
         }
         Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(info)
         return DocumentsContract.buildTreeDocumentUri(authority, "root")
+    }
+
+    private suspend fun exists(workspace: SafWorkspace, path: String): Boolean = try {
+        workspace.stat(WorkspacePath.parse(path)); true
+    } catch (e: WorkspaceFailure) {
+        if (e.reason == WorkspaceFailure.Reason.MISSING) false else throw e
     }
 
     private suspend fun ChatViewModel.waitFor(predicate: (ChatUiState) -> Boolean): ChatUiState =
@@ -131,28 +144,65 @@ class MemoryWireIdentityTest {
         requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
     }
 
-    @Test fun aMemoryInjectedTurnUsesPinnedWireBytes() = runBlocking {
-        val tree = folder()
+    private suspend fun sendAndBody(message: String, tree: Uri, session: String): Pair<AgentRequest, String> {
+        val vm = viewModel()
+        vm.waitFor { it.ready && !it.projectLoading && it.currentSessionId == session &&
+            it.projectIdentity == tree.toString() }
+        assertTrue(vm.send(message))
+        val done = vm.waitFor { !it.streaming && (it.error != null ||
+            it.messages.any { row -> row.text == "Fixture reply." }) }
+        assertEquals(null, done.error)
+        val request = calls.single()
+        return request to wireBody(request)
+    }
+
+    @Test fun rememberToolAndSettingsMemoryAreGone() {
+        val names = AgentToolExecutor.definitions.map { it.name }
+        assertFalse("remember tool must not be offered: $names", "remember" in names)
+        val titles = SettingsSection.entries.map { it.title() }
+        assertTrue("Settings must have no project memory section: $titles",
+            titles.none { it.contains("project memory", ignoreCase = true) || it == "Memory & compaction" })
+        assertTrue("Settings must not offer a memory editor: $titles",
+            titles.none { it.contains("Edit project memory", ignoreCase = true) })
+        assertTrue("Compaction section must remain: $titles", "Compaction" in titles)
+    }
+
+    @Test fun legacyMemoryAndGoalFilesStayUnchangedAndInjectNothing() = runBlocking {
+        val tree = folder("legacy")
         WorkspaceSelection(app).select(tree, flags)
         val session = checkNotNull(CodingSessions(app).create(workspaceId = tree.toString()).id)
-        ProjectStateFiles(WorkspaceSelection(app).openTree(tree))
-            .saveMemory(MemoryFormat.render(listOf("Remember the cherry tree.", "Prefer small patches.")))
-        val vm = viewModel()
-        val ready = vm.waitFor { it.ready && !it.projectLoading && it.currentSessionId == session &&
-            it.projectIdentity == tree.toString() && it.memoryLines.size == 2 }
-        assertNull(ready.error)
-        assertTrue(vm.send("Say hello and stop."))
-        val done = vm.waitFor { !it.streaming && (it.error != null || it.messages.any { row -> row.text == "Fixture reply." }) }
-        assertNull(done.error)
-        val request = calls.single()
-        val body = wireBody(request)
-        val stable = body
-            .replace(Regex("as of \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"), "as of <clock>")
-            .replace(Regex("Current time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} [^\"\\n]+\\."), "Current time: <clock>.")
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(stable.toByteArray()).joinToString("") { "%02x".format(it) }
-        println("Memory wire identity: ${body.toByteArray().size} bytes stable=${stable.toByteArray().size} " +
-            "sha256=$digest")
-        assertEquals("1ee6d90445df4870dcfb23d661460b22cead6d37b029f663e3f732f3088eb721", digest)
+        val workspace = WorkspaceSelection(app).openTree(tree)
+        val legacyMemory = "# Project memory\n\n- LEGACY-MEMORY-FACT-ONLY\n"
+        val legacyGoal = "# Goal\nLegacy goal stays in the folder\n\n## State\nactive\n"
+        val files = ProjectStateFiles(workspace)
+        files.write(".rivet/memory.md", legacyMemory)
+        files.write(".rivet/goal.md", legacyGoal)
+
+        val (request, body) = sendAndBody("Say hello and stop.", tree, session)
+
+        assertTrue("remember tool in request: ${request.tools.map { it.name }}",
+            request.tools.none { it.name == "remember" })
+        assertFalse("memory fact was injected into the turn", "LEGACY-MEMORY-FACT-ONLY" in body)
+        assertFalse("memory block was injected into the turn", "Project memory (durable facts" in body)
+        assertFalse("legacy memory/goal context was injected", "LEGACY-MEMORY" in body || "Legacy goal stays" in body)
+        assertTrue(".rivet directory must remain", exists(workspace, ".rivet"))
+        assertEquals("legacy memory must be byte-identical", WorkspaceText.sha256(legacyMemory.toByteArray()),
+            workspace.readTextFile(WorkspacePath.parse(".rivet/memory.md")).sha256)
+        assertEquals("legacy memory text must be untouched", legacyMemory,
+            workspace.readTextFile(WorkspacePath.parse(".rivet/memory.md")).text)
+        assertEquals("legacy goal text must be untouched", legacyGoal,
+            workspace.readTextFile(WorkspacePath.parse(".rivet/goal.md")).text)
+    }
+
+    @Test fun freshFolderCreatesNoRivetDirectoryAndInjectsNoMemory() = runBlocking {
+        val tree = folder("fresh")
+        WorkspaceSelection(app).select(tree, flags)
+        val session = checkNotNull(CodingSessions(app).create(workspaceId = tree.toString()).id)
+        val workspace = WorkspaceSelection(app).openTree(tree)
+        val (request, body) = sendAndBody("Say hello and stop.", tree, session)
+        assertTrue(request.tools.none { it.name == "remember" })
+        assertFalse(exists(workspace, ".rivet"))
+        assertFalse("Project memory" in body)
+        assertFalse("goal_memory" in body)
     }
 }

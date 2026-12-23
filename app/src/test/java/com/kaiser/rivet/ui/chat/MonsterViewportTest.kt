@@ -114,7 +114,7 @@ class MonsterViewportTest {
             scrollList().performScrollToIndex(0)
             val before = lineY("Board 1")
             val count = list.layoutInfo.totalItemsCount
-            compose.onNodeWithText("Earlier messages").performClick()
+            compose.onNodeWithText("Load earlier messages").performClick()
             waitFor { !vm.uiState.value.hasOlderMessages || list.layoutInfo.totalItemsCount != count }
             assertEquals("One older row and one removed button are not the same height",
                 before, lineY("Board 1"), 0f)
@@ -257,7 +257,7 @@ class MonsterViewportTest {
             MessageList(state, onDismissError = {}, onOpenSettings = {}, onRetryProjectChanges = {},
                 onDiscardProjectChanges = {}, onRetryInterruptedTurn = {}, onDismissInterruptedTurn = {},
                 onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
-                modifier = Modifier.size(340.dp, 360.dp), listState = list, onLoadOlder = older)
+                modifier = Modifier.size(340.dp, 360.dp), listState = list, onLoadOlder = older, pageSize = 10_000)
         }
     }
 }

@@ -4,7 +4,6 @@ import com.kaiser.rivet.alarm.ALARM_CONTEXT
 import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.CompactionNotice
-import com.kaiser.rivet.agent.DurableLessonEvent
 import com.kaiser.rivet.agent.PRESET_SELECTED_KIND
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.agent.resourceDigest
@@ -98,7 +97,6 @@ data class SessionUsage(
     val titleRequests: Int = 0,
     val latestIsTitle: Boolean = false,
     val plan: PlanUsage? = null,
-    val lessonsRequests: Int = 0,
 )
 
 data class ContextEstimate(val tokens: Long?, val source: String)
@@ -128,7 +126,6 @@ internal class CodingSessions(
     private val mutableStorageAdvisory = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     internal val storageAdvisory = mutableStorageAdvisory.asStateFlow()
     private val lock = Mutex()
-    private val memoryReviewChanges = MutableStateFlow(0L)
     private val json = Json { ignoreUnknownKeys = true }
     private var initialized = false
 
@@ -309,7 +306,6 @@ internal class CodingSessions(
         try {
             val old = header(db, id).workspaceId
             if (old != workspaceId) {
-                putMeta(db, memoryBindingKey(id), UUID.randomUUID().toString())
                 AlarmStore.revoke(db, id)
                 db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
             }
@@ -356,7 +352,6 @@ internal class CodingSessions(
                 put("session_id", id); put("payload", payload)
             })
             AlarmStore.revoke(db, id)
-            putMeta(db, memoryBindingKey(id), UUID.randomUUID().toString())
             putMeta(db, movedKey(id), "1")
             putMeta(db, key, fresh)
             db.execSQL("UPDATE sessions SET interrupted=0, active_generation=active_generation+1 WHERE id=?", arrayOf(id))
@@ -499,74 +494,6 @@ internal class CodingSessions(
         }
     }
 
-    private fun memoryReviewKey(id: String) = "project-memory-review/$id"
-    private fun memoryBindingKey(id: String) = "project-memory-binding/$id"
-    private val memoryReviewSerializer = ListSerializer(ProjectMemoryReview.serializer())
-
-    private fun memoryReviews(db: SQLiteDatabase, id: String): List<ProjectMemoryReview> =
-        meta(db, memoryReviewKey(id))?.let { json.decodeFromString(memoryReviewSerializer, it) }.orEmpty()
-
-    private fun writeMemoryReviews(db: SQLiteDatabase, id: String, rows: List<ProjectMemoryReview>) {
-        val key = memoryReviewKey(id)
-        if (rows.isEmpty()) db.delete("metadata", "key=?", arrayOf(key))
-        else putMeta(db, key, json.encodeToString(memoryReviewSerializer, rows))
-    }
-
-    internal fun observeMemoryReviews(id: String) =
-        memoryReviewChanges.map { pendingMemoryReviews(id) }.distinctUntilChanged()
-
-    internal suspend fun pendingMemoryReviews(id: String) = onDatabase { db -> memoryReviews(db, id) }
-
-    private fun memoryBinding(db: SQLiteDatabase, id: String, project: String): String? =
-        if (header(db, id).workspaceId != project) null else
-            meta(db, memoryBindingKey(id)) ?: project
-
-    internal suspend fun memoryBinding(id: String, project: String) = onDatabase { db ->
-        memoryBinding(db, id, project)
-    }
-
-    internal suspend fun queueMemoryReview(id: String, row: ProjectMemoryReview): Boolean = onDatabase { db ->
-        db.beginTransaction()
-        try {
-            if (memoryBinding(db, id, row.project) != row.binding) return@onDatabase false
-            val rows = memoryReviews(db, id)
-            // Re-emitting the same fact does not replace the owner's pending decision.
-            if (rows.none { it.binding == row.binding && it.project == row.project &&
-                    it.grantTime == row.grantTime && it.fact == row.fact }) {
-                writeMemoryReviews(db, id, rows + row)
-            }
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
-        memoryReviewChanges.update { it + 1 }
-        true
-    }
-
-    /** Compare the exact displayed head; a stale tap cannot act on the next review. */
-    internal suspend fun changeMemoryReview(
-        id: String, expected: ProjectMemoryReview, next: ProjectMemoryReview?,
-        history: AgentMessage? = null, nextRevision: String? = null, applied: Boolean = false,
-    ): Boolean = onDatabase { db ->
-        db.beginTransaction()
-        try {
-            val rows = memoryReviews(db, id)
-            if (rows.firstOrNull() != expected) return@onDatabase false
-            val later = rows.drop(1).map {
-                // Our own successful append advances later reviews of that same revision.
-                if (applied && it.revision == expected.revision && it.binding == expected.binding &&
-                    it.project == expected.project && it.grantTime == expected.grantTime &&
-                    it.status == MemoryReviewStatus.Waiting) it.copy(revision = nextRevision) else it
-            }
-            writeMemoryReviews(db, id, listOfNotNull(next) + later)
-            history?.let {
-                require(it.validatedContext()?.kind == CompactionNotice.COMMAND_KIND)
-                insertTranscriptNotice(db, id, it)
-            }
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
-        memoryReviewChanges.update { it + 1 }
-        true
-    }
-
     internal suspend fun appendCommandReply(id: String, message: AgentMessage) = onDatabase { db ->
         require(message.validatedContext()?.kind == CompactionNotice.COMMAND_KIND)
         insertTranscriptNotice(db, id, message)
@@ -621,8 +548,6 @@ internal class CodingSessions(
         val oldGap = runCatching { coverageGaps.marker(id) }.getOrNull()
         db.beginTransaction()
         try {
-            db.delete("metadata", "key=?", arrayOf(memoryReviewKey(id)))
-            putMeta(db, memoryBindingKey(id), UUID.randomUUID().toString())
             AlarmStore.revoke(db, id)
             db.delete("events", "session_id=?", arrayOf(id))
             db.delete("active_events", "session_id=?", arrayOf(id))
@@ -644,7 +569,6 @@ internal class CodingSessions(
                 arrayOf(System.currentTimeMillis(), id))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        memoryReviewChanges.update { it + 1 }
         coverageGaps.retire(id, oldGap)
         coverageRevision.update { it + 1 }
     }
@@ -860,7 +784,6 @@ internal class CodingSessions(
         val oldGap = runCatching { coverageGaps.marker(id) }.getOrNull()
         db.beginTransaction()
         try {
-            db.delete("metadata", "key IN (?, ?)", arrayOf(memoryReviewKey(id), memoryBindingKey(id)))
             AlarmStore.revoke(db, id)
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
@@ -892,7 +815,6 @@ internal class CodingSessions(
             if (activeId(db) == id) setActive(db, next)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        memoryReviewChanges.update { it + 1 }
         coverageGaps.retire(id, oldGap)
         coverageRevision.update { it + 1 }
         val active = activeId(db)
@@ -1204,22 +1126,6 @@ internal class CodingSessions(
         }
     }
 
-    internal suspend fun lessonEvidenceEvents(workspaceId: String, excludeSessionId: String? = null): List<DurableLessonEvent> =
-        onDatabase { db ->
-            db.rawQuery(
-                "SELECT e.session_id,e.id,e.payload,e.created_at FROM events e " +
-                    "JOIN sessions s ON s.id=e.session_id WHERE s.workspace_id=? AND e.session_id!=? ORDER BY e.id",
-                arrayOf(workspaceId, excludeSessionId.orEmpty()),
-            ).use { cursor ->
-                buildList {
-                    while (cursor.moveToNext()) {
-                        val message = runCatching { decode(cursor.getString(2)) }.getOrNull() ?: continue
-                        add(DurableLessonEvent(cursor.getString(0), cursor.getLong(1), message, cursor.getLong(3)))
-                    }
-                }
-            }
-        }
-
     override suspend fun recordUsage(sessionId: String, turnId: String, providerId: String, model: String,
                             usage: AgentUsage?, requestMessages: List<AgentMessage>,
                             system: String, tools: List<AgentToolDefinition>,
@@ -1245,8 +1151,7 @@ internal class CodingSessions(
                 put("total_tokens", usage?.totalTokens)
                 put("base_count", requestMessages.size)
                 put("base_prefix_hash", hashMessages(requestMessages))
-                if (contextInput != null && !turnId.startsWith("title-") && !turnId.startsWith("compaction-") &&
-                    !turnId.startsWith("lessons-consolidation-")) {
+                if (contextInput != null && !turnId.startsWith("title-") && !turnId.startsWith("compaction-")) {
                     put("base_estimated_tokens", ContextBudget.estimateRequestTokens(
                         AgentRequest(model, requestMessages, system, reasoning, tools)))
                 }
@@ -1454,10 +1359,9 @@ internal class CodingSessions(
             reportedRequests = sums.countAt(7),
             unknownRequests = sums.countAt(8),
             titleRequests = sums.countAt(9),
-            lessonsRequests = sums.countAt(10),
-            compactionRequests = sums.countAt(11),
-            compactionUnknownRequests = sums.countAt(12),
-            compaction = usageFrom { sums[13 + it] },
+            compactionRequests = sums.countAt(10),
+            compactionUnknownRequests = sums.countAt(11),
+            compaction = usageFrom { sums[12 + it] },
             latestUsage = latest.first,
             latestInputTokens = latest.first?.inputTokens,
             latestSource = latest.second,
@@ -1899,13 +1803,13 @@ internal class CodingSessions(
 private const val usageFields =
     "input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens"
 private val allRequests = usageFields.split(',') +
-    listOf("context_input_tokens", "source='reported'", "source='unknown'", "turn_id LIKE 'title-%'",
-        "turn_id LIKE 'lessons-consolidation-%'")
+    listOf("context_input_tokens", "source='reported'", "source='unknown'", "turn_id LIKE 'title-%'")
 private val compactRequests = listOf("1", "source='unknown'") + usageFields.split(',')
 private const val compactFilter = "turn_id LIKE 'compaction-%'"
 
 private fun aggregateSql(fields: List<String>) =
-    "SELECT " + fields.joinToString { "SUM($it)" } + " FROM usage WHERE session_id=?"
+    "SELECT " + fields.joinToString { "SUM($it)" } +
+        " FROM usage WHERE session_id=? AND turn_id NOT LIKE 'lessons-consolidation-%'"
 
 // Keep both one-row aggregates on one snapshot without testing the compaction pattern for each token column.
 private val usageAggregates = "SELECT * FROM (${aggregateSql(allRequests)}) " +
@@ -1930,7 +1834,8 @@ private fun usageSums(db: SQLiteDatabase, id: String): List<Long?> {
     }
     // SQLite aborts the entire SELECT on a single SUM overflow. Keep the other totals exact.
     val fields = allRequests + compactRequests.map { "CASE WHEN $compactFilter THEN $it END" }
-    return db.rawQuery("SELECT ${fields.joinToString()} FROM usage WHERE session_id=?", arrayOf(id)).use { cursor ->
+    return db.rawQuery("SELECT ${fields.joinToString()} FROM usage WHERE session_id=? " +
+        "AND turn_id NOT LIKE 'lessons-consolidation-%'", arrayOf(id)).use { cursor ->
         val sums = MutableList<Long?>(cursor.columnCount) { null }
         val overflowed = BooleanArray(sums.size)
         while (cursor.moveToNext()) {

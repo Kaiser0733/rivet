@@ -185,7 +185,7 @@ class SkillDiscoveryTest {
         val result = skillToolResult(call, catalog, manual.name)
         assertFalse(result.error)
         assertTrue(result.content.contains("Settings → Autonomy"))
-        assertTrue(result.content.contains("Memory & compaction"))
+        assertTrue(result.content.contains("Settings → Compaction"))
     }
 
     @Test fun offlinePreviewsDoNotChangeTheBatchASkillListingOrManualBytes() = runBlocking {
@@ -196,7 +196,7 @@ class SkillDiscoveryTest {
             InternalContext.digest(SkillContext.listing(catalog)))
         val call = AgentToolCall("manual", "skill", """{"name":"rivet-manual"}""")
         val block = skillToolResult(call, catalog, "rivet-manual").content
-        assertEquals("9fcde60a7300b674b8f7e94063beacd5e01cb1207034a36d6ab447145c4ef9bf",
+        assertEquals("97a412e49da3190169822609611e1721447c7d8db610d3a7f9b03de04573b50e",
             InternalContext.digest(block))
         for (name in listOf("review-diff", "diagnose-test-failure")) {
             assertNull(skillGesture("/$name a task", catalog))

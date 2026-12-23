@@ -18,7 +18,9 @@ import com.kaiser.rivet.agent.ArchiveWindow
 import com.kaiser.rivet.agent.CompactionNotice
 import com.kaiser.rivet.agent.ComposerProjectScope
 import com.kaiser.rivet.agent.ContextBudget
-import com.kaiser.rivet.agent.GoalMemoryContext
+import com.kaiser.rivet.agent.GoalContext
+import com.kaiser.rivet.agent.GoalDocument
+import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.GoalTool
 import com.kaiser.rivet.agent.TaskCheckpoint
 import com.kaiser.rivet.agent.validatedContext
@@ -175,7 +177,7 @@ class MovedChatCompactionJiTTest {
         fun oldPrompt(text: String) = if (legacy) AgentMessage.user(text) else AgentMessage.user(text).copy(
             composerProjectScope = ComposerProjectScope.BoundProject, composerWorkspaceId = source.toString())
         val old = listOf(oldPrompt("violet-earlier"), AgentMessage.assistant("violet-earlier-answer"))
-        val tail = GoalMemoryContext.updates(emptyList(), source.toString(), null, "- violet-memory") +
+        val tail = GoalContext.updates(emptyList(), source.toString(), GoalDocument(text = "violet-memory", state = GoalState.Active, setOn = "2026-12-01")) +
             listOf(oldPrompt("violet-question"), AgentMessage.assistant("", listOf(
                 AgentToolCall("old", "read_file", """{"path":"violet-path"}"""))),
                 AgentMessage.tools(listOf(AgentToolResult("old", "read_file", "violet-file"))),

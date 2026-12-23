@@ -50,7 +50,7 @@ class TranscriptScrollTest {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {}, onRetryProjectChanges = {},
                 onDiscardProjectChanges = {}, onRetryInterruptedTurn = {}, onDismissInterruptedTurn = {},
                 onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(),
-                browser = browser, listState = list, modifier = Modifier.size(340.dp, 360.dp),
+                browser = browser, pageSize = 10_000, listState = list, modifier = Modifier.size(340.dp, 360.dp),
                 onLoadOlder = {
                     loads++
                     state.value = state.value.copy(messages = listOf(AgentMessage.user("First question")) + live,
@@ -83,7 +83,7 @@ class TranscriptScrollTest {
             MessageList(state, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
                 onDismissInterruptedTurn = {}, onRetryTurn = {},
-                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
+                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser, pageSize = 10_000,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
 
@@ -115,7 +115,7 @@ class TranscriptScrollTest {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
                 onDismissInterruptedTurn = {}, onRetryTurn = {},
-                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
+                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser, pageSize = 10_000,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
 
@@ -171,7 +171,7 @@ class TranscriptScrollTest {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
                 onDismissInterruptedTurn = {}, onRetryTurn = {},
-                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
+                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser, pageSize = 10_000,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
         drag(direction = 1f, steps = 3)
@@ -215,7 +215,7 @@ class TranscriptScrollTest {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
                 onDismissInterruptedTurn = {}, onRetryTurn = {},
-                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
+                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser, pageSize = 10_000,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
         compose.onNodeWithText("Compacted to 4000 tokens").assertExists()
@@ -286,7 +286,7 @@ class TranscriptScrollTest {
             MessageList(state.value, onDismissError = {}, onOpenSettings = {},
                 onRetryProjectChanges = {}, onDiscardProjectChanges = {}, onRetryInterruptedTurn = {},
                 onDismissInterruptedTurn = {}, onRetryTurn = {},
-                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser,
+                onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(), browser = browser, pageSize = 10_000,
                 modifier = Modifier.size(340.dp, 360.dp), listState = list)
         }
         return list

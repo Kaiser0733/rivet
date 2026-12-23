@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -153,6 +154,21 @@ class TerminalSelectionJiTTest {
         }
     }
 
+    private fun handleBounds(description: String): androidx.compose.ui.geometry.Rect =
+        compose.onNode(hasContentDescription(description)).fetchSemanticsNode().boundsInRoot
+
+    private fun dragHandle(description: String, to: Offset) {
+        val from = handleBounds(description).center
+        compose.onRoot().performTouchInput {
+            down(from)
+            advanceEventTime(60)
+            moveTo(Offset((from.x + to.x) / 2f, (from.y + to.y) / 2f), delayMillis = 60)
+            moveTo(to, delayMillis = 60)
+            up()
+        }
+        compose.waitForIdle()
+    }
+
     @Test fun longPressSelectsWordThenCopyWritesClipboard() {
         val emulator = newEmulator()
         val line = "B6-COPY-ME"
@@ -233,6 +249,37 @@ class TerminalSelectionJiTTest {
         assertEquals("Back without a selection must leave the terminal", 1, closeCount)
     }
 
+    @Test fun selectionShowsDraggableHandlesAndBothEndsChangeTheCopiedRange() {
+        val emulator = newEmulator()
+        append(emulator, "alpha beta\r\nSECOND-ROW\r\nthird line\r\n")
+        resetClipboard()
+        renderTerminal(emulator)
+        waitForText("alpha beta")
+        waitForText("SECOND-ROW")
+        val first = boundsOf("alpha beta")
+        holdAndDrag(listOf(Offset(first.left + 0.5f, first.center.y)))
+        waitForAction("Copy")
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodes(hasContentDescription("Selection start handle")).fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodes(hasContentDescription("Selection end handle")).fetchSemanticsNodes().size)
+
+        val second = boundsOf("SECOND-ROW")
+        dragHandle("Selection end handle", Offset(second.right - 1f, second.center.y))
+        compose.onNodeWithText("Copy").performClick()
+        compose.waitForIdle()
+        assertEquals("alpha beta\nSECOND-ROW", clipboard().primaryClip?.getItemAt(0)?.text?.toString())
+        assertTrue("handles must disappear after Copy",
+            compose.onAllNodes(hasContentDescription("Selection end handle")).fetchSemanticsNodes().isEmpty())
+
+        holdAndDrag(listOf(Offset(first.left + 0.5f, first.center.y)))
+        waitForAction("Copy")
+        dragHandle("Selection end handle", Offset(second.right - 1f, second.center.y))
+        dragHandle("Selection start handle", Offset(second.left + 0.5f, second.center.y))
+        compose.onNodeWithText("Copy").performClick()
+        compose.waitForIdle()
+        assertEquals("SECOND-ROW", clipboard().primaryClip?.getItemAt(0)?.text?.toString())
+    }
+
     @Test fun tapDismissesSelectionAndTerminalKeepsKeyInput() {
         val emulator = newEmulator()
         append(emulator, "B6-COPY-ME\r\n")
@@ -249,6 +296,8 @@ class TerminalSelectionJiTTest {
         }
         compose.waitForIdle()
         assertTrue("tap must dismiss selection", compose.onAllNodesWithText("Copy").fetchSemanticsNodes().isEmpty())
+        assertTrue("tap must dismiss handles",
+            compose.onAllNodes(hasContentDescription("Selection start handle")).fetchSemanticsNodes().isEmpty())
         waitForFocus()
         compose.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionUp) }
         compose.waitForIdle()

@@ -477,15 +477,6 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                         onDismiss = chatViewModel::dismissExternalUndo,
                         modifier = Modifier.fillMaxWidth())
                 }
-                key(chatViewModel, state.currentSessionId) {
-                    val sessionId = state.currentSessionId
-                    val notes = remember { chatViewModel.projectMemoryReviews(sessionId) }
-                    val reviews by notes.collectAsState(initial = emptyList())
-                    if (sessionId != null) ProjectMemoryReviewCard(reviews,
-                        canApply = !state.streaming && !state.projectLoading && !state.compacting) { row, decision ->
-                        chatViewModel.decideMemoryReview(sessionId, row, decision)
-                    }
-                }
                 val modelSelector: (@Composable () -> Unit)? =
                     if (providers.configs.isNotEmpty()) {
                         {
@@ -724,7 +715,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         workers: List<WorkerRecord> = emptyList(),
                         onLoadOlder: () -> Unit = {},
                         onReviewFolder: () -> Unit = {},
-                        onDiscardAlarm: (() -> Unit)? = null) {
+                        onDiscardAlarm: (() -> Unit)? = null,
+                        pageSize: Int = CHAT_PAGE_SIZE) {
     val hasOlder = state.hasOlderMessages
     val browserState by browser.state.collectAsState()
     val backend by browser.backend.current.collectAsState()
@@ -742,6 +734,16 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             }
         }
     }
+    var pagingWindow by rememberSaveable(state.currentSessionId, pageSize, stateSaver = ChatPagingWindowSaver) {
+        mutableStateOf(ChatPagingWindow(pageSize))
+    }
+    var pagingDbAnchor by remember(state.currentSessionId) { mutableStateOf<ChatPagingKey?>(null) }
+    var pagingScrollAnchor by remember(state.currentSessionId) { mutableStateOf<ChatPagingAnchor?>(null) }
+    var pagedUp by rememberSaveable(state.currentSessionId) { mutableStateOf(false) }
+    val pagingPlan = remember(timeline, pagingWindow, hasOlder) {
+        chatPagingPlan(timeline, TimelineDisplayEntry::chatPagingKey, pagingWindow, hasOlder)
+    }
+    val pagedTimeline = pagingPlan.visible
     val liveOperation = state.toolLifecycle.lastOrNull { it.stage in setOf(
         AgentToolLifecycleStage.Queued, AgentToolLifecycleStage.AwaitingApproval,
         AgentToolLifecycleStage.Started,
@@ -777,8 +779,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     )
     val showActivity = !streaming && state.activity != null
     val showInterruptedTurn = state.interruptedTurn && !state.streaming
-    val turnItems = remember(timeline) {
-        timeline.map { entry ->
+    val turnItems = remember(pagedTimeline) {
+        pagedTimeline.map { entry ->
             val isUser = entry.item is AgentConversationItem.Message &&
                 (entry.item.message.role == AgentRole.User || entry.item.message.alarmBubble() != null)
             val isAnswer = entry.item is AgentConversationItem.Message &&
@@ -823,8 +825,39 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     val bodyRows = remember(segmentedTurns, openTurns, readingParts.keys, deliverables) {
         transcriptBodyRows(segmentedTurns, openTurns.toSet() + readingParts.keys, deliverables)
     }
-    val beforeBody = (if (hasOlder) 1 else 0) + (if (showInterruptedTurn) 1 else 0)
+    val showLoadMore = pagingPlan.canLoadOlder
+    val beforeBody = (if (showLoadMore) 1 else 0) + (if (showInterruptedTurn) 1 else 0)
     KeepReadingLine(listState, state.transcriptStart, bodyRows, beforeBody, followBottom)
+    LaunchedEffect(timeline.size, state.transcriptStart, hasOlder) {
+        val anchor = pagingDbAnchor ?: return@LaunchedEffect
+        val keys = timeline.mapNotNull { it.chatPagingKey() }
+        val anchorIndex = keys.indexOf(anchor)
+        if (anchorIndex > 0) {
+            val start = (anchorIndex - CHAT_PAGE_SIZE).coerceAtLeast(0)
+            pagingWindow = ChatPagingWindow(CHAT_PAGE_SIZE, keys[start])
+            pagingDbAnchor = null
+        } else if (!hasOlder) {
+            pagingDbAnchor = null
+        }
+    }
+    fun capturePagingAnchor(): ChatPagingAnchor? {
+        val items = listState.layoutInfo.visibleItemsInfo.sortedBy { it.index }
+        val pairs = items.mapNotNull { item ->
+            val rowIndex = item.index - beforeBody
+            if (item.index >= beforeBody && rowIndex in bodyRows.indices) {
+                bodyRows[rowIndex].key to item.offset
+            } else null
+        }
+        if (pairs.isEmpty()) return null
+        return ChatPagingAnchor(pairs.take(6).map { it.first }, pairs.first().second)
+    }
+    LaunchedEffect(pagingScrollAnchor, pagingDbAnchor, bodyRows, beforeBody) {
+        if (pagingDbAnchor != null) return@LaunchedEffect
+        val anchor = pagingScrollAnchor ?: return@LaunchedEffect
+        val index = chatPagingAnchorIndex(anchor.keys, bodyRows.map { it.key })
+        if (index != null) listState.requestScrollToItem(beforeBody + index, -anchor.offset)
+        pagingScrollAnchor = null
+    }
     val totalItems = bodyRows.size + beforeBody +
         (if (showBrowserCard) 1 else 0) +
         (if (streamingReasoning.isNotBlank()) 1 else 0) +
@@ -881,7 +914,10 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                 } else if (!scrolling && manual) {
                     followBottom = !lastDragWasOlder && !listState.canScrollForward &&
                         (liveTurnStart == null || pausedTurnStart != liveTurnStart)
-                    if (followBottom) readingParts = emptyMap()
+                    if (followBottom) {
+                        readingParts = emptyMap()
+                        pagedUp = false
+                    }
                     lastDragWasOlder = false
                     userScrolling = false
                 }
@@ -889,10 +925,10 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     }
     // Sending a message is an explicit request to see it: after reading back through the
     // conversation, the reply and the user's own message must not land off-screen.
-    LaunchedEffect(state.acceptedMessageCount, state.commandAckCount) {
+    LaunchedEffect(state.acceptedMessageCount, state.commandAckCount, pagedUp) {
         val newReply = lastCommandCount != state.commandAckCount &&
             state.messages.lastOrNull()?.internalContext?.kind == CompactionNotice.COMMAND_KIND
-        if (lastAcceptedCount != state.acceptedMessageCount || newReply) {
+        if (!pagedUp && (lastAcceptedCount != state.acceptedMessageCount || newReply)) {
             readingParts = emptyMap()
             pausedTurnStart = null
             followBottom = true
@@ -947,8 +983,18 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)) {
                     val rows = TranscriptRows(this)
-                    if (hasOlder) rows.item(key = "earlier-messages") {
-                        TextButton(onClick = { followBottom = false; onLoadOlder() }) { Text("Earlier messages") }
+                    if (showLoadMore) rows.item(key = "load-earlier-messages") {
+                        TextButton(onClick = {
+                            followBottom = false
+                            pagedUp = true
+                            pagingScrollAnchor = capturePagingAnchor()
+                            if (pagingPlan.hiddenOlder > 0) {
+                                pagingWindow = pagingPlan.windowAfterLoadEarlier
+                            } else if (hasOlder) {
+                                pagingDbAnchor = pagingPlan.oldestVisiblePageableKey
+                                onLoadOlder()
+                            }
+                        }) { Text("Load earlier messages") }
                     }
                     if (showInterruptedTurn) rows.item(key = "interrupted-turn") {
                         InterruptedTurnRow(
@@ -1078,6 +1124,8 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                         readingParts = emptyMap()
                         userScrolling = false
                         pausedTurnStart = null
+                        pagedUp = false
+                        pagingScrollAnchor = null
                         followBottom = true
                         programmaticScroll = true
                         try {

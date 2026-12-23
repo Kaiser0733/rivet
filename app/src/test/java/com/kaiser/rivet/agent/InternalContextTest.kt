@@ -228,7 +228,7 @@ class InternalContextTest {
         val context = listOf(person,
             ProjectContext.updates(emptyList(), workspace, instructions("AGENTS.md" to "Blue folder")).single(),
             data(RuntimeSnapshot.KIND, "Terminal idle"),
-            data(GoalMemoryContext.KIND, "Count garden labels"),
+            data(GoalContext.KIND, "Goal (active, set 2026-12-01): Count garden labels"),
             data(com.kaiser.rivet.subagent.SubagentContext.RESULT_KIND, "Worker saw two bulbs"))
         val history = context.map { Json.decodeFromString(AgentMessage.serializer(),
             Json.encodeToString(AgentMessage.serializer(), it)) }

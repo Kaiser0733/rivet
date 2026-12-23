@@ -44,27 +44,21 @@ class ProjectStateFilesTest {
         workspace = SafWorkspace(resolver, tree, RuntimeEnvironment.getApplication())
     }
 
-    @Test fun projectGoalAndMemoryUseAppStorageAndLeaveWorkspaceClean() = runBlocking {
+    @Test fun projectGoalUsesAppStorageAndLeavesLegacyWorkspaceFilesUntouched() = runBlocking {
+        RuntimeEnvironment.getApplication().getSharedPreferences("project_goals", 0).edit().clear().commit()
         val files = ProjectStateFiles(workspace)
         val goal = GoalDocument.newGoal("ship login", "s1").withProgress("build green", "s1")
-        files.write(GoalDocument.PATH, GoalDocument.render(goal))
+        val legacy = GoalDocument.render(goal)
+        files.write(GoalDocument.PATH, legacy)
         val owner = SessionGoalStore(RuntimeEnvironment.getApplication())
         assertEquals(goal, owner.loadProject(tree.toString(), files::loadLegacyGoal))
-        files.write(GoalDocument.PATH, GoalDocument.render(GoalDocument.newGoal("external edit", "s1")))
-        files.saveMemory(MemoryFormat.render(listOf("stack: Kotlin", "gotcha: generated/ is off limits")))
 
+        val editedLegacy = GoalDocument.render(GoalDocument.newGoal("external edit", "s1"))
+        files.write(GoalDocument.PATH, editedLegacy)
         val reloaded = ProjectStateFiles(workspace)
         assertEquals(goal, SessionGoalStore(RuntimeEnvironment.getApplication())
             .loadProject(tree.toString(), reloaded::loadLegacyGoal))
-        assertEquals(2, MemoryFormat.lineCount(reloaded.loadMemory()))
-        assertNull(reloaded.read(MemoryFormat.PATH))
-        assertNull(reloaded.read(GoalDocument.PATH))
-
-        val edited = MemoryFormat.render(listOf("stack: Kotlin", "gotcha: generated/ is off limits",
-            "convention: use spaces"))
-        reloaded.saveMemory(edited)
-        assertEquals(3, MemoryFormat.lineCount(ProjectStateFiles(workspace).loadMemory()))
-        assertNull(reloaded.read(MemoryFormat.PATH))
+        assertEquals("legacy goal file must stay in the workspace", editedLegacy, reloaded.read(GoalDocument.PATH))
     }
 
     @Test fun aLegacyGoalWithoutSessionBelongsToTheReadingSession() = runBlocking {
@@ -112,14 +106,4 @@ class ProjectStateFilesTest {
         }
     }
 
-    @Test fun memoryRefusalAndForgetDoNotTouchTheOriginalFile() = runBlocking {
-        val files = ProjectStateFiles(workspace)
-        files.saveMemory(MemoryFormat.render(listOf("stack: Kotlin", "gotcha: one")))
-        val before = files.loadMemory()
-        val refused = MemoryFormat.append(before, "password = supersecret123")
-        assertTrue(refused is MemoryFormat.Append.Refused)
-        assertEquals(before, files.loadMemory())
-        val forgotten = MemoryFormat.forget(before, 1)
-        assertFalse(MemoryFormat.facts(forgotten).contains("gotcha: one"))
-    }
 }

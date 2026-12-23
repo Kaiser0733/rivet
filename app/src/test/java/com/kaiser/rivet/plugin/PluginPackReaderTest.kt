@@ -99,7 +99,7 @@ class PluginPackReaderTest {
     @Test fun identityCompatibilityAndReservedNames() {
         listOf("lab", ".x", "x.", "../c", "lab.a.b", "lab.abc_12", "LAB.b", "lab.𝑥",
             "x." + "a".repeat(63)).forEach { reject(notebook.replace("lab.notebook", it)) }
-        listOf("read_file", "skill", "present", "remember", "update_goal", "evil/path")
+        listOf("read_file", "skill", "present", "update_goal", "evil/path")
             .forEach { reject(notebook.replace("peek", it)) }
         listOf("1.0", "1.01.2", "1.0.+", "2.0.0.0").forEach { reject(notebook.replace("1.2.0", it)) }
         reject(notebook.replace("formatVersion\":1", "formatVersion\":2"))

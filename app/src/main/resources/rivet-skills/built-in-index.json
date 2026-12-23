@@ -5,7 +5,7 @@
     "version": "1.0.0",
     "asset": "rivet-manual.md",
     "description": "Look up how Rivet works, where to find a setting, and what its tools, approvals, or Undo can do.",
-    "sha256": "b89d5b3d69a8f5da0aad0ac7ef5eb7f713dccca0f8dc3488c3392e61ace39303"
+    "sha256": "48e10d5e50b815046993bcc7fd5276efc472d523c533175c22fe2f23ca155a63"
   },
   {
     "id": "review-diff",

@@ -143,8 +143,8 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
                 ". HTTP downloads use busybox wget; curl is not part of this toolchain.")
     }
     val baseline = listOf(
-        "5c4ea605c83044bfb33361c9278bad1bd8d3707ff68c553795d58a3c69f9a2e9",
-        "5c7c1a8de027a380b9922aa676a2cff0d9d71fec5d3103dae6711ed763b36696",
+        "b5db285b023c75d91719dfefa76d0aa9471cad6404bd6fa8b214fbe3c177ecc8",
+        "2a662de65bb0c4913c14e35f8cbb729021eecfa205a32108d6623823987f264a",
         "b45846742f74d7740af79b7e6289aed45cbfa546bf201dbe56a6c689c269c3ac",
     )
     val clock = Regex("""Current time: \d{4}-\d\d-\d\d \d\d:\d\d [^"]+? \([^)"]+\)\.""")
@@ -158,7 +158,7 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         val menu = requests[i].getValue("tools").jsonArray
         val tools = menu.size
         val alarms = cloudRoute && i != 2
-        assertEquals(if (alarms) 57 else if (i == 2) 1 else 54, tools)
+        assertEquals(if (alarms) 56 else if (i == 2) 1 else 53, tools)
         // H changes the eligible tool prefix once. Verify every byte of the new suffix
         // independently before comparing all previously pinned fields and tool order.
         val originalMenu = if (!alarms) timed else {
@@ -175,7 +175,7 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
         val bytes = fixed.encodeToByteArray().size
         println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
-        assertEquals(listOf(22987, 23368, 1371)[i], bytes)
+        assertEquals(listOf(22667, 23048, 1371)[i], bytes)
         // Undo only Batch C's approved run_command delta; keep the previous full-body hashes.
         val prior = if (i == 2) fixed else fixed
             .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",

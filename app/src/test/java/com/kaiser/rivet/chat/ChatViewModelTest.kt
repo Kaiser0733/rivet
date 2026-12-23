@@ -156,11 +156,14 @@ class ChatViewModelTest {
         assertEquals(com.kaiser.rivet.agent.AgentRole.Context, context.role)
     }
 
-    @Test fun memoryContractStaysWithTheActualTool() {
+    @Test fun projectMemoryAndRememberToolAreGone() {
         val instruction = ChatViewModel.systemInstruction(workspace = true, model = "test-model")
         val tools = com.kaiser.rivet.agent.ToolGuidance.forWire(com.kaiser.rivet.agent.AgentToolExecutor.definitions)
         assertFalse(instruction.contains(".rivet/memory.md"))
-        assertTrue(tools.single { it.name == "remember" }.description.contains("lasting decisions, constraints or preferences"))
+        assertFalse(instruction.contains("project memory", ignoreCase = true))
+        assertTrue(tools.none { it.name == "remember" })
+        assertTrue(tools.none { it.description.contains("durable project fact", ignoreCase = true) })
+        assertTrue(tools.none { it.description.contains("project memory", ignoreCase = true) })
     }
 
     private val models = mutableListOf<ChatViewModel>()
@@ -4317,10 +4320,12 @@ class ChatViewModelTest {
         val project = ChatViewModel::class.java.getDeclaredMethod("coordinatorRequest", ProviderConfig::class.java,
             String::class.java, List::class.java, com.kaiser.rivet.agent.ComposedPrompt::class.java)
             .apply { isAccessible = true }
-        fun goal(text: String) = com.kaiser.rivet.agent.InternalContext(
-            kind = com.kaiser.rivet.agent.GoalMemoryContext.KIND, content = text,
-            digest = com.kaiser.rivet.agent.InternalContext.digest(text),
-        ).event()
+        fun goal(text: String) = "Goal (active, set 2026-12-01): $text".let { content ->
+            com.kaiser.rivet.agent.InternalContext(
+                kind = com.kaiser.rivet.agent.GoalContext.KIND, content = content,
+                digest = com.kaiser.rivet.agent.InternalContext.digest(content),
+            )
+        }.event()
         val completed = (1..6).flatMap { n ->
             listOf(AgentMessage.user("Question $n " + "Review the register allocation and explain the relevant branch. ".repeat(8)),
                 AgentMessage.assistant("Answer $n " + "The preceding branch preserves the original continuation reference. ".repeat(6)))
@@ -4346,7 +4351,7 @@ class ChatViewModelTest {
         assertEquals(user, first.messages.last())
         assertTrue(first.messages.first().text.contains("first task"))
         val update = second.messages.drop(first.messages.size).single { it.text.contains("next task") }
-        assertTrue(update.text.contains("This replaces earlier goal and memory data."))
+        assertTrue(update.text.contains("This replaces earlier goal data."))
     }
 
     /** New bounded app evidence may add physical events, never transcript messages. */
@@ -4715,7 +4720,7 @@ class ChatViewModelTest {
         assertEquals(2, provider.requests.size)
         val (first, round) = provider.requests
         assertEquals(first.system, round.system)
-        val stable = first.messages.takeWhile { !it.text.contains("Goal and project memory (project data") }
+        val stable = first.messages.takeWhile { !it.text.contains("Goal (project data") }
         assertEquals(stable, round.messages.take(stable.size))
         assertTrue(round.messages.last().text.contains("Round: 1/1"))
         val saved = sessions.load(id).messages
@@ -4748,9 +4753,9 @@ class ChatViewModelTest {
             assertEquals(before.system, after.system)
             assertEquals(before.messages, after.messages.take(before.messages.size))
             val snapshot = after.messages.drop(before.messages.size).single {
-                it.text.contains("Goal and project memory (project data")
+                it.text.contains("Goal (project data")
             }
-            assertTrue(snapshot.text.contains("This replaces earlier goal and memory data."))
+            assertTrue(snapshot.text.contains("This replaces earlier goal data."))
             assertTrue(snapshot.text.contains(if (index == 0) "Round one" else "Round two"))
         }
     }

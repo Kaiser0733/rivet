@@ -2,6 +2,7 @@ package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.agent.AgentToolExecutorTest.FakeWorkspace
 import com.kaiser.rivet.provider.EncodedImage
+import com.kaiser.rivet.provider.ProviderError
 import com.kaiser.rivet.provider.ProviderVisionAttachments
 import com.kaiser.rivet.provider.VisionSupport
 import kotlinx.coroutines.test.runTest
@@ -42,25 +43,32 @@ class ReadVideoTest {
         assertTrue(result.videoFrames.isEmpty())
     }
 
-    @Test fun malformedReadVideoCallsTripTheExistingBreaker() = runTest {
+    @Test fun malformedReadVideoCallsGetExactFeedbackAndExhaustAtTheBound() = runTest {
         val executor = AgentToolExecutor(FakeWorkspace(), readProjectVideo = {
             error("A missing path can't reach the file reader.")
         })
         var requests = 0
         var attempts = 0
-        val run = AgentLoop(
-            requestModel = { _, _, _ ->
-                if (++requests <= 4) AgentResponse(toolCalls = listOf(AgentToolCall("video-$requests", "read_video", "{}")))
-                else AgentResponse(text = "Continued")
-            },
-            prepareTool = { attempts++; executor.prepare(it) },
-            requestApproval = { false },
-        ).run(listOf(AgentMessage.user("Watch the project clip")), AgentToolExecutor.definitions)
-        val results = run.messages.flatMap { it.toolResults }
-        assertEquals(3, attempts)
-        assertTrue(results.take(3).all { it.error && it.content.contains("path (string)") })
-        assertTrue(results.last().error)
-        assertTrue(results.last().content.contains("repeated_call_blocked"))
-        assertTrue(results.last().content.contains("stopped after three failures"))
+        val appended = mutableListOf<AgentMessage>()
+        val failure = runCatching {
+            AgentLoop(
+                requestModel = { _, _, _ ->
+                    if (++requests <= 4) AgentResponse(toolCalls = listOf(AgentToolCall("video-$requests", "read_video", "{}")))
+                    else AgentResponse(text = "Continued")
+                },
+                prepareTool = { attempts++; executor.prepare(it) },
+                requestApproval = { false },
+            ).run(listOf(AgentMessage.user("Watch the project clip")), AgentToolExecutor.definitions,
+                onMessage = { appended += it })
+        }.exceptionOrNull()
+        assertTrue(failure is ProviderError.InvalidResponse)
+        val shown = (failure as ProviderError.InvalidResponse).text()
+        assertTrue(shown, shown.contains("after 3 attempts"))
+        assertTrue(shown, shown.contains("read_video: missing required argument 'path'"))
+        assertEquals("initial request plus two feedback retries", 3, requests)
+        assertEquals("schema-invalid calls never reach the executor", 0, attempts)
+        val results = appended.flatMap { it.toolResults }
+        assertEquals(3, results.size)
+        assertTrue(results.all { it.error && it.content.contains("path (string)") })
     }
 }

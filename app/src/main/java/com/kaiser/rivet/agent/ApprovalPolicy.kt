@@ -10,13 +10,6 @@ sealed interface ApprovalDecision {
 object ApprovalPolicy {
     fun decide(mode: AutonomyMode, tool: PreparedAgentTool): ApprovalDecision {
         tool.blockedReason?.let { return ApprovalDecision.Blocked(it) }
-        if (tool.call.name == "remember" && tool.memoryFact != null && !tool.requiresNativeConsent) {
-            return when {
-                tool.approval == null -> ApprovalDecision.Blocked("memory_review_unavailable")
-                mode == AutonomyMode.Yolo -> ApprovalDecision.AutoAuthorize
-                else -> ApprovalDecision.AskUser
-            }
-        }
         if (tool.requiresNativeConsent) return if (tool.approval == null) {
             ApprovalDecision.Blocked("approval_unavailable")
         } else ApprovalDecision.AskUser

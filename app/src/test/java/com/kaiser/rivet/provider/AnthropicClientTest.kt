@@ -4,6 +4,7 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolDefinition
 import com.kaiser.rivet.agent.AgentToolResult
+import com.kaiser.rivet.agent.ToolCallJson
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -191,7 +192,7 @@ class AnthropicClientTest {
     }
 
     @Test
-    fun deeplyNestedStreamedToolArgumentsFailBeforeRecursiveParse() = runTest {
+    fun deeplyNestedStreamedToolArgumentsReachTheBoundedLoopCheckWithoutRecursion() = runTest {
         val nested = "[".repeat(10_000) + "0" + "]".repeat(10_000)
         val delta = buildJsonObject {
             put("type", "content_block_delta")
@@ -208,14 +209,18 @@ class AnthropicClientTest {
             """{"type":"message_stop"}""",
         ).joinToString("") { "data: $it\n\n" }
         server.enqueue(MockResponse().setBody(sse).setHeader("Content-Type", "text/event-stream"))
-
-        try {
-            AnthropicClient(config(), "key").streamAgent(AgentRequest(
-                "claude-x", emptyList(), "", ReasoningLevel.Default,
-                listOf(AgentToolDefinition("read_file", "Read", buildJsonObject { put("type", "object") })),
-            )) {}
-            throw AssertionError("Expected invalid tool input")
-        } catch (_: ProviderError.InvalidResponse) { Unit }
+        val request = AgentRequest(
+            "claude-x", emptyList(), "", ReasoningLevel.Default,
+            listOf(AgentToolDefinition("read_file", "Read", buildJsonObject { put("type", "object") })),
+        )
+        val response = AnthropicClient(config(), "key").streamAgent(request) {}
+        val call = response.toolCalls.single()
+        assertEquals("deep", call.id)
+        assertEquals(nested, call.arguments)
+        val checked = ToolCallJson.check(call, request.tools.single().parameters)
+        assertTrue(checked is ToolCallJson.Check.Invalid)
+        assertTrue((checked as ToolCallJson.Check.Invalid).detail.contains("nested deeper than 32"))
+        assertEquals("{}", checked.call.arguments)
     }
 
     @Test

@@ -12,7 +12,6 @@ import com.kaiser.rivet.agent.GoalCreated
 import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.InternalContext
-import com.kaiser.rivet.agent.MemoryFormat
 import com.kaiser.rivet.agent.ProjectStateFiles
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
@@ -179,27 +178,27 @@ class FreshFolderGoalJiTTest {
         assertEquals(1, calls.size)
     }
 
-    @Test fun anUnownedLegacyGoalFileDoesNotStartOrReachTheNewChat() = runBlocking {
+    @Test fun anUnownedLegacyGoalAndMemoryFileStayUntouchedAndOutOfTheNewChat() = runBlocking {
         val tree = folder("legacy")
         val fresh = checkNotNull(store.create(workspaceId = tree.toString()).id)
         val workspace = WorkspaceSelection(app).select(tree, flags)
         val files = ProjectStateFiles(workspace)
-        val legacy = "# Goal\n$objective\n\n## State\nactive"
-        files.write(GoalDocument.PATH, legacy)
-        val note = "Loaded the workspace memory fixture."
-        files.write(MemoryFormat.PATH, MemoryFormat.render(listOf(note)))
+        val legacyGoal = "# Goal\n$objective\n\n## State\nactive"
+        val legacyMemory = "# Project memory\n\n- legacy fact must stay private to the folder\n"
+        files.write(GoalDocument.PATH, legacyGoal)
+        files.write(".rivet/memory.md", legacyMemory)
         val vm = viewModel()
         val selected = vm.waitFor { it.ready && !it.projectLoading &&
-            it.currentSessionId == fresh && it.projectIdentity == tree.toString() && note in it.memoryLines }
+            it.currentSessionId == fresh && it.projectIdentity == tree.toString() }
         assertTrue(selected.messages.isEmpty())
         assertNull("Opening the workspace must not claim an ownerless goal", selected.goal)
-        assertEquals("Moved Rivet's memory for this project into app storage.", selected.notice)
+        assertNull("No memory migration notice may appear", selected.notice)
         assertEquals(0, calls.size)
-        assertNull("legacy goal must move out of the workspace", files.read(GoalDocument.PATH))
-        assertNull("memory must stay out of the workspace", files.read(MemoryFormat.PATH))
+        assertEquals("legacy goal file must stay exactly as it was", legacyGoal, files.read(GoalDocument.PATH))
+        assertEquals("legacy memory file must stay exactly as it was", legacyMemory,
+            files.read(".rivet/memory.md"))
         val migrated = SessionGoalStore(app).loadProject(tree.toString()) { null }
-        assertEquals(objective, migrated?.text)
-        assertNull(migrated?.sessionId)
+        assertNull(migrated)
         vm.sendProbe()
     }
 }

@@ -39,15 +39,15 @@ class CoordinatorBudgetTest {
     @Test fun emptyCloudProjectLeavesAtLeastHalfOfASixteenThousandTokenWindowFree() {
         val assembled = request(config("test-model"))
         assertTrue(ContextBudget.estimateRequestTokens(assembled) < 8_000)
-        assertEquals(53, assembled.tools.size)
+        assertEquals(52, assembled.tools.size)
     }
 
     @Test fun emptyCloudProjectPinsTheDeepSeekIdFixture() {
-        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_631)
+        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_517)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_624)
+        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_510)
     }
 
     private fun assertEmptyCloudProject(model: String, expectedModelBytes: Int, expectedEstimate: Long) {
@@ -60,15 +60,15 @@ class CoordinatorBudgetTest {
         }
         val reading = contextReadingForRequest(config, assembled)
 
-        assertEquals(53, assembled.tools.size)
+        assertEquals(52, assembled.tools.size)
         assertEquals(580, systemBytes)
-        assertEquals(17_063, toolBytes)
+        assertEquals(16_817, toolBytes)
         assertEquals(expectedModelBytes, model.encodeToByteArray().size)
         assertEquals(0, ContextBudget.attachedImageCount(assembled.messages))
         assertEquals(expectedEstimate, ContextBudget.estimateRequestTokens(assembled))
         assertEquals(expectedEstimate, reading.usedTokens)
         assertEquals(16_000, reading.contextWindow)
-        assertEquals(48, reading.percent)
+        assertEquals(47, reading.percent)
         println("Empty coordinator fixture: system=$systemBytes UTF-8 B, tools=$toolBytes UTF-8 B, " +
             "model=$expectedModelBytes UTF-8 B, estimated tokens=${reading.usedTokens}, meter=${reading.percent}%")
     }
@@ -99,8 +99,8 @@ class CoordinatorBudgetTest {
                 .write(first.substring(end)).readByteString()
             assertEquals(expected, second)
             println("Loopback chat JSON bodies: ${first.size}, ${second.size} UTF-8 B; first differing byte $end")
-            assertEquals("first body bytes", 21_695, first.size)
-            assertEquals("second body bytes", 21_775, second.size)
+            assertEquals("first body bytes", 21_375, first.size)
+            assertEquals("second body bytes", 21_455, second.size)
             assertEquals("raw bytes before the append", 698, end)
             // Reverse only the approved built-in command delta; pin the current tools and prompt.
             fun parentDigest(request: ByteString) = request.utf8()
@@ -108,8 +108,8 @@ class CoordinatorBudgetTest {
                     "Run one foreground command (up to two minutes) or page cached output with output_id.")
                 .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")
                 .encodeUtf8().sha256().hex()
-            assertEquals("9307620aa7e23685e3cd3ac6585868cf292a7955dfb40647610f232b7992f3c4", parentDigest(first))
-            assertEquals("03a1662e3f34e2e82eefa4afdd997341d30a4f56933526e73a1493ca872a05a3", parentDigest(second))
+            assertEquals("f6c5de2cc407f1f7f1882d30c29a6827876add55220e480fe89ae954ecfbaf30", parentDigest(first))
+            assertEquals("4e3661e3b3abc76b30207137604ab7404c4c5b59fac43f0a3dc6d79516c916cb", parentDigest(second))
         }
     }
 }

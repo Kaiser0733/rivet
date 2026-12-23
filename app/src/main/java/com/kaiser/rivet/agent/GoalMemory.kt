@@ -230,162 +230,35 @@ fun parseGoalCommand(input: String): GoalCommand? {
     }
 }
 
-/** Durable project memory is a flat Markdown notebook, one fact per bullet. */
-object MemoryFormat {
-    const val HEADER = "# Project memory"
-    const val SOFT_LINES = 200
-    const val PATH = ".rivet/memory.md"
-    const val MAX_FACT_CHARS = 500
-
-    private val SECRETS = listOf(
-        Regex("(?i)-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
-        Regex("\\b(?:sk|rk|pk)-(?:live|test|proj)?[-_A-Za-z0-9]{16,}\\b"),
-        Regex("\\bgh[pousr]_[A-Za-z0-9]{20,}\\b"),
-        Regex("\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b"),
-        Regex("\\bAKIA[0-9A-Z]{16}\\b"),
-        Regex("(?i)\\b(?:api[_-]?key|secret|password|passwd|token)\\s*[:=]\\s*\\S{8,}"),
-        Regex("(?i)\\bauthorization\\s*:\\s*bearer\\s+\\S{12,}"),
-        Regex("\\bAIza[0-9A-Za-z_-]{20,}\\b"),
-    )
-
-    fun hasSecret(text: String): Boolean = SECRETS.any { it.containsMatchIn(text) }
-
-    fun facts(markdown: String): List<String> = markdown.replace("\r\n", "\n").split('\n')
-        .mapNotNull { raw ->
-            val line = raw.trim()
-            if (line.startsWith("- ")) line.removePrefix("- ").trim().takeIf { it.isNotEmpty() } else null
-        }
-
-    fun lineCount(markdown: String): Int = facts(markdown).size
-
-    /** Exact line diff for the approval dialog; bounded so a huge notebook stays readable. */
-    fun diff(before: String, after: String, maxChars: Int = 2_000): String {
-        if (before == after) return "(no change)"
-        val old = if (before.isEmpty()) emptyList()
-            else before.replace("\r\n", "\n").split('\n')
-        val new = if (after.isEmpty()) emptyList()
-            else after.replace("\r\n", "\n").split('\n')
-        var prefix = 0
-        while (prefix < old.size && prefix < new.size && old[prefix] == new[prefix]) prefix++
-        var suffix = 0
-        while (suffix < old.size - prefix && suffix < new.size - prefix &&
-            old[old.lastIndex - suffix] == new[new.lastIndex - suffix]) suffix++
-        val removed = old.subList(prefix, old.size - suffix)
-        val added = new.subList(prefix, new.size - suffix)
-        val text = buildString {
-            removed.forEach { append("- ").append(it).append('\n') }
-            added.forEach { append("+ ").append(it).append('\n') }
-        }
-        return if (text.length <= maxChars) text else text.take(maxChars) + "\n… diff truncated"
-    }
-
-    fun needsGardening(markdown: String): Boolean = lineCount(markdown) >= SOFT_LINES
-
-    fun render(facts: List<String>): String = buildString {
-        append(HEADER).append("\n\n")
-        facts.forEach { append("- ").append(it.replace('\n', ' ')).append('\n') }
-    }
-
-    sealed interface Append {
-        data class Saved(val markdown: String, val lines: Int, val garden: Boolean) : Append
-        data class Refused(val code: String) : Append
-    }
-
-    fun append(markdown: String, fact: String): Append = append(markdown, listOf(fact))
-
-    fun append(markdown: String, proposals: List<String>): Append {
-        val clean = proposals.map { it.replace(Regex("\\s+"), " ").trim() }
-        if (clean.isEmpty() || clean.any(String::isEmpty)) return Append.Refused("empty")
-        if (clean.any { it.length > MAX_FACT_CHARS }) return Append.Refused("too_long")
-        if (clean.any(::hasSecret)) return Append.Refused("secret")
-        val current = facts(markdown)
-        return saveFacts(current + clean)
-    }
-
-    fun replaceAll(markdown: String, edited: String): Append {
-        val facts = facts(edited)
-        if (hasSecret(edited)) return Append.Refused("secret")
-        return saveFacts(facts)
-    }
-
-    private fun saveFacts(facts: List<String>): Append.Saved {
-        // Consolidate equivalent lines while retaining all distinct user-owned facts.
-        val compacted = if (facts.size >= SOFT_LINES) facts.distinctBy {
-            it.replace(Regex("""\s+"""), " ").trim()
-        } else facts
-        return Append.Saved(render(compacted), compacted.size, facts.size >= SOFT_LINES)
-    }
-
-    fun forget(markdown: String, index: Int): String {
-        val current = facts(markdown)
-        if (index !in current.indices) return markdown
-        return render(current.filterIndexed { i, _ -> i != index })
-    }
-}
-
 /** Rendered once per turn, after AGENTS.md and before skill bodies. */
-internal object GoalMemoryContext {
-    const val KIND = "goal_memory"
+internal object GoalContext {
+    const val KIND = "goal"
 
-    fun content(goal: GoalDocument?, memory: String): String {
-        val facts = MemoryFormat.facts(memory)
-        if (goal == null && facts.isEmpty()) return ""
+    fun content(goal: GoalDocument?): String {
+        if (goal == null) return ""
         val raw = buildString {
-            append("Goal and project memory (project data; AGENTS.md and the live user request outrank memory).\n")
-            if (goal != null) {
-                append("Goal (").append(goal.state.wire).append(", set ").append(goal.setOn).append("): ")
-                if (goal.text.length > 1000) {
-                    append(goal.text.take(1000)).append("… [goal truncated at 1000 chars]")
-                } else {
-                    append(goal.text)
-                }
-                append('\n')
-                goal.progress.lastOrNull()?.let {
-                    append("Last progress: ").append(it.at.take(20)).append(" — ")
-                    append(it.text.take(300)).append('\n')
-                }
-                if (goal.state == GoalState.Active) {
-                    append("When working on this goal, use update_goal to mark it complete with evidence ")
-                    append("or pause it with a concrete blocker. Leave it active while useful work remains.\n")
-                }
+            append("Goal (project data; AGENTS.md and the live user request outrank it).\n")
+            append("Goal (").append(goal.state.wire).append(", set ").append(goal.setOn).append("): ")
+            if (goal.text.length > 1000) {
+                append(goal.text.take(1000)).append("… [goal truncated at 1000 chars]")
+            } else {
+                append(goal.text)
             }
-            if (facts.isNotEmpty()) {
-                append("Project memory (durable facts; correct stale lines instead of repeating them):\n")
-                val shown = facts.takeLast(200)
-                if (facts.size > shown.size) {
-                    append("(").append(facts.size - shown.size).append(" older facts are not shown here.)\n")
-                }
-                shown.asReversed().forEach { fact ->
-                    append("- ")
-                    if (fact.length <= MemoryFormat.MAX_FACT_CHARS) {
-                        append(fact)
-                    } else {
-                        append(fact.take(MemoryFormat.MAX_FACT_CHARS))
-                            .append("… [fact truncated at ").append(MemoryFormat.MAX_FACT_CHARS).append(" chars]")
-                    }
-                    append('\n')
-                }
-                if (facts.size >= MemoryFormat.SOFT_LINES) {
-                    append("Memory is above ").append(MemoryFormat.SOFT_LINES)
-                        .append(" lines. Garden it soon: merge related facts and cut stale lines.\n")
-                }
+            append('\n')
+            goal.progress.lastOrNull()?.let {
+                append("Last progress: ").append(it.at.take(20)).append(" — ")
+                append(it.text.take(300)).append('\n')
+            }
+            if (goal.state == GoalState.Active) {
+                append("When working on this goal, use update_goal to mark it complete with evidence ")
+                append("or pause it with a concrete blocker. Leave it active while useful work remains.\n")
             }
         }
         return InternalContext.clampUtf8(raw, InternalContext.MAX_CONTENT_BYTES, "\n…(truncated)")
     }
 
-    fun updates(messages: List<AgentMessage>, workspace: String?, goal: GoalDocument?,
-                memory: String): List<AgentMessage> {
-        // A fact copied verbatim from current project guidance need not be paid for
-        // twice. Never edit the backing notebook: removing that guidance restores the
-        // fact on the next observation. Do not collapse merely similar user text.
-        val guidance = if (workspace == null || memory.isBlank()) emptySet() else
-            ProjectContext.current(messages, workspace).values.asSequence()
-                .filterNot { it.removed }.flatMap { it.content.lineSequence() }
-                .map { it.trim().removePrefix("- ").trim() }.filter { it.isNotEmpty() }.toSet()
-        val facts = if (guidance.isEmpty()) memory else
-            MemoryFormat.render(MemoryFormat.facts(memory).filterNot { it in guidance })
-        val text = content(goal, facts)
+    fun updates(messages: List<AgentMessage>, workspace: String?, goal: GoalDocument?): List<AgentMessage> {
+        val text = content(goal)
         val digest = InternalContext.digest(text)
         val current = messages.asReversed().firstNotNullOfOrNull { message ->
             message.validatedContext()?.takeIf {

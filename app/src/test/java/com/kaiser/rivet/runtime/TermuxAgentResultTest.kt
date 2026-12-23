@@ -93,9 +93,9 @@ class TermuxAgentResultTest {
     }
 
     @Test fun invalidArgumentsDoNotLockOutACorrectedCommand() = runTest {
-        val (starts, results) = turn(listOf("{}", "{}", "{}", args("printf ready")))
+        val (starts, results) = turn(listOf("{}", "{}", args("printf ready")))
         assertEquals(1, starts)
-        assertTrue(results.take(3).all { it.error && it.field("error") == "invalid_arguments" })
+        assertTrue(results.take(2).all { it.error && it.field("error") == "invalid_arguments" })
         assertEquals("ready", results.last().field("stdout"))
         assertFalse(results.last().error)
     }

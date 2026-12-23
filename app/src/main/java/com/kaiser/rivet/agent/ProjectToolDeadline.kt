@@ -22,7 +22,7 @@ private val projectTools = setOf(
     "run_command", "termux_command", "start_preview", "spawn_process",
     "write_file", "apply_patch", "create_file", "create_directory", "rename_path", "move_path",
     "delete_path", "read_file", "list_directory", "search_files", "git_status", "git_diff",
-    "download_file", "remember",
+    "download_file",
 )
 
 internal object CommandWorktreeBudget : CoroutineContext.Element, CoroutineContext.Key<CommandWorktreeBudget> {

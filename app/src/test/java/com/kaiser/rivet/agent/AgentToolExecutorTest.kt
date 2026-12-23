@@ -479,28 +479,6 @@ class AgentToolExecutorTest {
     }
 
     @Test
-    fun directMemoryFileWritesAreRefused() = runTest {
-        val executor = AgentToolExecutor(FakeWorkspace())
-        val prepared = executor.prepare(AgentToolCall("memory", "write_file",
-            """{"path":".rivet/memory.md","content":"poison","expected_sha256":"${"a".repeat(64)}"}"""))
-        val result = prepared.execute()
-        assertTrue(result.error)
-        assertTrue("reserved_memory" in result.content)
-    }
-
-    @Test
-    fun memoryApprovalShowsTheAddedLine() = runTest {
-        val files = FakeWorkspace(text = "# Project memory\n\n- old\n")
-        val executor = AgentToolExecutor(files,
-            rememberMemory = { fact -> MemoryFormat.append(files.text, fact) })
-        val prepared = executor.prepare(AgentToolCall("memory", "remember",
-            """{"fact":"The user prefers tabs."}"""))
-        val detail = prepared.approval?.detail.orEmpty()
-        assertTrue(detail.contains("+ - The user prefers tabs."))
-        assertTrue(!detail.contains("- - old"))
-    }
-
-    @Test
     fun inspectingAnInstalledScriptUsesNormalCommandApproval() = runTest {
         val files = FakeWorkspace(text = "echo hello")
         val skill = Skill(name = "notes", description = "Use notes.", body = "Body.",
@@ -541,7 +519,7 @@ class AgentToolExecutorTest {
     fun catalogContainsWorkspaceToolsAndApprovedCommand() {
         val names = AgentToolExecutor.definitions.map { it.name }
         assertEquals(listOf("git_status", "git_diff", "list_directory", "read_file", "present", "read_image",
-            "read_video", "search_files", "skill", "remember", "write_file", "apply_patch",
+            "read_video", "search_files", "skill", "write_file", "apply_patch",
             "create_file", "create_directory", "rename_path", "move_path", "delete_path", "run_command",
             "spawn_process", "read_tool_output", "process_output", "list_processes", "stop_process", "start_preview", "download_file",
             "open_app", "open_url", "open_file", "share_out", "compose_intent",

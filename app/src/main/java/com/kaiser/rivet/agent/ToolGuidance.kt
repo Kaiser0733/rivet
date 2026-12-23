@@ -14,7 +14,6 @@ internal object ToolGuidance {
     }
 
     private fun short(name: String): String = when (name) {
-        "remember" -> "Use for lasting decisions, constraints or preferences."
         "delete_path" -> "Project Undo keeps 3 checkpoints (500 MB total, 50,000 items each); .rivetignore exclusions apply."
         "open_url" -> "Handoff only. Use browser tools for your own web tasks."
         "browser_read", "browser_find" -> "Cite the URL when using page evidence."

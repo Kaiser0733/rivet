@@ -36,7 +36,6 @@ Built by [Vastraa Labs](https://vastraalabs.online).
 - Runs keep going in the background, with a notification that shows
   what's happening. Kill the app and a run can resume where it stopped.
 - Set a goal per project (`/goal`) — Rivet remembers it every session.
-- Project memory: facts Rivet should keep, saved in `.rivet/memory.md`.
 - Skills: install Agent Skills from GitHub or a zip, run them with `/name`.
 - Checkpoints before risky steps. Undo a whole run from the Work tab.
 - Spend caps per run and per month, if you want them.

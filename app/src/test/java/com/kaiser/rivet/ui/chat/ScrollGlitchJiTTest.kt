@@ -140,7 +140,7 @@ class ScrollGlitchJiTTest {
                 MessageList(state, onDismissError = {}, onOpenSettings = {}, onRetryProjectChanges = {},
                     onDiscardProjectChanges = {}, onRetryInterruptedTurn = {}, onDismissInterruptedTurn = {},
                     onRetryTurn = {}, onChooseReasoning = {}, onOpenPreview = {}, missingFiles = emptySet(),
-                    browser = vm.browser, listState = list, modifier = Modifier.size(340.dp, 360.dp),
+                    browser = vm.browser, listState = list, modifier = Modifier.size(340.dp, 360.dp), pageSize = 10_000,
                     onLoadOlder = { olderRequests++ })
             }
         }

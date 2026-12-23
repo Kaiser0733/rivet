@@ -98,7 +98,7 @@ enum class ProcessActivityKind(val key: String) {
                 ) -> WebFetch
                 n == "subagent" || n.startsWith("subagent_") || n.startsWith("subagent") ||
                     n.startsWith("spawn") || n in listOf("invoke_subagent", "define_subagent", "manage_subagents", "send_message", "swarm") -> Subagents
-                n in listOf("todo_write", "create_goal", "update_goal", "get_goal", "remember") ||
+                n in listOf("todo_write", "create_goal", "update_goal", "get_goal") ||
                     n.startsWith("goal") -> Plan
                 n == "ask_user_question" || n == "request_user_input" || n == "ask_user" -> Questions
                 else -> Tools
