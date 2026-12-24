@@ -11,6 +11,8 @@ internal data class TimelineDisplayEntry(
     val messageIndex: Int,
     val eventId: Long,
     val standaloneThinking: String?,
+    /** Real message event that owns this think/tool row for paging; null keeps it always visible. */
+    val pagingOwner: Long? = null,
 )
 
 internal val TurnPart<TimelineDisplayEntry>.firstEventId: Long

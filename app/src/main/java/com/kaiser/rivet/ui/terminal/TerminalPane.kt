@@ -74,6 +74,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -378,6 +379,8 @@ private fun TerminalGrid(
     val cursorIndex = transcriptRows + emulator.cursorRow
     val colors = emulator.mColors.mCurrentColors
     val listState = rememberLazyListState()
+    val rowLayouts = remember(emulator, columns) { mutableMapOf<Int, TextLayoutResult>() }
+    val rowColumnStarts = remember(emulator, columns) { mutableMapOf<Int, IntArray>() }
     var follow by remember { mutableStateOf(true) }
     var unseenOutput by remember { mutableStateOf(false) }
     var selection by remember(emulator) { mutableStateOf<TerminalTextSelection?>(null) }
@@ -502,6 +505,7 @@ private fun TerminalGrid(
         ) {
             items(count = totalRows, key = { it }) { index ->
                 TerminalLine(
+                    rowIndex = index,
                     buffer = buffer,
                     externalRow = index - transcriptRows,
                     columns = columns,
@@ -510,6 +514,8 @@ private fun TerminalGrid(
                     terminalStyle = terminalStyle,
                     revision = revision,
                     selectedColumns = selection?.columnsOn(index, columns),
+                    rowLayouts = rowLayouts,
+                    rowColumnStarts = rowColumnStarts,
                 )
             }
         }
@@ -517,7 +523,10 @@ private fun TerminalGrid(
             val spans = listState.layoutInfo.visibleItemsInfo.associate { item ->
                 item.index to TerminalRowSpan(item.offset.toFloat(), item.size.toFloat())
             }
-            selected.handleAnchors(cellWidthPx, horizontalPaddingPx, spans).forEach { anchor ->
+            val anchors = selected.renderedHandleAnchors(
+                horizontalPaddingPx, spans, rowLayouts, rowColumnStarts,
+            ) ?: selected.handleAnchors(cellWidthPx, horizontalPaddingPx, spans)
+            anchors.forEach { anchor ->
                 TerminalSelectionHandleView(
                     anchor = anchor,
                     color = MaterialTheme.colorScheme.primary,
@@ -679,8 +688,11 @@ private fun TerminalSelectionHandleView(
     }
 }
 
+private class TerminalLineContent(val text: AnnotatedString, val columnStarts: IntArray)
+
 @Composable
 private fun TerminalLine(
+    rowIndex: Int,
     buffer: TerminalBuffer,
     externalRow: Int,
     columns: Int,
@@ -689,17 +701,21 @@ private fun TerminalLine(
     terminalStyle: TextStyle,
     revision: Long,
     selectedColumns: IntRange?,
+    rowLayouts: MutableMap<Int, TextLayoutResult>,
+    rowColumnStarts: MutableMap<Int, IntArray>,
 ) {
-    val line = remember(revision, externalRow, columns, cursorColumn, selectedColumns) {
+    val line = remember(rowIndex, revision, externalRow, columns, cursorColumn, selectedColumns) {
         buildTerminalLine(buffer, externalRow, columns, cursorColumn, colors, selectedColumns)
+            .also { rowColumnStarts[rowIndex] = it.columnStarts }
     }
     Text(
-        line,
+        line.text,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
         style = terminalStyle,
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Clip,
+        onTextLayout = { layout -> rowLayouts[rowIndex] = layout },
     )
 }
 
@@ -710,24 +726,28 @@ private fun buildTerminalLine(
     cursorColumn: Int,
     colors: IntArray,
     selectedColumns: IntRange?,
-): AnnotatedString {
+): TerminalLineContent {
     val firstRow = -buffer.activeTranscriptRows
     val lastRow = buffer.activeRows - buffer.activeTranscriptRows - 1
-    if (lastRow < firstRow) return AnnotatedString("")
+    if (lastRow < firstRow) return TerminalLineContent(AnnotatedString(""), IntArray(columns + 1))
     val row = buffer.getLine(externalRow.coerceIn(firstRow, lastRow))
     val defaultForeground = terminalColor(
         TerminalTextStyle.COLOR_INDEX_FOREGROUND, colors)
     val defaultBackground = terminalColor(
         TerminalTextStyle.COLOR_INDEX_BACKGROUND, colors)
     val cursorColor = terminalColor(TerminalTextStyle.COLOR_INDEX_CURSOR, colors)
-    return buildAnnotatedString {
+    val starts = IntArray(columns + 1)
+    var offset = 0
+    val text = buildAnnotatedString {
         for (column in 0 until columns) {
+            starts[column] = offset
             val text = row.getCellText(column)
             if (text.isEmpty()) {
                 if (column == cursorColumn) {
                     withStyle(SpanStyle(color = defaultBackground, background = cursorColor)) {
                         append(' ')
                     }
+                    offset += 1
                 }
                 continue
             }
@@ -778,8 +798,11 @@ private fun buildTerminalLine(
                 span = span.copy(textDecoration = TextDecoration.combine(decorations))
             }
             withStyle(span) { append(text) }
+            offset += text.length
         }
+        starts[columns] = offset
     }
+    return TerminalLineContent(text, starts)
 }
 
 private fun terminalColor(value: Int, colors: IntArray,

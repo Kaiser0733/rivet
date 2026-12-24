@@ -1,6 +1,7 @@
 package com.kaiser.rivet.ui.chat
 
 import com.kaiser.rivet.agent.AgentActivityOperation
+import com.kaiser.rivet.agent.AgentConversationItem
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.ActivityOutcome
@@ -305,6 +306,7 @@ fun processGroupSummary(
     operations: List<AgentActivityOperation>,
     thinking: List<String> = emptyList(),
     closed: Boolean,
+    liveThinkingDetail: String? = null,
 ): ProcessGroupSummary {
     val thinkingItems = thinking.filter { it.isNotBlank() }.mapIndexed { index, text ->
         ProcessCallItem(
@@ -328,7 +330,7 @@ fun processGroupSummary(
         commandStatus = if (closed) commandStatus(operations) else null,
         running = active?.kind ?: if (liveThinking != null) ProcessActivityKind.Thinking else null,
         runningDetail = if (liveThinking != null) {
-            extractLiveReasoningDetail(liveThinking)
+            liveThinkingDetail ?: extractLiveReasoningDetail(liveThinking)
         } else {
             normalizeLiveDetail(active?.argsJson.orEmpty())
         },
@@ -372,3 +374,23 @@ fun calculateActivityCounts(items: List<ProcessCallItem>): List<ActivityCount> {
 }
 
 
+
+
+/** One ordered row inside an expanded turn fold: a think disclosure or one tool row. */
+sealed interface ProcessRowItem {
+    data class Thinking(val text: String, val streaming: Boolean, val id: String) : ProcessRowItem
+    data class Operation(val operation: AgentActivityOperation) : ProcessRowItem
+}
+
+/** Keep thinking and tool rows in transcript order instead of grouping all thinking first. */
+internal fun orderedProcessRows(part: TurnPart.Process<TimelineDisplayEntry>, streamingThinking: String? = null): List<ProcessRowItem> = buildList {
+    for (entry in part.items) {
+        val thought = entry.standaloneThinking?.takeIf { it.isNotBlank() }
+        if (thought != null) add(ProcessRowItem.Thinking(thought, streaming = false, id = "thinking-${entry.eventId}"))
+        val group = (entry.item as? AgentConversationItem.Activity)?.group
+        group?.operations?.forEach { add(ProcessRowItem.Operation(it)) }
+    }
+    streamingThinking?.takeIf { it.isNotBlank() }?.let {
+        add(ProcessRowItem.Thinking(it, streaming = true, id = "streaming"))
+    }
+}

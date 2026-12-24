@@ -18,6 +18,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import com.kaiser.rivet.runtime.InteractiveTerminalSession
 import com.kaiser.rivet.runtime.TerminalEngine
 import com.kaiser.rivet.runtime.TerminalEngineFactory
@@ -278,6 +281,47 @@ class TerminalSelectionJiTTest {
         compose.onNodeWithText("Copy").performClick()
         compose.waitForIdle()
         assertEquals("SECOND-ROW", clipboard().primaryClip?.getItemAt(0)?.text?.toString())
+    }
+
+
+    @Test fun handleTipsSitOnTheRenderedSelectionEdges() {
+        val emulator = newEmulator()
+        append(emulator, "alpha beta\r\nSECOND-ROW\r\nthird line\r\n")
+        renderTerminal(emulator)
+        waitForText("alpha beta")
+        waitForText("SECOND-ROW")
+        val first = boundsOf("alpha beta")
+        holdAndDrag(listOf(Offset(first.left + 0.5f, first.center.y)))
+        waitForAction("Copy")
+        compose.waitForIdle()
+
+        fun layoutFor(text: String): Pair<androidx.compose.ui.geometry.Rect, TextLayoutResult> {
+            val results = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(text, substring = true, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            val node = compose.onNodeWithText(text, substring = true, useUnmergedTree = true)
+                .fetchSemanticsNode()
+            return node.boundsInRoot to results.first()
+        }
+        fun assertEdge(handle: String, row: String, offset: Int, leftEdge: Boolean) {
+            val (bounds, layout) = layoutFor(row)
+            val box = layout.getBoundingBox(offset)
+            val expectedX = bounds.left + if (leftEdge) box.left else box.right
+            val expectedY = bounds.top + box.bottom
+            val handleBounds = handleBounds(handle)
+            val tipX = handleBounds.center.x
+            val tipY = handleBounds.top
+            assertEquals("$handle x must align with the rendered selection edge", expectedX, tipX, 1.5f)
+            assertEquals("$handle y must align with the rendered selection bottom", expectedY, tipY, 1.5f)
+        }
+        assertEdge("Selection start handle", "alpha beta", 0, leftEdge = true)
+        assertEdge("Selection end handle", "alpha beta", 4, leftEdge = false)
+
+        val second = boundsOf("SECOND-ROW")
+        dragHandle("Selection end handle", Offset(second.right - 1f, second.center.y))
+        waitForAction("Copy")
+        assertEdge("Selection end handle", "SECOND-ROW", 9, leftEdge = false)
+        assertEdge("Selection start handle", "alpha beta", 0, leftEdge = true)
     }
 
     @Test fun tapDismissesSelectionAndTerminalKeepsKeyInput() {
