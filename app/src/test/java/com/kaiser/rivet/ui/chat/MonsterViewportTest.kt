@@ -81,7 +81,6 @@ class MonsterViewportTest {
             // One header and one reply per turn, plus the earlier-history button.
             scrollList().performScrollToIndex(1 + userIndex / 4 * 2)
             compose.onAllNodesWithContentDescription("Expand turn process")[0].performClick()
-            compose.onAllNodesWithText("Read files")[0].performClick()
             val before = lineY(anchor)
             val detail = lineY("move-105")
             val previousCount = compose.runOnIdle { list.layoutInfo.totalItemsCount }

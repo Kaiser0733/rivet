@@ -82,7 +82,6 @@ class TranscriptWorkerFoldTest {
             }
         }
         compose.onNodeWithText("Completed in ", substring = true).performClick()
-        compose.onNodeWithText("Coordinated subagents", substring = true).performClick()
         compose.onNodeWithText("Inspect docs").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals("worker", selected) }
         restore.emulateSavedInstanceStateRestore()

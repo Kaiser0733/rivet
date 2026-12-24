@@ -114,4 +114,34 @@ class ChatPagingModelTest {
         assertEquals("header/2", after[2])
         assertEquals(1, anchorApi.invoke(null, listOf("header/replaced", "answer/2"), before))
     }
+
+    @Test fun thinkToolRowsRideWithOwnerAndNeverTakePageSlots() {
+        val api = api()
+        assertNotNull("ChatPaging API class is missing", api)
+        val keyClass = keyClass()
+        assertNotNull("ChatPagingKey model is missing", keyClass)
+        val windowClass = windowClass()
+        assertNotNull("ChatPagingWindow model is missing", windowClass)
+        val keyClassRef = keyClass!!
+        // Encoded entries: n000 is a real message (eventId n), n001/n002 are its think/tool rows.
+        val entries = listOf(1000, 1001, 1002, 2000, 2001, 3000, 3001, 4000, 4001, -7)
+        val method = api!!.methods.first { it.name == "chatPagingPlan" && it.parameterCount == 4 }
+        val key: (Int) -> Any? = { value ->
+            when {
+                value < 0 -> null
+                value % 1000 == 0 -> newKey(keyClassRef, (value / 1000).toLong(), activity = false)
+                else -> newKey(keyClassRef, (value / 1000).toLong(), activity = true)
+            }
+        }
+        val plan = method.invoke(null, entries, key, newWindow(windowClass!!, size = 2), false)!!
+        val visible = get(plan, "getVisible") as List<*>
+        assertEquals("only the latest two turns and their process rows plus always-visible notice",
+            listOf(3000, 3001, 4000, 4001, -7), visible)
+        assertEquals(2, get(plan, "getHiddenOlder"))
+        assertEquals(true, get(plan, "getCanLoadOlder"))
+        val appended = method.invoke(null, entries + listOf(5000, 5001), key, newWindow(windowClass, size = 2), false)!!
+        assertTrue("new real turn and its process rows show",
+            listOf(4000, 4001, 5000, 5001).all { it in (get(appended, "getVisible") as List<*>) })
+        assertFalse("older hidden process rows stay hidden", 3001 in (get(appended, "getVisible") as List<*>))
+    }
 }

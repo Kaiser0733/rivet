@@ -724,14 +724,13 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     val deliverables = remember(state.messages) { presentedFilesForTurns(state.messages) }
     val projection = remember(state.currentSessionId) { AgentActivityProjection() }
     val timeline = remember(projection, state.messages, state.transcriptStart, state.toolLifecycle, state.messageReasoning, workers) {
-        buildList {
+        val raw = buildList {
             projection.forEachItem(state.messages, state.toolLifecycle, workers) { index, item ->
-                val message = state.messages[index]
-                val standalone = if (item is AgentConversationItem.Activity) {
-                    splitMessageReasoning(message, storedReasoning(message, state.messageReasoning[index])).forActivity
-                } else null
-                add(TimelineDisplayEntry(item, index, state.transcriptKey(index), standalone))
+                add(index to item)
             }
+        }
+        foldTimelineEntries(state.messages, raw, { state.transcriptKey(it) }) { index, message ->
+            storedReasoning(message, state.messageReasoning[index])
         }
     }
     var pagingWindow by rememberSaveable(state.currentSessionId, pageSize, stateSaver = ChatPagingWindowSaver) {
@@ -784,7 +783,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
             val isUser = entry.item is AgentConversationItem.Message &&
                 (entry.item.message.role == AgentRole.User || entry.item.message.alarmBubble() != null)
             val isAnswer = entry.item is AgentConversationItem.Message &&
-                entry.item.message.role == AgentRole.Assistant
+                entry.item.message.role == AgentRole.Assistant && entry.item.message.text.isNotBlank()
             val isProcess = entry.item is AgentConversationItem.Activity
             TurnItem(
                 data = entry,
@@ -819,18 +818,35 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     val liveTurnId = liveTurn?.eventId
     val lastLiveProcess = liveTurn?.parts?.indexOfLast { it is TurnPart.Process } ?: -1
     var expandedLivePart by rememberSaveable(liveTurnId, lastLiveProcess) { mutableStateOf(lastLiveProcess) }
+    var streamingThoughtOpen by rememberSaveable(state.currentSessionId, liveTurnId) { mutableStateOf(true) }
+    val showStreamingThinkingRow = streamingReasoning.isNotBlank() && lastLiveProcess < 0
     if (!followBottom && liveTurnId != null && liveTurnId !in readingParts) {
         SideEffect { readingParts = readingParts + (liveTurnId to expandedLivePart) }
     }
     val bodyRows = remember(segmentedTurns, openTurns, readingParts.keys, deliverables) {
         transcriptBodyRows(segmentedTurns, openTurns.toSet() + readingParts.keys, deliverables)
     }
+    val headerContext = remember(state.turnStartedAt, state.acceptedMessageCount, state.turnStartedWallClock,
+        state.run?.phase, state.run?.pause, state.runRecovery, state.notice, state.errorAction) {
+        TurnHeaderContext(
+            turnStartedAt = state.turnStartedAt,
+            acceptedMessageCount = state.acceptedMessageCount,
+            turnStartedWallClock = state.turnStartedWallClock,
+            runPhase = state.run?.phase,
+            runPlainState = state.run?.plainState().orEmpty(),
+            runRecovery = state.runRecovery,
+            notice = state.notice,
+            errorAction = state.errorAction,
+        )
+    }
     val showLoadMore = pagingPlan.canLoadOlder
     val beforeBody = (if (showLoadMore) 1 else 0) + (if (showInterruptedTurn) 1 else 0)
     KeepReadingLine(listState, state.transcriptStart, bodyRows, beforeBody, followBottom)
     LaunchedEffect(timeline.size, state.transcriptStart, hasOlder) {
         val anchor = pagingDbAnchor ?: return@LaunchedEffect
-        val keys = timeline.mapNotNull { it.chatPagingKey() }
+        val keys = timeline.mapNotNull { entry ->
+            entry.chatPagingKey()?.takeUnless { it.activity }
+        }
         val anchorIndex = keys.indexOf(anchor)
         if (anchorIndex > 0) {
             val start = (anchorIndex - CHAT_PAGE_SIZE).coerceAtLeast(0)
@@ -860,7 +876,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
     }
     val totalItems = bodyRows.size + beforeBody +
         (if (showBrowserCard) 1 else 0) +
-        (if (streamingReasoning.isNotBlank()) 1 else 0) +
+        (if (showStreamingThinkingRow) 1 else 0) +
         (answerPages?.size ?: 0) +
         (if (liveStatusStart != null) 1 else 0) +
         (if (showActivity) 1 else 0) +
@@ -996,12 +1012,14 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                                 val turn = row.turn
                                 val id = turn.eventId
                                 val last = turn.turnIndex == segmentedTurns.lastIndex
-                                TurnHeader(turn, state, last, if (last) messageProgress else 1f,
-                                    isOpen = row.open, keepLiveHeader = id in readingParts,
-                                    onToggle = {
+                                val toggle = remember(id, row.open) {
+                                    {
                                         readingParts = readingParts - id
                                         openTurns = if (row.open) openTurns - id else openTurns + id
-                                    })
+                                    }
+                                }
+                                TurnHeader(turn, headerContext, last, if (last) messageProgress else 1f,
+                                    isOpen = row.open, keepLiveHeader = id in readingParts, onToggle = toggle)
                             }
                             is TranscriptBodyRow.Part -> {
                                 val turn = row.turn
@@ -1011,14 +1029,24 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                                     val reading = readingParts[id]
                                     val live = turn.spec.isLive
                                     val choice = reading ?: expandedLivePart
-                                    TurnActivityPart(part, isLive = live && row.index == lastLiveProcess,
-                                        expanded = if (live || reading != null) choice == row.index else null,
-                                        onToggle = if (live || reading != null) ({
-                                            val next = if (choice == row.index) -1 else row.index
-                                            if (reading != null) readingParts = readingParts + (id to next)
-                                            else expandedLivePart = next
-                                        }) else null)
-                                } else TurnTextPart(part, state)
+                                    val partLive = live && row.index == lastLiveProcess
+                                    val toggle = remember(id, row.index, live, reading, choice) {
+                                        if (!live && reading == null) null else {
+                                            {
+                                                val next = if (choice == row.index) -1 else row.index
+                                                if (reading != null) readingParts = readingParts + (id to next)
+                                                else expandedLivePart = next
+                                            }
+                                        }
+                                    }
+                                    TurnActivityPart(
+                                        part = part,
+                                        isLive = partLive,
+                                        expanded = if (live || reading != null) choice == row.index else true,
+                                        onToggle = toggle,
+                                        streamingThinking = if (partLive) streamingReasoning.takeIf { it.isNotBlank() } else null,
+                                    )
+                                } else TurnTextPart(part)
                             }
                             is TranscriptBodyRow.File -> {
                                 val file = row.file
@@ -1038,10 +1066,14 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
                     if (showBrowserCard) rows.item(key = "live-browser") {
                         LiveBrowserCard(browser, browserState)
                     }
-                    if (streamingReasoning.isNotBlank()) rows.item(key = "streaming-thinking") {
-                        ReasoningRow(
-                            streamingReasoning, streaming = true, id = "streaming",
-                            showWaitFallback = statusLabel == "Thinking" && state.activity == "Working on it…",
+                    if (showStreamingThinkingRow) rows.item(key = "streaming-thinking") {
+                        ProcessFold(
+                            processId = liveTurnId ?: 0L,
+                            baseRows = emptyList(),
+                            streamingThinking = streamingReasoning,
+                            isLive = true,
+                            expanded = streamingThoughtOpen,
+                            onToggle = { streamingThoughtOpen = !streamingThoughtOpen },
                         )
                     }
                     if (answerPages != null) rows.items(answerPages.size,
@@ -1266,7 +1298,7 @@ private fun TurnProcessRow(
 @Composable
 private fun TurnHeader(
     turn: SegmentedTurn<TimelineDisplayEntry>,
-    state: ChatUiState,
+    header: TurnHeaderContext,
     isLastTurn: Boolean,
     messageProgress: Float,
     isOpen: Boolean,
@@ -1281,11 +1313,11 @@ private fun TurnHeader(
         })
     }
     val outcome = FoldOutcomeObservation(
-        turnStartedAt = state.turnStartedAt.takeIf { isLastTurn && turn.userItem != null },
-        acceptedMessageCount = state.acceptedMessageCount,
+        turnStartedAt = header.turnStartedAt.takeIf { isLastTurn && turn.userItem != null },
+        acceptedMessageCount = header.acceptedMessageCount,
         spec = turn.spec,
-        cleanFinish = hasAnswer && commandIssue == null && state.turnStartedWallClock == null &&
-            state.run?.phase !in setOf(RunPhase.Paused, RunPhase.Stopped, RunPhase.Failed),
+        cleanFinish = hasAnswer && commandIssue == null && header.turnStartedWallClock == null &&
+            header.runPhase !in setOf(RunPhase.Paused, RunPhase.Stopped, RunPhase.Failed),
     )
     var observedOutcome by remember { mutableStateOf<FoldOutcomeObservation?>(null) }
     val revealOutcome = outcome.revealsAfter(observedOutcome)
@@ -1314,8 +1346,7 @@ private fun TurnHeader(
                 Box(Modifier.messageEntry(messageProgress)) {
                     MessageRow(
                         message = entry.item.message,
-                        reasoning = storedReasoning(entry.item.message,
-                            state.messageReasoning[entry.messageIndex]),
+                        reasoning = null,
                         messageKey = entry.eventId.toInt(),
                     )
                 }
@@ -1323,12 +1354,12 @@ private fun TurnHeader(
         }
 
         if (turn.processBodySize > 0 && !turn.spec.isLive && !keepLiveHeader) {
-            val stoppedNotice = isLastTurn && (state.notice == "Stopped. Any saved project changes remain." ||
-                state.notice == "Stopped. Any completed changes remain in the project.")
+            val stoppedNotice = isLastTurn && (header.notice == "Stopped. Any saved project changes remain." ||
+                header.notice == "Stopped. Any completed changes remain in the project.")
             val label = when {
-                isLastTurn && turn.spec.isStopped && state.runRecovery != null &&
-                    state.run?.phase == RunPhase.Paused -> state.run.plainState().replaceFirstChar { it.titlecase() }
-                isLastTurn && turn.spec.isError && state.errorAction == ChatErrorAction.ResumeAlarm -> "Interrupted"
+                isLastTurn && turn.spec.isStopped && header.runRecovery != null &&
+                    header.runPhase == RunPhase.Paused -> header.runPlainState.replaceFirstChar { it.titlecase() }
+                isLastTurn && turn.spec.isError && header.errorAction == ChatErrorAction.ResumeAlarm -> "Interrupted"
                 turn.spec.isError -> "Failed"
                 turn.spec.isStopped || stoppedNotice -> "Stopped"
                 commandIssue != null -> commandIssue
@@ -1349,33 +1380,39 @@ private fun TurnHeader(
     }
 }
 
+private data class TurnHeaderContext(
+    val turnStartedAt: Long?,
+    val acceptedMessageCount: Long,
+    val turnStartedWallClock: Long?,
+    val runPhase: RunPhase?,
+    val runPlainState: String,
+    val runRecovery: String?,
+    val notice: String?,
+    val errorAction: ChatErrorAction?,
+)
+
 @Composable
 private fun TurnActivityPart(
     part: TurnPart.Process<TimelineDisplayEntry>,
     isLive: Boolean,
-    expanded: Boolean?,
+    expanded: Boolean,
     onToggle: (() -> Unit)?,
+    streamingThinking: String? = null,
 ) {
-    val groups = part.items.mapNotNull { (it.item as? AgentConversationItem.Activity)?.group }
-    val thinking = part.items.mapNotNull { it.standaloneThinking }.filter { it.isNotBlank() }
-    if (groups.isNotEmpty() || thinking.isNotEmpty()) {
-        ActivityRow(part.firstEventId, groups, thinking, isLive, expanded, onToggle)
+    val baseRows = remember(part.items) { orderedProcessRows(part) }
+    if (baseRows.isNotEmpty() || !streamingThinking.isNullOrBlank()) {
+        ProcessFold(part.firstEventId, baseRows, streamingThinking, isLive, expanded, onToggle)
     }
 }
 
 @Composable
-private fun TurnTextPart(part: TurnPart<TimelineDisplayEntry>, state: ChatUiState) {
+private fun TurnTextPart(part: TurnPart<TimelineDisplayEntry>) {
     when (part) {
         is TurnPart.Answer -> {
             val entry = part.item
             val item = entry.item as? AgentConversationItem.Message ?: return
-            val owned = splitMessageReasoning(item.message,
-                storedReasoning(item.message, state.messageReasoning[entry.messageIndex]))
-            MessageRow(
-                message = item.message,
-                reasoning = owned.forAnswer,
-                messageKey = entry.eventId.toInt(),
-            )
+            // Reasoning is rendered inside the turn fold; only answer text is visible here.
+            MessageRow(message = item.message, reasoning = null, messageKey = entry.eventId.toInt())
         }
         is TurnPart.Notice -> (part.item.item as? AgentConversationItem.SystemNotice)?.let {
             it.goalCreated?.let { goal -> GoalCreatedCard(goal) } ?: SystemNoticeRow(it.text)
@@ -1410,7 +1447,7 @@ private fun ProcessGroupHeader(
     activityKind: ProcessActivityKind,
     open: Boolean,
     isLive: Boolean,
-    onToggle: () -> Unit,
+    onToggle: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val rotation = foldChevronRotation(open)
@@ -1428,14 +1465,10 @@ private fun ProcessGroupHeader(
         ProcessActivityKind.Thinking -> R.drawable.ic_history
         ProcessActivityKind.Tools -> R.drawable.ic_processes
     }
-
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
-                role = Role.Button,
-                onClick = onToggle
-            )
+            .then(if (onToggle != null) Modifier.clickable(role = Role.Button, onClick = onToggle) else Modifier)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1444,10 +1477,10 @@ private fun ProcessGroupHeader(
             modifier = Modifier.size(16.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (open) {
+            if (onToggle != null && open) {
                 Icon(
                     painter = painterResource(R.drawable.ic_chevron_down),
-                    contentDescription = if (open) "Collapse" else "Expand",
+                    contentDescription = "Collapse",
                     modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = rotation },
                     tint = MaterialTheme.colorScheme.tertiary
                 )
@@ -1472,25 +1505,45 @@ private fun ProcessGroupHeader(
 }
 
 @Composable
-private fun ActivityRow(
+private fun ProcessFold(
     processId: Long,
-    groups: List<AgentActivityGroup>,
-    thinking: List<String>,
+    baseRows: List<ProcessRowItem>,
+    streamingThinking: String?,
     isLive: Boolean,
-    expanded: Boolean?,
+    expanded: Boolean,
     onToggle: (() -> Unit)?,
 ) {
-    var opened by rememberSaveable(processId) { mutableStateOf(false) }
-    val isExpanded = expanded ?: opened
-
-    val operations = remember(groups) { groups.flatMap { it.operations } }
-    val summary = remember(operations, thinking, isLive) {
-        processGroupSummary(operations, thinking, closed = !isLive)
+    val streamingText = streamingThinking?.takeIf { it.isNotBlank() }
+    val operations = remember(baseRows) {
+        baseRows.mapNotNull { (it as? ProcessRowItem.Operation)?.operation }
+    }
+    val baseThinking = remember(baseRows) {
+        baseRows.mapNotNull { (it as? ProcessRowItem.Thinking)?.text }
+    }
+    val scan = remember(processId) { PreviewScan() }
+    val streamingPreview = remember(streamingText) {
+        streamingText?.let {
+            displaySafeText(thinkingPreview(it, streaming = true, scan)).replace("**", "").trim()
+        }
+    }
+    val allThinking = remember(baseThinking, streamingText) {
+        if (streamingText == null) baseThinking else baseThinking + streamingText
+    }
+    val summary = remember(operations, allThinking, isLive, streamingPreview) {
+        processGroupSummary(
+            operations = operations,
+            thinking = allThinking,
+            closed = !isLive,
+            liveThinkingDetail = streamingText?.let { streamingPreview?.let(::normalizeLiveDetail) },
+        )
     }
     val counts = summary.counts
     val title = if (isLive) summary.liveLabel() else summary.title()
     val primaryKind = counts.firstOrNull()?.kind ?: ProcessActivityKind.Thinking
-
+    val rows = remember(baseRows, streamingText) {
+        if (streamingText == null) baseRows
+        else baseRows + ProcessRowItem.Thinking(streamingText, streaming = true, id = "streaming")
+    }
     val config = LocalConfiguration.current
     val maxBodyHeight = minOf(400.dp, (config.screenHeightDp * 0.5f).dp)
 
@@ -1498,11 +1551,11 @@ private fun ActivityRow(
         ProcessGroupHeader(
             title = title,
             activityKind = primaryKind,
-            open = isExpanded,
+            open = expanded,
             isLive = isLive,
-            onToggle = onToggle ?: { opened = !opened }
+            onToggle = onToggle,
         )
-        FoldReveal(expanded = isExpanded) {
+        FoldReveal(expanded = expanded) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1511,14 +1564,21 @@ private fun ActivityRow(
                     .padding(top = 4.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                thinking.forEachIndexed { index, text ->
-                    ReasoningRow(
-                        text,
-                        streaming = false,
-                        id = "thinking-$processId-$index",
-                    )
+                rows.forEach { row ->
+                    when (row) {
+                        is ProcessRowItem.Thinking -> key(row.id) {
+                            ReasoningRow(
+                                text = row.text,
+                                streaming = row.streaming,
+                                id = row.id,
+                                showWaitFallback = row.streaming,
+                            )
+                        }
+                        is ProcessRowItem.Operation -> key(row.operation.id) {
+                            ActivityOperationRow(row.operation)
+                        }
+                    }
                 }
-                operations.forEach { operation -> ActivityOperationRow(operation) }
             }
         }
     }
@@ -1599,9 +1659,6 @@ private suspend fun scrollToConversationBottom(state: androidx.compose.foundatio
     val offset = item.size + layout.afterContentPadding - viewport
     if (offset != 0) state.scrollToItem(index, offset)
 }
-
-private fun storedReasoning(message: AgentMessage, live: String?): String? =
-    live?.takeIf { it.isNotBlank() } ?: message.reasoning?.text?.takeIf { it.isNotBlank() }
 
 @Composable
 internal fun MessageRow(message: AgentMessage, reasoning: String? = null, messageKey: Int = 0) {

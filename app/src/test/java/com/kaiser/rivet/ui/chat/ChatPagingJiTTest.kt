@@ -97,7 +97,7 @@ class ChatPagingJiTTest {
         compose.onNodeWithText("Question 2", substring = true).assertExists()
     }
 
-    @Test fun liveRowsAndToolCardsAreNeverPagedOut() {
+    @Test fun liveRowsStayVisibleAndToolFoldsRideWithTheirTurn() {
         val list = LazyListState()
         val messages = listOf(
             AgentMessage.user("Old prompt"),
@@ -115,9 +115,20 @@ class ChatPagingJiTTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         compose.waitForIdle()
         assertTrue(compose.onAllNodesWithText("Load earlier messages").fetchSemanticsNodes().isNotEmpty())
+        assertTrue("a tool fold from a hidden turn must not render on its own",
+            compose.onAllNodesWithText("Tools").fetchSemanticsNodes().isEmpty())
+
+        compose.onNodeWithText("Load earlier messages").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+        compose.onNodeWithText("Load earlier messages").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
         compose.onAllNodesWithText("Tools")[0].performClick()
         compose.waitForIdle()
-        assertTrue("old tool card must remain rendered",
+        assertTrue("the old turn's tool card appears with its turn's fold",
             compose.onAllNodesWithText("Read files", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
 

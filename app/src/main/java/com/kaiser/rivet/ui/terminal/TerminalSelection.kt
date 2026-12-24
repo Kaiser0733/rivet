@@ -11,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.termux.terminal.TerminalBuffer
 
@@ -66,6 +67,37 @@ internal fun TerminalTextSelection.handleAnchors(
             y = row.top + row.height,
         ))
     }
+}
+
+/**
+ * Anchor the handle tips to the rendered selection edges. The terminal cell grid can be
+ * measured independently from the actual font fallback (for example a proportional OEM
+ * fallback for the monospace family), so using column * cellWidth drifts away from the
+ * highlighted glyphs. The TextLayoutResult gives the real x edge and glyph bottom.
+ */
+internal fun TerminalTextSelection.renderedHandleAnchors(
+    horizontalPaddingPx: Float,
+    rows: Map<Int, TerminalRowSpan>,
+    layouts: Map<Int, TextLayoutResult>,
+    columnStarts: Map<Int, IntArray>,
+): List<TerminalHandleAnchor>? {
+    fun anchor(handle: TerminalSelectionHandle, position: TerminalTextPosition, end: Boolean): TerminalHandleAnchor? {
+        val span = rows[position.row] ?: return null
+        val layout = layouts[position.row] ?: return null
+        val starts = columnStarts[position.row] ?: return null
+        if (position.column < 0 || position.column + 1 >= starts.size) return null
+        val first = starts[position.column]
+        val last = starts[position.column + 1]
+        val length = layout.layoutInput.text.length
+        if (first < 0 || last <= first || last > length) return null
+        val box = layout.getBoundingBox(if (end) last - 1 else first)
+        val x = horizontalPaddingPx + if (end) box.right else box.left
+        val y = span.top + box.bottom
+        return TerminalHandleAnchor(handle, position, x, y)
+    }
+    val start = anchor(TerminalSelectionHandle.Start, start, end = false) ?: return null
+    val end = anchor(TerminalSelectionHandle.End, end, end = true) ?: return null
+    return listOf(start, end)
 }
 
 internal fun TerminalTextSelection.columnsOn(row: Int, columns: Int): IntRange? {
