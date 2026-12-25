@@ -38,6 +38,7 @@ internal class CompanionBrowserRunner(
     private val projectKey: String,
 ) {
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val pageCache = CompanionPageCache()
 
     suspend fun prepare(call: AgentToolCall, visionSupport: () -> VisionSupport = { VisionSupport.Unknown }): PreparedAgentTool? {
         if (call.name !in BrowserTools.NAMES) return null
@@ -155,6 +156,7 @@ internal class CompanionBrowserRunner(
             markActionDispatched()
             val body = callLink("open", org.json.JSONObject()
                 .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000), 35_000)
+            pageCache.clear()
             val url = body.optString("url", normalized)
             if (body.optBoolean("private_page", false)) {
                 throw BrowserFailure("browser_private_tab", "That page in Rivet Browser is private. Only you can use it.")
@@ -193,6 +195,16 @@ internal class CompanionBrowserRunner(
         }
     }
 
+    private data class PageRevision(val token: String, val version: Long, val url: String)
+
+    private suspend fun readRevision(): PageRevision? {
+        val raw = runCatching { runScript(BrowserDomScripts.revision(), 5_000) }.getOrNull() ?: return null
+        val body = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return null
+        if (!body.optBoolean("watched", false)) return null
+        val token = body.optString("token").takeIf(String::isNotBlank) ?: return null
+        return PageRevision(token, body.optLong("version"), body.optString("url"))
+    }
+
     private suspend fun readDom(): org.json.JSONObject {
         val raw = runScript(BrowserDomScripts.readDom())
         return runCatching { org.json.JSONObject(raw) }.getOrElse {
@@ -200,13 +212,22 @@ internal class CompanionBrowserRunner(
         }
     }
 
+    private suspend fun snapshot(visibleOnly: Boolean): CompanionPageCache.Loaded {
+        val revision = readRevision()
+        if (revision == null) {
+            pageCache.clear()
+            val dom = readDom()
+            return CompanionPageCache.Loaded(dom,
+                ReaderExtractor.extract(dom.optString("html"), dom.optString("url"), visibleOnly))
+        }
+        return pageCache.load(revision.token, revision.version, revision.url, visibleOnly) { readDom() }
+    }
+
     private suspend fun read(call: AgentToolCall, args: JsonObject): AgentToolResult {
         ensureDrivingIfNeeded()
-        val dom = readDom()
-        val url = dom.optString("url")
-        val title = dom.optString("title")
-        val html = dom.optString("html")
-        val document = ReaderExtractor.extract(html, url, args.boolOrNull("visible_only") ?: true)
+        val loaded = snapshot(args.boolOrNull("visible_only") ?: true)
+        val dom = loaded.dom
+        val document = loaded.document
         if (document.text.isBlank()) throw BrowserFailure("browser_empty", "This page has no readable text.")
         val chunk = args.int("chunk") ?: 0
         val index = (args["offset"] as? JsonPrimitive)?.intOrNull?.let { offset ->
@@ -241,8 +262,7 @@ internal class CompanionBrowserRunner(
         val query = args.str("text")
         if (query.isBlank()) throw BrowserFailure("invalid_arguments", "browser_find needs text.")
         ensureDrivingIfNeeded()
-        val dom = readDom()
-        val document = ReaderExtractor.extract(dom.optString("html"), dom.optString("url"), true)
+        val document = snapshot(visibleOnly = true).document
         val found = ReaderExtractor.findDetailed(document.text, query)
         return valueResult(call, buildJsonObject {
             put("query", query)
@@ -333,6 +353,7 @@ internal class CompanionBrowserRunner(
                 val (beforeUrl, beforeTitle) = currentPageInfo()
                 markActionDispatched()
                 val raw = runScript(BrowserDomScripts.act(selector, text, x, y, signature))
+                pageCache.clear()
                 val acted = runCatching { org.json.JSONObject(raw) }.getOrNull()
                 if (acted?.optBoolean("ok", false) != true) {
                     val code = acted?.optString("error") ?: "browser_target"
@@ -361,6 +382,7 @@ internal class CompanionBrowserRunner(
                 val (beforeUrl, beforeTitle) = currentPageInfo()
                 markActionDispatched()
                 val clean = runScript(BrowserFieldResolver.script(field, text, includeSelector = true))
+                pageCache.clear()
                 val error = runCatching { org.json.JSONObject(clean).optString("error") }.getOrNull()
                 if (error == "sensitive") {
                     throw BrowserFailure("browser_sensitive_field",
@@ -408,6 +430,7 @@ internal class CompanionBrowserRunner(
                     .put("key_code", spec.keyCode).put("meta_state", spec.metaState)
                     .put("action", action).put("hold_ms", hold)
                     .apply { if (selector != null) put("selector", selector) })
+                pageCache.clear()
                 val after = currentPageInfo()
                 valueResult(call, buildJsonObject {
                     put("key", spec.key)
@@ -443,6 +466,7 @@ internal class CompanionBrowserRunner(
         val (beforeUrl, beforeTitle) = currentPageInfo()
         markActionDispatched()
         val body = callLink("back", org.json.JSONObject(), 20_000)
+        pageCache.clear()
         return valueResult(call, buildJsonObject {
             put("url", body.optString("url"))
             put("changed", changeLine(beforeUrl, beforeTitle, body.optString("url"), body.optString("title")))
@@ -483,6 +507,7 @@ internal class CompanionBrowserRunner(
         val expected = args.str("expected_origin").takeIf { it.isNotBlank() }
         val wrapped = BrowserEvalPolicy.wrapScript(expression)
         val result = runScript(wrapped, timeout.toLong() + 12_000, mainWorld = true)
+        pageCache.clear()
         val payload = runCatching { org.json.JSONObject(result) }.getOrElse {
             throw BrowserFailure("browser_eval_exception",
                 "The page returned an unreadable JS result. Retry with a simpler expression.")
@@ -602,6 +627,7 @@ internal class CompanionBrowserRunner(
 
     private suspend fun close(call: AgentToolCall): AgentToolResult {
         callLink("close", org.json.JSONObject())
+        pageCache.clear()
         return valueResult(call, buildJsonObject { put("closed", true) }, "Closed visual browser")
     }
 
@@ -617,6 +643,7 @@ internal class CompanionBrowserRunner(
                 markActionDispatched()
                 val body = callLink("reset", org.json.JSONObject()
                     .put("reopen", reopen).put("clear_storage", clear), 30_000)
+                pageCache.clear()
                 valueResult(call, buildJsonObject {
                     put("reset", true)
                     put("renderer_killed", false)
