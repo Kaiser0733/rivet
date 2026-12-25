@@ -1,10 +1,6 @@
 package com.kaiser.rivet.ui.chat
 
 import android.R as AndroidR
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -161,13 +157,8 @@ private fun InDialogTextToolbar.SelectionMenu(
                 detectTapGestures { hide() }
             })
         }
-        AnimatedVisibility(
-            visible = current != null,
-            enter = fadeIn(animationSpec = tween(120)),
-            exit = fadeOut(animationSpec = tween(120)),
-            modifier = if (current != null) Modifier else Modifier.fillMaxSize(),
-        ) {
-        val rect = current?.rect ?: return@AnimatedVisibility
+        if (current == null) return@BoxWithConstraints
+        val rect = current.rect
         Surface(
             modifier = Modifier
                 .onSizeChanged { menuSize = it }
@@ -199,7 +190,6 @@ private fun InDialogTextToolbar.SelectionMenu(
                 if (current.cut) SelectionAction(stringResource(AndroidR.string.cut), onCut)
                 if (current.selectAll) SelectionAction(stringResource(AndroidR.string.selectAll), onSelectAll)
             }
-        }
         }
     }
 }
