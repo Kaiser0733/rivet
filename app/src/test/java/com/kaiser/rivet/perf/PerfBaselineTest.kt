@@ -20,6 +20,8 @@ import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
+import com.kaiser.rivet.subagent.WorkerRecord
+import com.kaiser.rivet.subagent.WorkerSessionStore
 import com.kaiser.rivet.ui.chat.ChatPagingWindow
 import com.kaiser.rivet.ui.chat.MarkdownBlocks
 import com.kaiser.rivet.ui.chat.StreamingAnswer
@@ -30,7 +32,6 @@ import com.kaiser.rivet.ui.chat.chatPagingKey
 import com.kaiser.rivet.ui.chat.foldTimelineEntries
 import com.kaiser.rivet.ui.chat.segmentTurnItems
 import com.kaiser.rivet.ui.chat.transcriptBodyRows
-import java.lang.management.ManagementFactory
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,7 +64,9 @@ class PerfBaselineTest {
     }
 
     private fun allocated(block: () -> Unit): Long {
-        val bean = ManagementFactory.getThreadMXBean()
+        val bean = runCatching {
+            Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        }.getOrNull() ?: return -1
         val method = runCatching {
             bean.javaClass.methods.first { it.name == "getThreadAllocatedBytes" && it.parameterTypes.size == 1 }
         }.getOrNull() ?: return -1
@@ -91,9 +94,9 @@ class PerfBaselineTest {
         val store = CodingSessions(app)
         val id = checkNotNull(store.create(null).id)
         store.save(messages, false, id)
-        bench("storage.load_long_chat", 5) { CodingSessions(app).load(id) }
-        bench("storage.transcriptPage_long_chat", 5) { CodingSessions(app).transcriptBefore(id) }
-        bench("storage.list_sessions", 5) { CodingSessions(app).list() }
+        bench("storage.load_long_chat", 5) { runBlocking { CodingSessions(app).load(id) } }
+        bench("storage.transcriptPage_long_chat", 5) { runBlocking { CodingSessions(app).transcriptBefore(id) } }
+        bench("storage.list_sessions", 5) { runBlocking { CodingSessions(app).list() } }
 
         // Many conversations, each with real events: this is the history list on startup.
         repeat(40) { index ->
@@ -101,7 +104,7 @@ class PerfBaselineTest {
             store.save(listOf(AgentMessage.user("history $index \"" + "h".repeat(80)) ,
                 AgentMessage.assistant("reply $index " + "r".repeat(80))), false, other)
         }
-        bench("storage.list_sessions_40", 5) { CodingSessions(app).list() }
+        bench("storage.list_sessions_40", 5) { runBlocking { CodingSessions(app).list() } }
 
         val loadAllocation = allocated { runBlocking { CodingSessions(app).load(id) } }
         println("PERF|storage.load_long_chat_alloc|bytes=$loadAllocation")
@@ -180,6 +183,96 @@ class PerfBaselineTest {
         }
     }
 
+
+
+    @Test fun measureCompactionValidationOnOpen() = runBlocking {
+        suspend fun prepare(turns: Int): String {
+            val store = CodingSessions(app)
+            val id = checkNotNull(store.create(null).id)
+            val history = buildList {
+                repeat(turns) { turn ->
+                    add(AgentMessage.user("Question $turn " + "u".repeat(180)))
+                    add(AgentMessage.assistant("Answer $turn " + "a".repeat(700)))
+                }
+            }
+            store.save(history, false, id)
+            store.compact(history, history.takeLast(2), "Compacted summary for open benchmark", null, id)
+            CodingSessions(app).load(id)
+            return id
+        }
+        val small = prepare(100)
+        val large = prepare(500)
+        bench("storage.open_compacted_200_events", 5) { runBlocking { CodingSessions(app).load(small) } }
+        bench("storage.open_compacted_1000_events", 5) { runBlocking { CodingSessions(app).load(large) } }
+    }
+
+    @Test fun measureArchiveSearch() = runBlocking {
+        val store = CodingSessions(app)
+        val target = checkNotNull(store.create(null).id)
+        store.save(listOf(
+            AgentMessage.user("common topic needle in the target chat " + "q".repeat(200)),
+            AgentMessage.assistant("common reply " + "r".repeat(200)),
+        ), false, target)
+        store.hasArchiveHistory(target, excludeLastUser = false)
+        suspend fun seedNoise(from: Int, count: Int) {
+            store.withAlarmDatabase { db ->
+                val statement = db.compileStatement(
+                    "INSERT INTO archive_fts(session_id,source,source_id,turn,happened_at,body) VALUES(?,?,?,?,?,?)")
+                for (index in from until from + count) {
+                    statement.clearBindings()
+                    statement.bindString(1, "noise-session-${index % 40}")
+                    statement.bindString(2, "Rivet")
+                    statement.bindLong(3, index.toLong() + 1)
+                    statement.bindLong(4, index.toLong())
+                    statement.bindLong(5, index.toLong())
+                    statement.bindString(6, "common topic noise body $index " + "n".repeat(200))
+                    statement.executeInsert()
+                }
+            }
+        }
+        seedNoise(0, 4_000)
+        bench("archive.has_history_4k", 5) { runBlocking { store.hasArchiveHistory(target, false) } }
+        bench("archive.search_4k", 5) { runBlocking { store.searchArchive(target, listOf("common")) } }
+        seedNoise(4_000, 12_000)
+        bench("archive.has_history_16k", 5) { runBlocking { store.hasArchiveHistory(target, false) } }
+        bench("archive.search_16k", 5) { runBlocking { store.searchArchive(target, listOf("common")) } }
+    }
+
+    @Test fun measureWorkerSave() = runBlocking {
+        val store = WorkerSessionStore(app)
+        fun worker(id: String) = WorkerRecord(
+            id = id, runId = "run-$id", parentSessionId = "session", workspaceId = null,
+            job = "Fixture", brief = "Fixture", configId = "cfg", model = "model",
+            modelLabel = "Fixture model",
+        )
+        suspend fun seed(id: String, count: Int): MutableList<AgentMessage> {
+            store.saveWorker(worker(id))
+            val messages = buildList {
+                repeat(count) { index ->
+                    add(AgentMessage.user("Worker question $index " + "w".repeat(120)))
+                    add(AgentMessage.assistant("Worker answer $index " + "a".repeat(500)))
+                }
+            }.toMutableList()
+            store.saveMessages(id, messages, interrupted = true)
+            return messages
+        }
+        val small = seed("worker-small", 100)
+        val large = seed("worker-large", 800)
+        bench("worker.save_at_100", 5) {
+            runBlocking {
+                val next = AgentMessage.assistant("next small " + "s".repeat(300))
+                small += next
+                store.saveMessages("worker-small", small, interrupted = true)
+            }
+        }
+        bench("worker.save_at_800", 5) {
+            runBlocking {
+                val next = AgentMessage.assistant("next large " + "l".repeat(300))
+                large += next
+                store.saveMessages("worker-large", large, interrupted = true)
+            }
+        }
+    }
 
     @Test fun measureAlarmRecovery() = runBlocking {
         val sessions = CodingSessions(app)
