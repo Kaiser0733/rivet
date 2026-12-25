@@ -56,6 +56,8 @@ class BrowserBinderTest {
         override fun state(channelHi: Long, channelLo: Long, sequence: Long, code: Int) {
             states.offer(sequence to code)
         }
+
+        override fun reply(channelHi: Long, channelLo: Long, sequence: Long, ok: Boolean, code: String, body: String) {}
     }
 
     @Test fun packageLookupUsesOneCurrentSignerAndAnExclusiveUid() {

@@ -162,6 +162,8 @@ internal class CompanionAgentDriver(
         }
     }
 
+    private fun newTask() = BrowserTask(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
+
     private fun retryGate(attempt: Int, reply: (Gate) -> Unit) {
         if (attempt >= 25) {
             reply(Gate.Fail("browser_busy", "Rivet Browser is still switching control."))

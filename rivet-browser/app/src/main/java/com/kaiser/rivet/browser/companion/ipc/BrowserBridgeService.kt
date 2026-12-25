@@ -77,7 +77,7 @@ internal class BrowserEndpoint(
     private var driver: CompanionAgentDriver? = null
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        val cap = if (code == IRivetBrowser.TRANSACTION_command) BrowserWire.MAX_COMMAND_BYTES else BrowserWire.MAX_BYTES
+        val cap = if (code == COMMAND_TRANSACTION) BrowserWire.MAX_COMMAND_BYTES else BrowserWire.MAX_BYTES
         if (!data.fitsBrowserWire(cap)) {
             diagnostics.record(Event.MALFORMED_REQUEST)
             return false
@@ -214,4 +214,9 @@ internal class BrowserEndpoint(
     }
 
     override fun close() = inbox.close()
+
+    private companion object {
+        // Matches the explicit AIDL id command = 2 in IRivetBrowser.aidl.
+        val COMMAND_TRANSACTION: Int = IBinder.FIRST_CALL_TRANSACTION + 2
+    }
 }

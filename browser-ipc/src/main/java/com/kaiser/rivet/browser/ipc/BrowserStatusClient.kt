@@ -87,6 +87,10 @@ internal class BrowserStatusClient(
         service.status(id.mostSignificantBits, id.leastSignificantBits, sequence)
     }
 
+    override fun reply(channelHi: Long, channelLo: Long, sequence: Long, ok: Boolean, code: String, body: String) {
+        // Status-only clients never issue commands.
+    }
+
     override fun state(channelHi: Long, channelLo: Long, sequence: Long, code: Int) {
         val uid = Binder.getCallingUid()
         inbox.post {

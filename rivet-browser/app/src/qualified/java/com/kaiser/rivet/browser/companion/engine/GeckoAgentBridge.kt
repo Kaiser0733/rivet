@@ -29,8 +29,8 @@ internal class GeckoAgentBridge(private val main: Handler = Handler(Looper.getMa
             if (newPort.name != NATIVE_APP) return
             if (port != null && port !== newPort) runCatching { port?.disconnect() }
             port = newPort
-            newPort.delegate = object : WebExtension.PortDelegate {
-                override fun onPortMessage(message: Any?, sender: WebExtension.Port) {
+            newPort.setDelegate(object : WebExtension.PortDelegate {
+                override fun onPortMessage(message: Any, sender: WebExtension.Port) {
                     if (port === sender) handleReply(message)
                 }
 
@@ -39,7 +39,7 @@ internal class GeckoAgentBridge(private val main: Handler = Handler(Looper.getMa
                     port = null
                     failPending()
                 }
-            }
+            })
             retryWaitersCleanup()
         }
     }
@@ -48,18 +48,18 @@ internal class GeckoAgentBridge(private val main: Handler = Handler(Looper.getMa
         val current = port
         if (current == null) {
             val item = Waiter(System.currentTimeMillis() + CONNECT_WAIT_MS, {})
-            val tick: () -> Unit = tick@{
-                if (item.done) return@tick
+            fun tick() {
+                if (item.done) return
                 if (port != null || System.currentTimeMillis() >= item.expiresAtMs) {
                     item.done = true
                     waiters.remove(item)
                     if (port != null) eval(script, completed) else completed(null)
                 } else {
-                    main.postDelayed(tick, 200L)
+                    main.postDelayed(Runnable { tick() }, 200L)
                 }
             }
             waiters.add(item)
-            main.postDelayed(tick, 200L)
+            main.postDelayed(Runnable { tick() }, 200L)
             return
         }
         val id = nextId++

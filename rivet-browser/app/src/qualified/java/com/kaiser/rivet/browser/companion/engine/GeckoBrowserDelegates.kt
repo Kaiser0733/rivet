@@ -37,8 +37,7 @@ internal class GeckoBrowserDelegates(
     private var disposed = false
     private val valid get() = !disposed && current() && browser.live === visit
     private val human get() = valid && browser.manual
-    private val active get() = valid && browser.sessionActive
-    private val driving get() = active
+    private val driving get() = valid && browser.sessionActive
     private val canDrive get() = human || browser.agentDriving
     private val timeout = Runnable {
         if (browser.manual && document.pending) browser.cancelLoad()
