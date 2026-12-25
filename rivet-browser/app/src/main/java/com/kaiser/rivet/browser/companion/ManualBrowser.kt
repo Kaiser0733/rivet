@@ -80,6 +80,9 @@ internal class ManualBrowser(
     val agentDriving get() = chrome.owner == Owner.AGENT
     val sessionActive get() = chrome.owner != Owner.OFF && offFence == null
 
+    fun publicViewFor(visit: TabVisit): BrowserPage? =
+        control.currentPage()?.takeIf { tabs.live === visit && it.tab == tabs.current }
+
     fun noteLocation(visit: TabVisit, target: BrowserAddressPolicy.Target?) {
         if (visit !== tabs.live || target == null) return
         address = target.address
@@ -263,7 +266,7 @@ internal class ManualBrowser(
     }
 
     fun blocked(visit: TabVisit, reason: Notice) {
-        if (visit === tabs.live && manual) show(reason)
+        if (visit === tabs.live && (manual || agentDriving)) show(reason)
     }
 
     fun add() = changeTab { tabs.add() }
