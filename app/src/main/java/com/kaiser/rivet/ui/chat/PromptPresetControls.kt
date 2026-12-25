@@ -35,7 +35,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -134,6 +137,12 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
         ProvideRivetTextToolbar {
+            val probeToolbar = LocalTextToolbar.current
+            val probeClipboard = LocalClipboardManager.current
+            val probeWindow = LocalWindowInfo.current
+            Text("PRESET-CLASS:${probeToolbar::class.java.simpleName}")
+            Text("PRESET-CLIP:${probeClipboard.hasText()}")
+            Text("PRESET-FOCUS:${probeWindow.isWindowFocused}")
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Box(Modifier.fillMaxSize().clickable(onClickLabel = "Back", onClick = ::back))
                 Surface(Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 420.dp),

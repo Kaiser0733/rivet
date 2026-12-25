@@ -10,9 +10,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -66,7 +66,7 @@ class PresetPasteJiTTest {
         field.assertIsFocused()
         compose.waitForIdle()
         assertTrue("menu state did not open",
-            compose.onAllNodesWithTag("selection-menu-open").fetchSemanticsNodes().isNotEmpty())
+            compose.onAllNodes(hasTestTag("selection-menu-open")).fetchSemanticsNodes().isNotEmpty())
         compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
@@ -93,6 +93,10 @@ class PresetPasteJiTTest {
             compose.onNodeWithText("Add a preset").performClick()
             compose.onNode(hasSetTextAction() and hasText("Name")).assertIsDisplayed()
             compose.onNodeWithText("Save").assertIsNotEnabled()
+            compose.onNodeWithText("PRESET-CLASS:ComposeSelectionTextToolbar").assertExists()
+            compose.onNodeWithText("PRESET-CLIP:false").assertExists()
+            compose.onNodeWithText("PRESET-FOCUS:true").assertExists()
+            compose.onNode(hasTestTag("selection-menu-closed")).assertExists()
 
             clipboard.setPrimaryClip(ClipData.newPlainText("preset", name))
             pasteInto("Name")
