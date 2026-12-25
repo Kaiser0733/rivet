@@ -1,39 +1,68 @@
 package com.kaiser.rivet.ui.chat
 
-import android.view.ActionMode
-import android.view.Menu
-import android.view.MenuItem
-import android.view.View
+import android.R as AndroidR
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+
+private data class SelectionMenuSpec(
+    val rect: Rect,
+    val copy: Boolean,
+    val paste: Boolean,
+    val cut: Boolean,
+    val selectAll: Boolean,
+)
 
 /**
- * Dialog text fields share the platform floating ActionMode with Compose's
- * [AndroidTextToolbar], but Compose's default menu item ids (0, 1, 2, ...) are not the
- * framework's [android.R.id.copy]/[android.R.id.paste]/... ids. On current Android releases
- * that floating menu can show Paste yet fail to execute it. Provide the dialog's own
- * ActionMode callback with the framework ids while keeping Compose's clipboard callbacks.
+ * Compose Dialog text fields share the platform floating ActionMode with Compose's
+ * [androidx.compose.ui.platform.AndroidTextToolbar], whose menu item ids (0, 1, 2, ...) are not
+ * Android's framework ids and can fail to execute Paste on current Android releases. Modal
+ * dialogs here use an in-composition selection menu, keeping the dialog window focused so
+ * Compose's clipboard callbacks run directly.
  */
-private class DialogActionModeToolbar(
-    private val view: View,
-    private val fallback: TextToolbar,
-) : TextToolbar {
-    private var mode: ActionMode? = null
-    private var anchor = Rect.Zero
-    private var copy: (() -> Unit)? = null
-    private var paste: (() -> Unit)? = null
-    private var cut: (() -> Unit)? = null
-    private var selectAll: (() -> Unit)? = null
+private class ComposeSelectionTextToolbar : TextToolbar {
+    var menu by mutableStateOf<SelectionMenuSpec?>(null)
+    private var onCopy: (() -> Unit)? = null
+    private var onPaste: (() -> Unit)? = null
+    private var onCut: (() -> Unit)? = null
+    private var onSelectAll: (() -> Unit)? = null
 
     override val status: TextToolbarStatus
-        get() = if (mode != null) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
+        get() = if (menu != null) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
 
     override fun showMenu(
         rect: Rect,
@@ -42,78 +71,125 @@ private class DialogActionModeToolbar(
         onCutRequested: (() -> Unit)?,
         onSelectAllRequested: (() -> Unit)?,
     ) {
-        anchor = rect
-        copy = onCopyRequested
-        paste = onPasteRequested
-        cut = onCutRequested
-        selectAll = onSelectAllRequested
-        if (mode != null) {
-            mode?.invalidate()
-            mode?.invalidateContentRect()
-            return
+        onCopy = onCopyRequested
+        onPaste = onPasteRequested
+        onCut = onCutRequested
+        onSelectAll = onSelectAllRequested
+        // CoreTextField calls showMenu from composition while a selection toolbar is active.
+        // Ignore subsequent calls while the menu is already shown so the menu doesn't get
+        // recreated or invalidated by its own recomposition.
+        if (menu != null) return
+        val spec = if (onCopyRequested == null && onPasteRequested == null &&
+            onCutRequested == null && onSelectAllRequested == null) {
+            null
+        } else {
+            SelectionMenuSpec(
+                rect = rect,
+                copy = onCopyRequested != null,
+                paste = onPasteRequested != null,
+                cut = onCutRequested != null,
+                selectAll = onSelectAllRequested != null,
+            )
         }
-        mode = if (view.isAttachedToWindow) {
-            view.startActionMode(callback, ActionMode.TYPE_FLOATING)
-        } else null
+        if (spec != menu) menu = spec
+    }
+
+    fun runCopy() = runAction(onCopy)
+    fun runPaste() = runAction(onPaste)
+    fun runCut() = runAction(onCut)
+    fun runSelectAll() = runAction(onSelectAll)
+
+    private fun runAction(action: (() -> Unit)?) {
+        hide()
+        action?.invoke()
     }
 
     override fun hide() {
-        val active = mode
-        mode = null
-        active?.finish()
-        clearActions()
-    }
-
-    private fun clearActions() {
-        copy = null
-        paste = null
-        cut = null
-        selectAll = null
-    }
-
-    private val callback = object : ActionMode.Callback2() {
-        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean = populate(menu)
-        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = populate(menu)
-        override fun onGetContentRect(mode: ActionMode, view: View, outRect: android.graphics.Rect) {
-            outRect.set(anchor.left.toInt(), anchor.top.toInt(), anchor.right.toInt(), anchor.bottom.toInt())
-        }
-        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-            val action = when (item.itemId) {
-                android.R.id.copy -> copy
-                android.R.id.paste -> paste
-                android.R.id.cut -> cut
-                android.R.id.selectAll -> selectAll
-                else -> return false
-            }
-            mode.finish()
-            action?.invoke()
-            return true
-        }
-        override fun onDestroyActionMode(mode: ActionMode) {
-            this@DialogActionModeToolbar.mode = null
-            clearActions()
-        }
-    }
-
-    private fun populate(menu: Menu): Boolean {
-        menu.clear()
-        copy?.let { add(menu, android.R.id.copy, 0, android.R.string.copy) }
-        paste?.let { add(menu, android.R.id.paste, 1, android.R.string.paste) }
-        cut?.let { add(menu, android.R.id.cut, 2, android.R.string.cut) }
-        selectAll?.let { add(menu, android.R.id.selectAll, 3, android.R.string.selectAll) }
-        return true
-    }
-
-    private fun add(menu: Menu, id: Int, order: Int, titleRes: Int) {
-        menu.add(0, id, order, titleRes).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        menu = null
+        onCopy = null
+        onPaste = null
+        onCut = null
+        onSelectAll = null
     }
 }
 
 @Composable
 internal fun ProvideRivetTextToolbar(content: @Composable () -> Unit) {
-    val view = LocalView.current
-    val fallback = LocalTextToolbar.current
-    val toolbar = remember(view, fallback) { DialogActionModeToolbar(view, fallback) }
+    val toolbar = remember { ComposeSelectionTextToolbar() }
+    // A modal dialog owns input while shown; make its selection state independent of the
+    // host window's focus propagation.
+    val windowInfo = remember {
+        object : WindowInfo {
+            override val isWindowFocused: Boolean = true
+        }
+    }
     DisposableEffect(toolbar) { onDispose { toolbar.hide() } }
-    CompositionLocalProvider(LocalTextToolbar provides toolbar, content = content)
+    CompositionLocalProvider(
+        LocalTextToolbar provides toolbar,
+        LocalWindowInfo provides windowInfo,
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            content()
+            toolbar.SelectionMenu()
+        }
+    }
+}
+
+@Composable
+private fun ComposeSelectionTextToolbar.SelectionMenu() {
+    val current = menu ?: return
+    val density = LocalDensity.current
+    val gap = with(density) { 6.dp.roundToPx() }
+    val margin = with(density) { 8.dp.roundToPx() }
+    var menuSize by remember { mutableStateOf(IntSize.Zero) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val maxWidth = constraints.maxWidth
+        val maxHeight = constraints.maxHeight
+        Box(Modifier.fillMaxSize().pointerInput(current.rect) {
+            detectTapGestures { hide() }
+        })
+        Surface(
+            modifier = Modifier
+                .onSizeChanged { menuSize = it }
+                .offset {
+                    val width = menuSize.width
+                    val height = menuSize.height
+                    val maxX = (maxWidth - width - margin).coerceAtLeast(margin)
+                    val x = current.rect.left.roundToInt().coerceIn(margin, maxX)
+                    val below = current.rect.bottom.roundToInt() + gap
+                    val above = current.rect.top.roundToInt() - gap - height
+                    val maxY = (maxHeight - height - margin).coerceAtLeast(margin)
+                    val y = (if (below + height <= maxHeight - margin) below else above)
+                        .coerceIn(margin, maxY)
+                    IntOffset(x, y)
+                },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier.height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (current.copy) SelectionAction(stringResource(AndroidR.string.copy), ::runCopy)
+                if (current.paste) SelectionAction(stringResource(AndroidR.string.paste), ::runPaste)
+                if (current.cut) SelectionAction(stringResource(AndroidR.string.cut), ::runCut)
+                if (current.selectAll) SelectionAction(stringResource(AndroidR.string.selectAll), ::runSelectAll)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionAction(label: String, action: () -> Unit) {
+    TextButton(
+        onClick = action,
+        modifier = Modifier.height(48.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+    }
 }
