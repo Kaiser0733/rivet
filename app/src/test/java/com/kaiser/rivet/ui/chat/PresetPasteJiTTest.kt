@@ -4,13 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
@@ -61,7 +62,7 @@ class PresetPasteJiTTest {
 
     private fun pasteInto(label: String) {
         val field = compose.onNode(hasSetTextAction() and hasText(label))
-        field.performSemanticsAction(SemanticsActions.OnLongClick)
+        field.performTouchInput { longClick() }
         compose.waitForIdle()
         field.assertIsFocused()
         compose.waitForIdle()
