@@ -46,6 +46,18 @@ class ReaderChunkAnchorsJiTTest {
             assertEquals(reference(crlf, "title", size, true),
                 ReaderExtractor.chunk(crlf, "title", size, true))
         }
+        val normal = buildString {
+            append("# Title\n")
+            append("first paragraph\n")
+            append("## Section two\n")
+            append("text ".repeat(400)).append('\n')
+            append("### A heading with words ".repeat(30)).append('\n')
+            append("tail\nend without newline")
+        }
+        for (size in listOf(1, 7, 23, 97, 511, 12_000)) {
+            assertEquals(reference(normal, "page title", size, false),
+                ReaderExtractor.chunk(normal, "page title", size, false))
+        }
     }
 
     @Test fun chunkingCostDoesNotGrowWithTheScannedPrefix() {

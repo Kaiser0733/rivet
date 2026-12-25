@@ -31,6 +31,7 @@ object ReaderExtractor {
     private const val MIN_TEXT = 240
     private val OPACITY_ZERO_REGEX = Regex("""(?:^|;)opacity:0(?:\.0+)?(?:;|$)""")
     private val LINE_HEADING = Regex("^#{1,6}\\s+(.+)$")
+    private val PREFIX_HEADING = Regex("(?m)^(#{1,6})\\s+(.+)$")
     private val BLOCK_TAGS = setOf("p", "div", "section", "article", "main", "ul", "ol",
         "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "br", "li")
     private val TABLE_BLOCKS = setOf("table", "tr", "td", "th", "caption", "figcaption")
@@ -88,6 +89,7 @@ object ReaderExtractor {
 
     fun chunk(text: String, title: String = "", size: Int = CHUNK_CHARS, source: Boolean = false): List<ReaderChunk> {
         if (!source && text.isBlank()) return emptyList()
+        if (hasPrefixHeading(text)) return chunkSlow(text, title, size)
         val total = ((text.length + size - 1) / size).coerceAtLeast(1)
         val chunks = ArrayList<ReaderChunk>(total)
         var lineStart = 0
@@ -110,6 +112,41 @@ object ReaderExtractor {
             chunks += ReaderChunk(index, total, current, text.substring(start, end))
         }
         return chunks
+    }
+
+    // A line of only hashes can make the prefix regex span the following line. Keep that
+    // old behaviour for those rare pages instead of teaching the fast path the quirk.
+    private fun hasPrefixHeading(text: String): Boolean {
+        var start = 0
+        while (start < text.length) {
+            val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+            var at = start
+            var hashes = 0
+            while (at < end && text[at] == '#' && hashes < 7) {
+                hashes++
+                at++
+            }
+            if (hashes in 1..6) {
+                var rest = at
+                while (rest < end && text[rest].isWhitespace()) rest++
+                if (rest == end) return true
+            }
+            if (end == text.length) break
+            start = end + 1
+        }
+        return false
+    }
+
+    private fun chunkSlow(text: String, title: String, size: Int): List<ReaderChunk> {
+        val total = ((text.length + size - 1) / size).coerceAtLeast(1)
+        return (0 until total).map { index ->
+            val start = index * size
+            val end = (start + size).coerceAtMost(text.length)
+            val before = text.take(start)
+            val anchor = PREFIX_HEADING.findAll(before).lastOrNull()?.groupValues?.get(2)?.trim()
+                .orEmpty().ifBlank { title }
+            ReaderChunk(index, total, anchor, text.substring(start, end))
+        }
     }
 
     private fun removeHidden(doc: org.jsoup.nodes.Document) {
