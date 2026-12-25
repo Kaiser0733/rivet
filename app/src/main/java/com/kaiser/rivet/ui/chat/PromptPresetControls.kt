@@ -133,15 +133,17 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
     Dialog(onDismissRequest = ::back, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Box(Modifier.fillMaxSize().clickable(onClickLabel = "Back", onClick = ::back))
-            Surface(Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 420.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                when {
-                    editing != null -> PresetEditor(editing?.preset, library, saving, { saving = it }, onDone = { editing = null })
-                    managing -> PresetManager(custom, onEdit = { editing = PresetEdit(it) }, onDone = { managing = false })
-                    else -> PresetPicker(selected, custom, problem, writing, ::change, onManage = { managing = true })
+        ProvideRivetTextToolbar {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().clickable(onClickLabel = "Back", onClick = ::back))
+                Surface(Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 420.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    when {
+                        editing != null -> PresetEditor(editing?.preset, library, saving, { saving = it }, onDone = { editing = null })
+                        managing -> PresetManager(custom, onEdit = { editing = PresetEdit(it) }, onDone = { managing = false })
+                        else -> PresetPicker(selected, custom, problem, writing, ::change, onManage = { managing = true })
+                    }
                 }
             }
         }

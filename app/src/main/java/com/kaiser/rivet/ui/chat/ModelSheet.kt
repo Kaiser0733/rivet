@@ -125,108 +125,110 @@ fun ModelSheet(
         BackHandler(onBack = back)
         val panelFocus = remember { FocusRequester() }
         LaunchedEffect(Unit) { panelFocus.requestFocus() }
-        Box(Modifier.fillMaxSize().dismissOnEscape(dismiss = back)) {
-            // Outside tap dismisses, like the retired sheet's scrim.
-            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDismiss() } })
-            Column(
-                Modifier.align(Alignment.BottomStart)
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 96.dp)
-                    .widthIn(max = 320.dp)
-                    .fillMaxWidth().focusRequester(panelFocus).focusable()
-                    .shadow(10.dp, cardShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, cardShape)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
-                    // Taps on the card's own padding must not reach the dismiss layer.
-                    .pointerInput(Unit) { detectTapGestures { } }
-                    .padding(vertical = 6.dp),
-            ) {
-                when (pane) {
-                    PickerPane.Root -> {
-                        PopoverRow(
-                            label = stringResource(R.string.provider_model_label),
-                            value = current?.let { displaySafeText(displayModelName(it.model)) } ?: "Choose a model",
-                            onClick = { pane = PickerPane.Model },
-                        )
-                        // Same rule as the selector label: one offered level means the
-                        // choice cannot change anything, so the row is not shown.
-                        if (current != null && reasoningOptions.size > 1) {
+        ProvideRivetTextToolbar {
+            Box(Modifier.fillMaxSize().dismissOnEscape(dismiss = back)) {
+                // Outside tap dismisses, like the retired sheet's scrim.
+                Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDismiss() } })
+                Column(
+                    Modifier.align(Alignment.BottomStart)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 96.dp)
+                        .widthIn(max = 320.dp)
+                        .fillMaxWidth().focusRequester(panelFocus).focusable()
+                        .shadow(10.dp, cardShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, cardShape)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
+                        // Taps on the card's own padding must not reach the dismiss layer.
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(vertical = 6.dp),
+                ) {
+                    when (pane) {
+                        PickerPane.Root -> {
                             PopoverRow(
-                                label = stringResource(R.string.provider_reasoning_label),
-                                value = stringResource(current.reasoning.labelRes()),
-                                onClick = { pane = PickerPane.Effort },
+                                label = stringResource(R.string.provider_model_label),
+                                value = current?.let { displaySafeText(displayModelName(it.model)) } ?: "Choose a model",
+                                onClick = { pane = PickerPane.Model },
                             )
-                        }
-                    }
-
-                    PickerPane.Model -> {
-                        PaneHeader(stringResource(R.string.provider_model_label)) {
-                            pane = PickerPane.Root
-                        }
-                        if (query.isNotEmpty() || groups.sumOf { it.second.size } > 5) {
-                            OutlinedTextField(value = query, onValueChange = { query = it },
-                                placeholder = { Text(stringResource(R.string.provider_search_models)) },
-                                singleLine = true, shape = RoundedCornerShape(8.dp),
-                                textStyle = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
-                        }
-                        if (groups.any { it.first.id != activeId }) {
-                            Text("Sending or compacting shares chat history with the selected provider.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                        }
-                        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 300.dp)) {
-                            if (groups.isEmpty()) item {
-                                Text(if (query.isBlank()) "No chat models selected."
-                                    else stringResource(R.string.provider_models_no_match),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(12.dp))
-                            }
-                            groups.forEach { (config, models) ->
-                                val searching = query.isNotBlank()
-                                val expanded = if (searching) config.id !in searchFolded else config.id in expandedProviders
-                                item(key = "group-${config.id}") {
-                                    ProviderGroup(displaySafeText(config.name), models.size, expanded) {
-                                        if (searching) searchFolded = searchFolded.toggle(config.id)
-                                        else expandedProviders = expandedProviders.toggle(config.id)
-                                    }
-                                }
-                                if (expanded) items(models, key = { "model-${config.id.length}:${config.id}${it.id}" }) { model ->
-                                    ModelOptionRow(
-                                        title = displaySafeText(model.label.ifBlank { model.id }),
-                                        subtitle = displaySafeText(model.id),
-                                        selected = current != null && config.id == current.id && current.model == model.id,
-                                    ) {
-                                        onModelSelected(SessionModelSelection(config.id, model.id))
-                                        onDismiss()
-                                    }
-                                }
+                            // Same rule as the selector label: one offered level means the
+                            // choice cannot change anything, so the row is not shown.
+                            if (current != null && reasoningOptions.size > 1) {
+                                PopoverRow(
+                                    label = stringResource(R.string.provider_reasoning_label),
+                                    value = stringResource(current.reasoning.labelRes()),
+                                    onClick = { pane = PickerPane.Effort },
+                                )
                             }
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        ManageProvidersRow { onManageProviders() }
-                    }
 
-                    PickerPane.Effort -> {
-                        PaneHeader(stringResource(R.string.provider_reasoning_label)) {
-                            pane = PickerPane.Root
-                        }
-                        Column(Modifier.verticalScroll(rememberScrollState())) {
-                            reasoningOptions.forEach { level ->
-                                SelectableRow(
-                                    title = stringResource(level.labelRes()),
-                                    selected = (selectionMotion ?: current?.reasoning) == level,
-                                    signal = {
-                                        if (selectionMotion == level && !instant) {
-                                            ReasoningSignal(level, signalProgress.value, Modifier.matchParentSize())
+                        PickerPane.Model -> {
+                            PaneHeader(stringResource(R.string.provider_model_label)) {
+                                pane = PickerPane.Root
+                            }
+                            if (query.isNotEmpty() || groups.sumOf { it.second.size } > 5) {
+                                OutlinedTextField(value = query, onValueChange = { query = it },
+                                    placeholder = { Text(stringResource(R.string.provider_search_models)) },
+                                    singleLine = true, shape = RoundedCornerShape(8.dp),
+                                    textStyle = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+                            }
+                            if (groups.any { it.first.id != activeId }) {
+                                Text("Sending or compacting shares chat history with the selected provider.",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                            }
+                            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 300.dp)) {
+                                if (groups.isEmpty()) item {
+                                    Text(if (query.isBlank()) "No chat models selected."
+                                        else stringResource(R.string.provider_models_no_match),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(12.dp))
+                                }
+                                groups.forEach { (config, models) ->
+                                    val searching = query.isNotBlank()
+                                    val expanded = if (searching) config.id !in searchFolded else config.id in expandedProviders
+                                    item(key = "group-${config.id}") {
+                                        ProviderGroup(displaySafeText(config.name), models.size, expanded) {
+                                            if (searching) searchFolded = searchFolded.toggle(config.id)
+                                            else expandedProviders = expandedProviders.toggle(config.id)
                                         }
-                                    },
-                                ) {
-                                    if (selectionMotion == null && current != null) {
-                                        providersViewModel.setChatReasoning(current, level)
-                                        if (instant || effortGraduations(level) == 0) onDismiss()
-                                        else selectionMotion = level
+                                    }
+                                    if (expanded) items(models, key = { "model-${config.id.length}:${config.id}${it.id}" }) { model ->
+                                        ModelOptionRow(
+                                            title = displaySafeText(model.label.ifBlank { model.id }),
+                                            subtitle = displaySafeText(model.id),
+                                            selected = current != null && config.id == current.id && current.model == model.id,
+                                        ) {
+                                            onModelSelected(SessionModelSelection(config.id, model.id))
+                                            onDismiss()
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            ManageProvidersRow { onManageProviders() }
+                        }
+
+                        PickerPane.Effort -> {
+                            PaneHeader(stringResource(R.string.provider_reasoning_label)) {
+                                pane = PickerPane.Root
+                            }
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                reasoningOptions.forEach { level ->
+                                    SelectableRow(
+                                        title = stringResource(level.labelRes()),
+                                        selected = (selectionMotion ?: current?.reasoning) == level,
+                                        signal = {
+                                            if (selectionMotion == level && !instant) {
+                                                ReasoningSignal(level, signalProgress.value, Modifier.matchParentSize())
+                                            }
+                                        },
+                                    ) {
+                                        if (selectionMotion == null && current != null) {
+                                            providersViewModel.setChatReasoning(current, level)
+                                            if (instant || effortGraduations(level) == 0) onDismiss()
+                                            else selectionMotion = level
+                                        }
                                     }
                                 }
                             }
