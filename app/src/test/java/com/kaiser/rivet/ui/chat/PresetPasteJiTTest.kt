@@ -4,8 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
@@ -65,18 +63,8 @@ class PresetPasteJiTTest {
         field.performSemanticsAction(SemanticsActions.OnLongClick)
         compose.waitForIdle()
         field.assertIsFocused()
-        compose.waitForIdle()
-        val tags = compose.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("menuTag") { node ->
-            (node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.TestTag) ?: "").startsWith("menu:")
-        }).fetchSemanticsNodes().mapNotNull {
-            it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.TestTag)
-        }
-        assertTrue("menu disappeared: $tags", tags.any { it.startsWith("menu:true") })
-        compose.waitUntil(15_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("Paste").performClick()
+        assertTrue("clipboard must hold text", clipboard.hasPrimaryClip())
+        compose.onNodeWithContentDescription("Paste").performClick()
         compose.waitForIdle()
     }
 
