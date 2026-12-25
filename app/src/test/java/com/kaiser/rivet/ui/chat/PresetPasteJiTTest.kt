@@ -4,9 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
@@ -31,6 +32,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,12 +59,11 @@ class PresetPasteJiTTest {
     }
 
     private fun pasteInto(label: String) {
-        compose.onNode(hasSetTextAction() and hasText(label))
-            .performSemanticsAction(SemanticsActions.OnLongClick)
-        compose.waitUntil(15_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
-        }
+        val field = compose.onNode(hasSetTextAction() and hasText(label))
+        field.performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.waitForIdle()
+        field.assertIsFocused()
+        assertTrue("clipboard must hold text", clipboard.hasPrimaryClip())
         compose.onNodeWithText("Paste").performClick()
         compose.waitForIdle()
     }
@@ -75,6 +76,7 @@ class PresetPasteJiTTest {
         val name = "Pasted " + id.take(6)
         val prompt = "Use the pasted instructions."
         try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("preset", name))
             runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
             compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
             waitForText("Default")
@@ -86,7 +88,6 @@ class PresetPasteJiTTest {
             compose.onNode(hasSetTextAction() and hasText("Name")).assertIsDisplayed()
             compose.onNodeWithText("Save").assertIsNotEnabled()
 
-            clipboard.setPrimaryClip(ClipData.newPlainText("preset", name))
             pasteInto("Name")
             compose.onNode(hasSetTextAction() and hasText(name)).assertExists()
             compose.onNodeWithText("Save").assertIsNotEnabled()
@@ -107,7 +108,7 @@ class PresetPasteJiTTest {
             runBlocking { library.custom.first().find { it.name == name }?.let { library.remove(it.id, it.revision()) } }
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
-            Dispatchers.resetMain()
+            runCatching { Dispatchers.resetMain() }
         }
     }
 }
