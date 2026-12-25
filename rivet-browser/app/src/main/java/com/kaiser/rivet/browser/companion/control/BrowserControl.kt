@@ -81,10 +81,46 @@ internal class BrowserControl(val statusOnly: Boolean = false) {
 
     @Synchronized
     fun observe(value: BrowserPage?): Revocation? {
+        // Agent loads change documents under the UI fence; only private pages or an explicit take end the lease.
+        if (owner == Owner.AGENT) {
+            if (value != null) page = value
+            return if (value != null && value.privacy != PageClass.PUBLIC) revoke() else null
+        }
         page = value
         if (owner == Owner.USER || owner == Owner.OFF) return null
         return revoke()
     }
+
+    @Synchronized
+    fun currentPage(): BrowserPage? = page?.takeIf { binding != null && it.privacy == PageClass.PUBLIC }
+
+    @Synchronized
+    fun attachedChannel(): UUID? = binding
+
+    @Synchronized
+    fun currentLease(): BrowserLease? = lease?.takeIf {
+        owner == Owner.AGENT && !checkResult && binding != null && it.request.binding == binding
+    }
+
+    @Synchronized
+    fun startAgent(channel: UUID, task: BrowserTask, page: BrowserPage): BrowserLease? {
+        if (statusOnly || binding != channel || owner != Owner.USER || checkResult || paused != null) return null
+        if (page.privacy != PageClass.PUBLIC) return null
+        val observed = this.page
+        if (observed != null && observed.tab != page.tab) return null
+        this.page = page
+        val ticket = HandBack(channel, task, page)
+        paused = task
+        lastGrant = ticket
+        proposal = null
+        owner = Owner.AGENT
+        return BrowserLease(ticket).also { lease = it }
+    }
+
+    @Synchronized
+    fun ownsLease(candidate: BrowserLease?): Boolean =
+        candidate != null && lease === candidate && owner == Owner.AGENT &&
+            binding == candidate.request.binding && !checkResult
 
     @Synchronized
     fun revoke(stop: Boolean = false, turnOff: Boolean = false): Revocation? {

@@ -9,7 +9,8 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-internal fun Parcel.fitsBrowserWire() = dataSize() <= BrowserWire.MAX_BYTES && !hasFileDescriptors()
+internal fun Parcel.fitsBrowserWire(maxBytes: Int = BrowserWire.MAX_BYTES) =
+    dataSize() <= maxBytes && !hasFileDescriptors()
 
 internal class BrowserInbox(private val disconnected: () -> Unit) : AutoCloseable {
     private val worker = ThreadPoolExecutor(
@@ -59,7 +60,7 @@ internal class BrowserStatusClient(
     }
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int) =
-        data.fitsBrowserWire() && super.onTransact(code, data, reply, flags)
+        data.fitsBrowserWire(BrowserWire.MAX_REPLY_BYTES) && super.onTransact(code, data, reply, flags)
 
     override fun connected(
         version: Int, features: Int, clientHi: Long, clientLo: Long, channelHi: Long, channelLo: Long
