@@ -7,6 +7,7 @@ import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -57,8 +58,13 @@ class PresetPasteJiTTest {
     }
 
     private fun pasteInto(label: String) {
-        compose.onNode(hasSetTextAction() and hasText(label))
-            .performSemanticsAction(SemanticsActions.OnLongClick)
+        val field = compose.onNode(hasSetTextAction() and hasText(label))
+        field.performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        field.assertIsFocused()
+        field.performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.waitForIdle()
+        field.assertIsFocused()
         compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
