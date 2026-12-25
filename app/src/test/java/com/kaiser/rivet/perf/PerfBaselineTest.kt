@@ -16,10 +16,15 @@ import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.SecretRedactor
+import com.kaiser.rivet.chat.ChatViewModel
+import com.kaiser.rivet.chat.ProviderRuntimeResult
+import com.kaiser.rivet.chat.ProviderRuntimeSource
+import com.kaiser.rivet.chat.SessionRunRegistry
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
+import com.kaiser.rivet.runtime.ToolchainStorage
 import com.kaiser.rivet.subagent.WorkerRecord
 import com.kaiser.rivet.subagent.WorkerSessionStore
 import com.kaiser.rivet.ui.chat.ChatPagingWindow
@@ -32,7 +37,14 @@ import com.kaiser.rivet.ui.chat.chatPagingKey
 import com.kaiser.rivet.ui.chat.foldTimelineEntries
 import com.kaiser.rivet.ui.chat.segmentTurnItems
 import com.kaiser.rivet.ui.chat.transcriptBodyRows
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -89,7 +101,7 @@ class PerfBaselineTest {
         return out
     }
 
-    @Test fun measureStorageStartupAndSwitching() = runBlocking {
+    @Test fun measureStorageStartupAndSwitching(): Unit = runBlocking<Unit> {
         val messages = transcript(100)
         val store = CodingSessions(app)
         val id = checkNotNull(store.create(null).id)
@@ -110,7 +122,46 @@ class PerfBaselineTest {
         println("PERF|storage.load_long_chat_alloc|bytes=$loadAllocation")
     }
 
-    @Test fun measureContextEstimateAndRedaction() {
+
+    @Test fun measureViewModelConstructionWithToolchain(): Unit = runBlocking<Unit> {
+        val root = File(app.filesDir, "toolchain")
+        fun seedFiles(count: Int) {
+            root.deleteRecursively()
+            if (count == 0) return
+            val dirs = 20
+            repeat(dirs) { directory ->
+                val folder = File(root, "site-packages/pkg$directory").apply { mkdirs() }
+                for (index in directory until count step dirs) {
+                    File(folder, "file$index.py").writeText("x".repeat(256))
+                }
+            }
+        }
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val views = mutableListOf<ChatViewModel>()
+        val registries = mutableListOf<SessionRunRegistry>()
+        fun construct(): ChatViewModel {
+            val registry = SessionRunRegistry(app)
+            registries += registry
+            return ChatViewModel(app, registry.sessions,
+                ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+                { _, _ -> error("No provider client in startup benchmark") },
+                runRegistry = registry).also { views += it }
+        }
+        try {
+            seedFiles(0)
+            bench("startup.viewmodel_no_toolchain", 5) { construct() }
+            seedFiles(5_000)
+            bench("startup.viewmodel_5000_toolchain_files", 5) { construct() }
+            bench("startup.toolchain_scan_5000_files", 5) { ToolchainStorage.usedBytes(root) }
+        } finally {
+            views.forEach { runBlocking { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() } }
+            registries.distinct().forEach { runBlocking { it.scope.coroutineContext[Job]?.cancelAndJoin() } }
+            Dispatchers.resetMain()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun measureContextEstimateAndRedaction(): Unit {
         val messages = transcript(100)
         val redactions = listOf("sk-test-secret-value-1234567890", "another-secret-token-value")
         val request = AgentRequest("model", messages, "system prompt ".repeat(100), ReasoningLevel.High,
@@ -126,7 +177,7 @@ class PerfBaselineTest {
         println("PERF|agent.serializedBytes_long_chat_alloc|bytes=$bytes")
     }
 
-    @Test fun measureTimelineProjection() {
+    @Test fun measureTimelineProjection(): Unit {
         val messages = transcript(100)
         val projection = AgentActivityProjection()
         fun render() {
@@ -152,7 +203,7 @@ class PerfBaselineTest {
         println("PERF|chat.timelinePipeline_long_chat_alloc|bytes=$bytes")
     }
 
-    @Test fun measureStreamingIncrementalPaths() {
+    @Test fun measureStreamingIncrementalPaths(): Unit {
         val text = buildString {
             repeat(300) { append("Paragraph $it with some words and a little code `x = $it`.\n\n") }
             append("```kotlin\n")
@@ -185,7 +236,7 @@ class PerfBaselineTest {
 
 
 
-    @Test fun measureCompactionValidationOnOpen() = runBlocking {
+    @Test fun measureCompactionValidationOnOpen(): Unit = runBlocking<Unit> {
         suspend fun prepare(turns: Int): String {
             val store = CodingSessions(app)
             val id = checkNotNull(store.create(null).id)
@@ -206,7 +257,7 @@ class PerfBaselineTest {
         bench("storage.open_compacted_1000_events", 5) { runBlocking { CodingSessions(app).load(large) } }
     }
 
-    @Test fun measureArchiveSearch() = runBlocking {
+    @Test fun measureArchiveSearch(): Unit = runBlocking<Unit> {
         val store = CodingSessions(app)
         val target = checkNotNull(store.create(null).id)
         store.save(listOf(
@@ -238,7 +289,7 @@ class PerfBaselineTest {
         bench("archive.search_16k", 5) { runBlocking { store.searchArchive(target, listOf("common")) } }
     }
 
-    @Test fun measureWorkerSave() = runBlocking {
+    @Test fun measureWorkerSave(): Unit = runBlocking<Unit> {
         val store = WorkerSessionStore(app)
         fun worker(id: String) = WorkerRecord(
             id = id, runId = "run-$id", parentSessionId = "session", workspaceId = null,
@@ -274,7 +325,7 @@ class PerfBaselineTest {
         }
     }
 
-    @Test fun measureAlarmRecovery() = runBlocking {
+    @Test fun measureAlarmRecovery(): Unit = runBlocking<Unit> {
         val sessions = CodingSessions(app)
         val scheduler = object : AlarmScheduler {
             override fun schedule(ticket: AlarmTicket, replace: Boolean) = true
@@ -295,7 +346,7 @@ class PerfBaselineTest {
         bench("alarm.reconcile_8_slots", 5) { runBlocking { AlarmStore(sessions, scheduler).reconcile() } }
     }
 
-    @Test fun measureBrowserCompanionJsonAndProbeScripts() {
+    @Test fun measureBrowserCompanionJsonAndProbeScripts(): Unit {
         val body = buildString {
             append("{\"entries\":[")
             repeat(1000) { index ->
