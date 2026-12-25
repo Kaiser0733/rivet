@@ -273,7 +273,7 @@ private const val LOAD_VALVE_NOTICE =
  * one starts only when no host arrives.
  */
 class BrowserSession(
-    private val app: Application,
+    internal val app: Application,
     private val models: LocalModelManager?,
 ) : ComponentCallbacks2 {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

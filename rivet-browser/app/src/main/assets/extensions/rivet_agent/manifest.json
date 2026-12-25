@@ -6,7 +6,7 @@
   "browser_specific_settings": {
     "gecko": { "id": "rivet-agent@kaiser.rivet" }
   },
-  "permissions": ["nativeMessaging", "tabs", "geckoViewAddons", "<all_urls>"],
+  "permissions": ["nativeMessaging", "tabs", "scripting", "geckoViewAddons", "<all_urls>"],
   "background": {
     "scripts": ["background.js"]
   }

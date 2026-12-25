@@ -44,7 +44,7 @@ internal class GeckoAgentBridge(private val main: Handler = Handler(Looper.getMa
         }
     }
 
-    fun eval(script: String, completed: (String?) -> Unit) {
+    fun eval(script: String, mainWorld: Boolean, completed: (String?) -> Unit) {
         val current = port
         if (current == null) {
             val item = Waiter(System.currentTimeMillis() + CONNECT_WAIT_MS, {})
@@ -53,7 +53,7 @@ internal class GeckoAgentBridge(private val main: Handler = Handler(Looper.getMa
                 if (port != null || System.currentTimeMillis() >= item.expiresAtMs) {
                     item.done = true
                     waiters.remove(item)
-                    if (port != null) eval(script, completed) else completed(null)
+                    if (port != null) eval(script, mainWorld, completed) else completed(null)
                 } else {
                     main.postDelayed(Runnable { tick() }, 200L)
                 }
@@ -70,7 +70,7 @@ internal class GeckoAgentBridge(private val main: Handler = Handler(Looper.getMa
         pending[id] = Pending(completed, timeout)
         main.postDelayed(timeout, EVAL_TIMEOUT_MS)
         runCatching {
-            current.postMessage(JSONObject().put("id", id).put("script", script))
+            current.postMessage(JSONObject().put("id", id).put("script", script).put("mainWorld", mainWorld))
         }.onFailure {
             pending.remove(id)?.let { main.removeCallbacks(it.timeout); it.result(null) }
         }

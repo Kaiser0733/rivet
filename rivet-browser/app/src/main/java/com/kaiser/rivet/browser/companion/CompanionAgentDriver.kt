@@ -102,7 +102,7 @@ internal class CompanionAgentDriver(
             "swipe" -> withGate(finish) { lease -> runSwipe(args, lease, finish) }
             "shot" -> withGate(finish) { lease -> runShot(args, lease, finish) }
             "reset" -> withGate(finish) { lease -> runReset(args, lease, finish) }
-            "close" -> {
+            "close" -> withGate(finish) {
                 browser.agentEndTask()
                 finish(DriverReply(true, body = JSONObject().put("closed", true).toString()))
             }
@@ -208,7 +208,7 @@ internal class CompanionAgentDriver(
 
     private fun deliverDom(lease: BrowserLease, finish: (DriverReply) -> Unit, send: (String) -> Unit) {
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
-        runner.evalJs(BrowserDomScripts.readDom()) { raw ->
+        runner.evalJs(BrowserDomScripts.readDom(), false) { raw ->
             if (!stillOwned(lease, finish)) return@evalJs
             if (raw == null) {
                 finish(DriverReply(true, body = statusJson().toString()))
@@ -253,7 +253,7 @@ internal class CompanionAgentDriver(
             return
         }
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
-        runner.evalJs(script) { raw ->
+        runner.evalJs(script, args.optBoolean("main_world", false)) { raw ->
             if (!stillOwned(lease, finish)) return@evalJs
             if (raw == null) finish(error("browser_eval_failed", "The page script didn't finish in Rivet Browser."))
             else finish(DriverReply(true, body = JSONObject().put("result", raw).toString()))
@@ -290,7 +290,7 @@ internal class CompanionAgentDriver(
         if (selector == null) {
             dispatch()
         } else {
-            runner.evalJs(BrowserDomScripts.focus(selector)) { raw ->
+            runner.evalJs(BrowserDomScripts.focus(selector), false) { raw ->
                 if (!stillOwned(lease, finish)) return@evalJs
                 val parsed = runCatching { JSONObject(raw ?: "{}") }.getOrNull()
                 when {

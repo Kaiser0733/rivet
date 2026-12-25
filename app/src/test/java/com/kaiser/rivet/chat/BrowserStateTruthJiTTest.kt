@@ -89,13 +89,15 @@ class BrowserStateTruthJiTTest {
         assertFalse("model must not be told Browser: unknown when app knows the mode", "Browser: unknown" in state)
     }
 
-    @Test fun companionSelectionTellsTheModelAgentBrowsingIsOffInThatMode() = runBlocking {
+    @Test fun companionSelectionAdvertisesSameToolsAndNamesTheMissingApp() = runBlocking {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val request = firstRequest(choice = "companion")
         val names = request.tools.map { it.name }.filter { it.startsWith("browser_") }
-        assertTrue("Rivet Browser is manual-only in this build; no agent browser tools: $names", names.isEmpty())
+        assertEquals(BrowserTools.definitions.map { it.name }, names)
         val state = stateText(request)
-        assertTrue(state, "Browser: agent off" in state)
+        assertTrue(state, "Browser: Rivet Browser selected but unavailable" in state)
+        assertTrue(state, "Install the matching Rivet Browser app first." in state)
         assertFalse("model must not be told Browser: unknown when app knows the mode", "Browser: unknown" in state)
+        assertFalse("model must not be told agent browsing is off for a companion selection", "Browser: agent off" in state)
     }
 }

@@ -50,8 +50,8 @@ class BrowserCompanionRunJiTTest {
         } finally { browser.close() }
     }
 
-    @Test fun absentCompanionDoesNotAdvertiseWebView() = turn(companion = true)
-    @Test fun staleBrowserCallGetsOneTypedRefusalAndNoWebViewResult() =
+    @Test fun absentCompanionStillAdvertisesBrowserTools() = turn(companion = true)
+    @Test fun companionToolCallNamesTheMissingAppAndNeverOpensWebView() =
         turn(companion = true, stale = true)
     @Test fun builtInIsStillDefault() = turn(companion = false)
 
@@ -88,12 +88,12 @@ class BrowserCompanionRunJiTTest {
             if (stale) {
                 val result = store.load(id).messages.flatMap { it.toolResults }.single()
                 assertTrue(result.content, result.error)
-                assertTrue(result.content, result.content.contains("browser_manual_only"))
+                assertTrue(result.content, result.content.contains("browser_companion_missing"))
                 assertFalse(vm.browser.state.value.rendererVisible)
             }
-            val names = requests.first().tools.map { it.name }.filter { it.startsWith("browser_") }
-            if (companion) assertTrue(names.toString(), names.isEmpty())
-            else assertEquals(BrowserTools.definitions.map { it.name }, names)
+            val advertised = requests.first().tools.filter { it.name.startsWith("browser_") }
+            assertEquals(BrowserTools.definitions.map { it.name }, advertised.map { it.name })
+            assertEquals(BrowserTools.definitions.map { it.parameters }, advertised.map { it.parameters })
         } finally {
             vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             vm.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()

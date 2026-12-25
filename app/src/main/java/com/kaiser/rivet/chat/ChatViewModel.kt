@@ -2325,8 +2325,9 @@ class ChatViewModel internal constructor(
         val hasWorkspace = workspaceId != null
         val phoneAccess = config.type != ProviderType.Local
         val archiveAvailable = !moved && sessions != null
-        val builtIn = browserRouter.current.value.builtIn
-        val tools = (if (builtIn) BrowserTools.definitions else emptyList()) +
+        val browserBackend = browserRouter.current.value.backend
+        val builtIn = browserBackend == BrowserBackend.BUILT_IN
+        val tools = (if (browserBackend != BrowserBackend.DISABLED) BrowserTools.definitions else emptyList()) +
             turnFileTools(hasWorkspace) +
             (if (phoneAccess) phoneTools(builtIn) else emptyList()) +
             (if (hasWorkspace) SubagentTools.definitions else emptyList()) +
@@ -3669,8 +3670,9 @@ class ChatViewModel internal constructor(
                     PROJECT_ACCESS_LOST_MESSAGE
                 } else null
                 val externalTurnId = UUID.randomUUID().toString()
-                val builtIn = browserRouter.current.value.builtIn
-                val runBrowser = if (!builtIn || chatOnly) null else turnSupport("browser setup") {
+                val browserBackend = browserRouter.current.value.backend
+                val builtIn = browserBackend == BrowserBackend.BUILT_IN
+                val runBrowser = if (chatOnly || browserBackend == BrowserBackend.DISABLED) null else turnSupport("browser setup") {
                     val browserProject = workspaceId ?: projectId.takeUnless { lostProject }
                     browserFor(browserProject).also { it.bindProject(browserProject ?: "unbound") }
                 }
@@ -3864,7 +3866,8 @@ class ChatViewModel internal constructor(
                     canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true,
                     unavailableToolCode = { name ->
                         when {
-                            !builtIn && (name.startsWith("browser_") || name == "open_url" || name == "phone_shot") ->
+                            browserBackend != BrowserBackend.COMPANION && !builtIn &&
+                                (name.startsWith("browser_") || name == "open_url" || name == "phone_shot") ->
                                 "browser_manual_only"
                             else -> "unknown_tool"
                         }
@@ -4171,15 +4174,48 @@ class ChatViewModel internal constructor(
                         return messages.drop(start)
                     }
                     val canOfferWorkers = subagentTools != null && composed.tools.any { it.name == SubagentTools.SPAWN_TOOL }
-                    fun runtimeContext(messages: List<AgentMessage>, configs: List<ProviderConfig>): List<AgentMessage> {
+                    fun pageLabel(raw: String): String? {
+                        val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return null
+                        val scheme = uri.scheme?.lowercase() ?: return null
+                        if (scheme != "http" && scheme != "https") return null
+                        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+                        val port = if (uri.port > 0) ":${uri.port}" else ""
+                        return "$scheme://$host$port${uri.rawPath.orEmpty().take(80)}"
+                    }
+                    suspend fun runtimeContext(messages: List<AgentMessage>, configs: List<ProviderConfig>): List<AgentMessage> {
                         val index = messages.indexOfLast { it.isHumanUserTurn }
                         val tail = if (index >= 0 && anchor != null && RunContext.anchor(messages[index]) == anchor)
                             messages.subList(index, messages.size) else emptyList()
-                        val browserAccess = when (browserRouter.current.value.backend) {
+                        val backend = browserRouter.current.value.backend
+                        var browserAccess = when (backend) {
                             BrowserBackend.BUILT_IN -> if (browserTools != null) RuntimeSnapshot.BrowserAccess.BuiltInAvailable
                                 else RuntimeSnapshot.BrowserAccess.BuiltInUnavailable
-                            BrowserBackend.COMPANION -> RuntimeSnapshot.BrowserAccess.CompanionManualOnly
                             BrowserBackend.DISABLED -> RuntimeSnapshot.BrowserAccess.Disabled
+                            BrowserBackend.COMPANION -> RuntimeSnapshot.BrowserAccess.CompanionUnavailable
+                        }
+                        var browserDetail: String? = null
+                        var browserOrigin: String? = null
+                        if (backend == BrowserBackend.COMPANION) {
+                            val link = BrowserRuntime.companionLink(getApplication<Application>())
+                            val linkState = turnSupport("companion status") { link.statusLink() } ?: link.linkState
+                            if (!linkState.available) {
+                                browserDetail = linkState.message
+                            } else {
+                                val status = link.snapshot()
+                                if (status?.optBoolean("alive", true) == false) {
+                                    browserDetail = "Rivet Browser is off. Open it from Rivet before agent tools run."
+                                } else {
+                                    browserAccess = RuntimeSnapshot.BrowserAccess.CompanionAvailable
+                                    browserDetail = when {
+                                        status == null -> "agent tools available"
+                                        status.optBoolean("private_page", false) -> "private tab; only the user can drive"
+                                        status.optBoolean("agent_driving", false) -> "agent driving"
+                                        status.optBoolean("paused", false) -> "user driving; hand back in Rivet Browser"
+                                        else -> "agent tools available"
+                                    }
+                                    browserOrigin = pageLabel(status?.optString("url").orEmpty())
+                                }
+                            }
                         }
                         val facts = RuntimeSnapshot.Facts(
                             project = if (workspaceId == null) null else owner.value.projectName ?: "the bound project",
@@ -4188,6 +4224,8 @@ class ChatViewModel internal constructor(
                             autonomy = turnAutonomy,
                             subagents = canOfferWorkers && SubagentContext.available(runPool, configs),
                             diagnostics = RuntimeDiagnostics.observations(tail, workspaceId),
+                            browserOrigin = browserOrigin,
+                            browserDetail = browserDetail,
                             browserAccess = browserAccess,
                         )
                         val live = RuntimeSnapshot.live(facts, tail, managedProcesses.activeForWorkspace(workspaceId),

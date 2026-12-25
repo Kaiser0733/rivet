@@ -111,7 +111,7 @@ class BrowserBinderTest {
             ShadowBinder.setCallingUid(12001)
             try {
                 service.connect(2, 1, 0, 1, sink)
-                service.connect(1, 3, 0, 2, sink)
+                service.connect(1, 4, 0, 2, sink)
                 service.connect(1, 1, 3, 4, sink)
             } finally {
                 ShadowBinder.setCallingUid(Process.myUid())

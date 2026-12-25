@@ -198,12 +198,12 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
 
     override fun result(code: Int, data: Intent?) = downloads.result(code, data)
 
-    override fun evalJs(script: String, completed: (String?) -> Unit) {
+    override fun evalJs(script: String, mainWorld: Boolean, completed: (String?) -> Unit) {
         if (pane == null || browser.notice == ManualBrowser.Notice.PRIVATE) {
             completed(null)
             return
         }
-        agentBridge.eval(script, completed)
+        agentBridge.eval(script, mainWorld, completed)
     }
 
     override fun keyEvent(keyCode: Int, metaState: Int, action: String, holdMs: Int, completed: (Boolean) -> Unit) {

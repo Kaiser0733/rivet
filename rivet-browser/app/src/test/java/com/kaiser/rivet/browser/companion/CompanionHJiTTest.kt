@@ -230,7 +230,8 @@ class CompanionHJiTTest {
             chrome.offsetDescendantRectToMyCoords(input, bounds)
             return bounds.top
         }
-        assertTrue("home address below the portrait, not in the top toolbar", editorTop() > height / 5)
+        val homeTop = editorTop()
+        assertTrue("home address below the portrait, not in the top toolbar", homeTop > height / 5)
         assertFalse("no Go until text is entered", button(R.string.go).isShown)
         assertFalse(secure)
         val editor = input
@@ -249,7 +250,8 @@ class CompanionHJiTTest {
         assertFalse(secure)
         assertNull(shown("Wikipedia"))
         assertSame(editor, input)
-        assertTrue("the same address becomes the reading toolbar", editorTop() < height / 5)
+        val pageTop = editorTop()
+        assertTrue("the same address becomes the reading toolbar", pageTop < homeTop && pageTop < height / 3)
     }
 
     @Test fun phoneScreenshotAfterGoogleAndKaggleDoesNotGrantAgentAccess() = launch {

@@ -36,7 +36,7 @@ class CompanionAgentDriveJiTTest {
         var autoReply = true
         var clearStorageCalls = 0
 
-        override fun evalJs(script: String, completed: (String?) -> Unit) {
+        override fun evalJs(script: String, mainWorld: Boolean, completed: (String?) -> Unit) {
             scripts.add(script)
             if (autoReply) completed(nextResult) else pending.add(script to completed)
         }
