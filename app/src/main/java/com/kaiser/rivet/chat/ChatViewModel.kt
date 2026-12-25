@@ -4510,7 +4510,8 @@ class ChatViewModel internal constructor(
                                 }
                             }
                             if (sessionId != null) {
-                                try { sessions?.recordUsage(sessionId, turnId, snapshot.config.id, snapshot.config.model,
+                                try { sessions?.recordUsageWithoutAnchor(sessionId, turnId,
+                                    snapshot.config.id, snapshot.config.model,
                                     response.usage, request.messages, request.system, request.tools,
                                     snapshot.config.baseUrl, snapshot.config.type, request.reasoning) }
                                 catch (e: CancellationException) { throw e

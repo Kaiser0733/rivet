@@ -1130,7 +1130,22 @@ internal class CodingSessions(
                             usage: AgentUsage?, requestMessages: List<AgentMessage>,
                             system: String, tools: List<AgentToolDefinition>,
                             endpoint: String, providerType: ProviderType?,
-                            reasoning: ReasoningLevel) {
+                            reasoning: ReasoningLevel) = recordUsageRow(sessionId, turnId, providerId, model,
+        usage, requestMessages, system, tools, endpoint, providerType, reasoning, keepAnchor = true)
+
+    /** The main chat estimates from the live request; nothing reads its stored anchor fields. */
+    internal suspend fun recordUsageWithoutAnchor(sessionId: String, turnId: String, providerId: String,
+                            model: String, usage: AgentUsage?, requestMessages: List<AgentMessage>,
+                            system: String, tools: List<AgentToolDefinition>,
+                            endpoint: String, providerType: ProviderType?,
+                            reasoning: ReasoningLevel) = recordUsageRow(sessionId, turnId, providerId, model,
+        usage, requestMessages, system, tools, endpoint, providerType, reasoning, keepAnchor = false)
+
+    private suspend fun recordUsageRow(sessionId: String, turnId: String, providerId: String, model: String,
+                            usage: AgentUsage?, requestMessages: List<AgentMessage>,
+                            system: String, tools: List<AgentToolDefinition>,
+                            endpoint: String, providerType: ProviderType?,
+                            reasoning: ReasoningLevel, keepAnchor: Boolean) {
         onDatabase { db ->
             val generation = db.rawQuery("SELECT active_generation FROM sessions WHERE id=?", arrayOf(sessionId)).use {
                 if (!it.moveToFirst()) throw IllegalArgumentException("Unknown session")
@@ -1150,12 +1165,14 @@ internal class CodingSessions(
                 put("reasoning_tokens", usage?.reasoningTokens)
                 put("total_tokens", usage?.totalTokens)
                 put("base_count", requestMessages.size)
-                put("base_prefix_hash", hashMessages(requestMessages))
-                if (contextInput != null && !turnId.startsWith("title-") && !turnId.startsWith("compaction-")) {
-                    put("base_estimated_tokens", ContextBudget.estimateRequestTokens(
-                        AgentRequest(model, requestMessages, system, reasoning, tools)))
+                if (keepAnchor) {
+                    put("base_prefix_hash", hashMessages(requestMessages))
+                    if (contextInput != null && !turnId.startsWith("title-") && !turnId.startsWith("compaction-")) {
+                        put("base_estimated_tokens", ContextBudget.estimateRequestTokens(
+                            AgentRequest(model, requestMessages, system, reasoning, tools)))
+                    }
+                    put("system_hash", requestEnvironmentHash(endpoint, system, tools, reasoning))
                 }
-                put("system_hash", requestEnvironmentHash(endpoint, system, tools, reasoning))
                 put("active_generation", generation)
                 put("created_at", System.currentTimeMillis())
             })
