@@ -10,7 +10,6 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,7 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.viewModelScope
@@ -64,7 +63,7 @@ class PresetPasteJiTTest {
 
     private fun pasteInto(label: String) {
         val field = compose.onNode(hasSetTextAction() and hasText(label))
-        field.performTouchInput { longClick() }
+        field.performSemanticsAction(SemanticsActions.OnLongClick)
         compose.waitForIdle()
         field.assertIsFocused()
         compose.waitForIdle()

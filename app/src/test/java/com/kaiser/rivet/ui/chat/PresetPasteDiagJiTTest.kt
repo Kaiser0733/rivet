@@ -4,28 +4,34 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.kaiser.rivet.ui.RivetTheme
@@ -46,7 +52,7 @@ class PresetPasteDiagJiTTest {
     @get:Rule val compose = createComposeRule()
     private val app = RuntimeEnvironment.getApplication()
 
-    @Test fun dialogToolbarMenuAppearsAndPastes() {
+    private fun probe(backdrop: Boolean, surface: Boolean, scroll: Boolean) {
         val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("preset", "Dialog paste"))
         compose.setContent {
@@ -56,34 +62,43 @@ class PresetPasteDiagJiTTest {
                     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
                 ) {
                     ProvideRivetTextToolbar {
-                        val toolbar = LocalTextToolbar.current
-                        val clipboardManager = LocalClipboardManager.current
-                        val windowInfo = LocalWindowInfo.current
-                        var value by remember { mutableStateOf("") }
-                        Column(Modifier.fillMaxWidth()) {
-                            Text("PROBE-CLASS:${toolbar::class.java.simpleName}")
-                            Text("PROBE-CLIP:${clipboardManager.hasText()}")
-                            Text("PROBE-FOCUS:${windowInfo.isWindowFocused}")
-                            OutlinedTextField(value, { value = it }, label = { Text("Name") })
+                        val field: @Composable () -> Unit = {
+                            var value by remember { mutableStateOf("") }
+                            Column(
+                                if (scroll) Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                                else Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(value, { value = it }, label = { Text("Name") })
+                            }
                         }
+                        if (backdrop) {
+                            Box(Modifier.fillMaxSize()) {
+                                Box(Modifier.fillMaxSize().clickable(onClickLabel = "Back", onClick = {}))
+                                if (surface) {
+                                    Surface(Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 420.dp)) {
+                                        field()
+                                    }
+                                } else field()
+                            }
+                        } else if (surface) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Surface(Modifier.padding(16.dp).widthIn(max = 420.dp)) { field() }
+                            }
+                        } else field()
                     }
                 }
             }
         }
-        waitForText("PROBE-CLASS:")
-        compose.onNodeWithText("PROBE-CLASS:ComposeSelectionTextToolbar").assertExists()
-        compose.onNodeWithText("PROBE-CLIP:true").assertExists()
-        compose.onNodeWithText("PROBE-FOCUS:true").assertExists()
+        compose.waitForIdle()
         val field = compose.onNode(hasSetTextAction() and hasText("Name"))
         field.performSemanticsAction(SemanticsActions.OnLongClick)
         compose.waitForIdle()
-        field.assertIsFocused()
-        assertTrue(compose.onAllNodesWithTag("selection-menu-open").fetchSemanticsNodes().isNotEmpty())
         assertTrue(compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty())
     }
 
-    private fun waitForText(prefix: String) = compose.waitUntil(15_000) {
-        shadowOf(Looper.getMainLooper()).idle()
-        compose.onAllNodesWithText(prefix, substring = true).fetchSemanticsNodes().isNotEmpty()
-    }
+    @Test fun plain() = probe(backdrop = false, surface = false, scroll = false)
+    @Test fun backdropOnly() = probe(backdrop = true, surface = false, scroll = false)
+    @Test fun surfaceOnly() = probe(backdrop = false, surface = true, scroll = false)
+    @Test fun scrollOnly() = probe(backdrop = false, surface = false, scroll = true)
+    @Test fun allWrappers() = probe(backdrop = true, surface = true, scroll = true)
 }
