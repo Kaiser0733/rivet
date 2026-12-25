@@ -338,10 +338,17 @@ internal class WorkerSessionStore internal constructor(
         updateTranscript {
             val worker = backend.getWorker(workerId)
                 ?: throw IllegalArgumentException("Unknown worker '$workerId'")
-            val active = activeRows(worker)
-            val count = active.size
-            val last = active.lastOrNull()
-            val secondLast = active.getOrNull(count - 2)
+            var count = backend.activeCount(workerId)
+            val tail = backend.activeTail(workerId, 2)
+            var last = tail.lastOrNull()
+            var secondLast = tail.getOrNull(tail.size - 2)
+            if (count > 0 && (messages.size < count || messages[count - 1] != last)) {
+                // Stored projections may predate the canonical writer; repair them before comparing.
+                val active = activeRows(worker)
+                count = active.size
+                last = active.lastOrNull()
+                secondLast = active.getOrNull(count - 2)
+            }
             val rows = canonicalAppend(messages, count, last)
             val retractEmpty = rows.size == count - 1 &&
                 last?.role == AgentRole.Assistant &&
@@ -365,7 +372,7 @@ internal class WorkerSessionStore internal constructor(
     suspend fun markInterrupted(workerId: String, interrupted: Boolean): Unit = withContext(Dispatchers.IO) {
         lock.withLock {
             if (!interrupted) {
-                val last = backend.getActiveMessages(workerId).lastOrNull()
+                val last = backend.activeTail(workerId, 1).lastOrNull()
                 if (InterruptedTurnRecovery.hasPendingToolCall(last)) return@withLock
             }
             backend.setInterrupted(workerId, interrupted, System.currentTimeMillis())
@@ -567,6 +574,9 @@ internal interface WorkerStoreBackend {
     fun listWorkersForRun(runId: String): List<WorkerRecord>
     fun listWorkersForSession(sessionId: String): List<WorkerRecord>
     fun getActiveMessages(workerId: String): List<AgentMessage>
+    fun activeCount(workerId: String): Int = getActiveMessages(workerId).size
+    fun activeTail(workerId: String, limit: Int): List<AgentMessage> =
+        getActiveMessages(workerId).takeLast(limit)
     fun getAllEvents(workerId: String): List<AgentMessage>
     fun getEventCount(workerId: String): Int
     fun appendMessages(
@@ -974,6 +984,23 @@ private class SqliteWorkerStoreBackend(context: Context) : WorkerStoreBackend {
                 }
             }
         }
+    }
+
+    override fun activeCount(workerId: String): Int {
+        val db = helper.writableDatabase
+        return db.rawQuery("SELECT COUNT(*) FROM worker_active WHERE worker_id=?",
+            arrayOf(workerId)).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
+    override fun activeTail(workerId: String, limit: Int): List<AgentMessage> {
+        if (limit <= 0) return emptyList()
+        val db = helper.writableDatabase
+        return db.rawQuery(
+            "SELECT payload FROM worker_active WHERE worker_id=? ORDER BY id DESC LIMIT ?",
+            arrayOf(workerId, limit.toString()),
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(WorkerStoreCodec.decodeMessage(cursor.getString(0))) }
+        }.asReversed()
     }
 
     override fun getAllEvents(workerId: String): List<AgentMessage> {
