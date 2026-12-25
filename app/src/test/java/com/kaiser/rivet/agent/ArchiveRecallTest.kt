@@ -29,6 +29,11 @@ class ArchiveRecallTest {
             ArchiveRecall.matchQueries(listOf("code word", "the number", "code word")))
     }
 
+    @Test fun bodyScopedPhrasesKeepTheSameTerms() {
+        assertEquals(listOf("body:code body:word", "body:number"),
+            ArchiveRecall.bodyMatchQueries(listOf("code word", "the number", "code word")))
+    }
+
     @Test fun theAnswerIsAnExactQuoteOrAnExplicitMiss() {
         val candidate = "The code word is monsoon-42 and the number is 5000."
         val hit = ArchiveWindow("You", 1, 0, ArchiveRecall.sentence("Hi. $candidate", listOf("code word")), emptyList())
