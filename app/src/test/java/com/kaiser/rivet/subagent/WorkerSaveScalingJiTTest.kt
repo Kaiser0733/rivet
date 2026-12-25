@@ -27,7 +27,8 @@ class WorkerSaveScalingJiTTest {
             store.saveWorker(worker(id))
             val messages = buildList {
                 repeat(count) { index ->
-                    add(AgentMessage.assistant("Answer $index " + "a".repeat(900)))
+                    add(AgentMessage.user("Worker question $index " + "w".repeat(120)))
+                    add(AgentMessage.assistant("Worker answer $index " + "a".repeat(500)))
                 }
             }.toMutableList()
             store.saveMessages(id, messages, interrupted = true)
@@ -36,7 +37,7 @@ class WorkerSaveScalingJiTTest {
         suspend fun appendTime(id: String, messages: MutableList<AgentMessage>, rounds: Int = 5): Long {
             val samples = LongArray(rounds)
             for (round in 0 until rounds) {
-                messages += AgentMessage.assistant("Follow-up $round " + "f".repeat(900))
+                messages += AgentMessage.assistant((if (id == "worker-small") "next small " else "next large ") + "f".repeat(300))
                 val start = System.nanoTime()
                 store.saveMessages(id, messages, interrupted = true)
                 samples[round] = System.nanoTime() - start
