@@ -1,6 +1,10 @@
 package com.kaiser.rivet.ui.chat
 
 import android.R as AndroidR
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -144,7 +148,7 @@ private fun InDialogTextToolbar.SelectionMenu(
     onCut: () -> Unit,
     onSelectAll: () -> Unit,
 ) {
-    val current = menu ?: return
+    val current = menu
     val density = LocalDensity.current
     val gap = with(density) { 6.dp.roundToPx() }
     val margin = with(density) { 8.dp.roundToPx() }
@@ -152,9 +156,18 @@ private fun InDialogTextToolbar.SelectionMenu(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val maxWidth = constraints.maxWidth
         val maxHeight = constraints.maxHeight
-        Box(Modifier.fillMaxSize().pointerInput(current.rect) {
-            detectTapGestures { hide() }
-        })
+        if (current != null) {
+            Box(Modifier.fillMaxSize().pointerInput(current.rect) {
+                detectTapGestures { hide() }
+            })
+        }
+        AnimatedVisibility(
+            visible = current != null,
+            enter = fadeIn(animationSpec = tween(120)),
+            exit = fadeOut(animationSpec = tween(120)),
+            modifier = if (current != null) Modifier else Modifier.fillMaxSize(),
+        ) {
+        val rect = current?.rect ?: return@AnimatedVisibility
         Surface(
             modifier = Modifier
                 .onSizeChanged { menuSize = it }
@@ -162,9 +175,9 @@ private fun InDialogTextToolbar.SelectionMenu(
                     val width = menuSize.width
                     val height = menuSize.height
                     val maxX = (maxWidth - width - margin).coerceAtLeast(margin)
-                    val x = current.rect.left.roundToInt().coerceIn(margin, maxX)
-                    val below = current.rect.bottom.roundToInt() + gap
-                    val above = current.rect.top.roundToInt() - gap - height
+                    val x = rect.left.roundToInt().coerceIn(margin, maxX)
+                    val below = rect.bottom.roundToInt() + gap
+                    val above = rect.top.roundToInt() - gap - height
                     val maxY = (maxHeight - height - margin).coerceAtLeast(margin)
                     val y = (if (below + height <= maxHeight - margin) below else above)
                         .coerceIn(margin, maxY)
@@ -186,6 +199,7 @@ private fun InDialogTextToolbar.SelectionMenu(
                 if (current.cut) SelectionAction(stringResource(AndroidR.string.cut), onCut)
                 if (current.selectAll) SelectionAction(stringResource(AndroidR.string.selectAll), onSelectAll)
             }
+        }
         }
     }
 }
