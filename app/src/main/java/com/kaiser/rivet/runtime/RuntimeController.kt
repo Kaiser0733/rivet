@@ -468,6 +468,8 @@ class RuntimeController(
     /** Plan §5 rule 14: the one plain terminal state sentence. */
     fun terminalStateLine(activeCount: Int): String = governor.stateLine(activeCount)
 
+    internal fun cachedTerminalStateLine(activeCount: Int): String = governor.cachedStateLine(activeCount)
+
     /** One interactive shell: the command environment plus a folder-only prompt. */
     internal suspend fun openTerminal(job: Job): TerminalLaunch {
         val active = currentMirror() ?: return TerminalLaunch(error = "workspace_unavailable")
