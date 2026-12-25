@@ -2,11 +2,14 @@ package com.kaiser.rivet.ui.chat
 
 import android.R as AndroidR
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -22,6 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -30,13 +35,8 @@ import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import kotlin.math.roundToInt
 
 private data class SelectionMenuSpec(
@@ -140,19 +140,28 @@ private fun ComposeSelectionTextToolbar.SelectionMenu() {
     val density = LocalDensity.current
     val gap = with(density) { 6.dp.roundToPx() }
     val margin = with(density) { 8.dp.roundToPx() }
-    val position = remember(current.rect, gap, margin) {
-        SelectionMenuPosition(current.rect, gap, margin)
-    }
-    Popup(
-        popupPositionProvider = position,
-        onDismissRequest = { hide() },
-        properties = PopupProperties(
-            focusable = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-        ),
-    ) {
+    var menuSize by remember { mutableStateOf(IntSize.Zero) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val maxWidth = constraints.maxWidth
+        val maxHeight = constraints.maxHeight
+        Box(Modifier.fillMaxSize().pointerInput(current.rect) {
+            detectTapGestures { hide() }
+        })
         Surface(
+            modifier = Modifier
+                .onSizeChanged { menuSize = it }
+                .offset {
+                    val width = menuSize.width
+                    val height = menuSize.height
+                    val maxX = (maxWidth - width - margin).coerceAtLeast(margin)
+                    val x = current.rect.left.roundToInt().coerceIn(margin, maxX)
+                    val below = current.rect.bottom.roundToInt() + gap
+                    val above = current.rect.top.roundToInt() - gap - height
+                    val maxY = (maxHeight - height - margin).coerceAtLeast(margin)
+                    val y = (if (below + height <= maxHeight - margin) below else above)
+                        .coerceIn(margin, maxY)
+                    IntOffset(x, y)
+                },
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -184,26 +193,3 @@ private fun SelectionAction(label: String, action: () -> Unit) {
     }
 }
 
-private class SelectionMenuPosition(
-    private val rect: Rect,
-    private val gap: Int,
-    private val margin: Int,
-) : PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize,
-    ): IntOffset {
-        val maxX = (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin)
-        val x = rect.left.roundToInt().coerceIn(margin, maxX)
-        val below = rect.bottom.roundToInt() + gap
-        val above = rect.top.roundToInt() - gap - popupContentSize.height
-        val y = if (below + popupContentSize.height <= windowSize.height - margin) {
-            below
-        } else {
-            above.coerceAtLeast(margin)
-        }
-        return IntOffset(x, y)
-    }
-}

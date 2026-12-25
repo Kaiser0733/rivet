@@ -59,9 +59,6 @@ class PresetPasteJiTTest {
 
     private fun pasteInto(label: String) {
         val field = compose.onNode(hasSetTextAction() and hasText(label))
-        field.performSemanticsAction(SemanticsActions.OnClick)
-        compose.waitForIdle()
-        field.assertIsFocused()
         field.performSemanticsAction(SemanticsActions.OnLongClick)
         compose.waitForIdle()
         field.assertIsFocused()
