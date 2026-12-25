@@ -72,8 +72,8 @@ class ArchiveSessionFilterJiTTest {
         println("PERF|archive.session_scale_ns|search4k=$smallSearch|search16k=$largeSearch" +
             "|history4k=$smallHistory|history16k=$largeHistory")
         assertTrue("Archive search grew with unrelated chats: $smallSearch -> $largeSearch",
-            largeSearch <= smallSearch * 5 / 2)
+            largeSearch <= smallSearch * 2)
         assertTrue("Archive history check grew with unrelated chats: $smallHistory -> $largeHistory",
-            largeHistory <= smallHistory * 5 / 2)
+            largeHistory <= smallHistory * 2)
     }
 }
