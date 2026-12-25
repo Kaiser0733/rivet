@@ -8,6 +8,7 @@ import com.kaiser.rivet.agent.AgentReasoning
 import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolResult
+import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.alarm.AlarmPermit
