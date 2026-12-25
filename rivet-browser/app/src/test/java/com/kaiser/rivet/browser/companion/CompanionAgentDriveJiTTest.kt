@@ -163,25 +163,19 @@ class CompanionAgentDriveJiTTest {
                 replies.offer(DriverReply(ok, code, body))
             }
         }
-        val endpoint = BrowserEndpoint(control, { true }, driverFactory = { channel ->
+        val endpoint = BrowserEndpoint(control, driverFactory = { channel ->
             CompanionAgentDriver(channel, control, browser, hooks)
-        }, drainRevocation = { ticket -> control.fenced(ticket); Unit })
+        }, drainRevocation = { ticket -> control.fenced(ticket) }, isRivet = { true })
         val service = IRivetBrowser.Stub.asInterface(Pipe(endpoint))
         try {
             ShadowBinder.setCallingUid(12001)
             service.connect(BrowserWire.VERSION, BrowserWire.FEATURES, 1L, 2L, callback)
             val channel = await(channels)
-            // Command before status confirmation never runs.
-            service.command(channel.mostSignificantBits, channel.leastSignificantBits, 1L, "status", "{}")
-            drainMain()
+            // A command on an unknown channel never runs; the real channel self-attaches on command.
+            service.command(999L, 888L, 1L, "status", "{}")
             Thread.sleep(100)
             drainMain()
             assertTrue(replies.isEmpty())
-
-            service.status(channel.mostSignificantBits, channel.leastSignificantBits, 1L)
-            Thread.sleep(100)
-            drainMain()
-            assertEquals(channel, control.attachedChannel())
 
             service.command(channel.mostSignificantBits, channel.leastSignificantBits, 1L, "status", "{}")
             val first = await(replies)

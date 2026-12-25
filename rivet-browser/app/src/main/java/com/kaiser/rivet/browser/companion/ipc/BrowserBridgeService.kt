@@ -33,11 +33,13 @@ class BrowserBridgeService : Service() {
         if (target.packageName != BROWSER || target.className != BRIDGE) return null
         val pair = BrowserPeerIdentity.onDevice(this) ?: return null
         val state = BrowserProcess.ensureState(this)
-        return BrowserEndpoint(BrowserProcess.control, { uid ->
-            checkPermission(PERMISSION, -1, uid) == PackageManager.PERMISSION_GRANTED &&
-                pair.accepts(uid, Process.myUid(), BROWSER)
-        }, driverFactory = { channel -> BrowserProcess.makeDriver(channel, state) },
-            drainRevocation = { ticket -> BrowserProcess.drainRevocation(ticket) }).also {
+        return BrowserEndpoint(BrowserProcess.control,
+            driverFactory = { channel -> BrowserProcess.makeDriver(channel, state) },
+            drainRevocation = { ticket -> BrowserProcess.drainRevocation(ticket) },
+            isRivet = { uid ->
+                checkPermission(PERMISSION, -1, uid) == PackageManager.PERMISSION_GRANTED &&
+                    pair.accepts(uid, Process.myUid(), BROWSER)
+            }).also {
             endpoints.add(it)
         }
     }
@@ -60,9 +62,9 @@ class BrowserBridgeService : Service() {
 
 internal class BrowserEndpoint(
     private val control: BrowserControl,
-    private val isRivet: (Int) -> Boolean,
     private val driverFactory: ((UUID) -> CompanionAgentDriver?)? = null,
     private val drainRevocation: ((Revocation) -> Unit)? = null,
+    private val isRivet: (Int) -> Boolean,
 ) : IRivetBrowser.Stub(), AutoCloseable {
     private val diagnostics = SafeBrowserDiagnostics()
     private val inbox = BrowserInbox { detach() }
@@ -131,10 +133,11 @@ internal class BrowserEndpoint(
             if (!isRivet(uid)) return@post reject()
             val accepted = synchronized(this) {
                 if (closed || events == null || UUID(channelHi, channelLo) != channel.id ||
-                    !confirmed || sequence <= lastCommandSequence) {
+                    sequence <= lastCommandSequence) {
                     diagnostics.record(Event.STALE_CALLBACK)
                     false
                 } else {
+                    if (!confirmed) confirmed = control.attach(channel.id)
                     lastCommandSequence = sequence
                     true
                 }

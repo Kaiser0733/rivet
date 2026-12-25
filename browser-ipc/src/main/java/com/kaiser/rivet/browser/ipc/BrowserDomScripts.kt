@@ -15,9 +15,12 @@ internal object BrowserDomScripts {
         """.trimIndent() else """
             const sel = ${JSONObject.quote(selector.orEmpty())}, text = ${JSONObject.quote(text.orEmpty())};
             const ref = /^#(\d+)$/.exec(sel);
-            const controls = document.querySelectorAll('$CONTROLS');
+            const controls = Array.from(document.querySelectorAll('$CONTROLS')).filter(node => {
+                const r = node.getBoundingClientRect();
+                return r.width || r.height;
+            });
             let el = ref ? controls[Number(ref[1])-1] : sel && document.querySelector(sel);
-            if (!el && text) el = Array.from(document.querySelectorAll('$CONTROLS')).find(node => {
+            if (!el && text) el = controls.find(node => {
                 const caption = ['submit','button','reset'].includes(node.type) ? node.value : '';
                 return (node.innerText || caption || node.getAttribute('aria-label') || '').toLowerCase()
                     .includes(text.toLowerCase());
@@ -86,11 +89,12 @@ internal object BrowserDomScripts {
             const clone = document.documentElement ? document.documentElement.cloneNode(true) : null;
             if (!clone) return JSON.stringify({url:location.href, title:document.title, html:'', refs:[]});
             clone.querySelectorAll('script,style,noscript,svg,template').forEach(n => n.remove());
-            const all = Array.from(document.querySelectorAll('$CONTROLS'));
+            const all = Array.from(document.querySelectorAll('$CONTROLS')).filter(node => {
+                const r = node.getBoundingClientRect();
+                return r.width || r.height;
+            });
             const refs = [];
             for (const node of all) {
-                const r = node.getBoundingClientRect();
-                if (!r.width && !r.height) continue;
                 const tag = node.tagName.toLowerCase();
                 const label = (node.innerText || node.value || node.getAttribute('aria-label') || node.name || tag).trim().slice(0, 80);
                 refs.push({label, tag});
@@ -102,6 +106,44 @@ internal object BrowserDomScripts {
             let body = JSON.stringify(out);
             if (body.length > 270000) { out.html = out.html.slice(0, 120000); body = JSON.stringify(out); }
             return body;
+        })()
+    """.trimIndent()
+
+    fun console(level: String, sinceId: Int, limit: Int, clear: Boolean): String = """
+        (() => {
+            try {
+              if (!window.__rivetConsole) {
+                window.__rivetConsole = [];
+                window.__rivetConsoleNext = 1;
+                for (const kind of ['error','warn','log']) {
+                  const orig = console[kind];
+                  console[kind] = function(...args) {
+                    try {
+                      window.__rivetConsole.push({id: window.__rivetConsoleNext++, level: kind,
+                        message: args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ').slice(0, 500),
+                        source: 'console', line: 0});
+                      if (window.__rivetConsole.length > 300) window.__rivetConsole.shift();
+                    } catch (_) {}
+                    return orig && orig.apply(console, args);
+                  };
+                }
+                window.addEventListener('error', e => {
+                  try {
+                    window.__rivetConsole.push({id: window.__rivetConsoleNext++, level: 'error',
+                      message: String(e.message || 'error').slice(0, 500), source: String(e.filename || ''), line: e.lineno || 0});
+                  } catch (_) {}
+                });
+              }
+              const buf = window.__rivetConsole;
+              const since = ${sinceId}, max = ${limit}, lvl = ${JSONObject.quote(level)}, clear = $clear;
+              const matches = buf.filter(e => e.id >= since && (lvl === 'all' || (lvl === 'warn' ? e.level === 'warn' : lvl === 'error' ? e.level === 'error' : e.level === 'log')));
+              const shown = matches.slice(0, max);
+              const out = {entries: shown, totalBuffered: buf.length, errorCount: buf.filter(e => e.level === 'error').length,
+                nextSinceId: shown.length ? shown[shown.length - 1].id : since,
+                truncated: matches.length > shown.length};
+              if (clear) window.__rivetConsole = buf.filter(e => e.id > out.nextSinceId);
+              return JSON.stringify(out);
+            } catch (e) { return JSON.stringify({entries: [], totalBuffered: 0, errorCount: 0, nextSinceId: 0, truncated: false}); }
         })()
     """.trimIndent()
 

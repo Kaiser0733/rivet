@@ -13,7 +13,9 @@ import com.kaiser.rivet.browser.ipc.BrowserDomScripts
 import org.json.JSONObject
 import java.util.UUID
 
-internal class DriverReply(val ok: Boolean, val code: String = "", val body: String = "{}")
+internal class DriverReply(val ok: Boolean, val code: String = "", val body: String = "{}") {
+    val userDriving get() = !ok && code == "browser_user_driving"
+}
 
 /**
  * Serial agent queue on the main thread. Take control and Stop work live outside the queue in
