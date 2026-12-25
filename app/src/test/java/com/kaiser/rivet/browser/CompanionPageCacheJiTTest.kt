@@ -22,17 +22,18 @@ class CompanionPageCacheJiTTest {
         val cache = CompanionPageCache()
         var fetches = 0
         val dom = page()
-        val first = cache.load("token", 1, dom.getString("url"), visibleOnly = true) {
-            fetches++
-            dom
-        }
-        val second = cache.load("token", 1, dom.getString("url"), visibleOnly = true) {
-            fetches++
-            page()
+        val reads = (0 until 5).map {
+            cache.load("token", 1, dom.getString("url"), visibleOnly = true) {
+                fetches++
+                dom
+            }
         }
         assertEquals(1, fetches)
-        assertSame(first.dom, second.dom)
-        assertSame(first.document, second.document)
+        reads.forEach {
+            assertSame(reads.first().dom, it.dom)
+            assertSame(reads.first().document, it.document)
+        }
+        val first = reads.first()
 
         val otherVariant = cache.load("token", 1, dom.getString("url"), visibleOnly = false) {
             fetches++
