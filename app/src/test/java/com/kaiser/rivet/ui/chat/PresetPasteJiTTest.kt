@@ -9,7 +9,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -19,6 +19,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
@@ -66,10 +68,12 @@ class PresetPasteJiTTest {
         compose.waitForIdle()
         field.assertIsFocused()
         compose.waitForIdle()
-        assertTrue("toolbar still closed", compose.onAllNodes(hasTestTag("selection-menu-closed")).fetchSemanticsNodes().isEmpty())
-        assertTrue("toolbar received no actions", compose.onAllNodes(hasTestTag("selection-menu-empty")).fetchSemanticsNodes().isEmpty())
-        assertTrue("menu state did not open",
-            compose.onAllNodes(hasTestTag("selection-menu-open")).fetchSemanticsNodes().isNotEmpty())
+        val tags = compose.onAllNodes(SemanticsMatcher("menuTag") { node ->
+            (node.config.getOrNull(SemanticsProperties.TestTag) ?: "").startsWith("selection-menu-")
+        }).fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
+        assertTrue("no showMenu call: $tags", tags.any { it.contains(":show=true") })
+        assertTrue("hide called after show: $tags", tags.none { it.contains(":hide=true") })
+        assertTrue("menu not open: $tags", tags.any { it.startsWith("selection-menu-open") })
         compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
@@ -100,7 +104,8 @@ class PresetPasteJiTTest {
             compose.onNodeWithText("PRESET-CLASS:ComposeSelectionTextToolbar").assertExists()
             compose.onNodeWithText("PRESET-CLIP:true").assertExists()
             compose.onNodeWithText("PRESET-FOCUS:true").assertExists()
-            compose.onNode(hasTestTag("selection-menu-closed")).assertExists()
+            compose.onNodeWithText("EDITOR-CLASS:ComposeSelectionTextToolbar").assertExists()
+            compose.onNodeWithText("EDITOR-FOCUS:true").assertExists()
 
             pasteInto("Name")
             compose.onNode(hasSetTextAction() and hasText(name)).assertExists()

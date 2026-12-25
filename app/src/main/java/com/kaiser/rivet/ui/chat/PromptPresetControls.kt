@@ -262,6 +262,10 @@ private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, sa
             Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.titleMedium)
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val editorToolbar = LocalTextToolbar.current
+            val editorWindow = LocalWindowInfo.current
+            Text("EDITOR-CLASS:${editorToolbar::class.java.simpleName}")
+            Text("EDITOR-FOCUS:${editorWindow.isWindowFocused}")
             Text("Only future picks change. Keep keys out: the model and its workers see these instructions.",
                 style = MaterialTheme.typography.bodySmall)
             problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }

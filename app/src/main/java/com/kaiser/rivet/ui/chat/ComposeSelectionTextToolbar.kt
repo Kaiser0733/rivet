@@ -61,6 +61,8 @@ private class ComposeSelectionTextToolbar : TextToolbar {
     // reopening the same menu does not invalidate composition in a loop.
     var menu by mutableStateOf<SelectionMenuSpec?>(null)
     var emptyShow by mutableStateOf(false)
+    var debugShowSeen by mutableStateOf(false)
+    var debugHideSeen by mutableStateOf(false)
     private var onCopy: (() -> Unit)? = null
     private var onPaste: (() -> Unit)? = null
     private var onCut: (() -> Unit)? = null
@@ -76,6 +78,7 @@ private class ComposeSelectionTextToolbar : TextToolbar {
         onCutRequested: (() -> Unit)?,
         onSelectAllRequested: (() -> Unit)?,
     ) {
+        if (!debugShowSeen) debugShowSeen = true
         onCopy = onCopyRequested
         onPaste = onPasteRequested
         onCut = onCutRequested
@@ -106,6 +109,7 @@ private class ComposeSelectionTextToolbar : TextToolbar {
     }
 
     override fun hide() {
+        if (!debugHideSeen) debugHideSeen = true
         menu = null
         emptyShow = false
         onCopy = null
@@ -135,7 +139,7 @@ internal fun ProvideRivetTextToolbar(content: @Composable () -> Unit) {
             toolbar.menu != null -> "selection-menu-open"
             toolbar.emptyShow -> "selection-menu-empty"
             else -> "selection-menu-closed"
-        }
+        } + ":show=${toolbar.debugShowSeen}:hide=${toolbar.debugHideSeen}"
         Box(Modifier.fillMaxSize().testTag(menuTag)) {
             content()
             toolbar.SelectionMenu()
