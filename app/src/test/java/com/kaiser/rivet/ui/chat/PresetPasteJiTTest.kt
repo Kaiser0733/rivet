@@ -64,7 +64,8 @@ class PresetPasteJiTTest {
         compose.waitForIdle()
         field.assertIsFocused()
         assertTrue("clipboard must hold text", clipboard.hasPrimaryClip())
-        compose.onNodeWithText("Paste").performClick()
+        compose.onNode(hasSetTextAction() and hasText(label))
+            .performSemanticsAction(SemanticsActions.PasteText)
         compose.waitForIdle()
     }
 
