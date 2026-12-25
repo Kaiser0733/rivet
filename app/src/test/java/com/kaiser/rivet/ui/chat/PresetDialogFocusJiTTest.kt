@@ -24,6 +24,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 
+/**
+ * Parent-red probe for dialog text-field focus. On parent 632b0ae9 a Compose modal Dialog's
+ * text field reports `isWindowFocused = false`, so CoreTextField's selection toolbar and
+ * handles are gated off in the dialog. The branch provides a focused WindowInfo for modal
+ * dialogs so long-press Paste completes.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], qualifiers = "w360dp-h720dp")
 @LooperMode(LooperMode.Mode.PAUSED)
@@ -31,24 +37,33 @@ class PresetDialogFocusJiTTest {
     @get:Rule val compose = createComposeRule()
 
     @Composable
-    private fun DialogField(wrap: Boolean) {
+    private fun DialogField() {
+        val apply: (@Composable () -> Unit) -> Unit = runCatching {
+            Class.forName("com.kaiser.rivet.ui.chat.ComposeSelectionTextToolbarKt")
+                .getDeclaredMethod("ProvideRivetTextToolbar", Function1::class.java, Int::class.javaPrimitiveType)
+                .let { method ->
+                    @Suppress("UNCHECKED_CAST")
+                    { content: @Composable () -> Unit ->
+                        method.invoke(null, content, 0)
+                    }
+                }
+        }.getOrElse { { content -> content() } }
         Dialog(
             onDismissRequest = {},
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
-            val content: @Composable () -> Unit = {
+            apply {
                 var value by remember { mutableStateOf("") }
                 Column(Modifier.fillMaxWidth()) {
                     Text("Window focused: ${LocalWindowInfo.current.isWindowFocused}")
                     OutlinedTextField(value, { value = it }, label = { Text("Name") })
                 }
             }
-            if (wrap) ProvideRivetTextToolbar(content) else content()
         }
     }
 
     @Test fun modalDialogTextFieldReportsWindowFocus() {
-        compose.setContent { RivetTheme { DialogField(wrap = true) } }
+        compose.setContent { RivetTheme { DialogField() } }
         compose.waitForIdle()
         compose.onNodeWithText("Window focused: true").assertIsDisplayed()
     }
