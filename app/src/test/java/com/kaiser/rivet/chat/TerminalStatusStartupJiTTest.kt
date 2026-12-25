@@ -35,20 +35,39 @@ class TerminalStatusStartupJiTTest {
         RandomAccessFile(file, "rw").use { it.setLength(1_100_000_000L) }
 
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        val registry = SessionRunRegistry(app)
-        val started = System.nanoTime()
-        val viewModel = ChatViewModel(app, registry.sessions,
-            ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
-            { _, _ -> error("No provider client in this test") },
-            runRegistry = registry)
-        val constructionMs = (System.nanoTime() - started) / 1_000_000.0
+        fun construct(): Pair<ChatViewModel, SessionRunRegistry> {
+            val registry = SessionRunRegistry(app)
+            val viewModel = ChatViewModel(app, registry.sessions,
+                ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+                { _, _ -> error("No provider client in this test") },
+                runRegistry = registry)
+            return viewModel to registry
+        }
+        suspend fun close(viewModel: ChatViewModel, registry: SessionRunRegistry) {
+            viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            registry.scope.coroutineContext[Job]?.cancelAndJoin()
+        }
         try {
-            // The tree walk belongs to the IO-backed refresh, not to construction on the main thread.
-            assertEquals("Terminal: ready", viewModel.terminalStatusLine.value)
-            println("PERF|startup.terminal_status_initial|construction_ms=$constructionMs")
+            repeat(2) {
+                val (viewModel, registry) = construct()
+                close(viewModel, registry)
+            }
+            val samples = LongArray(5)
+            repeat(5) { index ->
+                val registry = SessionRunRegistry(app)
+                val started = System.nanoTime()
+                val viewModel = ChatViewModel(app, registry.sessions,
+                    ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
+                    { _, _ -> error("No provider client in this test") },
+                    runRegistry = registry)
+                samples[index] = System.nanoTime() - started
+                // The tree walk belongs to the IO-backed refresh, not to construction on the main thread.
+                assertEquals("Terminal: ready", viewModel.terminalStatusLine.value)
+                close(viewModel, registry)
+            }
+            val medianMs = samples.sorted()[2] / 1_000_000.0
+            println("PERF|startup.terminal_status_initial|construction_ms=$medianMs")
         } finally {
-            runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
-            runBlocking { registry.scope.coroutineContext[Job]?.cancelAndJoin() }
             Dispatchers.resetMain()
             root.deleteRecursively()
         }
