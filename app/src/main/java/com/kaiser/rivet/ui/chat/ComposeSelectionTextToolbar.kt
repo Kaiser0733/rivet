@@ -63,6 +63,7 @@ private class ComposeSelectionTextToolbar : TextToolbar {
     var emptyShow by mutableStateOf(false)
     var debugShowSeen by mutableStateOf(false)
     var debugHideSeen by mutableStateOf(false)
+    var debugHideCaller by mutableStateOf("")
     private var onCopy: (() -> Unit)? = null
     private var onPaste: (() -> Unit)? = null
     private var onCut: (() -> Unit)? = null
@@ -109,7 +110,12 @@ private class ComposeSelectionTextToolbar : TextToolbar {
     }
 
     override fun hide() {
-        if (!debugHideSeen) debugHideSeen = true
+        if (!debugHideSeen) {
+            debugHideSeen = true
+            debugHideCaller = Throwable().stackTrace.take(12).joinToString("|") { frame ->
+                "${frame.className.substringAfterLast('.')}.${frame.methodName}"
+            }
+        }
         menu = null
         emptyShow = false
         onCopy = null
@@ -139,7 +145,7 @@ internal fun ProvideRivetTextToolbar(content: @Composable () -> Unit) {
             toolbar.menu != null -> "selection-menu-open"
             toolbar.emptyShow -> "selection-menu-empty"
             else -> "selection-menu-closed"
-        } + ":show=${toolbar.debugShowSeen}:hide=${toolbar.debugHideSeen}"
+        } + ":show=${toolbar.debugShowSeen}:hide=${toolbar.debugHideSeen}:caller=${toolbar.debugHideCaller}"
         Box(Modifier.fillMaxSize().testTag(menuTag)) {
             content()
             toolbar.SelectionMenu()

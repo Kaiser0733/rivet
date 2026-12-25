@@ -70,9 +70,18 @@ class PresetPasteJiTTest {
         val tags = compose.onAllNodes(SemanticsMatcher("menuTag") { node ->
             (node.config.getOrNull(SemanticsProperties.TestTag) ?: "").startsWith("selection-menu-")
         }).fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
-        assertTrue("no showMenu call: $tags", tags.any { it.contains(":show=true") })
-        assertTrue("hide called after show: $tags", tags.none { it.contains(":hide=true") })
-        assertTrue("menu not open: $tags", tags.any { it.startsWith("selection-menu-open") })
+        assertTrue("no showMenu call", tags.any { it.contains(":show=true") })
+        val caller = tags.joinToString("\n")
+        assertTrue("hidden by menu overlay", !caller.contains("SelectionMenu"))
+        assertTrue("hidden by action click", !caller.contains("runAction"))
+        assertTrue("hidden by SelectionToolbarAndHandles", !caller.contains("SelectionToolbarAndHandles"))
+        assertTrue("hidden by touch drag/start", !caller.contains("touchSelectionObserver"))
+        assertTrue("hidden by deselect", !caller.contains("deselect"))
+        assertTrue("hidden by focus/selection end", !caller.contains("exitSelectionMode"))
+        assertTrue("hidden by CoreTextField", !caller.contains("CoreTextFieldKt"))
+        assertTrue("hidden by dispose", !caller.contains("ProvideRivetTextToolbar"))
+        assertTrue("hide still called", tags.none { it.contains(":hide=true") })
+        assertTrue("menu not open", tags.any { it.startsWith("selection-menu-open") })
         compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
