@@ -9,7 +9,6 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,8 +17,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
@@ -67,21 +64,10 @@ class PresetPasteJiTTest {
         compose.waitForIdle()
         field.assertIsFocused()
         compose.waitForIdle()
-        val tags = compose.onAllNodes(SemanticsMatcher("menuTag") { node ->
-            (node.config.getOrNull(SemanticsProperties.TestTag) ?: "").startsWith("selection-menu-")
-        }).fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
-        assertTrue("no showMenu call", tags.any { it.contains(":show=true") })
-        val caller = tags.joinToString("\n")
-        assertTrue("hidden by menu overlay", !caller.contains("SelectionMenu"))
-        assertTrue("hidden by action click", !caller.contains("runAction"))
-        assertTrue("hidden by SelectionToolbarAndHandles", !caller.contains("SelectionToolbarAndHandles"))
-        assertTrue("hidden by touch drag/start", !caller.contains("touchSelectionObserver"))
-        assertTrue("hidden by deselect", !caller.contains("deselect"))
-        assertTrue("hidden by focus/selection end", !caller.contains("exitSelectionMode"))
-        assertTrue("hidden by CoreTextField", !caller.contains("CoreTextFieldKt"))
-        assertTrue("hidden by dispose", !caller.contains("ProvideRivetTextToolbar"))
-        assertTrue("hide still called", tags.none { it.contains(":hide=true") })
-        assertTrue("menu not open", tags.any { it.startsWith("selection-menu-open") })
+        compose.waitUntil(15_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
@@ -109,11 +95,6 @@ class PresetPasteJiTTest {
             compose.onNodeWithText("Add a preset").performClick()
             compose.onNode(hasSetTextAction() and hasText("Name")).assertIsDisplayed()
             compose.onNodeWithText("Save").assertIsNotEnabled()
-            compose.onNodeWithText("PRESET-CLASS:ComposeSelectionTextToolbar").assertExists()
-            compose.onNodeWithText("PRESET-CLIP:true").assertExists()
-            compose.onNodeWithText("PRESET-FOCUS:true").assertExists()
-            compose.onNodeWithText("EDITOR-CLASS:ComposeSelectionTextToolbar").assertExists()
-            compose.onNodeWithText("EDITOR-FOCUS:true").assertExists()
 
             pasteInto("Name")
             compose.onNode(hasSetTextAction() and hasText(name)).assertExists()

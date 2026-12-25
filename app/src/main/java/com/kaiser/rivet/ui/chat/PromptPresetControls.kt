@@ -35,10 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,12 +134,6 @@ internal fun PromptPresetControls(chat: ChatViewModel, sessionId: String?, busy:
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
         ProvideRivetTextToolbar {
-            val probeToolbar = LocalTextToolbar.current
-            val probeClipboard = LocalClipboardManager.current
-            val probeWindow = LocalWindowInfo.current
-            Text("PRESET-CLASS:${probeToolbar::class.java.simpleName}")
-            Text("PRESET-CLIP:${probeClipboard.hasText()}")
-            Text("PRESET-FOCUS:${probeWindow.isWindowFocused}")
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Box(Modifier.fillMaxSize().clickable(onClickLabel = "Back", onClick = ::back))
                 Surface(Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 420.dp),
@@ -262,10 +253,6 @@ private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, sa
             Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.titleMedium)
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val editorToolbar = LocalTextToolbar.current
-            val editorWindow = LocalWindowInfo.current
-            Text("EDITOR-CLASS:${editorToolbar::class.java.simpleName}")
-            Text("EDITOR-FOCUS:${editorWindow.isWindowFocused}")
             Text("Only future picks change. Keep keys out: the model and its workers see these instructions.",
                 style = MaterialTheme.typography.bodySmall)
             problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }

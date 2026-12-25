@@ -60,10 +60,6 @@ private class ComposeSelectionTextToolbar : TextToolbar {
     // Keep the callbacks off snapshot state and update the menu spec only when it changes, so
     // reopening the same menu does not invalidate composition in a loop.
     var menu by mutableStateOf<SelectionMenuSpec?>(null)
-    var emptyShow by mutableStateOf(false)
-    var debugShowSeen by mutableStateOf(false)
-    var debugHideSeen by mutableStateOf(false)
-    var debugHideCaller by mutableStateOf("")
     private var onCopy: (() -> Unit)? = null
     private var onPaste: (() -> Unit)? = null
     private var onCut: (() -> Unit)? = null
@@ -79,14 +75,15 @@ private class ComposeSelectionTextToolbar : TextToolbar {
         onCutRequested: (() -> Unit)?,
         onSelectAllRequested: (() -> Unit)?,
     ) {
-        if (!debugShowSeen) debugShowSeen = true
         onCopy = onCopyRequested
         onPaste = onPasteRequested
         onCut = onCutRequested
         onSelectAll = onSelectAllRequested
-        emptyShow = onCopyRequested == null && onPasteRequested == null &&
-            onCutRequested == null && onSelectAllRequested == null
-        menu = if (emptyShow) {
+        // Compose calls showMenu repeatedly from composition while a selection toolbar is active,
+        // and calls hide() when the focus/layout changes. A stable spec leaves menu state alone
+        // (no recomposition loop), while hide() still dismisses the menu when selection ends.
+        val spec = if (onCopyRequested == null && onPasteRequested == null &&
+            onCutRequested == null && onSelectAllRequested == null) {
             null
         } else {
             SelectionMenuSpec(
@@ -97,6 +94,7 @@ private class ComposeSelectionTextToolbar : TextToolbar {
                 selectAll = onSelectAllRequested != null,
             )
         }
+        if (spec != menu) menu = spec
     }
 
     fun runCopy() = runAction(onCopy)
@@ -110,14 +108,7 @@ private class ComposeSelectionTextToolbar : TextToolbar {
     }
 
     override fun hide() {
-        if (!debugHideSeen) {
-            debugHideSeen = true
-            debugHideCaller = Throwable().stackTrace.take(12).joinToString("|") { frame ->
-                "${frame.className.substringAfterLast('.')}.${frame.methodName}"
-            }
-        }
         menu = null
-        emptyShow = false
         onCopy = null
         onPaste = null
         onCut = null
@@ -141,12 +132,7 @@ internal fun ProvideRivetTextToolbar(content: @Composable () -> Unit) {
         LocalTextToolbar provides toolbar,
         LocalWindowInfo provides windowInfo,
     ) {
-        val menuTag = when {
-            toolbar.menu != null -> "selection-menu-open"
-            toolbar.emptyShow -> "selection-menu-empty"
-            else -> "selection-menu-closed"
-        } + ":show=${toolbar.debugShowSeen}:hide=${toolbar.debugHideSeen}:caller=${toolbar.debugHideCaller}"
-        Box(Modifier.fillMaxSize().testTag(menuTag)) {
+        Box(Modifier.fillMaxSize().testTag(if (toolbar.menu != null) "selection-menu-open" else "selection-menu-closed")) {
             content()
             toolbar.SelectionMenu()
         }
