@@ -99,19 +99,23 @@ object ReaderExtractor {
             val start = index * size
             val end = (start + size).coerceAtMost(text.length)
             while (lineEnd <= start && lineStart <= text.length) {
-                LINE_HEADING.matchEntire(text.substring(lineStart, lineEnd))?.let {
-                    anchor = it.groupValues[1].trim().ifBlank { title }
+                headingAnchor(text.substring(lineStart, lineEnd))?.let {
+                    anchor = it.ifBlank { title }
                 }
                 lineStart = lineEnd + 1
                 lineEnd = text.indexOf('\n', lineStart).let { if (it < 0) text.length else it }
             }
             val current = if (start > lineStart) {
-                LINE_HEADING.matchEntire(text.substring(lineStart, start))?.groupValues?.get(1)?.trim()
-                    ?.ifBlank { title } ?: anchor
+                headingAnchor(text.substring(lineStart, start))?.ifBlank { title } ?: anchor
             } else anchor
             chunks += ReaderChunk(index, total, current, text.substring(start, end))
         }
         return chunks
+    }
+
+    private fun headingAnchor(line: String): String? {
+        val clean = line.removeSuffix("\r")
+        return LINE_HEADING.matchEntire(clean)?.groupValues?.get(1)?.trim()
     }
 
     // A line of only hashes can make the prefix regex span the following line. Keep that
