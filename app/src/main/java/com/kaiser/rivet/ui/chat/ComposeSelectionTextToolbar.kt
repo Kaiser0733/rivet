@@ -37,12 +37,12 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.roundToInt
 
-private data class SelectionMenuState(
+private data class SelectionMenuSpec(
     val rect: Rect,
-    val copy: (() -> Unit)?,
-    val paste: (() -> Unit)?,
-    val cut: (() -> Unit)?,
-    val selectAll: (() -> Unit)?,
+    val copy: Boolean,
+    val paste: Boolean,
+    val cut: Boolean,
+    val selectAll: Boolean,
 )
 
 /**
@@ -53,7 +53,14 @@ private data class SelectionMenuState(
  * menu instead, keeping the dialog window focused while callbacks run.
  */
 private class ComposeSelectionTextToolbar : TextToolbar {
-    var menu by mutableStateOf<SelectionMenuState?>(null)
+    // CoreTextField calls showMenu from composition on every frame while selection is active.
+    // Keep the callbacks off snapshot state and update the menu spec only when it changes, so
+    // reopening the same menu does not invalidate composition in a loop.
+    var menu by mutableStateOf<SelectionMenuSpec?>(null)
+    private var onCopy: (() -> Unit)? = null
+    private var onPaste: (() -> Unit)? = null
+    private var onCut: (() -> Unit)? = null
+    private var onSelectAll: (() -> Unit)? = null
 
     override val status: TextToolbarStatus
         get() = if (menu != null) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
@@ -65,16 +72,40 @@ private class ComposeSelectionTextToolbar : TextToolbar {
         onCutRequested: (() -> Unit)?,
         onSelectAllRequested: (() -> Unit)?,
     ) {
+        onCopy = onCopyRequested
+        onPaste = onPasteRequested
+        onCut = onCutRequested
+        onSelectAll = onSelectAllRequested
         menu = if (onCopyRequested == null && onPasteRequested == null &&
             onCutRequested == null && onSelectAllRequested == null) {
             null
         } else {
-            SelectionMenuState(rect, onCopyRequested, onPasteRequested, onCutRequested, onSelectAllRequested)
+            SelectionMenuSpec(
+                rect = rect,
+                copy = onCopyRequested != null,
+                paste = onPasteRequested != null,
+                cut = onCutRequested != null,
+                selectAll = onSelectAllRequested != null,
+            )
         }
+    }
+
+    fun runCopy() = runAction(onCopy)
+    fun runPaste() = runAction(onPaste)
+    fun runCut() = runAction(onCut)
+    fun runSelectAll() = runAction(onSelectAll)
+
+    private fun runAction(action: (() -> Unit)?) {
+        hide()
+        action?.invoke()
     }
 
     override fun hide() {
         menu = null
+        onCopy = null
+        onPaste = null
+        onCut = null
+        onSelectAll = null
     }
 }
 
@@ -120,23 +151,19 @@ private fun ComposeSelectionTextToolbar.SelectionMenu() {
                 modifier = Modifier.height(48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SelectionAction(stringResource(AndroidR.string.copy), current.copy)
-                SelectionAction(stringResource(AndroidR.string.paste), current.paste)
-                SelectionAction(stringResource(AndroidR.string.cut), current.cut)
-                SelectionAction(stringResource(AndroidR.string.selectAll), current.selectAll)
+                if (current.copy) SelectionAction(stringResource(AndroidR.string.copy), ::runCopy)
+                if (current.paste) SelectionAction(stringResource(AndroidR.string.paste), ::runPaste)
+                if (current.cut) SelectionAction(stringResource(AndroidR.string.cut), ::runCut)
+                if (current.selectAll) SelectionAction(stringResource(AndroidR.string.selectAll), ::runSelectAll)
             }
         }
     }
 }
 
 @Composable
-private fun ComposeSelectionTextToolbar.SelectionAction(label: String, action: (() -> Unit)?) {
-    if (action == null) return
+private fun SelectionAction(label: String, action: () -> Unit) {
     TextButton(
-        onClick = {
-            hide()
-            action()
-        },
+        onClick = action,
         modifier = Modifier.height(48.dp),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
     ) {

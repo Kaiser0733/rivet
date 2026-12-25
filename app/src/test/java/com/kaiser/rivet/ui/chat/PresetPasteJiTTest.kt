@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
+import android.view.WindowManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -37,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowWindowManagerImpl
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 
@@ -54,6 +56,16 @@ class PresetPasteJiTTest {
     private fun waitForText(label: String) = compose.waitUntil(15_000) {
         shadowOf(Looper.getMainLooper()).idle()
         compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun focusDialogWindow() {
+        val windows = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        compose.runOnIdle {
+            @Suppress("UNCHECKED_CAST")
+            val shadow = shadowOf(windows) as ShadowWindowManagerImpl
+            shadow.views.forEach { it.dispatchWindowFocusChanged(true) }
+        }
+        compose.waitForIdle()
     }
 
     private fun pasteInto(label: String) {
@@ -84,6 +96,7 @@ class PresetPasteJiTTest {
             waitForText("Add a preset")
             compose.onNodeWithText("Add a preset").performClick()
             compose.onNode(hasSetTextAction() and hasText("Name")).assertIsDisplayed()
+            focusDialogWindow()
             compose.onNodeWithText("Save").assertIsNotEnabled()
 
             clipboard.setPrimaryClip(ClipData.newPlainText("preset", name))
