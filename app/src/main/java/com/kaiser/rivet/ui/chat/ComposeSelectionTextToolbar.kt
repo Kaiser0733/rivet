@@ -60,6 +60,7 @@ private class ComposeSelectionTextToolbar : TextToolbar {
     // Keep the callbacks off snapshot state and update the menu spec only when it changes, so
     // reopening the same menu does not invalidate composition in a loop.
     var menu by mutableStateOf<SelectionMenuSpec?>(null)
+    var emptyShow by mutableStateOf(false)
     private var onCopy: (() -> Unit)? = null
     private var onPaste: (() -> Unit)? = null
     private var onCut: (() -> Unit)? = null
@@ -79,8 +80,9 @@ private class ComposeSelectionTextToolbar : TextToolbar {
         onPaste = onPasteRequested
         onCut = onCutRequested
         onSelectAll = onSelectAllRequested
-        menu = if (onCopyRequested == null && onPasteRequested == null &&
-            onCutRequested == null && onSelectAllRequested == null) {
+        emptyShow = onCopyRequested == null && onPasteRequested == null &&
+            onCutRequested == null && onSelectAllRequested == null
+        menu = if (emptyShow) {
             null
         } else {
             SelectionMenuSpec(
@@ -105,6 +107,7 @@ private class ComposeSelectionTextToolbar : TextToolbar {
 
     override fun hide() {
         menu = null
+        emptyShow = false
         onCopy = null
         onPaste = null
         onCut = null
@@ -128,7 +131,12 @@ internal fun ProvideRivetTextToolbar(content: @Composable () -> Unit) {
         LocalTextToolbar provides toolbar,
         LocalWindowInfo provides windowInfo,
     ) {
-        Box(Modifier.fillMaxSize().testTag(if (toolbar.menu != null) "selection-menu-open" else "selection-menu-closed")) {
+        val menuTag = when {
+            toolbar.menu != null -> "selection-menu-open"
+            toolbar.emptyShow -> "selection-menu-empty"
+            else -> "selection-menu-closed"
+        }
+        Box(Modifier.fillMaxSize().testTag(menuTag)) {
             content()
             toolbar.SelectionMenu()
         }

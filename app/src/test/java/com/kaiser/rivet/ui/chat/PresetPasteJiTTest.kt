@@ -65,6 +65,8 @@ class PresetPasteJiTTest {
         compose.waitForIdle()
         field.assertIsFocused()
         compose.waitForIdle()
+        assertTrue("toolbar still closed", compose.onAllNodes(hasTestTag("selection-menu-closed")).fetchSemanticsNodes().isEmpty())
+        assertTrue("toolbar received no actions", compose.onAllNodes(hasTestTag("selection-menu-empty")).fetchSemanticsNodes().isEmpty())
         assertTrue("menu state did not open",
             compose.onAllNodes(hasTestTag("selection-menu-open")).fetchSemanticsNodes().isNotEmpty())
         compose.waitUntil(15_000) {
@@ -83,6 +85,7 @@ class PresetPasteJiTTest {
         val name = "Pasted " + id.take(6)
         val prompt = "Use the pasted instructions."
         try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("preset", name))
             runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
             compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
             waitForText("Default")
@@ -94,11 +97,10 @@ class PresetPasteJiTTest {
             compose.onNode(hasSetTextAction() and hasText("Name")).assertIsDisplayed()
             compose.onNodeWithText("Save").assertIsNotEnabled()
             compose.onNodeWithText("PRESET-CLASS:ComposeSelectionTextToolbar").assertExists()
-            compose.onNodeWithText("PRESET-CLIP:false").assertExists()
+            compose.onNodeWithText("PRESET-CLIP:true").assertExists()
             compose.onNodeWithText("PRESET-FOCUS:true").assertExists()
             compose.onNode(hasTestTag("selection-menu-closed")).assertExists()
 
-            clipboard.setPrimaryClip(ClipData.newPlainText("preset", name))
             pasteInto("Name")
             compose.onNode(hasSetTextAction() and hasText(name)).assertExists()
             compose.onNodeWithText("Save").assertIsNotEnabled()
