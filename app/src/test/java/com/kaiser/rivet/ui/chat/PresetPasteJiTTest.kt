@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -32,6 +33,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -62,6 +64,9 @@ class PresetPasteJiTTest {
         field.performSemanticsAction(SemanticsActions.OnLongClick)
         compose.waitForIdle()
         field.assertIsFocused()
+        compose.waitForIdle()
+        assertTrue("menu state did not open",
+            compose.onAllNodesWithTag("selection-menu-open").fetchSemanticsNodes().isNotEmpty())
         compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()

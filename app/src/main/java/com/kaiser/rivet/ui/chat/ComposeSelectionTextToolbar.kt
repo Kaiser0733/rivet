@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.WindowInfo
@@ -127,7 +128,7 @@ internal fun ProvideRivetTextToolbar(content: @Composable () -> Unit) {
         LocalTextToolbar provides toolbar,
         LocalWindowInfo provides windowInfo,
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().testTag(if (toolbar.menu != null) "selection-menu-open" else "selection-menu-closed")) {
             content()
             toolbar.SelectionMenu()
         }
