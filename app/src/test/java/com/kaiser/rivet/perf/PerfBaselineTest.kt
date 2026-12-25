@@ -7,6 +7,8 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentReasoning
 import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolLifecycle
+import com.kaiser.rivet.agent.AgentToolLifecycleStage
 import com.kaiser.rivet.agent.AgentToolResult
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AutonomyMode
@@ -17,11 +19,21 @@ import com.kaiser.rivet.alarm.AlarmStore
 import com.kaiser.rivet.alarm.AlarmTicket
 import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.SecretRedactor
+import com.kaiser.rivet.agent.ToolCallJson
+import com.kaiser.rivet.agent.AgentResponse
+import com.kaiser.rivet.agent.AgentUsage
+import com.kaiser.rivet.browser.ReaderExtractor
 import com.kaiser.rivet.chat.ChatViewModel
+import com.kaiser.rivet.chat.ContextPreparation
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
 import com.kaiser.rivet.chat.SessionRunRegistry
 import com.kaiser.rivet.provider.AgentRequest
+import com.kaiser.rivet.provider.ModelInfo
+import com.kaiser.rivet.provider.ProviderClient
+import com.kaiser.rivet.provider.ProviderConfig
+import com.kaiser.rivet.provider.ProviderType
+import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.SessionModelSelection
@@ -30,6 +42,7 @@ import com.kaiser.rivet.subagent.WorkerRecord
 import com.kaiser.rivet.subagent.WorkerSessionStore
 import com.kaiser.rivet.ui.chat.ChatPagingWindow
 import com.kaiser.rivet.ui.chat.MarkdownBlocks
+import com.kaiser.rivet.ui.chat.PreviewScan
 import com.kaiser.rivet.ui.chat.StreamingAnswer
 import com.kaiser.rivet.ui.chat.TimelineDisplayEntry
 import com.kaiser.rivet.ui.chat.TurnItem
@@ -77,15 +90,15 @@ class PerfBaselineTest {
     }
 
     private fun allocated(block: () -> Unit): Long {
-        val bean = runCatching {
-            Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
-        }.getOrNull() ?: return -1
-        val method = runCatching {
-            bean.javaClass.methods.first { it.name == "getThreadAllocatedBytes" && it.parameterTypes.size == 1 }
-        }.getOrNull() ?: return -1
-        val before = method.invoke(bean, Thread.currentThread().id) as Long
-        block()
-        return (method.invoke(bean, Thread.currentThread().id) as Long) - before
+        return runCatching {
+            val bean = Class.forName("java.lang.management.ManagementFactory")
+                .getMethod("getThreadMXBean").invoke(null)
+            val beanType = Class.forName("com.sun.management.ThreadMXBean")
+            val method = beanType.getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType)
+            val before = method.invoke(bean, Thread.currentThread().id) as Long
+            block()
+            (method.invoke(bean, Thread.currentThread().id) as Long) - before
+        }.getOrDefault(-1)
     }
 
     private fun transcript(turns: Int, toolChars: Int = 900, answerChars: Int = 400): List<AgentMessage> {
@@ -326,6 +339,53 @@ class PerfBaselineTest {
         }
     }
 
+
+    private val fixtureProvider = object : ProviderClient {
+        override suspend fun listModels(): List<ModelInfo> = emptyList()
+        override suspend fun testConnection() = TestResult(true, "fixture")
+        override suspend fun streamAgent(request: AgentRequest, onReasoning: (String) -> Unit,
+            onDelta: (String) -> Unit) = AgentResponse(text = "fixture")
+    }
+
+    @Test fun measureContextPreparationRedactionReuse(): Unit {
+        val messages = transcript(100)
+        val config = ProviderConfig("provider", ProviderType.OpenAi, "Fixture",
+            "https://example.invalid", "fixture")
+        val preparation = ContextPreparation(
+            store = null, sessionId = null, client = fixtureProvider, config = config,
+            turnId = "turn-bench", initialSummary = "", useRequestEstimate = true,
+            redactions = listOf("sk-test-secret-value-1234567890", "another-secret-token-value"),
+        ) { rows, system -> AgentRequest("model", rows, system, ReasoningLevel.Default, emptyList()) }
+        bench("context.requestFor_10x_long_chat", 3) {
+            repeat(10) { preparation.requestFor(messages) }
+        }
+    }
+
+    @Test fun measureUsageRecord(): Unit = runBlocking<Unit> {
+        val sessions = CodingSessions(app)
+        val id = checkNotNull(sessions.create(null).id)
+        val messages = transcript(100)
+        var turn = 0
+        bench("storage.recordUsage_long_chat", 5) {
+            runBlocking {
+                val current = turn++
+                sessions.recordUsage(id, "turn-$current", "provider", "model",
+                    AgentUsage(inputTokens = 4000, outputTokens = 100), messages, "system",
+                    emptyList(), "https://example.invalid", ProviderType.OpenAi, ReasoningLevel.Default)
+            }
+        }
+    }
+
+    @Test fun measureProviderReplayParsing(): Unit {
+        val calls = (0 until 100).map { index ->
+            AgentToolCall("replay-$index", "write_file",
+                "{\"path\":\"src/File$index.kt\",\"content\":\"${"x".repeat(20_000)}\"}")
+        }
+        bench("provider.replayText_100_20kb", 3) {
+            calls.forEach { ToolCallJson.replayText(it.arguments) }
+        }
+    }
+
     @Test fun measureAlarmRecovery(): Unit = runBlocking<Unit> {
         val sessions = CodingSessions(app)
         val scheduler = object : AlarmScheduler {
@@ -345,6 +405,77 @@ class PerfBaselineTest {
         }
         bench("alarm.pending_8_slots", 5) { runBlocking { AlarmStore(sessions, scheduler).pending() } }
         bench("alarm.reconcile_8_slots", 5) { runBlocking { AlarmStore(sessions, scheduler).reconcile() } }
+    }
+
+
+
+    private fun toolBatch(calls: Int): Pair<List<AgentMessage>, List<AgentToolCall>> {
+        val list = (0 until calls).map { index ->
+            AgentToolCall("batch-$index-$calls", "read_file", "{\"path\":\"src/File$index.kt\"}")
+        }
+        val messages = listOf(
+            AgentMessage.user("Inspect these files"),
+            AgentMessage.assistant("", list),
+            AgentMessage.tools(list.map { call ->
+                AgentToolResult(call.id, call.name, "{\"path\":\"src/File.kt\",\"content\":\"${"x".repeat(600)}\"}")
+            }),
+        )
+        return messages to list
+    }
+
+    @Test fun measureActivityProjectionLifecycle(): Unit {
+        fun run(calls: Int) {
+            val (messages, batch) = toolBatch(calls)
+            val projection = AgentActivityProjection()
+            val live = ArrayList<AgentToolLifecycle>()
+            projection.forEachItem(messages, emptyList(), emptyList()) { _, _ -> }
+            for (call in batch) {
+                val key = AgentToolLifecycle.keyFor(call.id)
+                for (stage in listOf(AgentToolLifecycleStage.Started, AgentToolLifecycleStage.Completed)) {
+                    live.removeAll { it.correlationKey == key }
+                    live += AgentToolLifecycle(key, stage)
+                    projection.forEachItem(messages, live, emptyList()) { _, _ -> }
+                }
+            }
+        }
+        bench("chat.activity_lifecycle_8", 3) { run(8) }
+        bench("chat.activity_lifecycle_32", 3) { run(32) }
+        val bytes8 = allocated { run(8) }
+        val bytes32 = allocated { run(32) }
+        println("PERF|chat.activity_lifecycle_alloc|bytes8=$bytes8|bytes32=$bytes32")
+    }
+
+    @Test fun measureThinkingPreviewScan(): Unit {
+        val chain = "word ".repeat(6_000)
+        val paragraphs = buildString { repeat(500) { append("word ".repeat(60)); append("\n\n") } }
+        fun advance(text: String) {
+            val scan = PreviewScan()
+            var at = 0
+            while (at < text.length) {
+                at = minOf(at + 64, text.length)
+                scan.advance(text.substring(0, at))
+            }
+        }
+        bench("stream.thinking_preview_30k_single_paragraph", 3) { advance(chain) }
+        bench("stream.thinking_preview_30k_paragraphs", 3) { advance(paragraphs) }
+    }
+
+    @Test fun measureBrowserReaderExtraction(): Unit {
+        val html = buildString {
+            append("<html><body><article>")
+            repeat(2_000) { index ->
+                append("<p>Paragraph $index ").append("word ".repeat(20)).append("</p>")
+            }
+            append("</article></body></html>")
+        }
+        val text = buildString {
+            repeat(4_000) { index -> append("Paragraph $index ").append("word ".repeat(20)).append("\n\n") }
+        }
+        bench("browser.extract_html_2000_paragraphs", 3) {
+            ReaderExtractor.extract(html, "https://example.test/article", visibleOnly = true)
+        }
+        bench("browser.chunk_text_4k_paragraphs", 5) { ReaderExtractor.chunk(text) }
+        bench("browser.find_text_4k_paragraphs", 5) { ReaderExtractor.findDetailed(text, "paragraph") }
     }
 
     @Test fun measureBrowserCompanionJsonAndProbeScripts(): Unit {
@@ -369,8 +500,9 @@ class PerfBaselineTest {
                 row.optInt("line")
             }
         }
-        val bigScript = com.kaiser.rivet.browser.BrowserEvalPolicy.wrapScript(
-            "document.body.innerText", 4096)
-        bench("companion.wrap_eval_script", 5) { com.kaiser.rivet.browser.BrowserEvalPolicy.wrapScript(bigScript, 4096) }
+        val expression = "document.body.innerText" + " ".repeat(4_000) + "x"
+        bench("companion.wrap_eval_script", 5) {
+            com.kaiser.rivet.browser.BrowserEvalPolicy.wrapScript(expression, 4096)
+        }
     }
 }
