@@ -30,6 +30,10 @@ object ReaderExtractor {
     const val CHUNK_CHARS = 12_000
     private const val MIN_TEXT = 240
     private val OPACITY_ZERO_REGEX = Regex("""(?:^|;)opacity:0(?:\.0+)?(?:;|$)""")
+    private val SPACE_RUN = Regex("\\s+")
+    private val HORIZONTAL_SPACE_RUN = Regex("[ \\t]+")
+    private val BLANK_LINES = Regex("\\n{3,}")
+    private val PREFIX_HEADING = Regex("(?m)^(#{1,6})\\s+(.+)$")
     private val BLOCK_TAGS = setOf("p", "div", "section", "article", "main", "ul", "ol",
         "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "br", "li")
     private val TABLE_BLOCKS = setOf("table", "tr", "td", "th", "caption", "figcaption")
@@ -72,7 +76,7 @@ object ReaderExtractor {
             if (hits.size < limit) {
                 val start = (at - 80).coerceAtLeast(0)
                 val end = (at + query.length + 120).coerceAtMost(text.length)
-                hits += ReaderHit(text.substring(start, end).replace(Regex("\\s+"), " ").trim(), at)
+                hits += ReaderHit(text.substring(start, end).replace(SPACE_RUN, " ").trim(), at)
             }
             from = at + needle.length.coerceAtLeast(1)
         }
@@ -92,7 +96,7 @@ object ReaderExtractor {
             val start = index * size
             val end = (start + size).coerceAtMost(text.length)
             val before = text.take(start)
-            val anchor = Regex("(?m)^(#{1,6})\\s+(.+)$").findAll(before).lastOrNull()
+            val anchor = PREFIX_HEADING.findAll(before).lastOrNull()
                 ?.groupValues?.get(2)?.trim().orEmpty().ifBlank { title }
             ReaderChunk(index, total, anchor, text.substring(start, end))
         }
@@ -101,7 +105,7 @@ object ReaderExtractor {
     private fun removeHidden(doc: org.jsoup.nodes.Document) {
         doc.select("[hidden],input[type=hidden],[data-rivet-hidden=1]").remove()
         doc.select("[style]").forEach { element ->
-            val style = element.attr("style").lowercase().replace(Regex("\\s+"), "")
+            val style = element.attr("style").lowercase().replace(SPACE_RUN, "")
             if (style.contains("display:none") || style.contains("visibility:hidden") ||
                 style.contains("visibility:collapse") ||
                 OPACITY_ZERO_REGEX.containsMatchIn(style) || style.contains("left:-") ||
@@ -127,7 +131,7 @@ object ReaderExtractor {
     private fun renderMarkdown(element: Element): String {
         val out = StringBuilder()
         fun block(text: String, prefix: String = "", suffix: String = "\n\n") {
-            val value = text.replace(Regex("[ \\t]+"), " ").trim()
+            val value = text.replace(HORIZONTAL_SPACE_RUN, " ").trim()
             if (value.isNotEmpty()) out.append(prefix).append(value).append(suffix)
         }
         fun inline(node: Node): String = when (node) {
@@ -178,7 +182,7 @@ object ReaderExtractor {
             }
         }
         visit(element)
-        return out.toString().replace(Regex("\n{3,}"), "\n\n").trim()
+        return out.toString().replace(BLANK_LINES, "\n\n").trim()
     }
 
     private fun needsRenderer(html: String, text: String, doc: org.jsoup.nodes.Document): Boolean {
