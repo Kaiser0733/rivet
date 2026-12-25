@@ -64,6 +64,9 @@ class PresetPasteJiTTest {
         compose.waitForIdle()
         field.assertIsFocused()
         compose.waitForIdle()
+        val tags = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("menu", substring = true))
+            .fetchSemanticsNodes().mapNotNull { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.TestTag) }
+        assertTrue("menu disappeared: $tags", tags.any { it.startsWith("menu:true") })
         compose.waitUntil(15_000) {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
@@ -112,7 +115,7 @@ class PresetPasteJiTTest {
             runBlocking { library.custom.first().find { it.name == name }?.let { library.remove(it.id, it.revision()) } }
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
-            Dispatchers.resetMain()
+            runCatching { Dispatchers.resetMain() }
         }
     }
 }
