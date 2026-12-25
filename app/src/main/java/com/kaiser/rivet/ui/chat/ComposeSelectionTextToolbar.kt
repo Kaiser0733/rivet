@@ -24,8 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -112,8 +114,19 @@ private class ComposeSelectionTextToolbar : TextToolbar {
 @Composable
 internal fun ProvideRivetTextToolbar(content: @Composable () -> Unit) {
     val toolbar = remember { ComposeSelectionTextToolbar() }
+    // Modal dialogs own input while shown; some Android/Compose dialog windows do not propagate
+    // a focused WindowInfo to their content, which makes CoreTextField hide its selection toolbar
+    // and handles even though IME input works.
+    val windowInfo = remember {
+        object : WindowInfo {
+            override val isWindowFocused: Boolean = true
+        }
+    }
     DisposableEffect(toolbar) { onDispose { toolbar.hide() } }
-    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+    CompositionLocalProvider(
+        LocalTextToolbar provides toolbar,
+        LocalWindowInfo provides windowInfo,
+    ) {
         Box(Modifier.fillMaxSize()) {
             content()
             toolbar.SelectionMenu()
