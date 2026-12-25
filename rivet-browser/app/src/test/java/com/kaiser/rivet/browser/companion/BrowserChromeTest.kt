@@ -150,7 +150,7 @@ class BrowserChromeTest {
             button(R.string.take).performClick()
             port.barriers.last().invoke()
             assertFalse(button(R.string.take).isShown)
-            assertEquals("Hand back to Rivet", button(R.string.hand_back).text.toString())
+            assertEquals("Hand browser to Rivet", button(R.string.hand_back).text.toString())
             assertTrue("Hand back in the same band", bounds(R.string.hand_back).bottom < px(160))
             assertTrue(button(R.string.stop_work).isShown)
             assertEquals(pass, port.snapshots.size)

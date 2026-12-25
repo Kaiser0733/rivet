@@ -206,7 +206,7 @@ class CompanionHJiTTest {
         assertFalse(button(R.string.first_tab).isShown)
         assertTrue(port.requests.isEmpty())
         assertEquals("Take control", app.getString(R.string.take))
-        assertEquals("Hand back to Rivet", app.getString(R.string.hand_back))
+        assertEquals("Hand browser to Rivet", app.getString(R.string.hand_back))
     }
 
     @Test fun adaptiveBrowserIconResolvesAtLauncherSize() {

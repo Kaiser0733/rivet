@@ -17,7 +17,7 @@
     <string name="forward">Forward</string>
     <string name="reload">Reload</string>
     <string name="take">Take control</string>
-    <string name="hand_back">Hand back to Rivet</string>
+    <string name="hand_back">Hand browser to Rivet</string>
     <string name="agent_access_off">Agent access is off</string>
     <string name="personal_new_tab">New tab · Agent access is off</string>
     <string name="stop_work">Stop work</string>
