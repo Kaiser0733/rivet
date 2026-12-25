@@ -68,10 +68,6 @@ class PresetPasteJiTTest {
             shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.waitUntil(15_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            compose.onAllNodesWithText("Paste").fetchSemanticsNodes().isNotEmpty()
-        }
         compose.onNodeWithText("Paste").performClick()
         compose.waitForIdle()
     }
