@@ -30,6 +30,7 @@ object ReaderExtractor {
     const val CHUNK_CHARS = 12_000
     private const val MIN_TEXT = 240
     private val OPACITY_ZERO_REGEX = Regex("""(?:^|;)opacity:0(?:\.0+)?(?:;|$)""")
+    private val LINE_HEADING = Regex("^#{1,6}\\s+(.+)$")
     private val BLOCK_TAGS = setOf("p", "div", "section", "article", "main", "ul", "ol",
         "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "br", "li")
     private val TABLE_BLOCKS = setOf("table", "tr", "td", "th", "caption", "figcaption")
@@ -88,14 +89,27 @@ object ReaderExtractor {
     fun chunk(text: String, title: String = "", size: Int = CHUNK_CHARS, source: Boolean = false): List<ReaderChunk> {
         if (!source && text.isBlank()) return emptyList()
         val total = ((text.length + size - 1) / size).coerceAtLeast(1)
-        return (0 until total).map { index ->
+        val chunks = ArrayList<ReaderChunk>(total)
+        var lineStart = 0
+        var lineEnd = text.indexOf('\n').let { if (it < 0) text.length else it }
+        var anchor = title
+        for (index in 0 until total) {
             val start = index * size
             val end = (start + size).coerceAtMost(text.length)
-            val before = text.take(start)
-            val anchor = Regex("(?m)^(#{1,6})\\s+(.+)$").findAll(before).lastOrNull()
-                ?.groupValues?.get(2)?.trim().orEmpty().ifBlank { title }
-            ReaderChunk(index, total, anchor, text.substring(start, end))
+            while (lineEnd <= start && lineStart <= text.length) {
+                LINE_HEADING.matchEntire(text.substring(lineStart, lineEnd))?.let {
+                    anchor = it.groupValues[1].trim().ifBlank { title }
+                }
+                lineStart = lineEnd + 1
+                lineEnd = text.indexOf('\n', lineStart).let { if (it < 0) text.length else it }
+            }
+            val current = if (start > lineStart) {
+                LINE_HEADING.matchEntire(text.substring(lineStart, start))?.groupValues?.get(1)?.trim()
+                    ?.ifBlank { title } ?: anchor
+            } else anchor
+            chunks += ReaderChunk(index, total, current, text.substring(start, end))
         }
+        return chunks
     }
 
     private fun removeHidden(doc: org.jsoup.nodes.Document) {
