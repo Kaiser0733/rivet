@@ -33,6 +33,14 @@ internal class BrowserBackendRouter(
         active++
     }
 
+    /** Companion tool calls hold active-work slots without granting access to the built-in WebView. */
+    @Synchronized
+    internal fun enterForSelectedBackend(ticket: BrowserSelection = current.value) {
+        if (ticket !== current.value || ticket.backend == BrowserBackend.DISABLED) throw BrowserFailure(
+            "browser_backend_changed", "The selected browser changed or browsing is off. Nothing was retried.")
+        active++
+    }
+
     @Synchronized
     internal fun leave() { check(active > 0); active-- }
 
@@ -63,7 +71,7 @@ internal class BrowserBackendRouter(
                     if (save(target)) {
                         next = target
                         if (next == BrowserBackend.BUILT_IN) "Built-in browser selected."
-                        else "Rivet Browser selected. Agent access is off."
+                        else "Rivet Browser selected. Agent tools drive it."
                     } else {
                         next = BrowserBackend.DISABLED
                         "Couldn’t save this choice. Browsing is off. Choose an engine again."

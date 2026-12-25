@@ -66,7 +66,7 @@ class BrowserBackendDispatchTest {
         assertEquals(original, sessions.load(id))
     }
 
-    @Test fun neitherCoordinatorNorWorkerCanReadDrivePreviewUploadOrOpenASelectedCompanion() = runBlocking {
+    @Test fun companionToolsNameTheMissingAppWithoutStartingWebViewOrPreview() = runBlocking {
         check(app.getSharedPreferences("browser_backend", Context.MODE_PRIVATE).edit()
             .putString("choice", "companion").commit())
         val session = BrowserSession(app, null)
@@ -77,17 +77,20 @@ class BrowserBackendDispatchTest {
         session.watch()
         assertFalse(session.state.value.agentRunActive)
         assertFalse(session.state.value.visible)
-        for (tool in BrowserTools.definitions) {
-            val call = AgentToolCall("stale", tool.name, """{"url":"https://example.invalid/fixture"}""")
-            for (owner in listOf("coordinator", "worker")) {
-                val prepared = requireNotNull(tools.prepare(call, owner, lease))
-                val result = prepared.execute()
-                assertTrue(result.content, result.error)
-                assertTrue(result.content, "browser_backend_changed" in result.content)
-                assertFalse(result.content, "example.invalid" in result.content || "\"url\"" in result.content)
-                assertNull(result.imagePath)
-            }
+        for ((id, owner, name, args) in listOf(
+            listOf("s1", "coordinator", "browser_status", "{}"),
+            listOf("s2", "worker", "browser_read", """{"chunk":0}"""),
+        )) {
+            val call = AgentToolCall(id, name, args)
+            val result = requireNotNull(tools.prepare(call, owner, lease)).execute()
+            assertTrue(result.content, result.error)
+            assertTrue(result.content, "browser_companion_missing" in result.content)
+            assertNull(result.imagePath)
         }
+        val upload = AgentToolCall("s3", "browser_upload", """{"selector":"input","paths":[]}""")
+        val uploadResult = requireNotNull(tools.prepare(upload, "worker", lease)).execute()
+        assertTrue(uploadResult.content, uploadResult.error)
+        assertTrue(uploadResult.content, "browser_upload_unavailable" in uploadResult.content)
         assertFalse(session.state.value.rendererVisible)
         val open = runCatching { session.openVisual("https://example.invalid", userInitiated = true) }
         assertEquals("browser_backend_changed", (open.exceptionOrNull() as? BrowserFailure)?.code)

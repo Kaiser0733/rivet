@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import com.kaiser.rivet.browser.companion.control.BrowserControl
 import com.kaiser.rivet.browser.companion.control.BrowserControl.Owner
+import com.kaiser.rivet.browser.companion.control.Revocation
+import com.kaiser.rivet.browser.companion.engine.AgentBrowserPort
 import com.kaiser.rivet.browser.companion.engine.BrowserProfileStore
 import com.kaiser.rivet.browser.companion.engine.ManualBrowserPort
 
@@ -22,21 +24,33 @@ internal interface BrowserSurface : ManualBrowserPort {
     fun shutdown() {}
 }
 
-// The service can answer status without starting a runtime or constructing an Activity.
+// The bridge channel keeps the browser process reachable before any Activity window exists.
 internal object BrowserProcess {
-    val control = BrowserControl(statusOnly = true)
+    val control = BrowserControl().apply { hold(false) }
     val bridgeEnabled get() = BROWSER_BRIDGE
 
     private var state: State? = null
 
-    fun open(activity: BrowserActivity): BrowserChrome {
-        val context = activity.applicationContext
-        val current = state ?: State(context, control, createBrowser(context)).also {
+    fun ensureState(context: Context): State {
+        val app = context.applicationContext
+        return state ?: State(app, control, createBrowser(app)).also {
             state = it
-            context.registerComponentCallbacks(it)
+            app.registerComponentCallbacks(it)
         }
-        return current.attach(activity)
     }
+
+    fun makeDriver(channel: java.util.UUID, state: State): CompanionAgentDriver =
+        CompanionAgentDriver(channel, control, state.browser, state.surface as? AgentBrowserPort)
+
+    fun drainRevocation(ticket: Revocation) {
+        Handler(Looper.getMainLooper()).post {
+            val current = state
+            if (current != null) current.browser.drainRevocation(ticket) else control.fenced(ticket)
+        }
+    }
+
+    fun open(activity: BrowserActivity): BrowserChrome =
+        ensureState(activity.applicationContext).attach(activity)
 
     fun visible(chrome: BrowserChrome, value: Boolean) = bound(chrome)?.visible(value)
     fun result(chrome: BrowserChrome, code: Int, data: Intent?) = bound(chrome)?.surface?.result(code, data)

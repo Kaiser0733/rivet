@@ -1072,3 +1072,146 @@ whether the screen was off.
 - Nothing in this skeleton is a completion claim. Device-only behavior (recents swipe,
   Doze, Samsung battery killer, real radio teardown) is explicitly left for the device
   checks above.
+
+# Restore Rivet Browser agent driving · 25 December 2026
+
+Branch `fix/companion-browser-restore`, base `04f97844`. Not merged; no APK built;
+versionName/versionCode and the self-updater untouched.
+
+## What changed
+
+### Companion (`rivet-browser`)
+- **Wire.** `IRivetBrowser.command(channelHi, channelLo, sequence, op, argsJson)` (id 2)
+  and `IBrowserClientEvents.reply(channelHi, channelLo, sequence, ok, code, body)` (id 2)
+  are appended to the existing signer-locked AIDL. `BrowserWire` keeps `VERSION = 1` and
+  `STATUS_ONLY = 1`, adds `DRIVING = 2` and `FEATURES = 3`, accepts `features in
+  {STATUS_ONLY, FEATURES}` for version 1, and raises parcel caps to
+  `MAX_COMMAND_BYTES = 128 KiB`, `MAX_REPLY_BYTES = 768 KiB`. Commands are per-channel
+  monotonic; the peer UID is re-checked on every call; binder death and unbind detach and
+  return control to the user after the input drain.
+- **Bridge endpoint.** `BrowserBridgeService` routes `connect`/`status`/`command`, checks
+  the signer pair and version/features, binds channels to a `CompanionAgentDriver`, rejects
+  stale channel/sequence replays, pushes `state` updates, and caps replies
+  (`browser_too_large` instead of a truncated payload).
+- **Control and engine.** `BrowserProcess` no longer builds a status-only `BrowserControl`;
+  agent mode shows the existing Take control / Hand browser to Rivet / Stop work controls.
+  Take control revokes the agent lease immediately and answers `browser_user_driving`; hand
+  back mints a fresh lease on the current public page; Stop work and `close` end the task
+  cleanly (`close` is lease-gated); private/non-HTTPS pages stay personal and answer
+  `browser_private_tab`. `ManualBrowser` tracks agent navigation, back, load wait/cancel,
+  title/address, and keeps `handBack` on the live public view. `GeckoBrowserEngine` and
+  `GeckoBrowserDelegates` allow agent navigation and load tracking while the agent owns
+  control. Page read/inspect/act/eval run through the bundled `rivet_agent` WebExtension
+  (`scripting` permission added; MAIN-world eval calls `browser.scripting.executeScript`
+  with a function, isolated eval uses `browser.tabs.executeScript`); screenshots use
+  `GeckoDisplay.capturePixels`. Close/open never clear cookies or storage; `clear_storage`
+  stays behind the existing approval path. URLs and tokens never go into logs or intents.
+- **Copy.** "Hand back to Rivet" → "Hand browser to Rivet"; agent-capable builds no longer
+  show "Agent access is off" while the agent can drive.
+
+### Main app (`:app`)
+- **Tool surface.** Selecting Rivet Browser advertises the same `BrowserTools.definitions`
+  (names, descriptions and parameter schemas unchanged) on normal turns, workers,
+  wake/alarm turns and the idle context request. Built-in execution is unchanged;
+  companion calls route through `CompanionBrowserRunner`, keeping `BrowserUrlPolicy`
+  normalisation, cleartext refusal, approval requests, sensitive-field refusal,
+  `browser_user_driving` handoff, `browser_private_tab`, and `browser_upload_unavailable`.
+- **Persistent driving link.** `CompanionDrivingLink` keeps one driving channel per app
+  process, serialises connects, correlates replies by sequence, falls back to a status-only
+  probe for older companions, and fires a best-effort `cancel` when a tool coroutine is
+  cancelled. Link failures are explicit: `MISSING`, `MISMATCH`, `OFFLINE`, `OLD`, `PRIVATE`,
+  `PAUSED`, `ANDROID`; each names the cause on the tool call and in the state line.
+- **Router.** `enterForSelectedBackend` lets companion tool calls hold active-work slots
+  without opening the built-in WebView; built-in `enter` keeps its original guard. Selection
+  copy is "Rivet Browser selected. Agent tools drive it."
+- **State line.** `RuntimeSnapshot` reports
+  `Browser: Rivet Browser on; <who is driving>; page <scheme://host[:port]/path≤80>` when
+  reachable, and `Browser: Rivet Browser selected but unavailable: <reason>` when not. Never
+  `Browser: unknown`; never `Browser: agent off` for a selected companion. The page label is
+  scheme/host/port/path only (no query, fragment or tokens).
+- **Settings copy.** Companion detail is "Agent tools drive Rivet Browser. You can take
+  control in the app."; `BrowserLink.READY` says "Rivet Browser replied and can take agent
+  tasks."; `browser_manual_only` no longer claims only the user may open the browser.
+
+## Tests and parent-red proof
+
+- Companion module `:app:testDebugUnitTest` (`rivet-browser`): **189 tests, 0 failures,
+  0 errors, 0 skipped** (final state; Gradle `BUILD SUCCESSFUL`, 6s up-to-date after the
+  last full 3m21s run).
+- Root app targeted Robolectric suites: `BrowserCompanionRunJiTTest` (4),
+  `BrowserStateTruthJiTTest` (2), `BrowserBackendDispatchTest` (5),
+  `BrowserSettingsJiTTest` (3) — **14 tests, 0 failures, 0 errors, 0 skipped**;
+  `BUILD SUCCESSFUL in 15m 11s` on the final source state.
+- **Parent-red on `04f97844`:**
+  - `BrowserCompanionRunJiTTest.absentCompanionStillAdvertisesBrowserTools` and
+    `companionToolCallNamesTheMissingAppAndNeverOpensWebView`: parent
+    `ChatViewModel` advertises `BrowserTools.definitions` only when `builtIn` is true
+    (parent lines 2328–2329 and 3672–3673), so a companion selection sends zero browser
+    tools and a scripted `browser_status` call yields `browser_manual_only`, not
+    `browser_companion_missing`. Both assertions fail on parent.
+  - `BrowserStateTruthJiTTest.companionSelectionAdvertisesSameToolsAndNamesTheMissingApp`:
+    parent advertises zero browser tools and maps `BrowserBackend.COMPANION` to
+    `CompanionManualOnly` → `"Browser: agent off"` (parent `ChatViewModel:4181`). The tool
+    list, `"Rivet Browser selected but unavailable"` and `"Install the matching Rivet
+    Browser app first."` assertions all fail on parent.
+  - `BrowserBackendDispatchTest.companionToolsNameTheMissingAppWithoutStartingWebViewOrPreview`:
+    parent `BrowserTools.prepare` calls `backend.enter(ticket)`, which throws
+    `browser_backend_changed` for a non-built-in ticket, so the result never contains
+    `browser_companion_missing`. The old test asserted that refusal; the new assertion fails
+    on parent.
+  - `BrowserSettingsJiTTest` (all 3 walks): parent renders "Only you can browse and sign in
+    here."; the assertion on "Agent tools drive Rivet Browser. You can take control in the
+    app." fails on parent.
+  - Companion JiTTests (`BrowserWireTest`, `BrowserBinderTest`, `CompanionAgentDriveJiTTest`,
+    `CompanionHJiTTest`, `BrowserChromeTest`) exercise the new wire constants, bridge
+    command/reply transactions, `CompanionAgentDriver` and control states added on this
+    branch; those symbols are absent on `04f97844`, so they cannot compile/pass there.
+  - Parent runs were not repeated during this final pass; the red is established from the
+    parent source lines above and from the test diffs.
+
+## Cache / prompt delta
+
+- **Tool schemas: unchanged.** `BrowserTools.definitions` still has the same 19
+  `browser_*` tools with identical names, descriptions and parameter schemas; built-in
+  selection delta is 0 bytes. `PromptComposition` folds guidance into the description
+  identically for both backends.
+- **Companion selection: gains the same browser tool block as built-in.** Parent advertised
+  zero browser tools for companion; branch advertises the same 19-tool block as built-in, so
+  the companion prefix now matches the built-in prefix and stays byte-stable across backend
+  switches. This is the intended cost of restoring the tools; no per-backend schema variant
+  was added.
+- **State line:** parent companion line was `Browser: agent off`. Branch:
+  - missing/unreachable:
+    `Browser: Rivet Browser selected but unavailable: Install the matching Rivet Browser app first.`
+    (+76 chars over `agent off` for the missing-app case),
+  - reachable idle: `Browser: Rivet Browser on; agent tools available` (+30 chars),
+  - driving with page: `Browser: Rivet Browser on; agent driving; page https://host/path`
+    (+49 chars plus path, max 80 chars).
+  The change lands in the per-turn runtime snapshot internal context, not in the stable tool
+  prefix.
+- No new messages, no extra provider calls, no cache-key change. Live cache-hit/billing was
+  not measured.
+
+## What only a real phone can prove
+
+- Real cross-app IPC between the Rivet main app and the signed Rivet Browser companion
+  (signer-locked binding, binder death/unbind, AIDL parcel limits on device).
+- Real GeckoView rendering, `GeckoDisplay.capturePixels` screenshots, and the `rivet_agent`
+  WebExtension's MAIN-world `scripting.executeScript` and isolated `tabs.executeScript`
+  paths on the installed GeckoView AAR.
+- Google sign-in staying signed in inside the companion across agent navigation and Take
+  control / Hand browser to Rivet / Stop work.
+- End-to-end walk: select Rivet Browser → ask the model to open a page → model drives the
+  companion → Take control mid-task (agent stops instantly) → Hand browser to Rivet (agent
+  resumes) → Stop work (clean end); switch back to built-in; close/reopen the app; companion
+  not installed.
+- Visual check of the companion control band in agent mode and the updated Settings copy.
+- Actual prompt-cache hit rate/cost on a provider route.
+
+## Not verified
+
+- No device/emulator run, no APK built, no merge.
+- Root full test suite not run; only the four targeted suites above (each root compile/test
+  run takes ~13–14 min).
+- No live provider request, cache measurement or billing check.
+- Companion visual QA beyond Robolectric layout tests was not done.

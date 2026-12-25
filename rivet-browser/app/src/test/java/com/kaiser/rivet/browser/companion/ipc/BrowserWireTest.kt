@@ -45,9 +45,11 @@ class BrowserWireTest {
 
     @Test fun versionOneHasOnlyStatusAndStableCodes() {
         assertTrue(BrowserWire.compatible(1, 1))
+        assertTrue(BrowserWire.compatible(1, BrowserWire.FEATURES))
         assertFalse(BrowserWire.compatible(0, 1))
         assertFalse(BrowserWire.compatible(2, 1))
-        assertFalse(BrowserWire.compatible(1, 3))
+        assertFalse(BrowserWire.compatible(1, 2))
+        assertFalse(BrowserWire.compatible(1, 4))
         assertFalse(BrowserWire.compatible(1, 0))
         assertEquals(listOf(0, 1, 2, 3, 4, 5), BrowserWire.State.entries.map { it.code })
     }

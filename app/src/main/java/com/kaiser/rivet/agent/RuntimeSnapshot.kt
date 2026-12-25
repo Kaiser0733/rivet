@@ -20,7 +20,9 @@ internal object RuntimeSnapshot {
     enum class BrowserEvidence { Unknown, Page, Read }
 
     /** What the model may actually do with the browser in this turn; never inferred from a page. */
-    enum class BrowserAccess { Unknown, BuiltInAvailable, BuiltInUnavailable, CompanionManualOnly, Disabled }
+    enum class BrowserAccess {
+        Unknown, BuiltInAvailable, BuiltInUnavailable, CompanionAvailable, CompanionUnavailable, Disabled
+    }
 
     data class Facts(
         val project: String?,
@@ -29,6 +31,7 @@ internal object RuntimeSnapshot {
         val subagents: Boolean,
         val explicitGrantsOnly: Boolean = false,
         val browserOrigin: String? = null,
+        val browserDetail: String? = null,
         val jobs: List<String> = emptyList(),
         val diagnostics: String = "",
         val browserEvidence: BrowserEvidence = BrowserEvidence.Unknown,
@@ -63,7 +66,15 @@ internal object RuntimeSnapshot {
                 append("off")
                 facts.browserOrigin?.let { append("; page ").append(it) }
             }
-            BrowserAccess.CompanionManualOnly -> append("agent off")
+            BrowserAccess.CompanionAvailable -> {
+                append("Rivet Browser on")
+                facts.browserDetail?.let { append("; ").append(it) }
+                facts.browserOrigin?.let { append("; page ").append(it) }
+            }
+            BrowserAccess.CompanionUnavailable -> {
+                append("Rivet Browser selected but unavailable")
+                facts.browserDetail?.let { append(": ").append(it) }
+            }
             BrowserAccess.Disabled -> append("off")
         }
         when (facts.browserEvidence) {
@@ -110,7 +121,8 @@ internal object RuntimeSnapshot {
              browser: BrowserUiState?, session: String?): Facts {
         val start = currentTurn.indexOfLast { it.isHumanUserTurn }
         if (session == null || start < 0) return facts.copy(
-            browserOrigin = null, browserEvidence = BrowserEvidence.Unknown, jobs = emptyList())
+            browserOrigin = if (facts.browserAccess == BrowserAccess.CompanionAvailable) facts.browserOrigin else null,
+            browserEvidence = BrowserEvidence.Unknown, jobs = emptyList())
         val results = (currentTurn.lastIndex downTo start + 1).asSequence()
             .filter { currentTurn[it].role == AgentRole.Assistant && currentTurn[it].toolCalls.isNotEmpty() }
             .flatMap { currentTurn.receiptsForCallsAt(it).values.toList().asReversed().asSequence() }
@@ -142,7 +154,8 @@ internal object RuntimeSnapshot {
             val start = Instant.ofEpochMilli(it.startedAtMillis).truncatedTo(ChronoUnit.SECONDS)
             "${it.kind} ${it.status} since $start"
         }
-        return facts.copy(browserOrigin = origin, jobs = jobs, browserEvidence = evidence)
+        val shownOrigin = if (facts.browserAccess == BrowserAccess.CompanionAvailable) facts.browserOrigin else origin
+        return facts.copy(browserOrigin = shownOrigin, jobs = jobs, browserEvidence = evidence)
     }
 
     private fun approval(mode: AutonomyMode): String = when (mode) {

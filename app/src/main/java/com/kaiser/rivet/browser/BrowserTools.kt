@@ -42,6 +42,9 @@ class BrowserTools private constructor(
 
     private val json = Json { ignoreUnknownKeys = true }
     private val ticket = session.backend.current.value
+    private val companion by lazy {
+        CompanionBrowserRunner(session.app, BrowserRuntime.companionLink(session.app), session.projectKey)
+    }
 
     suspend fun prepare(
         call: AgentToolCall,
@@ -62,39 +65,44 @@ class BrowserTools private constructor(
         visionSupport: () -> VisionSupport,
     ): PreparedAgentTool? {
         if (call.name !in NAMES) return null
+        val remote = ticket.backend == BrowserBackend.COMPANION
         try {
-            session.backend.enter(ticket)
+            if (remote) session.backend.enterForSelectedBackend(ticket) else session.backend.enter(ticket)
         } catch (_: BrowserFailure) {
             return PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { disabled(call) }
         }
         val prepared = try {
-            val args = runCatching { json.parseToJsonElement(call.arguments).jsonObject }
-                .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
-            when (call.name) {
-                "browser_open" -> prepareOpen(call, args)
-                "browser_upload" -> uploads?.prepare(call, args, session)
-                    ?: failed(call, "browser_upload_unavailable", "This browser has no file source.")
-                "browser_eval" -> readOnly(call, ActionReplay.SingleAttempt) { eval(call, args) }
-                "browser_console" -> readOnly(call) { console(call, args) }
-                "browser_key" -> prepareKey(call, args)
-                "browser_wait_for" -> readOnly(call) { waitFor(call, args) }
-                "browser_reset" -> if (args.bool("clear_storage")) {
-                    PreparedAgentTool(call, AgentApprovalRequest(call, "Clear browser data?",
-                        "This clears site data and cookies in Rivet’s browser and may sign you out."),
-                        effect = AgentToolEffect.BrowserAction, requiresNativeConsent = true) { reset(call, args) }
-                } else readOnly(call, ActionReplay.SingleAttempt) { reset(call, args) }
-                "browser_status" -> readOnly(call) { status(call) }
-                "browser_read" -> readOnly(call) { read(call, args) }
-                "browser_find" -> readOnly(call) { find(call, args) }
-                "browser_click" -> prepareClick(call, args)
-                "browser_type" -> readOnly(call, ActionReplay.SingleAttempt) { type(call, args) }
-                "browser_scroll" -> readOnly(call, ActionReplay.SingleAttempt) { scroll(call, args) }
-                "browser_back" -> readOnly(call, ActionReplay.SingleAttempt) { back(call) }
-                "browser_tap" -> prepareTap(call, args)
-                "browser_swipe" -> readOnly(call, ActionReplay.SingleAttempt) { swipe(call, args) }
-                "browser_shot" -> readOnly(call, ActionReplay.SingleAttempt) { shot(call, visionSupport) }
-                "browser_close" -> readOnly(call, ActionReplay.SingleAttempt) { close(call) }
-                else -> null
+            if (remote) {
+                companion.prepare(call, visionSupport)
+            } else {
+                val args = runCatching { json.parseToJsonElement(call.arguments).jsonObject }
+                    .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
+                when (call.name) {
+                    "browser_open" -> prepareOpen(call, args)
+                    "browser_upload" -> uploads?.prepare(call, args, session)
+                        ?: failed(call, "browser_upload_unavailable", "This browser has no file source.")
+                    "browser_eval" -> readOnly(call, ActionReplay.SingleAttempt) { eval(call, args) }
+                    "browser_console" -> readOnly(call) { console(call, args) }
+                    "browser_key" -> prepareKey(call, args)
+                    "browser_wait_for" -> readOnly(call) { waitFor(call, args) }
+                    "browser_reset" -> if (args.bool("clear_storage")) {
+                        PreparedAgentTool(call, AgentApprovalRequest(call, "Clear browser data?",
+                            "This clears site data and cookies in Rivet’s browser and may sign you out."),
+                            effect = AgentToolEffect.BrowserAction, requiresNativeConsent = true) { reset(call, args) }
+                    } else readOnly(call, ActionReplay.SingleAttempt) { reset(call, args) }
+                    "browser_status" -> readOnly(call) { status(call) }
+                    "browser_read" -> readOnly(call) { read(call, args) }
+                    "browser_find" -> readOnly(call) { find(call, args) }
+                    "browser_click" -> prepareClick(call, args)
+                    "browser_type" -> readOnly(call, ActionReplay.SingleAttempt) { type(call, args) }
+                    "browser_scroll" -> readOnly(call, ActionReplay.SingleAttempt) { scroll(call, args) }
+                    "browser_back" -> readOnly(call, ActionReplay.SingleAttempt) { back(call) }
+                    "browser_tap" -> prepareTap(call, args)
+                    "browser_swipe" -> readOnly(call, ActionReplay.SingleAttempt) { swipe(call, args) }
+                    "browser_shot" -> readOnly(call, ActionReplay.SingleAttempt) { shot(call, visionSupport) }
+                    "browser_close" -> readOnly(call, ActionReplay.SingleAttempt) { close(call) }
+                    else -> null
+                }
             }
         } catch (e: BrowserFailure) {
             if (e.code == "browser_user_driving") userDrivingTool(call, e.message)
@@ -106,9 +114,12 @@ class BrowserTools private constructor(
         } finally { session.backend.leave() }
         return prepared?.withExecute {
             requireCurrentAction()
-            try { session.backend.enter(ticket) }
-            catch (_: BrowserFailure) { return@withExecute disabled(call) }
-            try { perform(call, prepared) } finally { session.backend.leave() }
+            try {
+                if (remote) session.backend.enterForSelectedBackend(ticket) else session.backend.enter(ticket)
+            } catch (_: BrowserFailure) { return@withExecute disabled(call) }
+            try {
+                if (remote) prepared.execute() else perform(call, prepared)
+            } finally { session.backend.leave() }
         }
     }
 

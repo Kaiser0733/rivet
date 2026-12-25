@@ -1,0 +1,697 @@
+package com.kaiser.rivet.browser
+
+import android.content.Context
+import android.util.Base64
+import com.kaiser.rivet.agent.ActionNoLongerAuthorized
+import com.kaiser.rivet.agent.ActionReplay
+import com.kaiser.rivet.agent.AgentApprovalRequest
+import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentToolEffect
+import com.kaiser.rivet.agent.AgentToolError
+import com.kaiser.rivet.agent.AgentToolResult
+import com.kaiser.rivet.agent.BasicAutonomyRisk
+import com.kaiser.rivet.agent.PreparedAgentTool
+import com.kaiser.rivet.agent.markActionDispatched
+import com.kaiser.rivet.agent.requireCurrentAction
+import com.kaiser.rivet.provider.VisionCapability
+import com.kaiser.rivet.provider.VisionSupport
+import com.kaiser.rivet.browser.ipc.BrowserDomScripts
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+/** Drives the companion over the signer-locked IPC using the same tool contracts as BrowserTools. */
+internal class CompanionBrowserRunner(
+    private val context: Context,
+    private val link: CompanionDrivingLink,
+    private val projectKey: String,
+) {
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    suspend fun prepare(call: AgentToolCall, visionSupport: () -> VisionSupport = { VisionSupport.Unknown }): PreparedAgentTool? {
+        if (call.name !in BrowserTools.NAMES) return null
+        return try {
+            val args = parseArgs(call)
+            when (call.name) {
+                "browser_open" -> prepareOpen(call, args)
+                "browser_read" -> readOnly(call) { read(call, args) }
+                "browser_find" -> readOnly(call) { find(call, args) }
+                "browser_status" -> readOnly(call) { status(call) }
+                "browser_click" -> prepareControl(call, args, tap = false)
+                "browser_tap" -> prepareControl(call, args, tap = true)
+                "browser_type" -> prepareType(call, args)
+                "browser_key" -> prepareKey(call, args)
+                "browser_scroll" -> prepareScroll(call, args)
+                "browser_back" -> readOnly(call, ActionReplay.SingleAttempt) { back(call) }
+                "browser_swipe" -> prepareSwipe(call, args)
+                "browser_eval" -> readOnly(call, ActionReplay.SingleAttempt) { eval(call, args) }
+                "browser_wait_for" -> readOnly(call) { waitFor(call, args) }
+                "browser_console" -> readOnly(call) { console(call, args) }
+                "browser_shot" -> readOnly(call, ActionReplay.SingleAttempt) { shot(call, visionSupport) }
+                "browser_close" -> readOnly(call, ActionReplay.SingleAttempt) { close(call) }
+                "browser_reset" -> prepareReset(call, args)
+                "browser_upload" -> failedTool(call, "browser_upload_unavailable",
+                    "File upload in Rivet Browser isn't supported over the bridge yet. Switch to the built-in browser or pick the file yourself after Take control.")
+                else -> null
+            }
+        } catch (e: BrowserFailure) {
+            if (e.code == "browser_user_driving") PreparedAgentTool(call, null,
+                effect = AgentToolEffect.ReadOnly) { userDrivingResult(call, e.message) }
+            else failedTool(call, e.code, e.message)
+        } catch (_: Exception) {
+            failedTool(call, "invalid_arguments", "The browser tool arguments were invalid.")
+        }
+    }
+
+    private fun parseArgs(call: AgentToolCall): JsonObject =
+        runCatching { json.parseToJsonElement(call.arguments.ifBlank { "{}" }).jsonObject }
+            .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
+
+    private fun readOnly(call: AgentToolCall, replay: ActionReplay = ActionReplay.ReadOnly,
+                         action: suspend () -> AgentToolResult) =
+        PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly, replay = replay) { safe(call, action) }
+
+    private suspend fun safe(call: AgentToolCall, block: suspend () -> AgentToolResult): AgentToolResult {
+        return try {
+            requireCurrentAction()
+            block()
+        } catch (e: BrowserFailure) {
+            when (e.code) {
+                "browser_user_driving" -> userDrivingResult(call, e.message)
+                "browser_stopped" -> stoppedResult(call, e.message)
+                else -> failure(call, e.code, e.message)
+            }
+        } catch (stopped: ActionNoLongerAuthorized) {
+            throw stopped
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failure(call, "browser_error", "The browser action could not finish in Rivet Browser.")
+        }
+    }
+
+    private suspend fun callLink(op: String, args: org.json.JSONObject, timeoutMs: Long = 35_000): org.json.JSONObject {
+        val result = link.execute(op, args, timeoutMs)
+        if (!result.ok) {
+            val detail = result.body.optString("detail").ifBlank { result.code }
+            throw BrowserFailure(result.code, detail)
+        }
+        return result.body
+    }
+
+    private suspend fun runScript(script: String, timeoutMs: Long = 30_000, mainWorld: Boolean = false): String {
+        val body = callLink("script", org.json.JSONObject()
+            .put("script", script).put("main_world", mainWorld), timeoutMs)
+        return body.optString("result", "")
+    }
+
+    private suspend fun currentPageInfo(): Pair<String, String> {
+        val status = runCatching { callLink("status", org.json.JSONObject(), 8_000) }.getOrNull()
+            ?: link.snapshot()
+        return (status?.optString("url").orEmpty()) to (status?.optString("title").orEmpty())
+    }
+
+    private suspend fun ensureDrivingIfNeeded() {
+        callLink("status", org.json.JSONObject(), 8_000)
+    }
+
+    private fun prepareOpen(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
+        val mode = args.str("mode").ifEmpty { "auto" }
+        if (mode !in setOf("auto", "reader", "visual")) {
+            throw BrowserFailure("invalid_arguments", "mode must be auto, reader, or visual.")
+        }
+        if ("new_tab" in args && "new_window" in args) {
+            throw BrowserFailure("invalid_arguments", "Use new_tab without the old new_window flag.")
+        }
+        val newTab = (args["new_tab"] ?: args["new_window"])?.let { flag ->
+            (flag as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+                ?: throw BrowserFailure("invalid_arguments", "new_tab must be true or false.")
+        } ?: false
+        val previewEntry = args.str("preview_entry")
+        val urlArg = args.str("url")
+        if (previewEntry.isNotBlank()) {
+            return failedTool(call, "browser_preview_unavailable",
+                "Project previews run in the built-in browser. Switch browsers in Settings to use a project preview.")
+        }
+        if (urlArg.isBlank()) throw BrowserFailure("browser_invalid_url", "browser_open needs a URL or a preview entry.")
+        val normalized = try { BrowserUrlPolicy.normalize(urlArg) } catch (_: Exception) {
+            throw BrowserFailure("browser_invalid_url", "browser_open needs a valid URL or search words.")
+        }
+        if (normalized.startsWith("http://", true)) {
+            return failedTool(call, "browser_cleartext_blocked", "Rivet Browser only opens HTTPS pages.")
+        }
+        return readOnly(call, ActionReplay.SingleAttempt) {
+            markActionDispatched()
+            val body = callLink("open", org.json.JSONObject()
+                .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000), 35_000)
+            val url = body.optString("url", normalized)
+            if (body.optBoolean("private_page", false)) {
+                throw BrowserFailure("browser_private_tab", "That page in Rivet Browser is private. Only you can use it.")
+            }
+            val dom = body.optJSONObject("dom")
+            val html = dom?.optString("html").orEmpty()
+            val document = ReaderExtractor.extract(html, url, true)
+            val nodeCount = dom?.optJSONArray("refs")?.length() ?: 0
+            val vw = body.optJSONObject("viewport")?.optInt("width") ?: 0
+            val vh = body.optJSONObject("viewport")?.optInt("height") ?: 0
+            val value = buildJsonObject {
+                put("url", url)
+                put("title", body.optString("title").ifBlank { document.title })
+                put("chunks", document.chunks.size.coerceAtLeast(1))
+                put("needs_renderer", false)
+                put("tier", "normal")
+                put("cap_mb", 0)
+                put("node_count", nodeCount)
+                put("has_canvas", false)
+                put("js_enabled", true)
+                put("viewport", buildJsonObject { put("width", vw); put("height", vh) })
+                put("visual", true)
+                put("mode", "visual")
+                if (document.text.isNotBlank()) {
+                    put("text", document.chunks.firstOrNull()?.text ?: document.text)
+                    put("chunk", 0)
+                    put("is_last", document.chunks.size <= 1)
+                } else if (body.optString("notice") == "failed" || body.optString("notice") == "blocked") {
+                    put("page_warning", "Rivet Browser reported a load problem for this page.")
+                }
+            }
+            valueResult(call, value, "Opened  ${url.ifBlank { normalized }}".let {
+                val title = body.optString("title")
+                if (title.isNotBlank()) "Opened  $title" else it
+            })
+        }
+    }
+
+    private suspend fun readDom(): org.json.JSONObject {
+        val raw = runScript(BrowserDomScripts.readDom())
+        return runCatching { org.json.JSONObject(raw) }.getOrElse {
+            throw BrowserFailure("browser_eval_failed", "Rivet Browser returned an unreadable page snapshot.")
+        }
+    }
+
+    private suspend fun read(call: AgentToolCall, args: JsonObject): AgentToolResult {
+        ensureDrivingIfNeeded()
+        val dom = readDom()
+        val url = dom.optString("url")
+        val title = dom.optString("title")
+        val html = dom.optString("html")
+        val document = ReaderExtractor.extract(html, url, args.boolOrNull("visible_only") ?: true)
+        if (document.text.isBlank()) throw BrowserFailure("browser_empty", "This page has no readable text.")
+        val chunk = args.int("chunk") ?: 0
+        val index = (args["offset"] as? JsonPrimitive)?.intOrNull?.let { offset ->
+            ReaderExtractor.chunkIndexForOffset(document.text.length, offset)
+        } ?: chunk
+        if (index !in document.chunks.indices) {
+            throw BrowserFailure("browser_chunk_out_of_range",
+                "Chunk $chunk is outside 0..${document.chunks.lastIndex}.")
+        }
+        val selected = document.chunks[index]
+        val refs = dom.optJSONArray("refs") ?: org.json.JSONArray()
+        return valueResult(call, buildJsonObject {
+            put("url", document.url)
+            put("title", document.title)
+            put("chunk", index)
+            put("total", document.chunks.size)
+            put("anchor", selected.anchor)
+            put("text", selected.text)
+            put("is_last", index == document.chunks.lastIndex)
+            put("refs", JsonArray((0 until refs.length()).map { i ->
+                val row = refs.optJSONObject(i) ?: org.json.JSONObject()
+                buildJsonObject {
+                    put("ref", "#${i + 1}")
+                    put("label", row.optString("label"))
+                    put("tag", row.optString("tag"))
+                }
+            }))
+        }, "Read browser chunk ${index + 1}/${document.chunks.size}")
+    }
+
+    private suspend fun find(call: AgentToolCall, args: JsonObject): AgentToolResult {
+        val query = args.str("text")
+        if (query.isBlank()) throw BrowserFailure("invalid_arguments", "browser_find needs text.")
+        ensureDrivingIfNeeded()
+        val dom = readDom()
+        val document = ReaderExtractor.extract(dom.optString("html"), dom.optString("url"), true)
+        val found = ReaderExtractor.findDetailed(document.text, query)
+        return valueResult(call, buildJsonObject {
+            put("query", query)
+            put("hits", JsonArray(found.hits.map { hit -> buildJsonObject {
+                put("snippet", hit.snippet); put("offset", hit.offset)
+            } }))
+            put("total", found.total)
+            put("limited", found.limited)
+            if (found.limited) put("next", "Showing the first ${found.hits.size} of ${found.total} matches; narrow the text to see more.")
+        }, "Found ${found.hits.size} of ${found.total} in page")
+    }
+
+    private suspend fun status(call: AgentToolCall): AgentToolResult {
+        val body = callLink("status", org.json.JSONObject(), 10_000)
+        val vw = body.optJSONObject("viewport")?.optInt("width") ?: 0
+        val vh = body.optJSONObject("viewport")?.optInt("height") ?: 0
+        val privatePage = body.optBoolean("private_page", false)
+        val hint = when {
+            privatePage -> "This tab is private; only the user can see or drive it."
+            body.optBoolean("paused", false) && !body.optBoolean("agent_driving", false) ->
+                "The user is driving Rivet Browser. Ask them to tap Hand browser to Rivet or Stop work."
+            !body.optBoolean("alive", false) -> "Open Rivet Browser on screen before agent tools run."
+            else -> null
+        }
+        return valueResult(call, buildJsonObject {
+            put("alive", body.optBoolean("alive", false))
+            put("healthy", body.optBoolean("healthy", true))
+            put("mode", "companion")
+            put("backend", "companion")
+            put("url", body.optString("url"))
+            put("title", body.optString("title"))
+            put("tier", "normal")
+            put("cap_mb", 0)
+            put("user_driving", body.optBoolean("user_driving", true))
+            put("agent_driving", body.optBoolean("agent_driving", false))
+            put("private_page", privatePage)
+            put("paused", body.optBoolean("paused", false))
+            put("tab_count", body.optInt("tab_count", 1))
+            put("viewport", buildJsonObject { put("width", vw); put("height", vh) })
+            put("page_ready", !body.optBoolean("loading", false))
+            put("allow_js", true)
+            hint?.let { put("hint", it) }
+        }, "Read browser status")
+    }
+
+    private suspend fun inspectControl(selector: String?, text: String?, x: Int?, y: Int?): org.json.JSONObject {
+        val raw = runScript(BrowserDomScripts.inspect(selector, text, x, y))
+        return runCatching { org.json.JSONObject(raw) }.getOrElse { org.json.JSONObject() }
+    }
+
+    private suspend fun controlMatches(signature: String, selector: String?, text: String?, x: Int?, y: Int?): Boolean {
+        if (signature.isBlank()) return false
+        val found = runCatching { inspectControl(selector, text, x, y) }.getOrNull() ?: return false
+        return found.optBoolean("found") && found.optString("signature") == signature
+    }
+
+    private suspend fun prepareControl(call: AgentToolCall, args: JsonObject, tap: Boolean): PreparedAgentTool {
+        val selector = args.str("selector").takeIf { it.isNotBlank() }
+        val text = args.str("text").takeIf { it.isNotBlank() }
+        val x = args.int("x")
+        val y = args.int("y")
+        if (tap) {
+            if (x == null || y == null) throw BrowserFailure("invalid_arguments", "browser_tap needs x and y.")
+            if (x !in 0..1000 || y !in 0..1000) {
+                throw BrowserFailure("invalid_arguments", "browser_tap coordinates are 0..1000.")
+            }
+        } else if (selector == null && text == null) {
+            throw BrowserFailure("invalid_arguments", "browser_click needs a selector or visible text.")
+        }
+        val target = inspectControl(selector, text, x, y)
+        if (!target.optBoolean("found")) {
+            return failedTool(call, "browser_target",
+                "Rivet couldn't verify that control. Read the page again or take over to use it.")
+        }
+        val signature = target.optString("signature")
+        val description = target.optString("description")
+        val origin = target.optString("origin")
+        val verb = if (tap) "Tap" else "Click"
+        val approval = if (target.optBoolean("risky")) AgentApprovalRequest(
+            call, "Approve page action",
+            "$verb \"${description.take(120)}\" on $origin. It looks like a submit, send, publish, pay, or delete control.",
+        ) else null
+        val effect = if (approval == null) AgentToolEffect.ReadOnly else AgentToolEffect.BrowserAction
+        return PreparedAgentTool(call, approval, effect = effect, basicAutonomyRisk = BasicAutonomyRisk.Elevated,
+            replay = ActionReplay.SingleAttempt,
+            validateTarget = { controlMatches(signature, selector, text, x, y) }) {
+            safe(call) {
+                val (beforeUrl, beforeTitle) = currentPageInfo()
+                markActionDispatched()
+                val raw = runScript(BrowserDomScripts.act(selector, text, x, y, signature))
+                val acted = runCatching { org.json.JSONObject(raw) }.getOrNull()
+                if (acted?.optBoolean("ok", false) != true) {
+                    val code = acted?.optString("error") ?: "browser_target"
+                    if (code == "approval_changed") {
+                        throw BrowserFailure("approval_changed", "The page or control changed. Nothing was sent. Check the page again.")
+                    }
+                    throw BrowserFailure("browser_target", "Rivet couldn't activate that control. Read the page again.")
+                }
+                val after = currentPageInfo()
+                valueResult(call, buildJsonObject {
+                    put("result", "{\"clicked\":true}")
+                    put("url", after.first)
+                    put("changed", changeLine(beforeUrl, beforeTitle, after.first, after.second))
+                }, if (tap) "Tapped page" else "Clicked page control")
+            }
+        }
+    }
+
+    private suspend fun prepareType(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
+        val field = args.str("field")
+        val text = args.str("text")
+        if (field.isBlank()) throw BrowserFailure("invalid_arguments", "browser_type needs a field selector or name.")
+        return PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly,
+            replay = ActionReplay.SingleAttempt) {
+            safe(call) {
+                val (beforeUrl, beforeTitle) = currentPageInfo()
+                markActionDispatched()
+                val clean = runScript(BrowserFieldResolver.script(field, text, includeSelector = true))
+                val error = runCatching { org.json.JSONObject(clean).optString("error") }.getOrNull()
+                if (error == "sensitive") {
+                    throw BrowserFailure("browser_sensitive_field",
+                        BrowserFormSafety.refusal(BrowserFormField(name = field, type = "password"))
+                            ?: "Rivet will not type into this field.")
+                }
+                if (error == "not_found") {
+                    throw BrowserFailure("browser_target", "Rivet couldn't find that field.")
+                }
+                val after = currentPageInfo()
+                valueResult(call, buildJsonObject {
+                    put("result", clean)
+                    put("url", after.first)
+                    put("changed", changeLine(beforeUrl, beforeTitle, after.first, after.second))
+                }, "Typed into page field")
+            }
+        }
+    }
+
+    private suspend fun prepareKey(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
+        val spec = try { BrowserKeyMapping.parse(args.str("key"), args.strList("modifiers")) }
+            catch (e: IllegalArgumentException) { throw BrowserFailure("invalid_arguments", e.message ?: "Unknown key.") }
+        val selector = args.str("selector").takeIf { it.isNotBlank() }
+        val action = when (args.str("action").ifBlank { "press" }) {
+            "press" -> "press"; "down" -> "down"; "up" -> "up"
+            else -> throw BrowserFailure("invalid_arguments", "action must be press, down, or up.")
+        }
+        val hold = args.int("hold_ms") ?: 50
+        if (hold !in 0..2_000) throw BrowserFailure("invalid_arguments", "hold_ms must be 0..2000.")
+        val target = if (selector != null) inspectControl(selector, null, null, null) else null
+        if (target?.optBoolean("sensitive") == true) {
+            return failedTool(call, "browser_sensitive_field",
+                "Rivet will not send keys to a password, one-time-code, or payment field. Use the page in your browser or take over and type it yourself.")
+        }
+        val riskyEnter = spec.key in setOf("Enter", " ") && target?.optBoolean("risky") == true
+        val approval = if (riskyEnter) AgentApprovalRequest(call, "Approve page action",
+            "Press ${spec.key} on \"${target?.optString("description")?.take(120).orEmpty()}\". It looks like a submit, send, publish, pay, or delete control.") else null
+        return PreparedAgentTool(call, approval,
+            effect = if (approval != null) AgentToolEffect.BrowserAction else AgentToolEffect.ReadOnly,
+            replay = ActionReplay.SingleAttempt) {
+            safe(call) {
+                val (beforeUrl, beforeTitle) = currentPageInfo()
+                markActionDispatched()
+                callLink("key", org.json.JSONObject()
+                    .put("key_code", spec.keyCode).put("meta_state", spec.metaState)
+                    .put("action", action).put("hold_ms", hold)
+                    .apply { if (selector != null) put("selector", selector) })
+                val after = currentPageInfo()
+                valueResult(call, buildJsonObject {
+                    put("key", spec.key)
+                    put("modifiers", JsonArray(spec.modifiers.map { JsonPrimitive(it.name.lowercase()) }))
+                    put("action", action)
+                    put("dispatched", true)
+                    put("url", after.first)
+                    put("changed", changeLine(beforeUrl, beforeTitle, after.first, after.second))
+                }, "Pressed ${spec.key}")
+            }
+        }
+    }
+
+    private suspend fun prepareScroll(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
+        val direction = args.str("direction").ifBlank { "down" }
+        val amount = args.int("amount") ?: 1
+        if (direction.lowercase() !in setOf("up", "down")) throw BrowserFailure("invalid_arguments", "direction must be up or down.")
+        if (amount !in 1..5) throw BrowserFailure("invalid_arguments", "amount must be 1..5.")
+        return readOnly(call, ActionReplay.SingleAttempt) {
+            val (beforeUrl, beforeTitle) = currentPageInfo()
+            markActionDispatched()
+            val raw = runScript(BrowserDomScripts.scroll(direction, amount))
+            val after = currentPageInfo()
+            valueResult(call, buildJsonObject {
+                put("result", raw)
+                put("url", after.first)
+                put("changed", changeLine(beforeUrl, beforeTitle, after.first, after.second))
+            }, "Scrolled page")
+        }
+    }
+
+    private suspend fun back(call: AgentToolCall): AgentToolResult {
+        val (beforeUrl, beforeTitle) = currentPageInfo()
+        markActionDispatched()
+        val body = callLink("back", org.json.JSONObject(), 20_000)
+        return valueResult(call, buildJsonObject {
+            put("url", body.optString("url"))
+            put("changed", changeLine(beforeUrl, beforeTitle, body.optString("url"), body.optString("title")))
+        }, "Went back")
+    }
+
+    private suspend fun prepareSwipe(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
+        val x1 = args.int("x1") ?: 500
+        val y1 = args.int("y1") ?: 800
+        val x2 = args.int("x2") ?: 500
+        val y2 = args.int("y2") ?: 200
+        if (listOf(x1, y1, x2, y2).any { it !in 0..1000 }) {
+            throw BrowserFailure("invalid_arguments", "browser_swipe coordinates are 0..1000.")
+        }
+        return readOnly(call, ActionReplay.SingleAttempt) {
+            val (beforeUrl, beforeTitle) = currentPageInfo()
+            markActionDispatched()
+            callLink("swipe", org.json.JSONObject()
+                .put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2))
+            val after = currentPageInfo()
+            valueResult(call, buildJsonObject {
+                put("result", "{\"swiped\":true}")
+                put("url", after.first)
+                put("changed", changeLine(beforeUrl, beforeTitle, after.first, after.second))
+            }, "Swiped page")
+        }
+    }
+
+    private suspend fun eval(call: AgentToolCall, args: JsonObject): AgentToolResult {
+        val expression = args.str("expression")
+        if (expression.isBlank()) throw BrowserFailure("invalid_arguments", "browser_eval needs a non-empty expression.")
+        if (expression.length > BrowserEvalPolicy.MAX_EXPRESSION_CHARS) {
+            throw BrowserFailure("invalid_arguments",
+                "expression is ${expression.length} chars; the limit is ${BrowserEvalPolicy.MAX_EXPRESSION_CHARS}.")
+        }
+        val timeout = args.int("timeout_ms") ?: 2_000
+        if (timeout !in 100..5_000) throw BrowserFailure("invalid_arguments", "timeout_ms must be 100..5000.")
+        val expected = args.str("expected_origin").takeIf { it.isNotBlank() }
+        val wrapped = BrowserEvalPolicy.wrapScript(expression)
+        val result = runScript(wrapped, timeout.toLong() + 12_000, mainWorld = true)
+        val payload = runCatching { org.json.JSONObject(result) }.getOrElse {
+            throw BrowserFailure("browser_eval_exception",
+                "The page returned an unreadable JS result. Retry with a simpler expression.")
+        }
+        val origin = BrowserEvalPolicy.originOf(currentPageInfo().first).orEmpty()
+        if (expected != null && !BrowserEvalPolicy.sameOrigin(origin, expected)) {
+            return failure(call, "browser_origin_mismatch",
+                "Current page origin $origin does not match expected_origin $expected.",
+                extra = { put("origin", origin) })
+        }
+        if (!payload.optBoolean("ok", false)) {
+            return failure(call, "browser_eval_exception", payload.optString("message", "The JS expression failed.")) {
+                put("origin", origin)
+                put("name", payload.optString("name", "Error"))
+            }
+        }
+        return valueResult(call, buildJsonObject {
+            put("ok", true)
+            put("origin", origin)
+            put("type", payload.optString("type", "undefined"))
+            put("value", payload.optString("value"))
+            put("truncated", payload.optBoolean("truncated", false))
+        }, "Evaluated browser JS")
+    }
+
+    private suspend fun waitFor(call: AgentToolCall, args: JsonObject): AgentToolResult {
+        val selector = args.str("selector").takeIf { it.isNotBlank() }
+        val text = args.str("text").takeIf { it.isNotBlank() }
+        val url = args.str("url").takeIf { it.isNotBlank() }
+        val gone = args.bool("gone")
+        val networkIdle = args.bool("network_idle")
+        val js = args.str("js").takeIf { it.isNotBlank() }
+        if (selector == null && text == null && url == null && !networkIdle && js == null) {
+            throw BrowserFailure("invalid_arguments", "browser_wait_for needs at least one condition.")
+        }
+        val timeout = args.int("timeout_ms") ?: BrowserWaitLimits.DEFAULT_MS
+        val poll = args.int("poll_ms") ?: BrowserWaitLimits.DEFAULT_POLL_MS
+        if (timeout !in BrowserWaitLimits.MIN_MS..BrowserWaitLimits.MAX_MS) {
+            throw BrowserFailure("invalid_arguments", "timeout_ms must be ${BrowserWaitLimits.MIN_MS}..${BrowserWaitLimits.MAX_MS}.")
+        }
+        if (poll !in 50..1_000) throw BrowserFailure("invalid_arguments", "poll_ms must be 50..1000.")
+        val condition = listOfNotNull(
+            selector?.let { "selector" }, text?.let { "text" }, url?.let { "url" },
+            if (networkIdle) "network_idle" else null, js?.let { "js" }).joinToString(", ")
+        val probe = BrowserDomScripts.waitProbe(selector, text, url, gone, networkIdle, js)
+        val started = System.currentTimeMillis()
+        while (true) {
+            requireCurrentAction()
+            val raw = runScript(probe, 15_000)
+            val probeResult = runCatching { org.json.JSONObject(raw) }.getOrNull()
+            if (probeResult?.optBoolean("ok") == true) {
+                val info = currentPageInfo()
+                return valueResult(call, buildJsonObject {
+                    put("matched", true); put("timed_out", false)
+                    put("elapsed_ms", (System.currentTimeMillis() - started).toInt())
+                    put("url", info.first); put("title", info.second); put("condition", condition)
+                }, "Browser condition matched")
+            }
+            val elapsed = System.currentTimeMillis() - started
+            if (elapsed >= timeout) {
+                val info = currentPageInfo()
+                return failure(call, "browser_wait_timeout", "The condition was not met within ${timeout}ms.") {
+                    put("matched", false); put("timed_out", true)
+                    put("elapsed_ms", elapsed.toInt())
+                    put("url", info.first); put("title", info.second); put("condition", condition)
+                }
+            }
+            delay(poll.toLong().coerceAtMost((timeout - elapsed).coerceAtLeast(10L)))
+        }
+    }
+
+    private suspend fun console(call: AgentToolCall, args: JsonObject): AgentToolResult {
+        val level = args.str("level").ifBlank { "all" }
+        if (level !in setOf("all", "error", "warn", "log")) throw BrowserFailure("invalid_arguments", "level must be all, error, warn, or log.")
+        val sinceId = (args.int("since_id") ?: 0).coerceAtLeast(0)
+        val limit = args.int("limit") ?: 50
+        if (limit !in 1..100) throw BrowserFailure("invalid_arguments", "limit must be 1..100.")
+        val raw = runScript(BrowserDomScripts.console(level, sinceId, limit, args.bool("clear")))
+        val body = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: org.json.JSONObject()
+        val entries = body.optJSONArray("entries") ?: org.json.JSONArray()
+        return valueResult(call, buildJsonObject {
+            put("url", currentPageInfo().first)
+            put("renderer_alive", true)
+            put("total_buffered", body.optInt("totalBuffered", 0))
+            put("error_count", body.optInt("errorCount", 0))
+            put("next_since_id", body.optInt("nextSinceId", sinceId))
+            put("truncated", body.optBoolean("truncated", false))
+            put("entries", JsonArray((0 until entries.length()).map { i ->
+                val row = entries.optJSONObject(i) ?: org.json.JSONObject()
+                buildJsonObject {
+                    put("id", row.optInt("id"))
+                    put("level", row.optString("level"))
+                    put("message", row.optString("message"))
+                    put("source", row.optString("source"))
+                    put("line", row.optInt("line"))
+                }
+            }))
+        }, "Read browser console")
+    }
+
+    private suspend fun shot(call: AgentToolCall, visionSupport: () -> VisionSupport): AgentToolResult {
+        val body = callLink("shot", org.json.JSONObject(), 20_000)
+        val bytes = runCatching { Base64.decode(body.optString("data"), Base64.NO_WRAP) }.getOrNull()
+            ?: throw BrowserFailure("browser_shot_failed", "Rivet Browser returned an invalid screenshot.")
+        val file = BrowserShotStore(context.filesDir, projectKey).newShot()
+        withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+        val attachment = VisionCapability.shotAttachment(visionSupport(), file.absolutePath)
+        return valueResult(call, buildJsonObject {
+            put("path", file.absolutePath)
+            put("mime", "image/webp")
+            put("width", body.optInt("width", 0))
+            put("height", body.optInt("height", 0))
+            put("vision_attached", attachment.attached)
+            attachment.note?.let { put("vision_note", it) }
+        }, "Captured browser viewport", attachment.imagePath, attachment.imageMime)
+    }
+
+    private suspend fun close(call: AgentToolCall): AgentToolResult {
+        callLink("close", org.json.JSONObject())
+        return valueResult(call, buildJsonObject { put("closed", true) }, "Closed visual browser")
+    }
+
+    private fun prepareReset(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
+        val clear = args.bool("clear_storage")
+        val reopen = (args["reopen"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+        val approval = if (clear) AgentApprovalRequest(call, "Clear browser data?",
+            "This clears site data and cookies in Rivet Browser and may sign you out.") else null
+        return PreparedAgentTool(call, approval,
+            effect = if (clear) AgentToolEffect.BrowserAction else AgentToolEffect.ReadOnly,
+            requiresNativeConsent = clear, replay = ActionReplay.SingleAttempt) {
+            safe(call) {
+                markActionDispatched()
+                val body = callLink("reset", org.json.JSONObject()
+                    .put("reopen", reopen).put("clear_storage", clear), 30_000)
+                valueResult(call, buildJsonObject {
+                    put("reset", true)
+                    put("renderer_killed", false)
+                    put("storage_cleared", clear)
+                    put("reopened", reopen)
+                    put("url", body.optString("url"))
+                    put("title", body.optString("title"))
+                    put("viewport", body.optJSONObject("viewport")?.let { vp ->
+                        buildJsonObject { put("width", vp.optInt("width")); put("height", vp.optInt("height")) }
+                    } ?: buildJsonObject { put("width", 0); put("height", 0) })
+                    put("tier", "normal")
+                    put("alive", body.optBoolean("alive", true))
+                }, if (reopen) "Reset and reopened browser" else "Reset browser")
+            }
+        }
+    }
+
+    private fun changeLine(beforeUrl: String, beforeTitle: String,
+                           url: String = beforeUrl, title: String = beforeTitle): String {
+        val u = if (url != beforeUrl) "URL $url" else "URL unchanged"
+        val t = if (title != beforeTitle && title.isNotBlank()) "title $title" else ""
+        return listOf(u, t).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    private fun failedTool(call: AgentToolCall, code: String, message: String) =
+        PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { failure(call, code, message) }
+
+    private fun userDrivingResult(call: AgentToolCall, message: String) = AgentToolResult(
+        call.id, call.name,
+        buildJsonObject { put("state", "browser_user_driving"); put("detail", message) }.toString(),
+        error = false, summary = USER_DRIVING_SUMMARY,
+    )
+
+    private fun stoppedResult(call: AgentToolCall, message: String) = AgentToolResult(
+        call.id, call.name,
+        buildJsonObject { put("state", "browser_stopped"); put("detail", message) }.toString(),
+        error = false, summary = "Stopped  ${call.name}",
+    )
+
+    private fun failure(call: AgentToolCall, code: String, message: String,
+                        extra: JsonObjectBuilder.() -> Unit = {}): AgentToolResult {
+        val (url, title) = if (code == "browser_private_tab" || code.startsWith("browser_companion_")) "" to "" else cachedStatus()
+        return AgentToolResult(call.id, call.name, buildJsonObject {
+            put("error", code)
+            put("detail", message)
+            put("url", url)
+            put("title", title)
+            val action = AgentToolError.action(code)
+                ?: "Check Rivet Browser state with browser_status before retrying; do not repeat a submit blindly."
+            put("required_action", action)
+            extra()
+        }.toString(), true, "Failed  ${call.name}")
+    }
+
+    private fun cachedStatus(): Pair<String, String> {
+        val cached = link.snapshot()
+        return (cached?.optString("url").orEmpty()) to (cached?.optString("title").orEmpty())
+    }
+
+    private fun valueResult(call: AgentToolCall, value: JsonObject, summary: String,
+                            imagePath: String? = null, imageMime: String? = null) =
+        AgentToolResult(call.id, call.name, value.toString(),
+            summary = summary, imagePath = imagePath, imageMime = imageMime)
+
+    private fun JsonObject.primitive(key: String): JsonPrimitive? = this[key] as? JsonPrimitive
+    private fun JsonObject.str(key: String): String = primitive(key)?.content.orEmpty()
+    private fun JsonObject.bool(key: String): Boolean = boolOrNull(key) == true
+    private fun JsonObject.boolOrNull(key: String): Boolean? = primitive(key)?.content?.toBooleanStrictOrNull()
+    private fun JsonObject.int(key: String): Int? = primitive(key)?.intOrNull
+    private fun JsonObject.strList(key: String): List<String> {
+        val arr = this[key] as? JsonArray ?: return emptyList()
+        return arr.map { it.jsonPrimitive.content }
+    }
+
+    private companion object {
+        private const val USER_DRIVING_SUMMARY = "Browser paused: user driving"
+    }
+}

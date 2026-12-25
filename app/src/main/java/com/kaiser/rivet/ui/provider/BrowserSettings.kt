@@ -79,7 +79,7 @@ internal fun BrowserDetail(chat: ChatViewModel?) {
                 ) { action { chat.chooseBrowser(BrowserBackend.BUILT_IN) } }
                 BrowserOption(
                     title = if (companion) "Using Rivet Browser" else "Use Rivet Browser",
-                    detail = "Only you can browse and sign in here.",
+                    detail = "Agent tools drive Rivet Browser. You can take control in the app.",
                     selected = companion,
                     enabled = !checking,
                 ) { action { chat.chooseBrowser(BrowserBackend.COMPANION) } }

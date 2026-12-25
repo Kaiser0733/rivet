@@ -28,48 +28,63 @@ internal enum class BrowserLink(val message: String) {
     MISSING("Install the matching Rivet Browser app first."),
     MISMATCH("Rivet couldn’t verify this pair. Use matching release builds."),
     OFFLINE("No reply from Rivet Browser. Check the app and try again."),
-    READY("Rivet Browser replied. Only you can browse."),
+    READY("Rivet Browser replied and can take agent tasks."),
     PRIVATE("Private tab. Only you can see or control it."),
-    PAUSED("Paused. Check the tab in Rivet Browser."),
-    VERIFY("Check the result in Rivet Browser. Nothing was retried.");
+    PAUSED("Paused. Tap Hand browser to Rivet in Rivet Browser or stop the task there."),
+    VERIFY("Check the result in Rivet Browser. Nothing was retried."),
+    OLD("Rivet Browser needs an update that supports agent tools.");
 
     val available get() = this == READY || this == PRIVATE || this == PAUSED || this == VERIFY
 }
 
-/** User-initiated, one-shot status. No navigation, page content, account or task crosses this link. */
-internal class CompanionBrowserClient(private val app: Context) {
+@Suppress("DEPRECATION")
+internal fun verifyCompanionPackage(app: Context): BrowserLink {
+    if (Build.VERSION.SDK_INT < 28) return BrowserLink.ANDROID
+    val pm = app.packageManager
+    val activity = ComponentName(BROWSER, "$BROWSER.companion.BrowserActivity")
+    val endpoint = ComponentName(BROWSER, BRIDGE)
+    try {
+        pm.getApplicationInfo(BROWSER, 0)
+    } catch (_: PackageManager.NameNotFoundException) {
+        return BrowserLink.MISSING
+    } catch (_: RuntimeException) {
+        return BrowserLink.MISMATCH
+    }
+    return try {
+        val pair = BrowserPeerIdentity.onDevice(app)
+        val service = pm.getServiceInfo(endpoint, 0)
+        val launcher = pm.getActivityInfo(activity, 0)
+        val guard = pm.getPermissionInfo(PERMISSION, 0)
+        if (app.packageName != RIVET || pair?.companionIntent(Process.myUid())?.component != endpoint ||
+            !service.enabled || !service.exported || service.permission != PERMISSION ||
+            !launcher.enabled || !launcher.exported || guard.packageName != BROWSER ||
+            guard.protectionLevel != PermissionInfo.PROTECTION_SIGNATURE ||
+            pm.checkPermission(PERMISSION, RIVET) != PackageManager.PERMISSION_GRANTED
+        ) BrowserLink.MISMATCH else BrowserLink.READY
+    } catch (_: Exception) {
+        BrowserLink.MISMATCH
+    }
+}
+
+/** Status and launcher entry points. Driving status uses the shared driving link when present. */
+internal class CompanionBrowserClient(
+    private val app: Context,
+    private val skipShared: Boolean = false,
+) {
     private val activity = ComponentName(BROWSER, "$BROWSER.companion.BrowserActivity")
     private val endpoint = ComponentName(BROWSER, BRIDGE)
 
-    @Suppress("DEPRECATION")
-    private fun verify(): BrowserLink {
-        if (Build.VERSION.SDK_INT < 28) return BrowserLink.ANDROID
-        val pm = app.packageManager
-        try {
-            pm.getApplicationInfo(BROWSER, 0)
-        } catch (_: PackageManager.NameNotFoundException) {
-            return BrowserLink.MISSING
-        } catch (_: RuntimeException) {
-            return BrowserLink.MISMATCH
-        }
-        return try {
-            val pair = BrowserPeerIdentity.onDevice(app)
-            val service = pm.getServiceInfo(endpoint, 0)
-            val launcher = pm.getActivityInfo(activity, 0)
-            val guard = pm.getPermissionInfo(PERMISSION, 0)
-            if (app.packageName != RIVET || pair?.companionIntent(Process.myUid())?.component != endpoint ||
-                !service.enabled || !service.exported || service.permission != PERMISSION ||
-                !launcher.enabled || !launcher.exported || guard.packageName != BROWSER ||
-                guard.protectionLevel != PermissionInfo.PROTECTION_SIGNATURE ||
-                pm.checkPermission(PERMISSION, RIVET) != PackageManager.PERMISSION_GRANTED
-            ) BrowserLink.MISMATCH else BrowserLink.READY
-        } catch (_: Exception) {
-            BrowserLink.MISMATCH
-        }
-    }
+    private fun verify(): BrowserLink = verifyCompanionPackage(app)
+
+    private fun application(): android.app.Application? =
+        (app.applicationContext as? android.app.Application)
 
     suspend fun status(): BrowserLink {
         val checked = withContext(Dispatchers.IO) { verify() }
+        if (!skipShared && checked.available) {
+            val application = application()
+            if (application != null) return BrowserRuntime.companionLink(application).statusLink()
+        }
         if (!checked.available) return checked
         val pair = BrowserPeerIdentity.onDevice(app) ?: return BrowserLink.MISMATCH
         return withContext(Dispatchers.Main.immediate) {

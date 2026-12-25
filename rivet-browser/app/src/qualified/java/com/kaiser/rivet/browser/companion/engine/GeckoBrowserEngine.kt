@@ -3,25 +3,36 @@ package com.kaiser.rivet.browser.companion.engine
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Base64
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.ViewGroup.LayoutParams
 import com.kaiser.rivet.browser.companion.BrowserActivity
 import com.kaiser.rivet.browser.companion.BrowserChrome
 import com.kaiser.rivet.browser.companion.BrowserSurface
 import com.kaiser.rivet.browser.companion.ManualBrowser
 import com.kaiser.rivet.browser.companion.control.BrowserPage
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.StorageController
 
 // The companion is its own application. Only the human surface can create an engine or a session.
-internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface {
+internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface, AgentBrowserPort {
     private lateinit var browser: ManualBrowser
     private lateinit var downloads: HumanDownloads
     private val main = Handler(Looper.getMainLooper())
+    private val encoder = Executors.newSingleThreadExecutor()
+    private val agentBridge = GeckoAgentBridge(main)
     private var runtime: GeckoRuntime? = null
     private var view: GeckoView? = null
     private var chrome: BrowserChrome? = null
@@ -58,7 +69,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         renderer.setSession(session)
         check(available && view === renderer)
         screen.viewport.addView(renderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        session.setActive(foreground)
+        session.setActive(foreground || browser.agentDriving)
     }
 
     private fun removeView() {
@@ -83,7 +94,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         if (!value) pane?.dismissPermission()
         foreground = value
         val current = pane ?: return
-        if (!safely { current.session.setActive(value) }) browser.rendererLost(current.visit)
+        if (!safely { current.session.setActive(value || browser.agentDriving) }) browser.rendererLost(current.visit)
     }
 
     private fun runtime(): GeckoRuntime {
@@ -105,6 +116,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         val engine = GeckoRuntime.create(context, policy)
         runtime = engine
         engine.delegate = GeckoRuntime.Delegate { runtimeStopped() }
+        agentBridge.install(engine)
         with(engine.settings) {
             check(configFilePath == "" && !remoteDebuggingEnabled && !consoleOutputEnabled)
             check(!pauseForDebuggerEnabled && !aboutConfigEnabled && !loginAutofillEnabled)
@@ -115,6 +127,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     }
 
     private fun runtimeStopped() {
+        agentBridge.shutdown()
         if (closing) return finishProcess()
         // Gecko cannot restart in this process. Keep the shell even if Android is reattaching the activity.
         failed = true
@@ -128,7 +141,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     }
 
     override fun openBlank(visit: TabVisit): Boolean {
-        if (!available || !foreground || chrome == null || pane != null || !browser.manual) return false
+        if (!available || chrome == null || pane != null || (!browser.manual && !browser.agentDriving)) return false
         val opened = safely {
             val engine = runtime()
             check(available)
@@ -167,7 +180,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
 
     override fun navigate(load: Load, command: Navigation): Boolean {
         val current = pane ?: return false
-        if (load.visit !== current.visit || !foreground || !browser.manual || closing) return false
+        if (load.visit !== current.visit || (!browser.manual && !browser.agentDriving) || closing) return false
         return safely { current.navigate(load, command) }
     }
 
@@ -180,15 +193,133 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         main.post { completed() }
     }
 
-    override fun freshPublicView(visit: TabVisit, completed: (BrowserPage?) -> Unit) = completed(null)
+    override fun freshPublicView(visit: TabVisit, completed: (BrowserPage?) -> Unit) =
+        completed(browser.publicViewFor(visit))
 
     override fun result(code: Int, data: Intent?) = downloads.result(code, data)
+
+    override fun evalJs(script: String, mainWorld: Boolean, completed: (String?) -> Unit) {
+        if (pane == null || browser.notice == ManualBrowser.Notice.PRIVATE) {
+            completed(null)
+            return
+        }
+        agentBridge.eval(script, mainWorld, completed)
+    }
+
+    override fun keyEvent(keyCode: Int, metaState: Int, action: String, holdMs: Int, completed: (Boolean) -> Unit) {
+        val renderer = view ?: return completed(false)
+        val downTime = SystemClock.uptimeMillis()
+        fun event(kind: Int, at: Long) = KeyEvent(downTime, at, kind, keyCode, 0, metaState, -1, 0, 0)
+        fun send(kind: Int) = runCatching {
+            renderer.dispatchKeyEvent(event(kind, SystemClock.uptimeMillis()))
+        }.isSuccess
+        when (action) {
+            "down" -> completed(send(KeyEvent.ACTION_DOWN))
+            "up" -> completed(send(KeyEvent.ACTION_UP))
+            else -> {
+                if (!send(KeyEvent.ACTION_DOWN)) completed(false)
+                else main.postDelayed({
+                    send(KeyEvent.ACTION_UP)
+                    completed(true)
+                }, holdMs.coerceAtLeast(10).toLong())
+            }
+        }
+    }
+
+    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, completed: (Boolean) -> Unit) {
+        val renderer = view ?: return completed(false)
+        if (renderer.width <= 0 || renderer.height <= 0) return completed(false)
+        val startX = x1.coerceIn(0, 1000) * renderer.width / 1000f
+        val startY = y1.coerceIn(0, 1000) * renderer.height / 1000f
+        val endX = x2.coerceIn(0, 1000) * renderer.width / 1000f
+        val endY = y2.coerceIn(0, 1000) * renderer.height / 1000f
+        val downTime = SystemClock.uptimeMillis()
+        fun touch(action: Int, fraction: Float) {
+            val now = SystemClock.uptimeMillis()
+            val px = startX + (endX - startX) * fraction
+            val py = startY + (endY - startY) * fraction
+            val event = MotionEvent.obtain(downTime, now, action, px, py, 0)
+            try {
+                renderer.dispatchTouchEvent(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        runCatching { touch(MotionEvent.ACTION_DOWN, 0f) }
+        for (step in 1..6) {
+            main.postDelayed({ runCatching { touch(MotionEvent.ACTION_MOVE, step / 6f) } }, step * 20L)
+        }
+        main.postDelayed({
+            runCatching { touch(MotionEvent.ACTION_UP, 1f) }
+            completed(true)
+        }, 160L)
+    }
+
+    override fun screenshot(maxWidth: Int, completed: (AgentShot?) -> Unit) {
+        val session = pane?.session ?: return completed(null)
+        if (!session.isOpen) return completed(null)
+        val display = runCatching { session.acquireDisplay() }.getOrNull() ?: return completed(null)
+        var released = false
+        fun release() {
+            if (released) return
+            released = true
+            runCatching { session.releaseDisplay(display) }
+        }
+        val result = runCatching { display.capturePixels() }.getOrElse { release(); return completed(null) }
+        result.accept({ bitmap ->
+            release()
+            if (bitmap == null) {
+                completed(null)
+                return@accept
+            }
+            encoder.execute {
+                val shot = encodeShot(bitmap, maxWidth)
+                main.post { completed(shot) }
+            }
+        }, {
+            release()
+            completed(null)
+        })
+    }
+
+    private fun encodeShot(bitmap: Bitmap, maxWidth: Int): AgentShot? = try {
+        val ratio = minOf(1f, maxWidth.toFloat() / bitmap.width.coerceAtLeast(1))
+        val scaled = if (ratio < 1f) {
+            Bitmap.createScaledBitmap(bitmap, (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
+                (bitmap.height * ratio).roundToInt().coerceAtLeast(1), true)
+        } else bitmap
+        val bytes = ByteArrayOutputStream().use { out ->
+            scaled.compress(Bitmap.CompressFormat.WEBP, 78, out)
+            out.toByteArray()
+        }
+        val w = scaled.width
+        val h = scaled.height
+        if (scaled !== bitmap) scaled.recycle()
+        bitmap.recycle()
+        if (bytes.isEmpty() || bytes.size > 120 * 1024) null
+        else AgentShot(w, h, Base64.encodeToString(bytes, Base64.NO_WRAP))
+    } catch (_: Exception) {
+        runCatching { bitmap.recycle() }
+        null
+    }
+
+    override fun clearSiteData(completed: (Boolean) -> Unit) {
+        val engine = runtime ?: return completed(false)
+        runCatching {
+            engine.storageController.clearData(StorageController.ClearFlags.ALL).accept({ completed(true) }, { completed(false) })
+        }.onFailure { completed(false) }
+    }
+
+    override fun viewportSize(): Pair<Int, Int> =
+        view?.let { if (it.width > 0 && it.height > 0) it.width to it.height else null } ?: (0 to 0)
 
     override fun shutdown() {
         if (closing) return
         closing = true
+        agentBridge.shutdown()
         pane?.let { release(it.visit) }
         downloads.shutdown()
+        encoder.shutdownNow()
         (chrome?.context as? BrowserActivity)?.finishAndRemoveTask()
         val engine = runtime ?: return finishProcess()
         // Gecko cannot restart in this process. Never stop Rivet or clear the browser profile.

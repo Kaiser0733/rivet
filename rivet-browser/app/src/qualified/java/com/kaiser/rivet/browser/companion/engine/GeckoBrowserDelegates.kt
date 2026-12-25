@@ -37,7 +37,12 @@ internal class GeckoBrowserDelegates(
     private var disposed = false
     private val valid get() = !disposed && current() && browser.live === visit
     private val human get() = valid && browser.manual
-    private val timeout = Runnable { if (human && document.pending) browser.cancelLoad() }
+    private val driving get() = valid && browser.sessionActive
+    private val canDrive get() = human || browser.agentDriving
+    private val timeout = Runnable {
+        if (browser.manual && document.pending) browser.cancelLoad()
+        else if (browser.agentDriving && document.pending) browser.agentCancelLoad()
+    }
     private var audio: GeckoResult<Int>? = null
     private val deny = Runnable { dismissPermission() }
 
@@ -58,7 +63,8 @@ internal class GeckoBrowserDelegates(
     }
 
     fun navigate(load: Load, command: Navigation) {
-        check(human && !document.pending)
+        check(canDrive)
+        if (document.pending) session.stop()
         leave()
         document.begin(load)
         main.postDelayed(timeout, 90_000)
@@ -78,8 +84,8 @@ internal class GeckoBrowserDelegates(
 
     override fun onLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
         val popup = request.target == NavigationDelegate.TARGET_WINDOW_NEW
-        if (!human || popup || BrowserAddressPolicy.web(request.uri) == null) {
-            if (human) {
+        if (!driving || popup || BrowserAddressPolicy.web(request.uri) == null) {
+            if (driving) {
                 if (popup) browser.blocked(visit, Notice.POPUP)
                 else document.refuse(Notice.BLOCKED)
             }
@@ -91,28 +97,28 @@ internal class GeckoBrowserDelegates(
     override fun onSubframeLoadRequest(
         session: GeckoSession, request: NavigationDelegate.LoadRequest
     ): GeckoResult<AllowOrDeny> {
-        val safe = human && request.target != NavigationDelegate.TARGET_WINDOW_NEW &&
+        val safe = driving && request.target != NavigationDelegate.TARGET_WINDOW_NEW &&
             (request.uri == "about:blank" || request.uri == "about:srcdoc" ||
                 BrowserAddressPolicy.web(request.uri) != null)
         return GeckoResult.fromValue(if (safe) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
     }
 
     override fun onPageStart(session: GeckoSession, url: String) {
-        if (!human || url == "about:blank") return
+        if (!driving || url == "about:blank") return
         if (!document.pending) {
             leave()
             main.postDelayed(timeout, 90_000)
         }
-        document.start()
+        document.start(url)
     }
 
     override fun onLocationChange(
         session: GeckoSession, url: String?, perms: List<ContentPermission>, hasUserGesture: Boolean
     ) {
-        if (!human || url == "about:blank" && browser.origin == null) return
+        if (!driving || url == "about:blank" && browser.origin == null) return
         dismissPermission()
         if (!document.location(url)) {
-            if (!document.pending) document.start()
+            if (!document.pending) document.start(url)
             document.refuse(Notice.BLOCKED)
             session.stop()
         }
@@ -120,15 +126,15 @@ internal class GeckoBrowserDelegates(
     }
 
     override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-        if (human) document.changed(History.BACK, canGoBack)
+        if (driving) document.changed(History.BACK, canGoBack)
     }
 
     override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
-        if (human) document.changed(History.FORWARD, canGoForward)
+        if (driving) document.changed(History.FORWARD, canGoForward)
     }
 
     override fun onPageStop(session: GeckoSession, success: Boolean) {
-        if (!human) return
+        if (!driving) return
         document.stop(success)
         if (!document.pending) main.removeCallbacks(timeout)
     }
@@ -136,11 +142,15 @@ internal class GeckoBrowserDelegates(
     override fun onLoadError(
         session: GeckoSession, uri: String?, error: WebRequestError
     ): GeckoResult<String>? {
-        if (human) {
+        if (driving) {
             main.removeCallbacks(timeout)
             document.refuse(Notice.FAILED)
         }
         return null
+    }
+
+    override fun onTitleChange(session: GeckoSession, title: String?) {
+        if (driving) browser.titleChanged(visit, title)
     }
 
     override fun onCrash(session: GeckoSession) = lost()
@@ -155,7 +165,7 @@ internal class GeckoBrowserDelegates(
         if (!human || screen() == null || !response.isSecure || response.statusCode !in 200..299 ||
             BrowserAddressPolicy.web(response.uri) == null) {
             runCatching { input.close() }
-            if (human) document.refuse(Notice.BLOCKED)
+            if (driving) document.refuse(Notice.BLOCKED)
             return
         }
         downloads.offer(visit, input)
@@ -166,21 +176,21 @@ internal class GeckoBrowserDelegates(
     override fun onRepostConfirmPrompt(
         session: GeckoSession, prompt: PromptDelegate.RepostConfirmPrompt
     ): GeckoResult<PromptDelegate.PromptResponse> {
-        if (human) document.refuse(Notice.REPOST)
+        if (driving) document.refuse(Notice.REPOST)
         return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
     }
 
     override fun onPopupPrompt(
         session: GeckoSession, prompt: PromptDelegate.PopupPrompt
     ): GeckoResult<PromptDelegate.PromptResponse> {
-        if (human) browser.blocked(visit, Notice.POPUP)
+        if (driving) browser.blocked(visit, Notice.POPUP)
         return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
     }
 
     override fun onFilePrompt(
         session: GeckoSession, prompt: PromptDelegate.FilePrompt
     ): GeckoResult<PromptDelegate.PromptResponse> {
-        if (human) browser.blocked(visit, Notice.DENIED)
+        if (driving) browser.blocked(visit, Notice.DENIED)
         return GeckoResult.fromValue(prompt.dismiss())
     }
 
@@ -188,7 +198,7 @@ internal class GeckoBrowserDelegates(
         session: GeckoSession, permissions: Array<out String>?, callback: PermissionDelegate.Callback
     ) {
         callback.reject()
-        if (human) browser.blocked(visit, Notice.DENIED)
+        if (driving) browser.blocked(visit, Notice.DENIED)
     }
 
     override fun onMediaPermissionRequest(
@@ -196,7 +206,7 @@ internal class GeckoBrowserDelegates(
         audio: Array<out PermissionDelegate.MediaSource>?, callback: PermissionDelegate.MediaCallback
     ) {
         callback.reject()
-        if (human) browser.blocked(visit, Notice.DENIED)
+        if (driving) browser.blocked(visit, Notice.DENIED)
     }
 
     override fun onContentPermissionRequest(
@@ -204,9 +214,9 @@ internal class GeckoBrowserDelegates(
     ): GeckoResult<Int> {
         val bar = screen()?.permissions
         val origin = BrowserAddressPolicy.web(perm.uri)?.origin
-        if (!human || bar == null || origin == null || origin != browser.origin || audio != null ||
+        if (!driving || bar == null || origin == null || origin != browser.origin || audio != null ||
             perm.permission != PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE) {
-            if (human && perm.permission in setOf(PermissionDelegate.PERMISSION_GEOLOCATION,
+            if (driving && perm.permission in setOf(PermissionDelegate.PERMISSION_GEOLOCATION,
                     PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION)) browser.blocked(visit, Notice.DENIED)
             return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
         }

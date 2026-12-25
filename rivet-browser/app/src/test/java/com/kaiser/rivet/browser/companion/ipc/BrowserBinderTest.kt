@@ -56,6 +56,8 @@ class BrowserBinderTest {
         override fun state(channelHi: Long, channelLo: Long, sequence: Long, code: Int) {
             states.offer(sequence to code)
         }
+
+        override fun reply(channelHi: Long, channelLo: Long, sequence: Long, ok: Boolean, code: String, body: String) {}
     }
 
     @Test fun packageLookupUsesOneCurrentSignerAndAnExclusiveUid() {
@@ -109,7 +111,7 @@ class BrowserBinderTest {
             ShadowBinder.setCallingUid(12001)
             try {
                 service.connect(2, 1, 0, 1, sink)
-                service.connect(1, 3, 0, 2, sink)
+                service.connect(1, 4, 0, 2, sink)
                 service.connect(1, 1, 3, 4, sink)
             } finally {
                 ShadowBinder.setCallingUid(Process.myUid())
