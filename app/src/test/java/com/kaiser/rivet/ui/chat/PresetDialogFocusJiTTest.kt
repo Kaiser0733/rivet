@@ -38,21 +38,11 @@ class PresetDialogFocusJiTTest {
 
     @Composable
     private fun DialogField() {
-        val apply: (@Composable () -> Unit) -> Unit = runCatching {
-            Class.forName("com.kaiser.rivet.ui.chat.ComposeSelectionTextToolbarKt")
-                .getDeclaredMethod("ProvideRivetTextToolbar", Function1::class.java, Int::class.javaPrimitiveType)
-                .let { method ->
-                    @Suppress("UNCHECKED_CAST")
-                    { content: @Composable () -> Unit ->
-                        method.invoke(null, content, 0)
-                    }
-                }
-        }.getOrElse { { content -> content() } }
         Dialog(
             onDismissRequest = {},
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
-            apply {
+            ProvideRivetTextToolbar {
                 var value by remember { mutableStateOf("") }
                 Column(Modifier.fillMaxWidth()) {
                     Text("Window focused: ${LocalWindowInfo.current.isWindowFocused}")
