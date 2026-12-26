@@ -1215,3 +1215,27 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — unused usage anchors
+
+Base: 632b0ae9. Branch: `perf/usage-anchor-skip`.
+
+Every completed main-chat provider response hashed two full JSON encodings of the
+transcript (and estimated the whole request) to fill usage anchor columns that the main
+chat only reads through an estimate path it never takes. `recordUsageRow` now has a
+`keepAnchor` flag; `ChatViewModel` uses the anchor-free path. The public
+`recordUsage` contract still writes exact anchors for tests and callers that use
+`contextEstimate`.
+
+Evidence (GitHub Actions harness, 400-message chat): `recordUsage` 3.73 ms -> 0.96 ms
+(3.9x). The new `UsageAnchorSkipJiTTest` checks the anchor columns are null on the main
+path and still written by `recordUsage`; `CodingSessionsTest` and both
+`ChatUsageHistory` suites pass. Full Android Build 51887516890 hit one unrelated
+`PluginCoordinatorTest` failure at line 183, which passed alone in run 51890496332;
+targeted usage run 51880449987 passed.
+
+Not verified: any future main-chat consumer of the stored anchor fields (none is present
+in this tree).
