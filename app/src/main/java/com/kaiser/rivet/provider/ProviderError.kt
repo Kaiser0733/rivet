@@ -82,6 +82,7 @@ sealed class ProviderError(message: String) : Exception(message) {
         is Network -> when (reason) {
             "dns" -> "Request not sent: couldn't resolve the provider host. This can be temporary. Check your connection and try again. If it keeps happening, check the base URL."
             "connect" -> "Request not sent: couldn't connect to the provider. Check your connection and retry."
+            "pre_dispatch_lost" -> "Connection lost before any reply. $UNCERTAIN_DELIVERY"
             "tls" -> "The secure connection failed. $UNCERTAIN_DELIVERY"
             "permission" -> "Android blocked network access for Rivet."
             else -> "Connection lost. $UNCERTAIN_DELIVERY"
@@ -107,7 +108,7 @@ private fun said(detail: String?): String =
 
 // Connection setup failed before any request bytes were sent, so a retry cannot be charged.
 internal fun ProviderError.isPreDispatchNetwork(): Boolean =
-    this is ProviderError.Network && (reason == "connect" || reason == "dns")
+    this is ProviderError.Network && (reason == "connect" || reason == "dns" || reason == "pre_dispatch_lost")
 
 private const val PRE_DISPATCH_RETRIES = 8
 private const val STANDARD_RETRIES = 5

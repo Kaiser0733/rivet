@@ -416,6 +416,7 @@ private suspend fun Call.readEvents(
     onEvent: (String) -> Boolean,
 ): Boolean {
     val call = this
+    var deliveredAnyPayload = false
     return suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation {
             terminal.set(true)
@@ -424,7 +425,13 @@ private suspend fun Call.readEvents(
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (terminal.compareAndSet(false, true)) {
-                    cont.resumeWithException(networkError(e))
+                    val failure = networkError(e)
+                    // Nothing was decoded from this POST, so recovery cannot duplicate a
+                    // model answer. If bytes were delivered, the payload might already have
+                    // produced visible text or tool calls; keep the uncertain-delivery error.
+                    if (!deliveredAnyPayload && failure.isConnectionLost()) {
+                        cont.resumeWithException(ProviderError.Network("pre_dispatch_lost"))
+                    } else cont.resumeWithException(failure)
                 }
             }
 
@@ -472,6 +479,7 @@ private suspend fun Call.readEvents(
                                     if (!terminal.get()) {
                                         try {
                                             if (onEvent(payload)) {
+                                                deliveredAnyPayload = true
                                                 lastProgressAt = now
                                                 continue
                                             }
