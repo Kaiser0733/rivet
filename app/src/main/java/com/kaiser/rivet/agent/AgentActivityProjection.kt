@@ -102,6 +102,10 @@ class AgentActivityProjection {
         private val keys = calls.map { AgentToolLifecycle.keyFor(it.id) }
         private val groupId = AgentToolLifecycle.groupKeyFor(calls.asSequence().map { it.id })
         private val hasWorkers = calls.any { it.name == "spawn_subagent" || it.name == "await_subagents" }
+        private val callArgs = calls.map { objectValue(it.arguments) }
+        private val parsedResults = java.util.IdentityHashMap<AgentToolResult, Map<String, kotlinx.serialization.json.JsonElement>>()
+        private val detailResults = arrayOfNulls<AgentToolResult>(calls.size)
+        private val details = arrayOfNulls<String>(calls.size)
         private var receiptRows = emptyList<AgentMessage>()
         private var allReceiptsFound = false
         private var stages = emptyList<AgentToolLifecycleStage?>()
@@ -124,7 +128,11 @@ class AgentActivityProjection {
             val earlierSpawns = if (hasWorkers) spawnDetails.toMap() else emptyMap()
             val receipts = messages.receiptsForCallsAt(index)
             val ops = calls.flatMapIndexed { i, call ->
-                operations(call, keys[i], receipts[call.id], live[keys[i]], workers, spawnDetails)
+                val result = receipts[call.id]
+                val args = callArgs[i]
+                val value = valueOf(result)
+                operations(call, keys[i], result, args, value,
+                    baseDetail(i, call, result, args, value), live[keys[i]], workers, spawnDetails)
             }
             allReceiptsFound = calls.all { it.id in receipts }
             // Never keep a subList: it would retain the old transcript after paging.
@@ -145,6 +153,24 @@ class AgentActivityProjection {
                 }
             }
             return AgentConversationItem.Activity(AgentActivityGroup(groupId, summarize(ops), ops)).also { last = it }
+        }
+
+        private fun valueOf(result: AgentToolResult?): Map<String, kotlinx.serialization.json.JsonElement> =
+            if (result == null) emptyMap() else parsedResults.getOrPut(result) { objectValue(result.content) }
+
+        private fun baseDetail(
+            index: Int,
+            call: AgentToolCall,
+            result: AgentToolResult?,
+            args: Map<String, kotlinx.serialization.json.JsonElement>,
+            value: Map<String, kotlinx.serialization.json.JsonElement>,
+        ): String {
+            if (call.name == "spawn_subagent" || call.name == "await_subagents") return detail(call.name, args, value)
+            if (detailResults[index] === result && details[index] != null) return details[index]!!
+            return detail(call.name, args, value).also {
+                detailResults[index] = result
+                details[index] = it
+            }
         }
 
         private fun sameReceiptRun(messages: List<AgentMessage>, start: Int): Boolean {
@@ -168,12 +194,13 @@ class AgentActivityProjection {
         call: AgentToolCall,
         key: String,
         result: AgentToolResult?,
+        args: Map<String, kotlinx.serialization.json.JsonElement>,
+        value: Map<String, kotlinx.serialization.json.JsonElement>,
+        baseDetail: String,
         live: AgentToolLifecycle?,
         workers: Map<String, WorkerRecord>,
         spawnDetails: MutableMap<String, String>,
     ): List<AgentActivityOperation> {
-        val args = objectValue(call.arguments)
-        val value = result?.let { objectValue(it.content) }.orEmpty()
         val outcome = result?.let { resultOutcome(it, value) } ?: when {
             // Completion telemetry can precede the durable correlated receipt.
             call.name == "download_file" && live?.stage == AgentToolLifecycleStage.Completed -> ActivityOutcome.Running
@@ -199,7 +226,7 @@ class AgentActivityProjection {
         val base = AgentActivityOperation(
             id = key,
             title = title(call.name),
-            detail = detail(call.name, args, value),
+            detail = baseDetail,
             outcome = outcome,
             outcomeDetail = outcomeDetail,
             toolName = call.name,
@@ -254,7 +281,7 @@ class AgentActivityProjection {
             // its error flag. Past tense also requires the download receipt.
             val size = value["size"].primitiveContent()?.toLongOrNull()
             if (value["path"].primitiveContent().isNullOrBlank() || size == null || size < 0 ||
-                value["sha256"].primitiveContent()?.matches(Regex("[0-9a-fA-F]{64}")) != true) {
+                value["sha256"].primitiveContent()?.matches(SHA256) != true) {
                 return ActivityOutcome.Unknown
             }
         }
@@ -430,23 +457,33 @@ class AgentActivityProjection {
     private fun JsonElement?.primitiveContent(): String? = (this as? JsonPrimitive)?.contentOrNull
 
     private fun safeText(value: String, limit: Int): String {
-        val sanitized = value
-            .replace(Regex("(?i)(api[_-]?key|token|password|secret)(\\s*[:=]\\s*)[^\\s]+"), "$1$2[redacted]")
-            .replace(Regex("(?i)bearer\\s+[^\\s]+"), "Bearer [redacted]")
-            .replace(Regex("(?i)(https?://)[^/@\\s]+@"), "$1[redacted]@")
-            .replace(Regex("(?i)(?:--user(?:name)?|--password)(\\s+)[^\\s]+"), "$1[redacted]")
-            .replace(Regex("(?i)(?:^|\\s)-u(\\s+)[^\\s]+"), " -u$1[redacted]")
-            .replace(Regex("\\bsk-[A-Za-z0-9_-]{12,}"), "[redacted]")
-            .map { if (it.isISOControl()) ' ' else it }
-            .joinToString("")
-            .trim()
-        return sanitized.take(limit).dropLastWhile { it.isHighSurrogate() }
+        if (value.isEmpty()) return ""
+        var sanitized = value
+            .replace(SECRET_ASSIGNMENT, "$1$2[redacted]")
+            .replace(BEARER, "Bearer [redacted]")
+            .replace(URL_USERINFO, "$1[redacted]@")
+            .replace(USER_FLAG, "$1[redacted]")
+            .replace(SHORT_USER_FLAG, " -u$1[redacted]")
+            .replace(SK_KEY, "[redacted]")
+        if (sanitized.any { it.isISOControl() }) {
+            sanitized = buildString(sanitized.length) {
+                for (char in sanitized) append(if (char.isISOControl()) ' ' else char)
+            }
+        }
+        return sanitized.trim().take(limit).dropLastWhile { it.isHighSurrogate() }
     }
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
         private const val MAX_DETAIL_CHARS = 180
         private const val MAX_COMMAND_DISPLAY_CHARS = 260
+        private val SHA256 = Regex("[0-9a-fA-F]{64}")
+        private val SECRET_ASSIGNMENT = Regex("(?i)(api[_-]?key|token|password|secret)(\\s*[:=]\\s*)[^\\s]+")
+        private val BEARER = Regex("(?i)bearer\\s+[^\\s]+")
+        private val URL_USERINFO = Regex("(?i)(https?://)[^/@\\s]+@")
+        private val USER_FLAG = Regex("(?i)(?:--user(?:name)?|--password)(\\s+)[^\\s]+")
+        private val SHORT_USER_FLAG = Regex("(?i)(?:^|\\s)-u(\\s+)[^\\s]+")
+        private val SK_KEY = Regex("\\bsk-[A-Za-z0-9_-]{12,}")
 
         fun conversation(
             messages: List<AgentMessage>,
