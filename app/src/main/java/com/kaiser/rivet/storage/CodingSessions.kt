@@ -821,32 +821,60 @@ internal class CodingSessions(
         load(db, active, recover = active != liveSessionId)
     }
 
+    private fun archiveSessionTerm(id: String): String? {
+        if (id.length < 2 || id.any { !it.isLetterOrDigit() && it != '-' }) return null
+        val token = id.split('-').filter { part ->
+            part.length >= 3 && part.lowercase() !in setOf("and", "or", "not")
+        }.maxByOrNull { it.length } ?: return null
+        return "session_id:$token"
+    }
+
     suspend fun hasArchiveHistory(id: String, excludeLastUser: Boolean): Boolean = onDatabase { db ->
         indexArchive(db, id)
-        db.rawQuery(
+        val term = archiveSessionTerm(id)
+        val query = if (term == null) {
             "SELECT COUNT(DISTINCT CAST(turn AS INTEGER)) FROM archive_fts " +
-                "WHERE session_id=? AND source IN ('You','Rivet')", arrayOf(id),
-        ).use { it.moveToFirst(); it.getInt(0) > if (excludeLastUser) 1 else 0 }
+                "WHERE session_id=? AND source IN ('You','Rivet')"
+        } else {
+            "SELECT COUNT(DISTINCT CAST(turn AS INTEGER)) FROM archive_fts " +
+                "WHERE archive_fts MATCH ? AND session_id=? AND source IN ('You','Rivet')"
+        }
+        val args = if (term == null) arrayOf(id) else arrayOf(term, id)
+        db.rawQuery(query, args).use { it.moveToFirst(); it.getInt(0) > if (excludeLastUser) 1 else 0 }
     }
 
     suspend fun searchArchive(id: String, queries: List<String>, excludeLastUser: Boolean = false):
         List<ArchiveWindow> = onDatabase { db ->
-        val expressions = ArchiveRecall.matchQueries(queries)
+        val term = archiveSessionTerm(id)
+        val expressions = if (term == null) ArchiveRecall.matchQueries(queries)
+            else ArchiveRecall.bodyMatchQueries(queries)
         if (expressions.isEmpty()) return@onDatabase emptyList()
         indexArchive(db, id)
-        val lastTurn = if (!excludeLastUser) Int.MAX_VALUE else db.rawQuery(
-            "SELECT COALESCE(MAX(CAST(turn AS INTEGER)),0) FROM archive_fts WHERE session_id=? AND source='You'",
-            arrayOf(id),
-        ).use { it.moveToFirst(); it.getInt(0) - 1 }
+        val lastTurn = if (!excludeLastUser) Int.MAX_VALUE else {
+            val query = if (term == null) {
+                "SELECT COALESCE(MAX(CAST(turn AS INTEGER)),0) FROM archive_fts WHERE session_id=? AND source='You'"
+            } else {
+                "SELECT COALESCE(MAX(CAST(turn AS INTEGER)),0) FROM archive_fts " +
+                    "WHERE archive_fts MATCH ? AND session_id=? AND source='You'"
+            }
+            val args = if (term == null) arrayOf(id) else arrayOf(term, id)
+            db.rawQuery(query, args).use { it.moveToFirst(); it.getInt(0) - 1 }
+        }
         data class Hit(val source: String, val sourceId: Long, val turn: Int, val at: Long, val text: String)
         val byPhrase = expressions.map { expression ->
-            db.rawQuery(
+            val query = if (term == null) {
                 "SELECT source,CAST(source_id AS INTEGER),CAST(turn AS INTEGER),CAST(happened_at AS INTEGER),body " +
                     "FROM archive_fts WHERE body MATCH ? AND session_id=? AND CAST(turn AS INTEGER)<=? " +
                     "ORDER BY CASE source WHEN 'You' THEN 0 WHEN 'Checkpoint' THEN 2 ELSE 1 END, CAST(turn AS INTEGER) DESC, " +
-                    "CAST(happened_at AS INTEGER) DESC, CAST(source_id AS INTEGER) DESC LIMIT 3",
-                arrayOf(expression, id, lastTurn.toString()),
-            ).use { cursor -> buildList {
+                    "CAST(happened_at AS INTEGER) DESC, CAST(source_id AS INTEGER) DESC LIMIT 3"
+            } else {
+                "SELECT source,CAST(source_id AS INTEGER),CAST(turn AS INTEGER),CAST(happened_at AS INTEGER),body " +
+                    "FROM archive_fts WHERE archive_fts MATCH ? AND session_id=? AND CAST(turn AS INTEGER)<=? " +
+                    "ORDER BY CASE source WHEN 'You' THEN 0 WHEN 'Checkpoint' THEN 2 ELSE 1 END, CAST(turn AS INTEGER) DESC, " +
+                    "CAST(happened_at AS INTEGER) DESC, CAST(source_id AS INTEGER) DESC LIMIT 3"
+            }
+            val matchArg = if (term == null) expression else "$expression $term"
+            db.rawQuery(query, arrayOf(matchArg, id, lastTurn.toString())).use { cursor -> buildList {
                 while (cursor.moveToNext()) {
                     add(Hit(cursor.getString(0), cursor.getLong(1), cursor.getInt(2), cursor.getLong(3), cursor.getString(4)))
                 }
@@ -858,12 +886,22 @@ internal class CodingSessions(
                 .thenByDescending { it.turn }
                 .thenByDescending { it.at }.thenByDescending { it.sourceId })
         hits.map { hit ->
-            val nearby = db.rawQuery(
+            val query = if (term == null) {
                 "SELECT CAST(turn AS INTEGER),source,body,happened_at FROM archive_fts WHERE session_id=? " +
                     "AND source IN ('You','Rivet') AND CAST(turn AS INTEGER) BETWEEN ? AND ? " +
-                    "ORDER BY CAST(turn AS INTEGER), CAST(source_id AS INTEGER) LIMIT 20",
-                arrayOf(id, (hit.turn - 2).toString(), minOf(hit.turn + 2, lastTurn).toString()),
-            ).use { cursor -> buildList {
+                    "ORDER BY CAST(turn AS INTEGER), CAST(source_id AS INTEGER) LIMIT 20"
+            } else {
+                "SELECT CAST(turn AS INTEGER),source,body,happened_at FROM archive_fts " +
+                    "WHERE archive_fts MATCH ? AND session_id=? AND source IN ('You','Rivet') " +
+                    "AND CAST(turn AS INTEGER) BETWEEN ? AND ? " +
+                    "ORDER BY CAST(turn AS INTEGER), CAST(source_id AS INTEGER) LIMIT 20"
+            }
+            val args = if (term == null) {
+                arrayOf(id, (hit.turn - 2).toString(), minOf(hit.turn + 2, lastTurn).toString())
+            } else {
+                arrayOf(term, id, (hit.turn - 2).toString(), minOf(hit.turn + 2, lastTurn).toString())
+            }
+            val nearby = db.rawQuery(query, args).use { cursor -> buildList {
                 while (cursor.moveToNext()) {
                     add(ArchiveRecall.excerpt(cursor.getString(1), cursor.getInt(0),
                         cursor.getLong(3), ArchiveRecall.clip(cursor.getString(2), 260, " …[excerpt clipped]")))
@@ -876,10 +914,19 @@ internal class CodingSessions(
     private fun indexArchive(db: SQLiteDatabase, id: String) {
         db.beginTransaction()
         try {
-            val last = db.rawQuery(
-                "SELECT COALESCE(MAX(CAST(source_id AS INTEGER)),0),COALESCE(MAX(CAST(turn AS INTEGER)),0) " +
-                    "FROM archive_fts WHERE session_id=? AND source IN ('You','Rivet','Tool')", arrayOf(id),
-            ).use { it.moveToFirst(); it.getLong(0) to it.getInt(1) }
+            val term = archiveSessionTerm(id)
+            val last = if (term == null) {
+                db.rawQuery(
+                    "SELECT COALESCE(MAX(CAST(source_id AS INTEGER)),0),COALESCE(MAX(CAST(turn AS INTEGER)),0) " +
+                        "FROM archive_fts WHERE session_id=? AND source IN ('You','Rivet','Tool')", arrayOf(id),
+                ).use { it.moveToFirst(); it.getLong(0) to it.getInt(1) }
+            } else {
+                db.rawQuery(
+                    "SELECT COALESCE(MAX(CAST(source_id AS INTEGER)),0),COALESCE(MAX(CAST(turn AS INTEGER)),0) " +
+                        "FROM archive_fts WHERE archive_fts MATCH ? AND session_id=? " +
+                        "AND source IN ('You','Rivet','Tool')", arrayOf(term, id),
+                ).use { it.moveToFirst(); it.getLong(0) to it.getInt(1) }
+            }
             var turn = last.second
             db.rawQuery("SELECT id,payload,created_at FROM events WHERE session_id=? AND id>? ORDER BY id",
                 arrayOf(id, last.first.toString())).use { cursor ->
@@ -901,16 +948,33 @@ internal class CodingSessions(
                     if (body.isNotBlank()) insertArchive(db, id, source, cursor.getLong(0), turn, cursor.getLong(2), body)
                 }
             }
-            db.rawQuery("SELECT id,through_event_id,summary,created_at FROM compactions WHERE session_id=? " +
-                "AND id > COALESCE((SELECT MAX(CAST(source_id AS INTEGER)) FROM archive_fts " +
-                "WHERE session_id=? AND source='Checkpoint'),0) ORDER BY id", arrayOf(id, id)).use { cursor ->
+            val compactions = if (term == null) {
+                db.rawQuery("SELECT id,through_event_id,summary,created_at FROM compactions WHERE session_id=? " +
+                    "AND id > COALESCE((SELECT MAX(CAST(source_id AS INTEGER)) FROM archive_fts " +
+                    "WHERE session_id=? AND source='Checkpoint'),0) ORDER BY id", arrayOf(id, id))
+            } else {
+                db.rawQuery("SELECT id,through_event_id,summary,created_at FROM compactions WHERE session_id=? " +
+                    "AND id > COALESCE((SELECT MAX(CAST(source_id AS INTEGER)) FROM archive_fts " +
+                    "WHERE archive_fts MATCH ? AND session_id=? AND source='Checkpoint'),0) ORDER BY id",
+                    arrayOf(id, term, id))
+            }
+            compactions.use { cursor ->
                 while (cursor.moveToNext()) {
                     val through = cursor.getLong(1)
-                    val endTurn = db.rawQuery(
-                        "SELECT COALESCE(MAX(CAST(turn AS INTEGER)),0) FROM archive_fts WHERE session_id=? " +
-                            "AND source='You' AND CAST(source_id AS INTEGER)<=?",
-                        arrayOf(id, through.toString()),
-                    ).use { it.moveToFirst(); it.getInt(0) }
+                    val endTurn = if (term == null) {
+                        db.rawQuery(
+                            "SELECT COALESCE(MAX(CAST(turn AS INTEGER)),0) FROM archive_fts WHERE session_id=? " +
+                                "AND source='You' AND CAST(source_id AS INTEGER)<=?",
+                            arrayOf(id, through.toString()),
+                        ).use { it.moveToFirst(); it.getInt(0) }
+                    } else {
+                        db.rawQuery(
+                            "SELECT COALESCE(MAX(CAST(turn AS INTEGER)),0) FROM archive_fts " +
+                                "WHERE archive_fts MATCH ? AND session_id=? " +
+                                "AND source='You' AND CAST(source_id AS INTEGER)<=?",
+                            arrayOf(term, id, through.toString()),
+                        ).use { it.moveToFirst(); it.getInt(0) }
+                    }
                     val summary = cursor.getString(2)
                     insertArchive(db, id, "Checkpoint", cursor.getLong(0), endTurn, cursor.getLong(3),
                         TaskCheckpoint.parse(summary)?.modelText() ?: summary)
