@@ -1215,3 +1215,20 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — reader patterns compiled once
+
+Base: 632b0ae9. Branch: `perf/reader-regex`.
+
+`ReaderExtractor` compiled six `Regex` objects (the same patterns) for every paragraph,
+heading, hidden style element, search hit and final cleanup. They are now object-level
+constants; the replacement order and output are unchanged.
+
+Evidence (GitHub Actions full build): extracting a 2,000-paragraph page 32.25 ms ->
+15.24 ms (2.1x). `ReaderRegexCompilationJiTTest` enforces the ceiling that base fails.
+Full Android Build 51866914463 passed.
+
+Not verified: device JIT/ART timings; very large pages.
