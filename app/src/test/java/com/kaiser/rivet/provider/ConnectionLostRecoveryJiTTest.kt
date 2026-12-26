@@ -45,7 +45,8 @@ class ConnectionLostRecoveryJiTTest {
         )
         val result = loop.run(listOf(AgentMessage.user("Say OK.")), emptyList())
         assertEquals(2, attempts)
-        assertEquals("Recovered.", result.reply)
+        assertEquals(com.kaiser.rivet.agent.AgentStopReason.Completed, result.stopReason)
+        assertEquals("Recovered.", result.messages.last { it.role == com.kaiser.rivet.agent.AgentRole.Assistant }.text)
     }
 
     @Test fun progressedStreamFailuresStillStopWithoutAResend() = kotlinx.coroutines.test.runTest {
