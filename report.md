@@ -1215,3 +1215,22 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — reader chunk anchors
+
+Base: 632b0ae9. Branch: `perf/reader-chunk-anchors`.
+
+`ReaderExtractor.chunk` rebuilt and rescanned the whole text prefix for every chunk to
+find the last heading anchor. It now scans lines once and keeps the last completed
+heading; the exact old prefix regex remains as the fallback for hash-only heading lines,
+and CRLF line ends are handled like the regex.
+
+Evidence (GitHub Actions full build): 4,000-paragraph page chunking 25.81 ms -> 2.73 ms
+(9.5x). `ReaderChunkAnchorsJiTTest` compares every boundary against the old prefix scan
+for headings, CRLF, blank text and custom sizes, and checks the scaling ratio. Full
+Android Build 51864584236 passed.
+
+Not verified: device extraction time and memory; unusual markdown beyond the fixtures.
