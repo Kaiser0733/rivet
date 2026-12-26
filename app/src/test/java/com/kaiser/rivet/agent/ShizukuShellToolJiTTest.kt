@@ -23,7 +23,7 @@ class ShizukuShellToolJiTTest {
         assertEquals("boolean", shell.getValue("type").jsonPrimitive.content)
         val description = shell.getValue("description").jsonPrimitive.content
         assertTrue(description.contains("not root", ignoreCase = true))
-        assertTrue(description.contains("Other apps' private data"))
+        assertTrue(description.contains("other apps' private data"))
         assertTrue(tool.description.contains("shell_user=true"))
         assertTrue(tool.description.contains("not root"))
     }

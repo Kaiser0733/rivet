@@ -105,7 +105,7 @@ class ShizukuStateMachineJiTTest {
 
     @Test
     fun liveStatesFollowInstallBinderPermissionAndIdentity() = runTest {
-        val backend = backend()
+        val backend = backend(installed = false)
         val controller = ShizukuController(backend, backgroundScope)
         assertEquals(ShizukuStatus.NotInstalled, controller.state.value.status)
         assertFalse(controller.state.value.toggleOn)
