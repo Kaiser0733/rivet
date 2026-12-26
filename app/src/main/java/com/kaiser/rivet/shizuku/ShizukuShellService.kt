@@ -15,11 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 @Keep
 @SuppressLint("PrivateApi")
-class ShizukuShellService : IShizukuShellService.Stub() {
+class ShizukuShellService @Keep constructor() : IShizukuShellService.Stub() {
     @Volatile private var current: Running? = null
-
-    @Keep
-    constructor() : super()
 
     override fun destroy() {
         current?.cancel()

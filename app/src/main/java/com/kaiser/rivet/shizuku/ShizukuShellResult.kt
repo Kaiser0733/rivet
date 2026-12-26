@@ -3,7 +3,7 @@ package com.kaiser.rivet.shizuku
 import android.os.Parcel
 import android.os.Parcelable
 
-internal class ShizukuShellResult(
+class ShizukuShellResult(
     val exitCode: Int,
     val timedOut: Boolean,
     val cancelled: Boolean,
