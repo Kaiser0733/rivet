@@ -1215,3 +1215,26 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — companion page snapshot cache
+
+Base: 632b0ae9. Branch: `perf/companion-read-cache`.
+
+The companion had no reader cache: every `browser_read`/`browser_find` asked Gecko for a
+full DOM snapshot, shipped the HTML and ran Jsoup again. The runner now keeps one page
+snapshot and its extracted documents keyed by a revision token/version/URL from a small
+page-side watcher (MutationObserver plus input/change/resize/style readiness). The
+snapshot is dropped on open, back, close, reset, click, type, key and eval, and if the
+watcher cannot be installed the cache is not used.
+
+Evidence (GitHub Actions harness): five repeated reads now cause one snapshot fetch and
+one extraction, both `visible_only` variants share the raw snapshot, and a version, URL
+or token change forces a fresh fetch. Existing `BrowserCompanionRunJiTTest` passes. Full
+Android Build 51887523484 passed.
+
+Not verified: live companion device runs, SPA DOM mutations that do not emit a mutation
+or those events, and CSS-only changes not caught by the shape/watch signals. This is the
+highest-risk branch: any missed change would serve a stale page.
