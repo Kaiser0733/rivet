@@ -134,6 +134,17 @@ class DialogClipboardJiTTest {
         assertEquals(TextRange(12, 12), selection())
     }
 
+    @Test fun htmlOnlyClipboardItemPastesPlainTextInDialog() {
+        clipboard.setPrimaryClip(ClipData.newHtmlText("html", null, "<b>bold pasted</b>"))
+        compose.setContent { RivetTheme { DialogField("") } }
+        settle()
+        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.OnLongClick)
+        settle()
+        clickMenu("Paste")
+        assertEquals("bold pasted", editable())
+        assertEquals(TextRange(11, 11), selection())
+    }
+
     @Test fun copySelectAllAndCutWorkFromDialogMenu() {
         clipboard.setPrimaryClip(ClipData.newPlainText("other", "unused"))
         compose.setContent { RivetTheme { DialogField("hello world") } }

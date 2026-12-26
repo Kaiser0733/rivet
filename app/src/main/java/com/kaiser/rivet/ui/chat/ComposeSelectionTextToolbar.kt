@@ -3,6 +3,7 @@ package com.kaiser.rivet.ui.chat
 import android.content.ClipDescription
 import android.os.Handler
 import android.os.Looper
+import android.text.Html
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -158,17 +159,22 @@ internal class CoercingClipboard(
     private val context: android.content.Context,
 ) : ClipboardManager by base {
     override fun getText(): AnnotatedString? {
-        base.getText()?.let { return it }
+        runCatching { base.getText() }.getOrNull()?.let { return it }
         val manager = context.getSystemService(android.content.ClipboardManager::class.java) ?: return null
         val clip = runCatching { manager.primaryClip }.getOrNull() ?: return null
         if (clip.itemCount <= 0) return null
         val item = clip.getItemAt(0) ?: return null
-        val coerced = runCatching { item.coerceToText(context) }.getOrNull() ?: return null
-        return if (coerced.isEmpty()) null else AnnotatedString(coerced.toString())
+        val text = sequenceOf<() -> String?>(
+            { item.text?.toString() },
+            { item.htmlText?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() } },
+            { item.coerceToText(context).toString() },
+        ).mapNotNull { read -> runCatching { read() }.getOrNull() }
+            .firstOrNull { it.isNotEmpty() } ?: return null
+        return AnnotatedString(text)
     }
 
     override fun hasText(): Boolean {
-        if (base.hasText()) return true
+        if (runCatching { base.hasText() }.getOrDefault(false)) return true
         val manager = context.getSystemService(android.content.ClipboardManager::class.java) ?: return false
         val description = runCatching { manager.primaryClipDescription }.getOrNull() ?: return false
         return description.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) ||

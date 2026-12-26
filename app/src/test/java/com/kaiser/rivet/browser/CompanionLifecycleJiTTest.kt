@@ -254,6 +254,8 @@ class CompanionLifecycleJiTTest {
         val runningTool = requireNotNull(runner.prepare(AgentToolCall("s2", "browser_status", "{}"))).execute()
         assertFalse(runningTool.content, runningTool.error)
         assertTrue(runningTool.content, "\"companion_state\":\"running\"" in runningTool.content)
+        assertTrue(runningTool.content, "running but not connected yet" in runningTool.content)
+        assertFalse(runningTool.content, "replied and can take agent tasks" in runningTool.content)
 
         assertTrue(link.execute("status", JSONObject()).ok)
         val connected = link.statusReport()
@@ -287,6 +289,18 @@ class CompanionLifecycleJiTTest {
         assertEquals("browser_companion_timeout", result.code)
         assertTrue(result.body.optString("detail"), "didn't finish starting in time" in result.body.optString("detail"))
         assertTrue("timeout took ${elapsed}ms", elapsed < 3_000)
+        assertTrue(platform.unbinds >= 1)
+    }
+
+    @Test fun oldStatusOnlyCompanionTimeoutReportsUpdate() = runBlocking {
+        val bridge = FakeBridge(replyConnect = false)
+        val platform = FakePlatform(binder = bridge)
+        val link = CompanionDrivingLink(app, platform, handshakeTimeoutMs = 200,
+            legacyStatusProbe = { BrowserLink.READY })
+        val result = link.execute("status", JSONObject())
+        assertFalse(result.ok)
+        assertEquals("browser_companion_update", result.code)
+        assertTrue(result.body.optString("detail"), "needs an update" in result.body.optString("detail"))
         assertTrue(platform.unbinds >= 1)
     }
 

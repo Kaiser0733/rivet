@@ -328,7 +328,11 @@ internal class CompanionBrowserRunner(
             put("viewport", buildJsonObject { put("width", vw); put("height", vh) })
             put("page_ready", body?.optBoolean("loading", false)?.not() ?: false)
             put("allow_js", true)
-            if (!connected) put("detail", report.link.message)
+            if (!connected) {
+                put("detail", if (report.state == "running") {
+                    "Rivet Browser is running but not connected yet. The next browser action reconnects."
+                } else report.link.message)
+            }
             hint?.let { put("hint", it) }
         }, "Read browser status")
     }

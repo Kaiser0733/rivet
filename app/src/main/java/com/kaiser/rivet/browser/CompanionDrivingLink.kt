@@ -51,6 +51,9 @@ internal class CompanionDrivingLink(
     private val app: Application,
     private val platform: CompanionPlatform = AndroidCompanionPlatform(app),
     private val handshakeTimeoutMs: Long = 10_000L,
+    private val legacyStatusProbe: suspend () -> BrowserLink = {
+        CompanionBrowserClient(app, skipShared = true).status()
+    },
 ) {
     private val endpoint get() = platform.bridge
     private val connectMutex = Mutex()
@@ -249,9 +252,14 @@ internal class CompanionDrivingLink(
         }
         val linked = withTimeoutOrNull(handshakeTimeoutMs) { waiter.await() }
         if (linked != BrowserLink.READY) {
-            synchronized(lock) { closeLocked(linked ?: BrowserLink.START_TIMEOUT) }
+            val reason = if (linked != null) linked else {
+                // Older status-only companions drop FEATURES handshakes without a callback.
+                val legacy = runCatching { legacyStatusProbe() }.getOrNull()
+                if (legacy?.available == true) BrowserLink.OLD else BrowserLink.START_TIMEOUT
+            }
+            synchronized(lock) { closeLocked(reason) }
             unbindNow()
-            return linked ?: BrowserLink.START_TIMEOUT
+            return reason
         }
         return BrowserLink.READY
     }
@@ -334,7 +342,10 @@ internal class CompanionDrivingLink(
                 }
             }
             reply.link != null -> reply.link
-            else -> BrowserLink.OFFLINE
+            else -> {
+                handleLost(BrowserLink.OFFLINE)
+                BrowserLink.OFFLINE
+            }
         }
     }
 
@@ -356,6 +367,8 @@ internal class CompanionDrivingLink(
                 latestStatus = reply.body
                 return CompanionReport(BrowserLink.READY, "connected", true, true, true, reply.body)
             }
+            // Drop the stale channel so the next browser action reconnects.
+            handleLost(BrowserLink.OFFLINE)
         }
         return if (platform.probeRunning()) {
             CompanionReport(BrowserLink.READY, "running", true, true, false)
