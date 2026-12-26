@@ -122,7 +122,7 @@ class ShizukuShellToolJiTTest {
     }
 
     @Test
-    fun shellModeDoesNotBypassBlockedSystemCommands() {
+    fun shellModeDoesNotBypassBlockedSystemCommands() = runTest {
         val executor = AgentToolExecutor(
             AgentToolExecutorTest.FakeWorkspace(),
             runShellUserCommand = { _, _, _ -> RuntimeCommandResult(0, sync = "not_started") },
