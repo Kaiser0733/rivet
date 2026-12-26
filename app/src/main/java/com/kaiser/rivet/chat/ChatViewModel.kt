@@ -4441,8 +4441,8 @@ class ChatViewModel internal constructor(
                     val retryWait = com.kaiser.rivet.provider.PreDispatchRetryWait(getApplication())
                     val loop = AgentLoop(
                         actionAuthority = actionAuthority,
-                        allowRequestRetry = true,
-                        retryPreDispatchNetwork = true,
+                        allowRequestRetry = alarm == null,
+                        retryPreDispatchNetwork = alarm != null,
                         retryEmptyResponse = !snapshot.config.nativePlan,
                         waitBeforeRetry = retryWait::waitBeforeRetry,
                         secretValues = redactions,
