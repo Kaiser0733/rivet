@@ -35,6 +35,10 @@ class WorkerSaveScalingJiTTest {
             return messages
         }
         suspend fun appendTime(id: String, messages: MutableList<AgentMessage>, rounds: Int = 5): Long {
+            repeat(2) {
+                messages += AgentMessage.assistant("warmup " + "w".repeat(300))
+                store.saveMessages(id, messages, interrupted = true)
+            }
             val samples = LongArray(rounds)
             for (round in 0 until rounds) {
                 messages += AgentMessage.assistant((if (id == "worker-small") "next small " else "next large ") + "f".repeat(300))
