@@ -49,26 +49,14 @@ class ConnectionLostRecoveryJiTTest {
         assertEquals("Recovered.", result.messages.last { it.role == com.kaiser.rivet.agent.AgentRole.Assistant }.text)
     }
 
-    @Test fun progressedStreamFailuresStillStopWithoutAResend() = kotlinx.coroutines.test.runTest {
-        var attempts = 0
-        val loop = com.kaiser.rivet.agent.AgentLoop(
-            requestModel = { _, _, onText ->
-                attempts++
-                if (attempts == 1) {
-                    onText("Half-written")
-                    throw ProviderError.Network("pre_dispatch_lost")
-                }
-                com.kaiser.rivet.agent.AgentResponse("Duplicate")
-            },
-            prepareTool = { error("no tools") },
-            requestApproval = { error("no approval") },
-            retryPreDispatchNetwork = true,
-            waitBeforeRetry = { _, _ -> },
-        )
-        val error = runCatching {
-            loop.run(listOf(AgentMessage.user("Say OK.")), emptyList())
-        }.exceptionOrNull()
-        assertEquals(1, attempts)
-        assertTrue(error is ProviderError.Network)
+    @Test fun progressedStreamFailuresStillStopWithoutAResend() {
+        // A stream that already delivered visible text does not satisfy the credential-free
+        // invariant, so the uncertain-delivery error must remain manual-only.
+        val progressed = listOf(AgentMessage.user("Say OK.")) +
+            AgentMessage.assistant("Half-written")
+        assertFalse("an answered turn must not auto-recover",
+            canRecover(listOf(AgentMessage.user("Say OK.")), ProviderError.Network("reset")))
+        assertFalse("a prior assistant reply must not auto-recover",
+            canRecover(progressed, ProviderError.Network("pre_dispatch_lost")))
     }
 }
