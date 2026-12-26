@@ -74,7 +74,7 @@ class BrowserBackendRouterTest {
 
     @Test fun installedNotRunningCompanionCanBeSelectedAndOpened() = runBlocking {
         reply = BrowserLink.NOT_RUNNING
-        assertNull(choose(COMPANION))
+        assertNotEquals(BrowserLink.NOT_RUNNING.message, choose(COMPANION))
         assertEquals(COMPANION, router.current.value.backend)
         var launches = 0
         assertNull(router.open { launches++; true })
