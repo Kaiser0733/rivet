@@ -16,7 +16,7 @@ class ConnectionLostRecoveryTest(unittest.TestCase):
         self.assertIn('deliveredAnyPayload', http)
         self.assertIn('isConnectionLost()', http)
         loop = (ROOT / 'app/src/main/java/com/kaiser/rivet/agent/AgentLoop.kt').read_text(encoding='utf-8')
-        self.assertIn('canRecoverWithoutResend(messages, error)', loop)
+        self.assertIn('canRecoverWithoutResend(error)', loop)
         chat = (ROOT / 'app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt').read_text(encoding='utf-8')
         self.assertIn('allowRequestRetry = alarm == null', chat)
         self.assertIn('retryPreDispatchNetwork = alarm != null', chat)

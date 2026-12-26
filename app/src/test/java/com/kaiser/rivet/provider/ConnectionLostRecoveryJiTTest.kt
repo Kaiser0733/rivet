@@ -33,16 +33,12 @@ class ConnectionLostRecoveryJiTTest {
         }
     }
 
-    @Test fun credentialFreeTurnCanRecoverAfterConnectionLoss() {
-        val cleanTurn = listOf(AgentMessage.user("Write the note"))
-        val lost = ProviderError.Network("connection_lost")
-        assertTrue("a failed first request with no model progress must be recoverable",
-            canRecoverWithoutResend(cleanTurn, lost))
+    @Test fun onlyZeroPayloadConnectionLossIsCredentialFreeRecoverable() {
+        assertTrue(canRecoverWithoutResend(ProviderError.Network("connection_lost")))
+        assertFalse("a progressed/reset connection must not silently resend",
+            canRecoverWithoutResend(ProviderError.Network("reset")))
         assertFalse("a socket timeout after dispatch must not silently resend",
-            canRecoverWithoutResend(cleanTurn, ProviderError.Timeout("socket")))
-        val midTurn = cleanTurn + AgentMessage.assistant("Already answered.")
-        assertFalse("a failed follow-up request after a completed reply must not silently resend",
-            canRecoverWithoutResend(midTurn, lost))
+            canRecoverWithoutResend(ProviderError.Timeout("socket")))
     }
 
     @Test fun connectionLostIsRetriedByAgentLoopForCredentialFreeTurns() = runTest {
@@ -64,11 +60,22 @@ class ConnectionLostRecoveryJiTTest {
     }
 
     @Test fun progressedTurnsStayManualOnly() {
-        val progressed = listOf(AgentMessage.user("Say OK.")) +
-            AgentMessage.assistant("Half-written")
-        assertFalse("an answered turn must not auto-recover",
-            canRecoverWithoutResend(listOf(AgentMessage.user("Say OK.")), ProviderError.Network("reset")))
-        assertFalse("a prior assistant reply must not auto-recover",
-            canRecoverWithoutResend(progressed, ProviderError.Network("connection_lost")))
+        var attempts = 0
+        val loop = AgentLoop(
+            requestModel = { _, _, onText ->
+                attempts++
+                onText("Half-written")
+                throw ProviderError.Network("reset")
+            },
+            prepareTool = { error("no tools") },
+            requestApproval = { error("no approval") },
+            retryPreDispatchNetwork = true,
+            waitBeforeRetry = { _, _ -> },
+        )
+        val error = runBlocking {
+            runCatching { loop.run(listOf(AgentMessage.user("Say OK.")), emptyList()) }.exceptionOrNull()
+        }
+        assertEquals(1, attempts)
+        assertTrue(error is ProviderError.Network)
     }
 }
