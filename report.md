@@ -1215,3 +1215,23 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — parallel activity projection
+
+Base: 632b0ae9. Branch: `perf/activity-projection`.
+
+Each lifecycle event rebuilt every operation in a parallel tool batch, recompiling six
+regexes and reparsing tool JSON each time. `AgentActivityProjection` now caches parsed
+arguments, parsed results and per-call detail; the redaction patterns are compiled once,
+and clean display text avoids the char-list copy.
+
+Evidence (GitHub Actions harness, 32-call lifecycle): allocated bytes per lifecycle test
+27.32 MB -> 2.89 MB (9.4x); the 8-call case was 2.11 MB before. The new
+`AgentActivityProjectionPerfJiTTest` fails on base with a 20 MB ceiling and passes after.
+Existing `AgentActivityProjectionTest` and `AgentActivityWindowTest` pass. Full Android
+Build 51885770491 passed.
+
+Not verified: Compose recomposition counts on a real device.
