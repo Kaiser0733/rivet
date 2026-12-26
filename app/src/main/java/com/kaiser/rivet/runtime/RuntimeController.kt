@@ -185,7 +185,7 @@ class RuntimeController(
      * outside Rivet's app-UID mirror: the shell user can reach device storage such
      * as /sdcard/Android/data, which the private mirror cannot represent.
      */
-    suspend fun runShellUserCommand(
+    internal suspend fun runShellUserCommand(
         command: String,
         cwd: String,
         timeoutMs: Long,
