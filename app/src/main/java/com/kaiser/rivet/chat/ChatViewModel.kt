@@ -98,6 +98,7 @@ import com.kaiser.rivet.agent.projectImageRead
 import com.kaiser.rivet.agent.projectVideoRead
 import com.kaiser.rivet.browser.BrowserBackend
 import com.kaiser.rivet.browser.BrowserBookmarkPath
+import com.kaiser.rivet.browser.BrowserLink
 import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserTools
@@ -4198,7 +4199,10 @@ class ChatViewModel internal constructor(
                         if (backend == BrowserBackend.COMPANION) {
                             val link = BrowserRuntime.companionLink(getApplication<Application>())
                             val linkState = turnSupport("companion status") { link.statusLink() } ?: link.linkState
-                            if (!linkState.available) {
+                            if (linkState == BrowserLink.NOT_RUNNING) {
+                                browserAccess = RuntimeSnapshot.BrowserAccess.CompanionAvailable
+                                browserDetail = "not running; agent tools start it"
+                            } else if (!linkState.available) {
                                 browserDetail = linkState.message
                             } else {
                                 val status = link.snapshot()

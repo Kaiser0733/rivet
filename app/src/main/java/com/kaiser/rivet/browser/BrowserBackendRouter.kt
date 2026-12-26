@@ -60,7 +60,7 @@ internal class BrowserBackendRouter(
             if (busy()) return BUSY
             if (target == BrowserBackend.COMPANION) {
                 val result = probe()
-                if (!result.available) return result.message
+                if (!result.selectable) return result.message
             }
             if (busy() || !pause()) return BUSY
             var next = previous
@@ -93,7 +93,7 @@ internal class BrowserBackendRouter(
         return try {
             if (current.value.backend != BrowserBackend.COMPANION) return "Choose a browser in Settings."
             val result = probe()
-            if (!result.available) result.message
+            if (!result.selectable) result.message
             else if (!launch()) "Couldn’t open Rivet Browser. Check the app in Settings."
             else null
         } finally { operations.unlock() }
