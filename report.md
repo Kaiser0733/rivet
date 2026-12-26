@@ -1215,3 +1215,24 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — startup terminal scan
+
+Base: 632b0ae9. Branch: `perf/startup-terminal-scan`.
+
+`ChatViewModel` seeded `terminalStatusLine` by walking `filesDir/toolchain` on the
+constructed object's thread. The initial value now reads the cached measurement; the
+existing IO flow still measures and refreshes the line. Nothing sent to the model
+changed.
+
+Evidence (GitHub Actions harness, 5,000 toolchain files): `ChatViewModel` construction
+52.0 ms -> 8.5 ms; the tree walk itself measured 24.9 ms and is now off the construction
+path. `TerminalStatusStartupJiTTest` fails on base (the first frame reports storage full)
+and passes after. Full Android Build 51854517085 passed at the production commit; the
+final test-only commit was verified by harness run 51889411364.
+
+Not verified: device storage latency, larger toolchains, and the exact first-frame line
+during a real cold start.
