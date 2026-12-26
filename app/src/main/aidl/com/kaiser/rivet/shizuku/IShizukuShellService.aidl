@@ -1,5 +1,8 @@
 package com.kaiser.rivet.shizuku;
 
+import com.kaiser.rivet.shizuku.IShizukuShellOutput;
+import com.kaiser.rivet.shizuku.ShizukuShellResult;
+
 interface IShizukuShellService {
     void destroy() = 16777114;
 
