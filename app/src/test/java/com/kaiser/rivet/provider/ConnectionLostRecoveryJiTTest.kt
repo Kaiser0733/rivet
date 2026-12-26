@@ -27,7 +27,7 @@ class ConnectionLostRecoveryJiTTest {
                 .url(server.url("/v1/chat/completions"))
                 .post("{}".toRequestBody())
                 .build()
-            val error = runCatching { OkHttpClient().sse(request) }.exceptionOrNull()
+            val error = runCatching { OkHttpClient().sse(request) {} }.exceptionOrNull()
             assertTrue("expected a connection failure, got $error", error is ProviderError.Network)
             assertEquals("connection_lost", (error as ProviderError.Network).reason)
         }
