@@ -1215,3 +1215,26 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — archive lookups stay inside the chat
+
+Base: 632b0ae9. Branch: `perf/archive-session-fts`.
+
+Archive FTS queries filtered `session_id` after the MATCH, so every search and history
+check could scan the whole archive. The MATCH now includes one hyphen-free token from
+the session id (`session_id:<token>`), while the exact `session_id`, source and turn
+filters remain in SQL. The full UUID form was rejected by Android's FTS4 column filter
+during diagnosis; the single token works. Session ids that cannot produce a safe token
+use the old query.
+
+Evidence (GitHub Actions harness, 4k -> 16k archive rows): `hasArchiveHistory`
+5.46 -> 0.89 ms at 4k and 16.07 -> 0.81 ms at 16k; `searchArchive` 9.53 -> 1.86 ms at
+4k and 34.60 -> 2.00 ms at 16k (about 17-20x at 16k). A correct-result assertion now
+guards the session filter. `ArchiveAgeJiTTest`, `ArchiveSessionFilterJiTTest` and
+`CodingSessionsTest` pass. Full Android Build 51883640510 passed.
+
+Not verified: device FTS query plans, very large archives, and non-UTC/odd legacy ids
+that take the fallback path.
