@@ -43,11 +43,11 @@ class CoordinatorBudgetTest {
     }
 
     @Test fun emptyCloudProjectPinsTheDeepSeekIdFixture() {
-        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_517)
+        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_592)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_510)
+        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_585)
     }
 
     private fun assertEmptyCloudProject(model: String, expectedModelBytes: Int, expectedEstimate: Long) {
@@ -62,7 +62,7 @@ class CoordinatorBudgetTest {
 
         assertEquals(52, assembled.tools.size)
         assertEquals(580, systemBytes)
-        assertEquals(16_817, toolBytes)
+        assertEquals(17_043, toolBytes)
         assertEquals(expectedModelBytes, model.encodeToByteArray().size)
         assertEquals(0, ContextBudget.attachedImageCount(assembled.messages))
         assertEquals(expectedEstimate, ContextBudget.estimateRequestTokens(assembled))
@@ -99,14 +99,16 @@ class CoordinatorBudgetTest {
                 .write(first.substring(end)).readByteString()
             assertEquals(expected, second)
             println("Loopback chat JSON bodies: ${first.size}, ${second.size} UTF-8 B; first differing byte $end")
-            assertEquals("first body bytes", 21_375, first.size)
-            assertEquals("second body bytes", 21_455, second.size)
+            assertEquals("first body bytes", 21_601, first.size)
+            assertEquals("second body bytes", 21_681, second.size)
             assertEquals("raw bytes before the append", 698, end)
-            // Reverse only the approved built-in command delta; pin the current tools and prompt.
+            // Reverse only the reviewed run_command deltas; pin the current tools and prompt.
             fun parentDigest(request: ByteString) = request.utf8()
                 .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",
                     "Run one foreground command (up to two minutes) or page cached output with output_id.")
                 .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")
+                .replaceFirst(" shell_user=true runs as the ADB shell user (not root) when Shizuku is on.", "")
+                .replaceFirst("\"shell_user\":{\"type\":\"boolean\",\"description\":\"Run as the ADB shell user (UID 2000) through Shizuku. Not root; other apps' private data stays blocked.\"},", "")
                 .encodeUtf8().sha256().hex()
             assertEquals("f6c5de2cc407f1f7f1882d30c29a6827876add55220e480fe89ae954ecfbaf30", parentDigest(first))
             assertEquals("4e3661e3b3abc76b30207137604ab7404c4c5b59fac43f0a3dc6d79516c916cb", parentDigest(second))

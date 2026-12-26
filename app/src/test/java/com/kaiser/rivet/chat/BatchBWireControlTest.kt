@@ -175,12 +175,14 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
         val bytes = fixed.encodeToByteArray().size
         println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
-        assertEquals(listOf(22667, 23048, 1371)[i], bytes)
-        // Undo only Batch C's approved run_command delta; keep the previous full-body hashes.
+        assertEquals(listOf(22893, 23274, 1371)[i], bytes)
+        // Undo only the reviewed run_command deltas; keep the previous full-body hashes.
         val prior = if (i == 2) fixed else fixed
             .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",
                 "Run one foreground command (up to two minutes) or page cached output with output_id.")
             .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")
+            .replaceFirst(" shell_user=true runs as the ADB shell user (not root) when Shizuku is on.", "")
+            .replaceFirst("\"shell_user\":{\"type\":\"boolean\",\"description\":\"Run as the ADB shell user (UID 2000) through Shizuku. Not root; other apps' private data stays blocked.\"},", "")
         assertEquals("Unexpected wire change at $i", baseline[i], WorkspaceText.sha256(prior.encodeToByteArray()))
     }
 }
