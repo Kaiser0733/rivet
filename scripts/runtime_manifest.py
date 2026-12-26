@@ -14,6 +14,11 @@ BROWSER_UPLOADS_SUFFIX = ".browser-uploads"
 PHONE_CAPTURE_SERVICE = "com.kaiser.rivet.ui.phone.PhoneCaptureService"
 TERMUX_PACKAGE = "com.termux"
 BROWSER_PACKAGE = "com.kaiser.rivet.browser"
+SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+SHIZUKU_PROVIDER = "rikka.shizuku.ShizukuProvider"
+SHIZUKU_AUTHORITY_SUFFIX = ".shizuku"
+SHIZUKU_API_PERMISSION = "moe.shizuku.manager.permission.API_V23"
+SHIZUKU_PROVIDER_PERMISSION = "android.permission.INTERACT_ACROSS_USERS_FULL"
 BRIDGE_PERMISSION = BROWSER_PACKAGE + ".permission.BRIDGE"
 TERMUX_RECEIVER = "com.kaiser.rivet.runtime.TermuxResultReceiver"
 ALARM_JOB = "com.kaiser.rivet.alarm.ModelAlarmJob"
@@ -40,6 +45,7 @@ ALLOWED_PERMISSIONS = {
     "android.permission.WAKE_LOCK",
     "com.kaiser.rivet.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
     "com.termux.permission.RUN_COMMAND",
+    SHIZUKU_API_PERMISSION,
 }
 REQUIRED_PERMISSIONS = {
     BRIDGE_PERMISSION,
@@ -252,8 +258,8 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     for callback in callbacks:
         assert _is_false(_own_attribute(callback, "android:exported")) and not _elements(callback, "intent-filter"), (
             "the Termux callback must be private and explicit")
-    assert len(providers) in (1, 2, 3), (
-        "only the existing AndroidX startup provider may be present"
+    assert len(providers) in (1, 2, 3, 4), (
+        "providers are limited to the AndroidX startup, FileProvider, browser upload and Shizuku providers"
     )
     startup = [provider for provider in providers if EXISTING_STARTUP_PROVIDER in provider]
     assert len(startup) == 1, (
@@ -265,9 +271,19 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     upload_providers = [provider for provider in optional
                         if (_own_attribute(provider, "android:name") or "").strip('"').endswith(
                             "browser.BrowserUploadProvider")]
-    assert len(file_providers) + len(upload_providers) == len(optional), (
-        "only the existing AndroidX startup provider, the AndroidX FileProvider and the "
-        "browser upload provider may be present")
+    shizuku_providers = [provider for provider in optional
+                         if (_own_attribute(provider, "android:name") or "").strip('"') == SHIZUKU_PROVIDER]
+    assert len(file_providers) + len(upload_providers) + len(shizuku_providers) == len(optional), (
+        "providers are limited to the AndroidX startup, FileProvider, browser upload and Shizuku providers")
+    for shizuku_provider in shizuku_providers:
+        assert _is_true(_own_attribute(shizuku_provider, "android:exported")), (
+            "Shizuku provider must be exported for the Shizuku server")
+        assert _is_false(_own_attribute(shizuku_provider, "android:multiprocess")), (
+            "Shizuku provider must set multiprocess=false")
+        assert _own_attribute(shizuku_provider, "android:permission") == SHIZUKU_PROVIDER_PERMISSION, (
+            "Shizuku provider must require INTERACT_ACROSS_USERS_FULL")
+        assert (_own_attribute(shizuku_provider, "android:authorities") or "").strip('"').endswith(
+            SHIZUKU_AUTHORITY_SUFFIX), "Shizuku provider authorities must end with .shizuku"
     for file_provider in file_providers:
         exported = _own_attribute(file_provider, "android:exported")
         assert _is_false(exported), "AndroidX FileProvider must be non-exported"
@@ -288,8 +304,8 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     assert len(queries) <= 1, "only one queries block may be present"
     packages = [(_own_attribute(item, "android:name") or "").strip('"')
                 for item in (_elements(queries[0], "package") if queries else [])]
-    assert len(packages) == 2 and set(packages) == {TERMUX_PACKAGE, BROWSER_PACKAGE}, (
-        "queries must name exactly Termux and Rivet Browser")
+    assert len(packages) == 3 and set(packages) == {TERMUX_PACKAGE, BROWSER_PACKAGE, SHIZUKU_PACKAGE}, (
+        "queries must name exactly Termux, Rivet Browser and Shizuku")
 
 
 def verify_release_runtime_manifest(manifest_xml: str) -> None:
@@ -353,8 +369,8 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     for callback in callbacks:
         assert callback.get(ANDROID + "exported") == "false" and callback.find("intent-filter") is None, (
             "the Termux callback must be private and explicit")
-    assert len(providers) in (1, 2, 3), (
-        "release may contain only the existing AndroidX startup provider")
+    assert len(providers) in (1, 2, 3, 4), (
+        "release providers are limited to the AndroidX startup, FileProvider, browser upload and Shizuku providers")
     startup = [provider for provider in providers if provider.get(ANDROID + "name", "").endswith(
         ".startup.InitializationProvider")]
     assert len(startup) == 1, (
@@ -365,9 +381,19 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     upload_providers = [provider for provider in optional
                         if (provider.get(ANDROID + "name") or "").endswith(
                             "browser.BrowserUploadProvider")]
-    assert len(file_providers) + len(upload_providers) == len(optional), (
-        "release may contain only the existing AndroidX startup provider, the AndroidX "
-        "FileProvider and the browser upload provider")
+    shizuku_providers = [provider for provider in optional
+                         if provider.get(ANDROID + "name") == SHIZUKU_PROVIDER]
+    assert len(file_providers) + len(upload_providers) + len(shizuku_providers) == len(optional), (
+        "release providers are limited to the AndroidX startup, FileProvider, browser upload and Shizuku providers")
+    for shizuku_provider in shizuku_providers:
+        assert shizuku_provider.get(ANDROID + "exported") == "true", (
+            "release Shizuku provider must be exported for the Shizuku server")
+        assert shizuku_provider.get(ANDROID + "multiprocess") == "false", (
+            "release Shizuku provider must set multiprocess=false")
+        assert shizuku_provider.get(ANDROID + "permission") == SHIZUKU_PROVIDER_PERMISSION, (
+            "release Shizuku provider must require INTERACT_ACROSS_USERS_FULL")
+        assert (shizuku_provider.get(ANDROID + "authorities") or "").endswith(
+            SHIZUKU_AUTHORITY_SUFFIX), "release Shizuku provider authorities must end with .shizuku"
     for file_provider in file_providers:
         assert file_provider.get(ANDROID + "exported") == "false", (
             "release AndroidX FileProvider must be non-exported")
@@ -386,5 +412,5 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     assert len(queries) <= 1, "release may contain only one queries block"
     packages = [node.get(ANDROID + "name")
                 for node in (queries[0].findall("package") if queries else [])]
-    assert len(packages) == 2 and set(packages) == {TERMUX_PACKAGE, BROWSER_PACKAGE}, (
-        "release queries must name exactly Termux and Rivet Browser")
+    assert len(packages) == 3 and set(packages) == {TERMUX_PACKAGE, BROWSER_PACKAGE, SHIZUKU_PACKAGE}, (
+        "release queries must name exactly Termux, Rivet Browser and Shizuku")
