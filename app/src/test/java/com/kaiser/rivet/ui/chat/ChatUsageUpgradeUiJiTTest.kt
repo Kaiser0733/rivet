@@ -10,9 +10,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
+import com.kaiser.rivet.provider.CacheObservation
+import com.kaiser.rivet.provider.CacheOutcome
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.CodingSessions
@@ -43,6 +46,44 @@ class ChatUsageUpgradeUiJiTTest {
 
     @Test fun oldRecordedChatShowsHistoryAndRecordedRatioWithoutUnknownRows() = inspect(recorded = true)
     @Test fun oldUnrecordedChatExplainsTheGapInsteadOfDisplayingZeros() = inspect(recorded = false)
+
+    @Test fun recordedCacheStaysVisibleAfterUnverifiableAttempts() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val app = RuntimeEnvironment.getApplication()
+        val store = CodingSessions(app)
+        val config = ProviderConfig("meter-fixture", ProviderType.OpenAiCompatible,
+            "Meter fixture", "https://example.invalid/v1", "fixture-model")
+        val providers = ComposerProviderFixture(app, files.newFolder(), config)
+        val chat = ChatViewModel(app, store, ProviderRuntimeSource {
+            ProviderRuntimeResult.Failure("No connected provider")
+        }, clientFactory = { _, _ -> error("Usage details must not call a provider.") })
+        try {
+            runBlocking {
+                withTimeout(10_000) { chat.uiState.first { it.ready && !it.projectLoading } }
+                val id = checkNotNull(store.create(null).id)
+                store.save(listOf(AgentMessage.user("Earlier turn"), AgentMessage.assistant("Answer")), false, id)
+                store.recordUsage(id, "t1", "meter-fixture", "fixture-model",
+                    AgentUsage(inputTokens = 1200, outputTokens = 37, cacheReadTokens = 900, totalTokens = 1237),
+                    emptyList(), "", providerType = ProviderType.OpenAiCompatible)
+                val lost = checkNotNull(store.beginCacheAttempt(id))
+                store.finishCacheAttempt(lost, posts = 1, status = null, observation = null)
+                val unsupported = checkNotNull(store.beginCacheAttempt(id))
+                store.finishCacheAttempt(unsupported, posts = 1, status = 200,
+                    observation = CacheObservation(CacheOutcome.Unsupported))
+                chat.resumeSession(id)
+                withTimeout(10_000) { chat.uiState.first { it.currentSessionId == id && !it.projectLoading && it.ready } }
+            }
+            compose.setContent { ChatScreen(chat, providers.model, {}, {}, {}) }
+            val bar = compose.onNodeWithText("Recorded cache 75%")
+            compose.waitForDisplayed(bar)
+        } finally {
+            chat.viewModelScope.cancel()
+            chat.runRegistry.scope.cancel()
+            providers.model.viewModelScope.cancel()
+            providers.close()
+            Dispatchers.resetMain()
+        }
+    }
 
     private fun inspect(recorded: Boolean) {
         Dispatchers.setMain(Dispatchers.Unconfined)
