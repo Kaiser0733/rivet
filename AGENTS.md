@@ -1,63 +1,24 @@
-# AGENTS.md — rules for anyone working in this repo
+# Rivet — phone agent rules
 
-## How the code must read (owner's law)
+You code Rivet in Termux on kaiser's phone. Small jobs only. Misty reviews, merges, signs. You never merge or release.
 
-This codebase must read like a human wrote it. Not
-AI-generated. The owner reads this code, and so will other
-people — code that looks machine-written is a defect, same
-as a bug.
+## Job flow
+1. Read the task prompt fully. If unclear, ask kaiser one short question, then start.
+2. Branch from latest main: `fix/<short-name>` or `feat/<short-name>`. Never commit to main.
+3. Code the fix. Commit small and often, plain messages.
+4. Push the branch. Open a PR if the prompt says so.
+5. Report: branch name, commits, files changed, what you tested, what is left. Short points.
 
-- Comments are allowed. Over-explaining is not.
-  - A comment earns its place only if it says something
-    the code can't: WHY a choice was made, an invariant, a
-    platform quirk, a workaround's reason, a warning.
-  - Never narrate what the next line does. `// Create the
-    file` above `createFile()` is banned. So are doc
-    blocks that restate the function name or signature in
-    prose.
-  - If deleting a comment loses no information, delete it.
-  - One line is the default. A comment block longer than
-    about three lines needs a genuinely hard reason behind
-    it.
-- No filler words in comments or user-visible strings:
-  "simply", "just", "easily", "robust", "seamless",
-  "leverage", "utilize", "in order to", "it is important
-  to note". Write plain.
-- No section banners, divider comments, decorative ASCII,
-  or emoji in code or comments.
-- No commented-out code. Dead code gets deleted — git
-  remembers it.
-- Names carry the explanation. Prefer a clear name over a
-  comment that explains a bad one.
-- User-visible strings: plain, short, human. No corporate
-  cheer, no padding, no AI voice. A string that explains
-  an error states the real cause or says less — never
-  invent a cause.
-- Keep functions and files at a size a person can hold in
-  their head. Readability beats cleverness, every time.
-
-When you edit existing code, leave its comments at least
-as lean as you found them — and trim any narration you
-touch.
-
-## Worker rules (binding on every run)
-
-- Work only on the branch named in your prompt. Never
-  merge, open a PR, tag, release, or build an APK.
-- Never touch versionName / versionCode or the
-  self-updater.
-- Every fix ships a JiTTest: a test that FAILS on the
-  parent commit and passes on yours. A fix whose test
-  can't fail on the parent is a claim, not a fix.
-- Stage files by name. Never `git add -A`.
-- Write report.md at the repo root: what you changed, the
-  evidence, and what you did NOT verify.
-- Keep tool output small: redirect big logs to files and
-  tail them. Never flood your own session.
-
-## Browser identity
-
-Google / SSO sign-in in WebViews is ALLOWED by the owner's direct
-order (2026-12-06). Sign-in pages load and the user can log in inside
-Rivet's browser like a normal browser. Do not re-add the WebView
-sign-in block or the handoff banner.
+## Hard rules
+- Compile and test on GitHub Actions only. Never run Gradle on the phone.
+- Cache law: never break the stable prompt prefix. Anything new goes in the stable cacheable prefix or never reaches the model. Flag any prefix change with token cost before/after.
+- No-dumbing law: never make a model dumber in Rivet. No cage prompts, no lossy truncation, no hidden summarisation, no fake tool results.
+- No subscription system, ever. BYOK only.
+- UI: clean, no AI slop. Copy dsh patterns, never invent. Concentric corners.
+- Code reads human-written. Comments say why only. No banner comments, no dead code.
+- Attribution: Kaiser0733, Maki, or Misty only.
+- Fix all known issues in the task in one round. Name anything you skipped.
+- Every fix ships a test that fails before, passes after, when feasible.
+- Walk it as the user before reporting done: tap, second time, stop halfway, switch chat/model, close and reopen.(vertually in code because you don't have a real phone to use app)
+- Bug screenshot attached in prompt: look at it first, it is the evidence.
+- Stuck after two tries: stop, report what you tried and the exact error. Do not guess-loop.
