@@ -17,18 +17,18 @@ class ConnectionLostRecoveryJiTTest {
         }
         val method = probe.getOrThrow()
         @Suppress("UNCHECKED_CAST")
-        fun canRecover(messages: List<AgentMessage>, error: ProviderError): Boolean =
+        fun canRecoverWithoutResend(messages: List<AgentMessage>, error: ProviderError): Boolean =
             method.invoke(null, messages, error) as Boolean
 
         val cleanTurn = listOf(AgentMessage.user("Write the note"))
         val lost = ProviderError.Network("pre_dispatch_lost")
         assertTrue("a single failed POST with no model progress must be recoverable",
-            canRecover(cleanTurn, lost))
+            canRecoverWithoutResend(cleanTurn, lost))
         assertFalse("a socket inactivity timeout after dispatch must not silently resend",
-            canRecover(cleanTurn, ProviderError.Timeout("socket")))
+            canRecoverWithoutResend(cleanTurn, ProviderError.Timeout("socket")))
         val midTurn = cleanTurn + AgentMessage.assistant("Already answered.")
         assertFalse("a failed follow-up request after a completed reply must not silently resend",
-            canRecover(midTurn, lost))
+            canRecoverWithoutResend(midTurn, lost))
     }
 
     @Test fun preDispatchLostIsRetriedByAgentLoopWithoutResendingProgressedStreams() = kotlinx.coroutines.test.runTest {
@@ -55,8 +55,8 @@ class ConnectionLostRecoveryJiTTest {
         val progressed = listOf(AgentMessage.user("Say OK.")) +
             AgentMessage.assistant("Half-written")
         assertFalse("an answered turn must not auto-recover",
-            canRecover(listOf(AgentMessage.user("Say OK.")), ProviderError.Network("reset")))
+            canRecoverWithoutResend(listOf(AgentMessage.user("Say OK.")), ProviderError.Network("reset")))
         assertFalse("a prior assistant reply must not auto-recover",
-            canRecover(progressed, ProviderError.Network("pre_dispatch_lost")))
+            canRecoverWithoutResend(progressed, ProviderError.Network("pre_dispatch_lost")))
     }
 }
