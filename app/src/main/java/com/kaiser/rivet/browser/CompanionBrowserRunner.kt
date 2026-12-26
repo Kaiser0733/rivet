@@ -110,6 +110,29 @@ internal class CompanionBrowserRunner(
         return result.body
     }
 
+    /**
+     * A freshly woken companion has no GeckoView until its first tab opens, so the window may
+     * still be attaching when open arrives. Retry only the pre-navigation failure while it wakes.
+     */
+    private suspend fun openWithWake(args: org.json.JSONObject): org.json.JSONObject {
+        val deadline = System.currentTimeMillis() + OPEN_WAKE_WINDOW_MS
+        var woke = false
+        while (true) {
+            try {
+                return callLink("open", args, 35_000)
+            } catch (e: BrowserFailure) {
+                if (e.code != "browser_load_failed" || System.currentTimeMillis() >= deadline) throw e
+                if (!woke) {
+                    if (!link.wake()) {
+                        throw BrowserFailure("browser_companion_start_blocked", BrowserLink.START_BLOCKED.message)
+                    }
+                    woke = true
+                }
+                delay(150)
+            }
+        }
+    }
+
     private suspend fun runScript(script: String, timeoutMs: Long = 30_000, mainWorld: Boolean = false): String {
         val body = callLink("script", org.json.JSONObject()
             .put("script", script).put("main_world", mainWorld), timeoutMs)
@@ -153,8 +176,8 @@ internal class CompanionBrowserRunner(
         }
         return readOnly(call, ActionReplay.SingleAttempt) {
             markActionDispatched()
-            val body = callLink("open", org.json.JSONObject()
-                .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000), 35_000)
+            val body = openWithWake(org.json.JSONObject()
+                .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000))
             val url = body.optString("url", normalized)
             if (body.optBoolean("private_page", false)) {
                 throw BrowserFailure("browser_private_tab", "That page in Rivet Browser is private. Only you can use it.")
@@ -256,34 +279,60 @@ internal class CompanionBrowserRunner(
     }
 
     private suspend fun status(call: AgentToolCall): AgentToolResult {
-        val body = callLink("status", org.json.JSONObject(), 10_000)
-        val vw = body.optJSONObject("viewport")?.optInt("width") ?: 0
-        val vh = body.optJSONObject("viewport")?.optInt("height") ?: 0
-        val privatePage = body.optBoolean("private_page", false)
-        val hint = when {
-            privatePage -> "This tab is private; only the user can see or drive it."
-            body.optBoolean("paused", false) && !body.optBoolean("agent_driving", false) ->
-                "The user is driving Rivet Browser. Ask them to tap Hand browser to Rivet or Stop work."
-            !body.optBoolean("alive", false) -> "Open Rivet Browser on screen before agent tools run."
-            else -> null
+        val report = link.statusReport()
+        if (report.link != BrowserLink.READY && report.link != BrowserLink.NOT_RUNNING) {
+            return failure(call, report.link.toolCode(), report.link.message) {
+                put("companion_state", report.state)
+                put("installed", report.installed)
+                put("running", false)
+                put("connected", false)
+            }
+        }
+        val body = report.body
+        val connected = report.connected
+        val privatePage = body?.optBoolean("private_page", false) ?: false
+        val vw = body?.optJSONObject("viewport")?.optInt("width") ?: 0
+        val vh = body?.optJSONObject("viewport")?.optInt("height") ?: 0
+        val hint = when (report.state) {
+            "installed_not_running" ->
+                "Rivet Browser is installed but not running. The next browser action starts it automatically."
+            "running" ->
+                "Rivet Browser is running but not connected yet. The next browser action reconnects."
+            else -> when {
+                privatePage -> "This tab is private; only the user can see or drive it."
+                body?.optBoolean("paused", false) == true && body.optBoolean("agent_driving", false).not() ->
+                    "The user is driving Rivet Browser. Ask them to tap Hand browser to Rivet or Stop work."
+                body?.optBoolean("alive", false) == false ->
+                    "Open Rivet Browser on screen before agent tools run."
+                else -> null
+            }
         }
         return valueResult(call, buildJsonObject {
-            put("alive", body.optBoolean("alive", false))
-            put("healthy", body.optBoolean("healthy", true))
+            put("companion_state", report.state)
+            put("installed", report.installed)
+            put("running", report.running)
+            put("connected", connected)
+            put("alive", body?.optBoolean("alive", false) ?: false)
+            put("healthy", body?.optBoolean("healthy", connected) ?: false)
             put("mode", "companion")
             put("backend", "companion")
-            put("url", body.optString("url"))
-            put("title", body.optString("title"))
+            put("url", body?.optString("url").orEmpty())
+            put("title", body?.optString("title").orEmpty())
             put("tier", "normal")
             put("cap_mb", 0)
-            put("user_driving", body.optBoolean("user_driving", true))
-            put("agent_driving", body.optBoolean("agent_driving", false))
+            put("user_driving", body?.optBoolean("user_driving", true) ?: true)
+            put("agent_driving", body?.optBoolean("agent_driving", false) ?: false)
             put("private_page", privatePage)
-            put("paused", body.optBoolean("paused", false))
-            put("tab_count", body.optInt("tab_count", 1))
+            put("paused", body?.optBoolean("paused", false) ?: false)
+            put("tab_count", body?.optInt("tab_count", 1) ?: 1)
             put("viewport", buildJsonObject { put("width", vw); put("height", vh) })
-            put("page_ready", !body.optBoolean("loading", false))
+            put("page_ready", body?.optBoolean("loading", false)?.not() ?: false)
             put("allow_js", true)
+            if (!connected) {
+                put("detail", if (report.state == "running") {
+                    "Rivet Browser is running but not connected yet. The next browser action reconnects."
+                } else report.link.message)
+            }
             hint?.let { put("hint", it) }
         }, "Read browser status")
     }
@@ -693,5 +742,6 @@ internal class CompanionBrowserRunner(
 
     private companion object {
         private const val USER_DRIVING_SUMMARY = "Browser paused: user driving"
+        private const val OPEN_WAKE_WINDOW_MS = 8_000L
     }
 }

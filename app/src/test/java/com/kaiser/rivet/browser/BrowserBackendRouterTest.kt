@@ -53,7 +53,7 @@ class BrowserBackendRouterTest {
     }
 
     @Test fun probesAreExplicitAndRevocationNeverTriggersFallbackOrRelaunch() = runBlocking {
-        for (state in BrowserLink.entries.filterNot { it.available }) {
+        for (state in BrowserLink.entries.filterNot { it.selectable }) {
             reply = state
             assertEquals(state.message, choose(COMPANION))
             assertTrue(router.current.value.builtIn)
@@ -63,13 +63,22 @@ class BrowserBackendRouterTest {
         var launches = 0
         assertNull(router.open { launches++; true })
         assertEquals(1, launches)
-        for (state in BrowserLink.entries.filterNot { it.available }) {
+        for (state in BrowserLink.entries.filterNot { it.selectable }) {
             reply = state
             assertEquals(state.message, router.open { launches++; true })
             assertEquals(COMPANION, router.current.value.backend)
         }
         assertEquals(1, launches)
         assertEquals(listOf(COMPANION), saved)
+    }
+
+    @Test fun installedNotRunningCompanionCanBeSelectedAndOpened() = runBlocking {
+        reply = BrowserLink.NOT_RUNNING
+        assertNotEquals(BrowserLink.NOT_RUNNING.message, choose(COMPANION))
+        assertEquals(COMPANION, router.current.value.backend)
+        var launches = 0
+        assertNull(router.open { launches++; true })
+        assertEquals(1, launches)
     }
 
     @Test fun cancellationWhileFencingAlwaysUnlocksWithoutSaving() = runBlocking {

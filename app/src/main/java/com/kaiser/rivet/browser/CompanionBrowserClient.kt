@@ -28,6 +28,9 @@ internal enum class BrowserLink(val message: String) {
     MISSING("Install the matching Rivet Browser app first."),
     MISMATCH("Rivet couldn’t verify this pair. Use matching release builds."),
     OFFLINE("No reply from Rivet Browser. Check the app and try again."),
+    NOT_RUNNING("Rivet Browser is installed but not running. The next browser action starts it automatically."),
+    START_BLOCKED("Android blocked Rivet from starting Rivet Browser. Allow Rivet to open new windows and turn off battery restrictions for Rivet in Android Settings, then try again."),
+    START_TIMEOUT("Rivet Browser didn't finish starting in time. Keep Rivet on screen and try again."),
     READY("Rivet Browser replied and can take agent tasks."),
     PRIVATE("Private tab. Only you can see or control it."),
     PAUSED("Paused. Tap Hand browser to Rivet in Rivet Browser or stop the task there."),
@@ -35,6 +38,9 @@ internal enum class BrowserLink(val message: String) {
     OLD("Rivet Browser needs an update that supports agent tools.");
 
     val available get() = this == READY || this == PRIVATE || this == PAUSED || this == VERIFY
+
+    /** Installed and verified; choosing or opening it may wake the companion. */
+    val selectable get() = available || this == NOT_RUNNING
 }
 
 @Suppress("DEPRECATION")

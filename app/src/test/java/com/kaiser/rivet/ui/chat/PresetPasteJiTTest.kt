@@ -4,19 +4,23 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
@@ -32,6 +36,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -58,15 +63,20 @@ class PresetPasteJiTTest {
         compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
     }
 
-    private fun pasteInto(label: String) {
+    private fun settle() {
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+    }
+
+    private fun pasteFromMenuInto(label: String) {
         val field = compose.onNode(hasSetTextAction() and hasText(label))
         field.performSemanticsAction(SemanticsActions.OnLongClick)
-        compose.waitForIdle()
+        settle()
         field.assertIsFocused()
         assertTrue("clipboard must hold text", clipboard.hasPrimaryClip())
-        compose.onNode(hasSetTextAction() and hasText(label))
-            .performSemanticsAction(SemanticsActions.PasteText)
-        compose.waitForIdle()
+        compose.onNodeWithTag("dialog-selection-menu").assertIsDisplayed()
+        compose.onNode(hasText("Paste") and hasClickAction()).assertIsDisplayed().performClick()
+        settle()
     }
 
     @Test fun longPressPasteFillsNameAndPromptAndEnablesSave() {
@@ -89,13 +99,19 @@ class PresetPasteJiTTest {
             compose.onNode(hasSetTextAction() and hasText("Name")).assertIsDisplayed()
             compose.onNodeWithText("Save").assertIsNotEnabled()
 
-            pasteInto("Name")
-            compose.onNode(hasSetTextAction() and hasText(name)).assertExists()
+            pasteFromMenuInto("Name")
+            val nameField = compose.onNode(hasSetTextAction() and hasText(name))
+            nameField.assertExists()
+            assertEquals(TextRange(name.length, name.length),
+                nameField.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
             compose.onNodeWithText("Save").assertIsNotEnabled()
 
             clipboard.setPrimaryClip(ClipData.newPlainText("preset", prompt))
-            pasteInto("Prompt")
-            compose.onNode(hasSetTextAction() and hasText(prompt)).assertExists()
+            pasteFromMenuInto("Prompt")
+            val promptField = compose.onNode(hasSetTextAction() and hasText(prompt))
+            promptField.assertExists()
+            assertEquals(TextRange(prompt.length, prompt.length),
+                promptField.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
             compose.onNodeWithText("Save").assertIsEnabled().performClick()
             waitForText("Done")
             compose.waitForIdle()
