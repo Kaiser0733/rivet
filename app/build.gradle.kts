@@ -138,6 +138,10 @@ dependencies {
     implementation("org.eclipse.jgit:org.eclipse.jgit:6.10.1.202505221210-r")
     // Reader-mode HTML extraction. Jsoup is small, maintained, and Android-safe.
     implementation("org.jsoup:jsoup:1.18.3")
+    // Optional shell-user commands through a Shizuku UserService. The API/provider
+    // versions are the latest on Maven Central and follow RikkaApps/Shizuku-API.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation(composeBom)
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("junit:junit:4.13.2")
