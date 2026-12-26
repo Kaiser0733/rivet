@@ -502,7 +502,7 @@ class PerfBaselineTest {
         }
         val expression = "document.body.innerText" + " ".repeat(4_000) + "x"
         bench("companion.wrap_eval_script", 5) {
-            com.kaiser.rivet.browser.BrowserEvalPolicy.wrapScript(expression, 4096)
+            com.kaiser.rivet.browser.BrowserEvalPolicy.wrapScript(expression, 8192)
         }
     }
 }
