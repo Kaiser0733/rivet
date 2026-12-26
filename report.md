@@ -1215,3 +1215,21 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — redaction cache
+
+Base: 632b0ae9. Branch: `perf/redaction-cache`.
+
+`ContextPreparation` redacted every message again on every `requestFor`/`footprint`
+call in a turn. It now keeps identity-keyed redacted copies and a value-keyed redacted
+summary for the turn. The output is the same; only repeated work is removed.
+
+Evidence (400-message chat): ten request builds 66.3 ms -> 15.0 ms, and each repeated
+build no longer pays the ~6.5-13.5 ms full-transcript redaction. The new
+`ContextPreparationRedactionJiTTest` asserts the copies are reused and secret text stays
+masked. Full Android Build 51854882355 passed.
+
+Not verified: device memory retention during a turn with compaction; GC timing.
