@@ -146,10 +146,29 @@ internal class ContextPreparation(
 
     private fun view(messages: List<AgentMessage>) = movedHistory?.view(messages) ?: messages
 
+    private val redactedRows = java.util.IdentityHashMap<AgentMessage, AgentMessage>()
+    private var summarySource = ""
+    private var summaryRedacted = ""
+
+    private fun redact(message: AgentMessage): AgentMessage {
+        if (redactions.isEmpty()) return message
+        return redactedRows[message] ?: SecretRedactor.redact(message, redactions)
+            .also { redactedRows[message] = it }
+    }
+
+    private fun redactedSummary(): String {
+        if (redactions.isEmpty()) return summary
+        if (summary != summarySource) {
+            summarySource = summary
+            summaryRedacted = SecretRedactor.redact(summary, redactions)
+        }
+        return summaryRedacted
+    }
+
     fun requestFor(messages: List<AgentMessage>): AgentRequest =
         request(
-            view(messages).map { SecretRedactor.redact(it, redactions) },
-            SecretRedactor.redact(summary, redactions),
+            view(messages).map(::redact),
+            redactedSummary(),
         ).copy(outputLimitOverride = wireCap)
 
 

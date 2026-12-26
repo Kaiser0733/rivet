@@ -88,6 +88,10 @@ internal object ArchiveRecall {
         .map(::terms).filter(List<String>::isNotEmpty).distinct()
         .map { parts -> parts.joinToString(" ") { "\"$it\"" } }
 
+    fun bodyMatchQueries(queries: List<String>): List<String> = queries.take(6)
+        .map(::terms).filter(List<String>::isNotEmpty).distinct()
+        .map { parts -> parts.joinToString(" ") { "body:$it" } }
+
     fun fallbackQueries(prompt: String): List<String> {
         val specific = listOf("code word", "number", "my name", "nickname")
             .filter { prompt.contains(it, ignoreCase = true) }

@@ -186,6 +186,10 @@ internal class TerminalGovernor(context: Context) {
     fun stateLine(activeCount: Int): String =
         terminalStateLine(readings(), activeCount, storageUsedBytes(), lastStop)
 
+    /** First-frame value: never walks Zone D on the caller's thread. */
+    fun cachedStateLine(activeCount: Int): String =
+        terminalStateLine(readings(), activeCount, synchronized(storageLock) { storageBytes }, lastStop)
+
     fun recordStop(reason: String) { lastStop = reason }
 
     fun commandStarted() { lastStop = null }
