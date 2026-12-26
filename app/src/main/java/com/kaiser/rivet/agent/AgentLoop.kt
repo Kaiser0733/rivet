@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 import com.kaiser.rivet.provider.ModelRetry
 import com.kaiser.rivet.provider.ProviderError
+import com.kaiser.rivet.provider.canRecoverWithoutResend
 import com.kaiser.rivet.provider.isPreDispatchNetwork
 import com.kaiser.rivet.provider.jsonNestingWithinLimit
 import com.kaiser.rivet.provider.requestRetryDelay
@@ -329,10 +330,15 @@ class AgentLoop(
                     }
                 } catch (error: ProviderError) {
                     // Normalizing a completed reply can strip the last visible tool marker.
-                    val retryNetwork = retryPreDispatchNetwork && error.isPreDispatchNetwork()
+                    val credentialFreeRecovery = error is ProviderError.Network &&
+                        error.reason == "pre_dispatch_lost" && canRecoverWithoutResend(messages, error)
+                    val retryNetwork = retryPreDispatchNetwork &&
+                        (error.isPreDispatchNetwork() || credentialFreeRecovery)
                     if (!allowRequestRetry && !retryNetwork ||
                         !retryEmptyResponse && error === ProviderError.EmptyResponse) throw error
-                    val backoff = error.requestRetryDelay(retries++) ?: throw error
+                    val retryError = if (credentialFreeRecovery)
+                        ProviderError.Network("connect") else error
+                    val backoff = retryError.requestRetryDelay(retries++) ?: throw error
                     streamed.setLength(0)
                     onRequestRetry()
                     waitBeforeRetry(error, backoff)
