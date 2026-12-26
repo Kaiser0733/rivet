@@ -31,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import com.kaiser.rivet.runtime.PhoneCaptureTool
+import com.kaiser.rivet.runtime.ShellUserDirectory
 import com.kaiser.rivet.runtime.PhoneIntents
 import com.kaiser.rivet.runtime.TermuxBridge
 import com.kaiser.rivet.subagent.FileScopeRegistry
@@ -121,6 +122,8 @@ private const val MAX_FETCH_CHARS = 16_000
 class AgentToolExecutor(
     private val workspace: AgentWorkspace,
     private val runCommand: (suspend (String, String, Long) -> RuntimeCommandResult)? = null,
+    private val runShellUserCommand: (suspend (String, String, Long) -> RuntimeCommandResult)? = null,
+    private val shellUserReady: (() -> Boolean)? = null,
     private val gitStatus: (suspend () -> RepositoryStatus)? = null,
     private val gitDiff: (suspend (String) -> RepositoryDiff)? = null,
     private val managedProcesses: ManagedProcesses? = null,
@@ -470,18 +473,28 @@ class AgentToolExecutor(
                         }
                     }
                     require(args.byteOffset == null && args.outputStream == null)
+                    val shellUser = args.shellUser
                     val shell = com.kaiser.rivet.runtime.currentShell()
                     val reviewed = shell?.state
-                    val folder = when (args.cwd) {
-                        null -> if (args.command.trim() == "rivet-reset") "" else reviewed?.cwd.orEmpty()
-                        "." -> ""
-                        else -> args.cwd
+                    val cwd = if (shellUser) {
+                        require(ShellUserDirectory.validCwd(args.cwd.orEmpty()))
+                        if (runShellUserCommand == null || shellUserReady?.invoke() != true) {
+                            return invalid(call, "shizuku_not_connected")
+                        }
+                        args.cwd.orEmpty()
+                    } else {
+                        val folder = when (args.cwd) {
+                            null -> if (args.command.trim() == "rivet-reset") "" else reviewed?.cwd.orEmpty()
+                            "." -> ""
+                            else -> args.cwd
+                        }
+                        path(folder, root = true)
                     }
-                    val cwd = path(folder, root = true)
-                    val variables = reviewed?.exports?.keys.orEmpty()
+                    val variables = if (shellUser) emptySet() else reviewed?.exports?.keys.orEmpty()
                     val detail = buildString {
                         append(args.command)
-                        if (reviewed?.persistent == true) append("\nShell session: this chat and project")
+                        if (shellUser) append("\nShell user: ADB shell through Shizuku (not root), outside the project mirror")
+                        else if (reviewed?.persistent == true) append("\nShell session: this chat and project")
                         if (cwd.isNotEmpty()) append("\nIn folder: $cwd")
                         if (variables.isNotEmpty()) append("\nSaved variables: " + variables.joinToString())
                     }
@@ -490,19 +503,30 @@ class AgentToolExecutor(
                         call,
                         AgentApprovalRequest(call, "Run command", detail, dangerous = true),
                         effect = AgentToolEffect.ForegroundCommand,
-                        validateTarget = { shell?.state === reviewed },
-                        basicAutonomyRisk = if (variables.isEmpty()) ApprovalPolicy.basicCommandRisk(args.command)
-                            else BasicAutonomyRisk.Elevated,
+                        validateTarget = if (shellUser) {
+                            { shellUserReady?.invoke() == true }
+                        } else {
+                            { shell?.state === reviewed }
+                        },
+                        basicAutonomyRisk = if (!shellUser && variables.isEmpty())
+                            ApprovalPolicy.basicCommandRisk(args.command) else BasicAutonomyRisk.Elevated,
                         modelRequestsApproval = args.askUser,
                         blockedReason = ApprovalPolicy.blockedCommandReason(args.command),
                     ) {
                         execute(call) {
-                            if (com.kaiser.rivet.runtime.currentShell() !== shell || shell?.state !== reviewed) {
-                                throw ActionNoLongerAuthorized("approval_changed")
+                            val result = if (shellUser) {
+                                if (shellUserReady?.invoke() != true) throw AgentWorkspaceFailure("shizuku_not_connected")
+                                val runner = runShellUserCommand
+                                    ?: throw AgentWorkspaceFailure("shizuku_not_connected")
+                                runner(args.command, cwd, builtinCommandTimeout(args.timeoutMs.toLong()))
+                            } else {
+                                if (com.kaiser.rivet.runtime.currentShell() !== shell || shell?.state !== reviewed) {
+                                    throw ActionNoLongerAuthorized("approval_changed")
+                                }
+                                withContext(com.kaiser.rivet.runtime.ShellReview(reviewed)) {
+                                    runCommand?.invoke(args.command, cwd, builtinCommandTimeout(args.timeoutMs.toLong()))
+                                } ?: throw AgentWorkspaceFailure("runtime_unavailable")
                             }
-                            val result = withContext(com.kaiser.rivet.runtime.ShellReview(reviewed)) {
-                                runCommand?.invoke(args.command, cwd, builtinCommandTimeout(args.timeoutMs.toLong()))
-                            } ?: throw AgentWorkspaceFailure("runtime_unavailable")
                             commandResult(call, result, args)
                         }
                     }
@@ -972,6 +996,10 @@ class AgentToolExecutor(
                 put("status", "running_in_background")
             }
             result.toolchainWarning?.let { put("toolchain_warning", it) }
+            if (args.shellUser) {
+                put("shell_user", "adb_shell_uid_2000")
+                put("shell_user_note", "Not root. Other apps' private data stays blocked. Ran outside the project mirror and Undo.")
+            }
             put("timed_out", result.timedOut)
             if (result.tooManyChildren) put("too_many_child_processes", true)
             if (result.memoryLimit) put("memory_limit", true)
@@ -1215,6 +1243,7 @@ class AgentToolExecutor(
     @Serializable private data class CommandArgs(
         val command: String = "",
         val cwd: String? = null,
+        @kotlinx.serialization.SerialName("shell_user") val shellUser: Boolean = false,
         @kotlinx.serialization.SerialName("timeout_ms") val timeoutMs: Int = FOREGROUND_COMMAND_TIMEOUT_MS,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
         @kotlinx.serialization.SerialName("output_id") val outputId: String? = null,
@@ -1273,6 +1302,10 @@ class AgentToolExecutor(
             put("type", "boolean")
             put("description", "Ask for confirmation in Basic YOLO.")
         }
+        private val shellUser = buildJsonObject {
+            put("type", "boolean")
+            put("description", "Run as the ADB shell user (UID 2000) through Shizuku. Not root; other apps' private data stays blocked.")
+        }
         private val askUser = "ask_user" to boolean
         private val processId = "process_id" to string
         private val entry = "entry" to string
@@ -1326,8 +1359,9 @@ class AgentToolExecutor(
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
             AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
-            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work; termux_command only when the user asks for Termux. offset/tail/grep/max_lines select lines.",
+            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work; termux_command only when the user asks for Termux. offset/tail/grep/max_lines select lines. shell_user=true runs as the ADB shell user (not root) when Shizuku is on.",
                 schema(emptyList(), "command" to string, "output_id" to storedOutput, "cwd" to string,
+                    "shell_user" to shellUser,
                     "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", BUILTIN_COMMAND_MAX_MS) },
                     "offset" to lineOffset,
                     "byte_offset" to buildJsonObject {

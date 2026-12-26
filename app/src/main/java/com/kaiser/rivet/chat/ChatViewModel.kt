@@ -849,6 +849,7 @@ class ChatViewModel internal constructor(
     private var sessionLoadJob: Job? = null
     private var historyPageJob: Job? = null
     private val commandShells = com.kaiser.rivet.runtime.ShellSessions()
+    private val shizuku get() = (getApplication<Application>() as? com.kaiser.rivet.RivetApplication)?.shizuku
     private val runtimeController = RuntimeController(app, workspaceSelection, managedProcesses) {
         (activeRun ?: selectedState).value.projectName
     }
@@ -3966,6 +3967,16 @@ class ChatViewModel internal constructor(
                         runCommand = if (coordinator) { command, cwd, timeout ->
                             runtime.runCheckpointedCommand(command, cwd, timeout, checkpoints?.commandCheckpointId())
                         } else null,
+                        runShellUserCommand = if (coordinator) { command, cwd, timeout ->
+                            val controller = shizuku
+                            if (controller == null || controller.blockReason != null) {
+                                RuntimeCommandResult(cwd = cwd, sync = "not_started",
+                                    error = controller?.blockReason ?: "shizuku_not_connected")
+                            } else {
+                                runtime.runShellUserCommand(command, cwd, timeout, controller)
+                            }
+                        } else null,
+                        shellUserReady = { shizuku?.blockReason == null },
                         gitStatus = runtime::gitStatus,
                         gitDiff = runtime::gitDiff,
                         managedProcesses = managedProcesses,
