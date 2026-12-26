@@ -2,6 +2,12 @@ package com.kaiser.rivet.runtime
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.storage.StorageManager
+import android.provider.DocumentsContract
+import com.kaiser.rivet.shizuku.ShizukuShellException
+import com.kaiser.rivet.shizuku.ShizukuShellExecutor
 import com.kaiser.rivet.storage.GitHubTokenStore
 import com.kaiser.rivet.workspace.WorkspacePath
 import com.kaiser.rivet.workspace.SafWorkspace
@@ -173,6 +179,128 @@ class RuntimeController(
     suspend fun runCommand(command: String, cwd: String, timeoutMs: Long,
                            onOutput: ((String, String) -> Unit)?): RuntimeCommandResult =
         runCheckpointedCommand(command, cwd, timeoutMs, null, onOutput)
+
+    /**
+     * Runs a command as the ADB shell user through Shizuku. It deliberately stays
+     * outside Rivet's app-UID mirror: the shell user can reach device storage such
+     * as /sdcard/Android/data, which the private mirror cannot represent.
+     */
+    suspend fun runShellUserCommand(
+        command: String,
+        cwd: String,
+        timeoutMs: Long,
+        shell: ShizukuShellExecutor,
+    ): RuntimeCommandResult {
+        if (command.isBlank() || '\u0000' in command || !ShellUserDirectory.validCwd(cwd)) {
+            return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "invalid_arguments")
+        }
+        val identity = selection.currentIdentity()
+            ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "workspace_unavailable")
+        shell.blockReason?.let {
+            return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = it)
+        }
+        val commandTimeout = builtinCommandTimeout(timeoutMs)
+        val readings = governor.readings()
+        managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
+        commandGate(commandTimeout, readings)?.let {
+            return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = it)
+        }
+        val selected = selection.restore()?.first
+        @Suppress("DEPRECATION")
+        val sharedRoot = Environment.getExternalStorageDirectory()
+        val directory = ShellUserDirectory.resolve(cwd, selected?.let { shellProjectRoot(it.tree) }, sharedRoot)
+            ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "shizuku_cwd_unavailable")
+        governor.commandStarted()
+        val spool = outputCache.begin(identity)
+        val registry = managedProcesses
+        var processId: String? = null
+        val launchSignal = CompletableDeferred<Unit>()
+        val running = backgroundScope.async(actionDispatchContext()) {
+            launchSignal.await()
+            requireCurrentAction()
+            markActionDispatched()
+            shell.run(command, directory.absolutePath, commandTimeout) { isStderr, bytes, count ->
+                spool.append(isStderr, bytes, count)
+            }
+        }
+        if (registry != null) {
+            processId = registry.registerCommand(command, directory.absolutePath, identity, projectName(),
+                running, started = false)
+            if (processId == null) {
+                running.cancel()
+                withContext(NonCancellable + Dispatchers.IO) { runCatching { spool.finish(keep = false) } }
+                return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "process_limit")
+            }
+        }
+        val id = processId
+        fun stop() {
+            if (id == null || registry?.stop(id) != true) running.cancel()
+        }
+        val unregister = currentCoroutineContext()[TurnRunContext]?.registerProcess(::stop)
+        launchSignal.complete(Unit)
+        var result: RuntimeCommandResult? = null
+        try {
+            val outcome = running.await()
+            val keep = outcome.stdoutTruncated || outcome.stderrTruncated ||
+                CommandOutputCache.worthCaching(outcome.stdout, outcome.stderr)
+            val spill = runCatching { spool.finish(keep) }
+            result = RuntimeCommandResult(
+                exitCode = outcome.exitCode,
+                stdout = outcome.stdout,
+                stderr = outcome.stderr,
+                stdoutTruncated = outcome.stdoutTruncated,
+                stderrTruncated = outcome.stderrTruncated,
+                timedOut = outcome.timedOut,
+                cwd = directory.absolutePath,
+                sync = "not_started",
+                stderrPresent = outcome.stderr.isNotEmpty(),
+                outputId = spill.getOrNull(),
+                outputWarning = if (spill.isFailure && keep) "Full command output could not be saved." else null,
+            )
+        } catch (cancelled: CancellationException) {
+            stop()
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { spool.finish(keep = false) }
+                if (id != null) registry?.failCommand(id)
+            }
+            throw cancelled
+        } catch (e: ShizukuShellException) {
+            val keep = CommandOutputCache.worthCaching(e.stdout, e.stderr)
+            val spill = runCatching { spool.finish(keep) }
+            result = RuntimeCommandResult(
+                stdout = e.stdout,
+                stderr = e.stderr,
+                cwd = directory.absolutePath,
+                sync = "not_started",
+                error = e.code,
+                stderrPresent = e.stderr.isNotEmpty(),
+                outputId = spill.getOrNull(),
+                outputWarning = if (spill.isFailure && keep) "Full command output could not be saved." else null,
+            )
+        } finally {
+            withContext(NonCancellable) { running.cancelAndJoin() }
+            unregister?.invoke()
+        }
+        val finished = result ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "runtime_unavailable")
+        if (id != null) registry?.finishCommand(id, finished)
+        return finished
+    }
+
+    /** The real on-device folder behind an external-storage SAF tree, when one exists. */
+    private fun shellProjectRoot(tree: Uri): File? {
+        if (tree.scheme != "content" || tree.pathSegments.size != 2 || !DocumentsContract.isTreeUri(tree) ||
+            tree.encodedQuery != null || tree.encodedFragment != null) return null
+        val treeId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return null
+        return TermuxWorkspace.storageRoot(tree.authority, treeId) { id ->
+            if (id == "primary") {
+                @Suppress("DEPRECATION")
+                Environment.getExternalStorageDirectory()
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                app.getSystemService(StorageManager::class.java)?.storageVolumes
+                    ?.firstOrNull { it.uuid != null && it.uuid.equals(id, ignoreCase = true) }?.directory
+            } else null
+        }?.directory
+    }
 
     internal suspend fun runCheckpointedCommand(command: String, cwd: String, timeoutMs: Long,
                                                 checkpointId: String?, onOutput: ((String, String) -> Unit)? = null): RuntimeCommandResult {
