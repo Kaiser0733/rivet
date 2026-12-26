@@ -3566,10 +3566,13 @@ class ChatViewModel internal constructor(
                     ?: VisionCapability.assess(snapshot.config)
                 val runPool = turnSupport("worker settings") { subagentPoolStore.state.first() } ?: SubagentPoolState()
                 _subagentPool.value = runPool
-                // Every turn — normal chat and alarm wake alike — uses the app-owned
-                // persistent foreground service so Android's background execution limits
-                // cannot drop the socket mid-request.
-                turnToken = turnSupport("notification startup") {
+                // Every turn holds the partial wake lock, and normal chat turns use the
+                // app-owned persistent foreground service so Android's background execution
+                // limits cannot drop the socket mid-request. Alarm wakes run under their own
+                // AlarmWakeService foreground service.
+                turnToken = if (alarm != null) managedProcesses.startTurn(null, owner.sessionDisplayName,
+                    stop = { stopRun(owner) }, pause = { pauseRun(owner, it) })
+                else turnSupport("notification startup") {
                     runtimeController.startTurn(owner.sessionDisplayName,
                         onStop = { stopRun(owner) }, onPause = { pauseRun(owner, it) },
                         onHostFailure = {
@@ -3577,8 +3580,8 @@ class ChatViewModel internal constructor(
                         })
                 }
                 val token = turnToken
-                if (token == null || hostFailurePending ||
-                    (token != null && managedProcesses.turnHostFailed(token))) {
+                if (alarm == null && (token == null || hostFailurePending ||
+                        managedProcesses.turnHostFailed(token))) {
                     releaseTurn()
                     failBeforeStart(FOREGROUND_SERVICE_FAILED, wasInterrupted, ChatErrorAction.RetryTurn)
                     return@admit
