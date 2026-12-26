@@ -2,6 +2,8 @@ package com.kaiser.rivet.chat
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.provider.*
@@ -28,7 +30,9 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -43,6 +47,7 @@ class SessionAttemptScopeTest {
 
     @Before fun setup() = runBlocking<Unit> {
         server.start(InetAddress.getByName("127.0.0.1"), 0)
+        markNetworkValidated()
         val url = server.url("/v1").newBuilder().host("127.0.0.1").build().toString()
         clientConfig = ProviderConfig("fixture", ProviderType.OpenAiCompatible, "Local fixture", url, "unlisted-orchid")
         Dispatchers.setMain(Dispatchers.Unconfined)
@@ -61,6 +66,17 @@ class SessionAttemptScopeTest {
             Dispatchers.resetMain()
             server.shutdown()
         }
+    }
+
+    private fun markNetworkValidated() {
+        val manager = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
+        val network = checkNotNull(manager.activeNetwork)
+        val capabilities = ShadowNetworkCapabilities.newInstance().also {
+            val shadowCaps = shadowOf(it)
+            shadowCaps.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            shadowCaps.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        shadowOf(manager).setNetworkCapabilities(network, capabilities)
     }
 
     private suspend fun open(): String {
@@ -85,28 +101,23 @@ data: [DONE]
 
 """)
 
-    @Test fun aDroppedPostExplainsTheRiskAndOnlyManualRetryCanSendAgain() = runBlocking<Unit> {
+    @Test fun aDroppedPostBeforeAnyModelReplyRecoversAutomatically() = runBlocking<Unit> {
         val id = open()
         store.rename(id, "Manual")
         server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
         server.enqueue(reply())
-        val failed = send()
-        assertEquals(1, server.requestCount)
-        assertEquals(ChatErrorAction.RetryTurn, failed.errorAction)
-        assertTrue(failed.error.orEmpty(), failed.error.orEmpty().contains("may have received"))
-        assertTrue(failed.error.orEmpty(), failed.error.orEmpty().contains("charged"))
-        assertTrue(failed.error.orEmpty(), failed.error.orEmpty().contains("Retry"))
-        chat.retryFailedTurn()
-        withTimeout(15_000) { chat.uiState.first { !it.streaming && it.messages.lastOrNull()?.text == "Hello" } }
+        val recovered = send()
+        assertNull(recovered.error)
         assertEquals(2, server.requestCount)
+        assertEquals("Hello", chat.uiState.value.messages.lastOrNull()?.text)
         assertEquals(1, store.load(id).messages.count { it.text == "Ping" })
     }
 
     @Test fun aRetryThatOutlivesItsErrorDoesNotResendTheLastUserTurn() = runBlocking<Unit> {
         val id = open()
         store.rename(id, "Manual")
-        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
-        server.enqueue(reply())
+        server.enqueue(MockResponse().setResponseCode(400)
+            .setBody("{\"error\":{\"message\":\"bad request\"}}"))
         assertNotNull(send().error)
         chat.clearError()
         chat.retryFailedTurn()

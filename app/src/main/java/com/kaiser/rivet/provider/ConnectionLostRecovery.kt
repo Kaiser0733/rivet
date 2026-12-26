@@ -11,7 +11,7 @@ import com.kaiser.rivet.agent.AgentRole
  * delivered payload bytes, the uncertain-delivery error stays and the user chooses Retry.
  */
 internal fun canRecoverWithoutResend(messages: List<AgentMessage>, error: ProviderError): Boolean {
-    if (error !is ProviderError.Network || error.reason != "pre_dispatch_lost") return false
+    if (error !is ProviderError.Network || error.reason != "connection_lost") return false
     return messages.none { message ->
         message.role == AgentRole.Assistant &&
             (message.text.isNotBlank() || message.toolCalls.isNotEmpty() ||
@@ -20,5 +20,5 @@ internal fun canRecoverWithoutResend(messages: List<AgentMessage>, error: Provid
 }
 
 internal fun ProviderError.isConnectionLost(): Boolean =
-    (this is ProviderError.Network && reason != "permission" && reason != "dns" && reason != "connect") ||
-        this is ProviderError.Timeout
+    (this is ProviderError.Network && reason != "permission" && reason != "dns" &&
+        reason != "connect" && reason != "tls") || this is ProviderError.Timeout

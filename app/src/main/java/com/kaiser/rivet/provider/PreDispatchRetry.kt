@@ -74,8 +74,8 @@ internal class PreDispatchRetryWait(
     private var waitedMs = 0L
 
     suspend fun waitBeforeRetry(error: ProviderError, delayMs: Long) {
-        if ((error as? ProviderError.Network)?.reason != "pre_dispatch_lost" &&
-            (!error.isPreDispatchNetwork() || reconnect.ready())) {
+        val connectionLost = error is ProviderError.Network && error.reason == "connection_lost"
+        if ((!error.isPreDispatchNetwork() && !connectionLost) || reconnect.ready()) {
             delay(delayMs)
             return
         }

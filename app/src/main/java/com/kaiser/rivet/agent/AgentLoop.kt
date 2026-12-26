@@ -331,7 +331,7 @@ class AgentLoop(
                 } catch (error: ProviderError) {
                     // Normalizing a completed reply can strip the last visible tool marker.
                     val credentialFreeRecovery = error is ProviderError.Network &&
-                        error.reason == "pre_dispatch_lost" && canRecoverWithoutResend(messages, error)
+                        error.reason == "connection_lost" && canRecoverWithoutResend(messages, error)
                     val retryNetwork = retryPreDispatchNetwork &&
                         (error.isPreDispatchNetwork() || credentialFreeRecovery)
                     if (!allowRequestRetry && !retryNetwork ||
