@@ -47,3 +47,14 @@
     public static <1> INSTANCE;
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Shizuku loads the UserService by class name in a shell-UID process, and its AIDL
+# stub crosses that process boundary.
+-keep class com.kaiser.rivet.shizuku.ShizukuShellService { *; }
+-keep interface com.kaiser.rivet.shizuku.IShizukuShellService { *; }
+-keep class com.kaiser.rivet.shizuku.IShizukuShellService$Stub { *; }
+-keep class com.kaiser.rivet.shizuku.IShizukuShellService$Stub$Proxy { *; }
+-keep interface com.kaiser.rivet.shizuku.IShizukuShellOutput { *; }
+-keep class com.kaiser.rivet.shizuku.IShizukuShellOutput$Stub { *; }
+-keep class com.kaiser.rivet.shizuku.IShizukuShellOutput$Stub$Proxy { *; }
+-keep class com.kaiser.rivet.shizuku.ShizukuShellResult { *; }
