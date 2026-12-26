@@ -470,7 +470,6 @@ private suspend fun Call.readEvents(
                                     break
                                 }
                                 if (payload.isNotEmpty()) {
-                                    deliveredAnyPayload.set(true)
                                     // A caller's callback is not provider output: when it
                                     // throws, its own error has to survive (a context-preparation
                                     // abort must not be reported as a provider that answered
@@ -479,6 +478,7 @@ private suspend fun Call.readEvents(
                                     if (!terminal.get()) {
                                         try {
                                             if (onEvent(payload)) {
+                                                deliveredAnyPayload.set(true)
                                                 lastProgressAt = now
                                                 continue
                                             }
