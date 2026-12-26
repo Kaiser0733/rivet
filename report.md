@@ -1215,3 +1215,24 @@ versionName/versionCode and the self-updater untouched.
   run takes ~13–14 min).
 - No live provider request, cache measurement or billing check.
 - Companion visual QA beyond Robolectric layout tests was not done.
+
+
+---
+
+## Perf pass — worker transcript append
+
+Base: 632b0ae9. Branch: `perf/worker-save`.
+
+`WorkerSessionStore.saveMessages` decoded every `worker_active` row on every append.
+It now asks the backend for the active count and the last two rows, and falls back to
+the old full canonical repair when the stored tail disagrees. `markInterrupted` reads
+only the last row.
+
+Evidence (GitHub Actions harness, same fixture as the baseline): 200 active messages
+2.46 ms -> 2.38 ms per append; 1,600 active messages 10.80 ms -> 1.83 ms (5.9x), and the
+cost no longer grows with the transcript. `WorkerSessionStoreTest` and the new
+`WorkerSaveScalingJiTTest` pass. Full Android Build 51855435752 passed at the production
+commit; final-head harness run 51881689471 passed.
+
+Not verified: device SQLite performance and very short worker runs, where the fixed
+query cost is not offset by the removed decoding.
