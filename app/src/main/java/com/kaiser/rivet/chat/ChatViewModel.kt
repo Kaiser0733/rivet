@@ -876,7 +876,7 @@ class ChatViewModel internal constructor(
         runtimeController.terminalStateLine(activeCount)
     }.flowOn(kotlinx.coroutines.Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000),
-            runtimeController.terminalStateLine(interactiveTerminalCount(managedProcesses.processes.value)))
+            runtimeController.cachedTerminalStateLine(interactiveTerminalCount(managedProcesses.processes.value)))
 
     /** The mode at the decision, not the mode when this turn began. */
     private suspend fun readAutonomyMode(): AutonomyMode = try {
