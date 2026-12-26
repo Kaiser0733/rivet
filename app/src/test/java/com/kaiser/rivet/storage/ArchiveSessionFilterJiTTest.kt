@@ -65,6 +65,7 @@ class ArchiveSessionFilterJiTTest {
 
         seedNoise(0, 4_000)
         val smallSearch = searchTime()
+        assertTrue(sessions.searchArchive(target, listOf("common")).isNotEmpty())
         val smallHistory = historyTime()
         seedNoise(4_000, 12_000)
         val largeSearch = searchTime()

@@ -822,9 +822,11 @@ internal class CodingSessions(
     }
 
     private fun archiveSessionTerm(id: String): String? {
-        if (id.length < 2 || !id.first().isLetterOrDigit() || !id.last().isLetterOrDigit()) return null
-        for (c in id) if (!c.isLetterOrDigit() && c != '-') return null
-        return "session_id:$id"
+        if (id.length < 2 || id.any { !it.isLetterOrDigit() && it != '-' }) return null
+        val token = id.split('-').filter { part ->
+            part.length >= 3 && part.lowercase() !in setOf("and", "or", "not")
+        }.maxByOrNull { it.length } ?: return null
+        return "session_id:$token"
     }
 
     suspend fun hasArchiveHistory(id: String, excludeLastUser: Boolean): Boolean = onDatabase { db ->
