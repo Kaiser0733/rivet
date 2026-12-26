@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import com.kaiser.rivet.storage.SessionUsage
 import com.kaiser.rivet.storage.diagnostics
 import com.kaiser.rivet.R
+import com.kaiser.rivet.RivetApplication
 import com.kaiser.rivet.agent.AutonomyMode
 import com.kaiser.rivet.agent.Skill
 import com.kaiser.rivet.agent.SkillCatalog
@@ -96,6 +97,7 @@ import com.kaiser.rivet.ui.RivetLayout
 import com.kaiser.rivet.ui.chat.displaySafeText
 import com.kaiser.rivet.runtime.TermuxBridge
 import com.kaiser.rivet.runtime.TermuxCommand
+import com.kaiser.rivet.shizuku.ShizukuCopy
 import com.kaiser.rivet.workspace.AndroidGrantedFolders
 import com.kaiser.rivet.workspace.FolderGrant
 import com.kaiser.rivet.workspace.grantDisplayPath
@@ -570,6 +572,7 @@ private fun PhoneAccessDetail(onOpenAddOn: () -> Unit) {
             },
             trailing = {
                 GrantedFoldersSettings()
+                ShizukuSettings()
                 TermuxSettings()
             },
             belowLeadingOnWide = advanced,
@@ -658,6 +661,39 @@ private fun GrantedFoldersSettings() {
     }
     feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     Spacer(Modifier.height(24.dp))
+}
+
+@Composable
+private fun ShizukuSettings() {
+    val context = LocalContext.current
+    val owner = LocalView.current.findViewTreeLifecycleOwner()
+    val controller = remember(context) {
+        (context.applicationContext as? RivetApplication)?.shizuku
+    } ?: return
+    val state by controller.state.collectAsState()
+    DisposableEffect(owner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) controller.refresh()
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
+    UtilityFold(R.drawable.ic_processes, "Shizuku", state.summary()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Run commands as the shell user", style = MaterialTheme.typography.bodyLarge)
+                Text(ShizukuCopy.SHELL_LIMITS,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = state.toggleOn, onCheckedChange = { controller.setEnabled(it) },
+                enabled = state.toggleEnabled)
+        }
+        state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        Text("Turn this on, then set shell_user on run_command. Normal commands stay unchanged.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
