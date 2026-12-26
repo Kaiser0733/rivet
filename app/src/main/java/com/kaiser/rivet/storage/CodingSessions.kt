@@ -1314,7 +1314,13 @@ internal class CodingSessions(
                 cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = false) }
             }
             if (reading != null) return@usageRead reading
-            if (receipt?.gaps == 0L || (receipt == null && meta(it, coverageKey(id)) != null)) return@usageRead null
+            if (receipt == null && meta(it, coverageKey(id)) != null) return@usageRead null
+            // Missing or invalid provider cache data makes the latest ratio unknown. A failed
+            // connection or an undocumented route cannot certify a live ratio, but it also did
+            // not report missing cache data: keep the recorded history visible and labelled.
+            if (receipt?.gaps == 0L && ((receipt.missing > 0) || (receipt.invalid > 0))) {
+                return@usageRead null
+            }
             if ((receipt?.pendingCount ?: 0) != 0) return@usageRead null
             it.recordedCachePair(id)?.let { (read, input) ->
                 cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = true) }
