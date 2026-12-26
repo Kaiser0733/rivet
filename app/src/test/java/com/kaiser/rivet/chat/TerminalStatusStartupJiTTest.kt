@@ -46,8 +46,8 @@ class TerminalStatusStartupJiTTest {
             }
             val samples = LongArray(5)
             repeat(5) { index ->
-                val registry = SessionRunRegistry(app)
                 val started = System.nanoTime()
+                val registry = SessionRunRegistry(app)
                 val viewModel = ChatViewModel(app, registry.sessions,
                     ProviderRuntimeSource { ProviderRuntimeResult.Failure("No provider") },
                     { _, _ -> error("No provider client in this test") },
