@@ -416,7 +416,13 @@ private suspend fun Call.readEvents(
     onEvent: (String) -> Boolean,
 ): Boolean {
     val call = this
+    val deliveredAnyPayload = AtomicBoolean(false)
     return suspendCancellableCoroutine { cont ->
+        fun failure(error: IOException): ProviderError {
+            val mapped = networkError(error)
+            return if (!deliveredAnyPayload.get() && mapped.isConnectionLost())
+                ProviderError.Network("connection_lost") else mapped
+        }
         cont.invokeOnCancellation {
             terminal.set(true)
             call.cancel()
@@ -424,7 +430,7 @@ private suspend fun Call.readEvents(
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (terminal.compareAndSet(false, true)) {
-                    cont.resumeWithException(networkError(e))
+                    cont.resumeWithException(failure(e))
                 }
             }
 
@@ -472,6 +478,7 @@ private suspend fun Call.readEvents(
                                     if (!terminal.get()) {
                                         try {
                                             if (onEvent(payload)) {
+                                                deliveredAnyPayload.set(true)
                                                 lastProgressAt = now
                                                 continue
                                             }
@@ -493,7 +500,7 @@ private suspend fun Call.readEvents(
                         if (terminal.compareAndSet(false, true)) cont.resumeWithException(e)
                     } catch (e: IOException) {
                         if (terminal.compareAndSet(false, true)) {
-                            cont.resumeWithException(networkError(e))
+                            cont.resumeWithException(failure(e))
                         }
                     } catch (e: ProviderError) {
                         if (terminal.compareAndSet(false, true)) cont.resumeWithException(e)
