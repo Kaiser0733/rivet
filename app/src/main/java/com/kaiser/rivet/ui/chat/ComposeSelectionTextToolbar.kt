@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
 
 internal const val DIALOG_SELECTION_MENU_TAG = "dialog-selection-menu"
 
-private data class SelectionMenuSpec(
+internal data class SelectionMenuSpec(
     val rect: Rect,
     val canCopy: Boolean,
     val canPaste: Boolean,
