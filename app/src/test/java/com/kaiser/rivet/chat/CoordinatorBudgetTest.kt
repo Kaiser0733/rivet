@@ -43,11 +43,11 @@ class CoordinatorBudgetTest {
     }
 
     @Test fun emptyCloudProjectPinsTheDeepSeekIdFixture() {
-        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_592)
+        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_938)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_585)
+        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_931)
     }
 
     private fun assertEmptyCloudProject(model: String, expectedModelBytes: Int, expectedEstimate: Long) {
@@ -62,13 +62,13 @@ class CoordinatorBudgetTest {
 
         assertEquals(53, assembled.tools.size)
         assertEquals(580, systemBytes)
-        assertEquals(17_043, toolBytes)
+        assertEquals(17_986, toolBytes)
         assertEquals(expectedModelBytes, model.encodeToByteArray().size)
         assertEquals(0, ContextBudget.attachedImageCount(assembled.messages))
         assertEquals(expectedEstimate, ContextBudget.estimateRequestTokens(assembled))
         assertEquals(expectedEstimate, reading.usedTokens)
         assertEquals(16_000, reading.contextWindow)
-        assertEquals(47, reading.percent)
+        assertEquals(50, reading.percent)
         println("Empty coordinator fixture: system=$systemBytes UTF-8 B, tools=$toolBytes UTF-8 B, " +
             "model=$expectedModelBytes UTF-8 B, estimated tokens=${reading.usedTokens}, meter=${reading.percent}%")
     }
@@ -105,11 +105,11 @@ class CoordinatorBudgetTest {
                 .write(firstClean.substring(end)).readByteString()
             assertEquals(expected, secondClean)
             println("Loopback chat JSON bodies: ${firstClean.size}, ${secondClean.size} UTF-8 B; first differing byte $end")
-            assertEquals("first body bytes", 21_601, firstClean.size)
-            assertEquals("second body bytes", 21_681, secondClean.size)
+            assertEquals("first body bytes", 22_618, firstClean.size)
+            assertEquals("second body bytes", 22_698, secondClean.size)
             assertEquals("raw bytes before the append", 698, end)
             // Reverse only the reviewed run_command deltas; pin the current tools and prompt.
-            fun parentDigest(request: ByteString) = request.utf8()
+            fun parentDigest(request: ByteString) = withoutShizukuPowerDeltas(request.utf8())
                 .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",
                     "Run one foreground command (up to two minutes) or page cached output with output_id.")
                 .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")

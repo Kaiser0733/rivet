@@ -52,7 +52,7 @@ internal class CompanionDrivingLink(
     private val app: Application,
     private val platform: CompanionPlatform = AndroidCompanionPlatform(app),
     private val handshakeTimeoutMs: Long = 5_000L,
-    private val startupWindowMs: Long = handshakeTimeoutMs * 2,
+    private val startupWindowMs: Long = maxOf(handshakeTimeoutMs * 2, 1_000L),
     private val legacyStatusProbe: suspend () -> BrowserLink = {
         CompanionBrowserClient(app, skipShared = true).status()
     },
