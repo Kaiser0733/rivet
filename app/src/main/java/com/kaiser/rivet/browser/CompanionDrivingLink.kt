@@ -12,6 +12,7 @@ import com.kaiser.rivet.browser.ipc.IRivetBrowser
 import com.kaiser.rivet.browser.ipc.fitsBrowserWire
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,7 +51,8 @@ internal fun BrowserLink.toolCode(): String = when (this) {
 internal class CompanionDrivingLink(
     private val app: Application,
     private val platform: CompanionPlatform = AndroidCompanionPlatform(app),
-    private val handshakeTimeoutMs: Long = 10_000L,
+    private val handshakeTimeoutMs: Long = 5_000L,
+    private val startupWindowMs: Long = maxOf(handshakeTimeoutMs * 2, 1_000L),
     private val legacyStatusProbe: suspend () -> BrowserLink = {
         CompanionBrowserClient(app, skipShared = true).status()
     },
@@ -216,7 +218,14 @@ internal class CompanionDrivingLink(
                 }
                 return@withLock synchronized(lock) { if (isLiveLocked()) linkState else BrowserLink.OFFLINE }
             }
-            establishConnection(launch)
+            val startedAt = System.currentTimeMillis()
+            var result = establishConnection(launch)
+            while (launch && result in TRANSIENT_START_FAILURES &&
+                System.currentTimeMillis() - startedAt < startupWindowMs) {
+                delay(START_RETRY_DELAY_MS)
+                result = establishConnection(launch)
+            }
+            result
         }
     }
 
@@ -385,5 +394,10 @@ internal class CompanionDrivingLink(
             closeLocked(BrowserLink.OFFLINE)
         }
         unbindNow()
+    }
+
+    private companion object {
+        val TRANSIENT_START_FAILURES = setOf(BrowserLink.START_TIMEOUT, BrowserLink.OFFLINE)
+        const val START_RETRY_DELAY_MS = 120L
     }
 }

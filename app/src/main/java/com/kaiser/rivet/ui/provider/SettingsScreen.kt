@@ -682,7 +682,7 @@ private fun ShizukuSettings() {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text("Run commands as the shell user", style = MaterialTheme.typography.bodyLarge)
+                Text("Use Shizuku's shell identity", style = MaterialTheme.typography.bodyLarge)
                 Text(ShizukuCopy.SHELL_LIMITS,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -691,7 +691,7 @@ private fun ShizukuSettings() {
                 enabled = state.toggleEnabled)
         }
         state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        Text("Turn this on, then set shell_user on run_command. Normal commands stay unchanged.",
+        Text("Turn this on, then use shell_user on run_command or spawn_process, or the shizuku_file tool. Normal commands stay unchanged.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

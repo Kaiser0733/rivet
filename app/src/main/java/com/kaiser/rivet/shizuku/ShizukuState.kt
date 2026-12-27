@@ -1,5 +1,6 @@
 package com.kaiser.rivet.shizuku
 
+internal const val SHIZUKU_ROOT_UID = 0
 internal const val SHIZUKU_SHELL_UID = 2000
 internal const val SHIZUKU_REQUEST_CODE = 7401
 
@@ -14,13 +15,19 @@ internal enum class ShizukuStatus {
     Unsupported,
 }
 
+internal fun shizukuIdentityAllowed(uid: Int?): Boolean =
+    uid == SHIZUKU_ROOT_UID || uid == SHIZUKU_SHELL_UID
+
 internal data class ShizukuUiState(
     val status: ShizukuStatus,
     val busy: Boolean = false,
     val message: String? = null,
+    val root: Boolean = false,
 ) {
     val toggleOn: Boolean get() = status == ShizukuStatus.Connected
     val toggleEnabled: Boolean get() = !busy && status != ShizukuStatus.Connecting
+
+    fun identityLabel(): String = if (root) "root_uid_0" else "adb_shell_uid_2000"
 
     fun summary(): String = when (status) {
         ShizukuStatus.NotInstalled -> "Not installed"
@@ -28,8 +35,8 @@ internal data class ShizukuUiState(
         ShizukuStatus.NotAuthorized -> if (busy) "Waiting for Shizuku…" else "Running · not authorised"
         ShizukuStatus.Available -> "Running · ready"
         ShizukuStatus.Connecting -> "Connecting…"
-        ShizukuStatus.Connected -> "Connected"
-        ShizukuStatus.WrongIdentity -> "Not the shell user"
+        ShizukuStatus.Connected -> if (root) "Connected · root" else "Connected · ADB shell"
+        ShizukuStatus.WrongIdentity -> "Unexpected identity"
         ShizukuStatus.Unsupported -> "Update Shizuku"
     }
 }
@@ -42,11 +49,10 @@ internal object ShizukuCopy {
     const val BIND_FAILED = "Couldn't start the Shizuku shell. Try again."
     const val STOPPED = "Shizuku stopped. Start it, then try again."
     const val SHELL_STOPPED = "The Shizuku shell stopped. Turn it on again to reconnect."
-    const val ROOT = "Shizuku is running as root. Start it with ADB or wireless debugging to use the shell user."
-    const val NOT_SHELL_USER = "Shizuku isn't running as the shell user. Start it with ADB or wireless debugging."
+    const val WRONG_IDENTITY = "Shizuku isn't running as ADB shell (UID 2000) or root (UID 0). Start it with ADB, wireless debugging, or root."
     const val UNSUPPORTED = "Update Shizuku to use shell mode."
     const val UNAVAILABLE = "Shizuku shell mode isn't available right now."
-    const val SHELL_LIMITS = "ADB shell access through Shizuku, not root. Other apps' private data stays blocked."
+    const val SHELL_LIMITS = "Uses Shizuku's identity: ADB shell (UID 2000) or root (UID 0). Commands and file changes run outside the project mirror and Undo; approvals still apply."
 }
 
 internal interface ShizukuWatch {
@@ -81,6 +87,15 @@ internal interface ShizukuShellChannel {
     ): ShizukuShellFinished
 
     fun cancel()
+
+    suspend fun fileList(path: String): String = throw ShizukuShellException("shizuku_file_failed")
+    suspend fun fileStat(path: String): String = throw ShizukuShellException("shizuku_file_failed")
+    suspend fun fileRead(path: String, offset: Long, maxBytes: Int): String = throw ShizukuShellException("shizuku_file_failed")
+    suspend fun fileWrite(path: String, offset: Long, data: ByteArray, append: Boolean): String = throw ShizukuShellException("shizuku_file_failed")
+    suspend fun fileMkdir(path: String, parents: Boolean): String = throw ShizukuShellException("shizuku_file_failed")
+    suspend fun fileCopy(source: String, target: String, recursive: Boolean, overwrite: Boolean): String = throw ShizukuShellException("shizuku_file_failed")
+    suspend fun fileMove(source: String, target: String, overwrite: Boolean): String = throw ShizukuShellException("shizuku_file_failed")
+    suspend fun fileDelete(path: String, recursive: Boolean): String = throw ShizukuShellException("shizuku_file_failed")
 }
 
 internal data class ShizukuShellFinished(

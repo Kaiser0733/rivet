@@ -154,11 +154,16 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         for (marker in listOf("review-diff", "diagnose-test-failure", "project-overview", "rivetpack")) {
             assertFalse("Unused $marker appeared on request $i", body.contains(marker))
         }
+        val streamedUsage = "\"stream_options\":{\"include_usage\":true}"
+        assertTrue("Custom route must request stream usage", streamedUsage in body)
+        // stream_options is a reviewed top-level field outside the cached prompt
+        // prefix; strip it before checking the previously pinned envelope and tools.
         val timed = body.replace(clock, "Current time: fixture.")
+            .replace(",$streamedUsage", "")
         val menu = requests[i].getValue("tools").jsonArray
         val tools = menu.size
         val alarms = cloudRoute && i != 2
-        assertEquals(if (alarms) 56 else if (i == 2) 1 else 53, tools)
+        assertEquals(if (alarms) 57 else if (i == 2) 1 else 54, tools)
         // H changes the eligible tool prefix once. Verify every byte of the new suffix
         // independently before comparing all previously pinned fields and tool order.
         val originalMenu = if (!alarms) timed else {
@@ -175,9 +180,9 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
         val bytes = fixed.encodeToByteArray().size
         println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
-        assertEquals(listOf(22893, 23274, 1371)[i], bytes)
+        assertEquals(listOf(23910, 24291, 1371)[i], bytes)
         // Undo only the reviewed run_command deltas; keep the previous full-body hashes.
-        val prior = if (i == 2) fixed else fixed
+        val prior = if (i == 2) fixed else withoutShizukuPowerDeltas(fixed)
             .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",
                 "Run one foreground command (up to two minutes) or page cached output with output_id.")
             .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")

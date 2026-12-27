@@ -32,7 +32,7 @@ internal class AndroidShizukuBackend(private val app: Context) : ShizukuBackend 
         Shizuku.UserServiceArgs(ComponentName(app.packageName, ShizukuShellService::class.java.name))
             .daemon(false)
             .tag(TAG)
-            .version(versionCode())
+            .version(versionCode() * 10 + SERVICE_PROTOCOL)
             .processNameSuffix("shizuku")
             .debuggable((app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
     }
@@ -128,10 +128,38 @@ internal class AndroidShizukuBackend(private val app: Context) : ShizukuBackend 
         override fun cancel() {
             runCatching { remote.cancel() }
         }
+
+        override suspend fun fileList(path: String): String =
+            withContext(Dispatchers.IO) { orError(remote.fileList(path)) }
+
+        override suspend fun fileStat(path: String): String =
+            withContext(Dispatchers.IO) { orError(remote.fileStat(path)) }
+
+        override suspend fun fileRead(path: String, offset: Long, maxBytes: Int): String =
+            withContext(Dispatchers.IO) { orError(remote.fileRead(path, offset, maxBytes)) }
+
+        override suspend fun fileWrite(path: String, offset: Long, data: ByteArray, append: Boolean): String =
+            withContext(Dispatchers.IO) { orError(remote.fileWrite(path, offset, data, append)) }
+
+        override suspend fun fileMkdir(path: String, parents: Boolean): String =
+            withContext(Dispatchers.IO) { orError(remote.fileMkdir(path, parents)) }
+
+        override suspend fun fileCopy(source: String, target: String, recursive: Boolean, overwrite: Boolean): String =
+            withContext(Dispatchers.IO) { orError(remote.fileCopy(source, target, recursive, overwrite)) }
+
+        override suspend fun fileMove(source: String, target: String, overwrite: Boolean): String =
+            withContext(Dispatchers.IO) { orError(remote.fileMove(source, target, overwrite)) }
+
+        override suspend fun fileDelete(path: String, recursive: Boolean): String =
+            withContext(Dispatchers.IO) { orError(remote.fileDelete(path, recursive)) }
+
+        private fun orError(result: String?): String = result
+            ?: """{"ok":false,"error":"io_error","detail":"No reply from the Shizuku service."}"""
     }
 
     private companion object {
         const val TAG = "rivet-shell"
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+        const val SERVICE_PROTOCOL = 1
     }
 }

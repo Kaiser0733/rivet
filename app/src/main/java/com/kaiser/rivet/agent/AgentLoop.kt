@@ -645,20 +645,24 @@ class AgentLoop(
                     })
                 }
 
+            private fun readOnlyCommand(call: AgentToolCall, prepared: PreparedAgentTool): Boolean =
+                call.name == "run_command" && prepared.basicAutonomyRisk == BasicAutonomyRisk.Routine
+
             private suspend fun executePrepared(
                 call: AgentToolCall,
                 prepared: PreparedAgentTool,
                 replayKey: String,
                 boundary: ActionDispatch,
             ): AgentStopReason? {
-                val checkpointBlocker = if (prepared.effect.requiresCheckpoint) {
+                val requiresCheckpoint = prepared.effect.requiresCheckpoint && !readOnlyCommand(call, prepared)
+                val checkpointBlocker = if (requiresCheckpoint) {
                     try { call.withCheckpointDeadline { beforeMutation(call) } }
                     catch (_: ProjectDeadlineExceeded) { "project_timeout" }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { "checkpoint_unavailable" }
                 } else null
                 val mutationBlocker = checkpointBlocker
-                val acquiredMutation = prepared.effect.requiresCheckpoint && checkpointBlocker == null
+                val acquiredMutation = requiresCheckpoint && checkpointBlocker == null
                 val executedResult = AtomicReference<AgentToolResult?>()
                 var checkpointRecorded = false
                 val result = if (mutationBlocker != null) {

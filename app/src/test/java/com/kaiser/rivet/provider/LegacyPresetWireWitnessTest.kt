@@ -45,8 +45,12 @@ class LegacyPresetWireWitnessTest {
                 assertEquals("ok", providerClient(conf, "test-only").streamAgent(
                     AgentRequest(conf.model, msgs, composed.system, ReasoningLevel.Default, composed.tools)) {}.text)
                 val raw = checkNotNull(server.takeRequest(4, TimeUnit.SECONDS)).body.readByteArray()
-                val hash = MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it) }
-                println("legacy-wire $kind ${raw.size} $hash")
+                val text = String(raw, Charsets.UTF_8)
+                val streamedUsage = "\"stream_options\":{\"include_usage\":true}"
+                assertTrue(text.contains(streamedUsage))
+                val normalized = text.replace(",$streamedUsage", "").toByteArray(Charsets.UTF_8)
+                val hash = MessageDigest.getInstance("SHA-256").digest(normalized).joinToString("") { "%02x".format(it) }
+                println("legacy-wire $kind ${normalized.size} $hash")
                 assertTrue(raw.isNotEmpty())
                 assertEquals("pinned wire: $kind", pinnedHashes.getValue(kind), hash)
             }

@@ -65,4 +65,7 @@
     <string name="before_leaving">This will close the live page. Unsent forms and page history will be lost.</string>
     <string name="stay">Stay here</string>
     <string name="leave">Continue</string>
+    <string name="warm_channel">Rivet Browser session</string>
+    <string name="warm_title">Rivet Browser is ready</string>
+    <string name="warm_text">Agent tools can use this browser.</string>
 </resources>

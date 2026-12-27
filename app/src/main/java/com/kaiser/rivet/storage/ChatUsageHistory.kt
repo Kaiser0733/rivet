@@ -78,9 +78,9 @@ internal fun SQLiteDatabase.recordedCachePair(id: String): Pair<Long, Long>? {
         while (rows.moveToNext()) {
             val read = rows.count(2) ?: continue
             val write = rows.count(3)
-            val input = (if (rows.isNull(6)) historicalCacheInput(
+            val input = (rows.count(6) ?: historicalCacheInput(
                 rows.count(0), rows.count(1), read, write, rows.count(4), rows.count(5), rows.count(7),
-            ) else rows.count(6)) ?: continue
+            )) ?: continue
             if (input <= 0L || read > input || (write != null && write > input - read)) continue
             reads.add(read)
             inputs.add(input)
@@ -97,13 +97,17 @@ private fun historicalCacheInput(
         read <= context - input && write == context - input - read) return context
     if (context != null && context != input) return null
     if (read == 0L && context != null) return input
+    if (context != null && total == null) return input
     val knownOutput = output ?: return null
     val knownTotal = total ?: return null
     if (knownTotal < input) return null
     val remainder = knownTotal - input
     if (remainder == knownOutput) return input
+    // Some OpenAI-compatible routes report a total that includes host-side tokens
+    // while still recording no reasoning tokens; the input split is explicit enough.
+    if (reasoning == null || reasoning == 0L) return input
     // Gemini counts thinking tokens in its total but not in its candidate output.
-    if (reasoning != null && reasoning > 0L && remainder > knownOutput &&
+    if (reasoning > 0L && remainder > knownOutput &&
         remainder - knownOutput == reasoning) return input
     return null
 }

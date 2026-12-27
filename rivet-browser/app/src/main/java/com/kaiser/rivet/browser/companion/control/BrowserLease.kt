@@ -13,7 +13,7 @@ internal data class BrowserPage(
     val privacy: PageClass
 )
 
-internal class HandBack(val binding: UUID, val task: BrowserTask, val page: BrowserPage)
+internal class HandBack(val binding: UUID, val task: BrowserTask, var page: BrowserPage)
 internal class Revocation(val turnOff: Boolean)
 
 internal class BrowserLease(val request: HandBack) {

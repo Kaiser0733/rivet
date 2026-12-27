@@ -159,6 +159,7 @@ import com.kaiser.rivet.chat.SharedDraft
 import com.kaiser.rivet.chat.draftFor
 import com.kaiser.rivet.chat.draftToSend
 import com.kaiser.rivet.chat.liveStatusLabel
+import com.kaiser.rivet.chat.activeToolOperations
 import com.kaiser.rivet.chat.withDraft
 import com.kaiser.rivet.chat.liveStatusLine
 import com.kaiser.rivet.chat.selectSessionModel
@@ -743,10 +744,7 @@ internal fun MessageList(state: ChatUiState, onDismissError: () -> Unit,
         chatPagingPlan(timeline, TimelineDisplayEntry::chatPagingKey, pagingWindow, hasOlder)
     }
     val pagedTimeline = pagingPlan.visible
-    val liveOperation = state.toolLifecycle.lastOrNull { it.stage in setOf(
-        AgentToolLifecycleStage.Queued, AgentToolLifecycleStage.AwaitingApproval,
-        AgentToolLifecycleStage.Started,
-    ) }
+    val liveOperation = activeToolOperations(state.toolLifecycle).lastOrNull()
     var listWidth by remember { mutableStateOf(0) }
     val inset = with(LocalDensity.current) { 16.dp.roundToPx() }
     val answerPages = rememberAnswerPages(state, listWidth - 2 * inset)

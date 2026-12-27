@@ -54,6 +54,7 @@ class CompanionLifecycleJiTTest {
         var opens = 0
         var openFailures = 0
         var holdOpen = false
+        var connectSilent = 0
         var events: IBrowserClientEvents? = null
 
         private val statusBody = JSONObject()
@@ -76,6 +77,10 @@ class CompanionLifecycleJiTTest {
             connects++
             this.events = events
             if (!replyConnect) return
+            if (connectSilent > 0) {
+                connectSilent--
+                return
+            }
             events?.connected(version, features, clientHi, clientLo,
                 channel.mostSignificantBits, channel.leastSignificantBits)
         }
@@ -343,5 +348,31 @@ class CompanionLifecycleJiTTest {
         assertTrue(result.content, "https://example.test/" in result.content)
         assertEquals("open must retry until the window is attached", 3, bridge.opens)
         assertTrue(platform.starts >= 1)
+    }
+
+    @Test fun coldStartRetriesUntilTheCompanionConnects() = runBlocking {
+        val bridge = FakeBridge().apply { connectSilent = 1 }
+        val platform = FakePlatform(binder = bridge)
+        val link = link(platform, handshakeMs = 150)
+
+        val result = link.execute("status", JSONObject())
+        assertTrue(result.body.toString(), result.ok)
+        assertTrue("wake must be retried", platform.starts >= 2)
+        assertTrue("bind must be retried", platform.binds >= 2)
+        assertEquals(2, bridge.connects)
+    }
+
+    @Test fun openThatNeverAttachesReportsStartFailure() = runBlocking {
+        val bridge = FakeBridge().apply { openFailures = 100_000 }
+        val platform = FakePlatform(binder = bridge)
+        val link = link(platform)
+        val runner = CompanionBrowserRunner(app, link, "project", openWakeWindowMs = 150)
+
+        val result = requireNotNull(runner.prepare(AgentToolCall("s1", "browser_open",
+            """{"url":"https://example.test/"}"""))).execute()
+        assertTrue(result.error)
+        assertTrue(result.content, "browser_companion_timeout" in result.content)
+        assertTrue(result.content, "didn't finish starting in time" in result.content)
+        assertTrue(result.content, "browser_load_failed" !in result.content)
     }
 }

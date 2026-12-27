@@ -131,7 +131,7 @@ class ShizukuStateMachineJiTTest {
         val channel = FakeChannel()
         backend.events.onConnected(channel)
         assertEquals(ShizukuStatus.Connected, controller.state.value.status)
-        assertEquals("Connected", controller.state.value.summary())
+        assertEquals("Connected · ADB shell", controller.state.value.summary())
         assertTrue(controller.state.value.toggleOn)
         assertNull(controller.blockReason)
 
@@ -237,16 +237,32 @@ class ShizukuStateMachineJiTTest {
     }
 
     @Test
-    fun rootIdentityIsRefusedAndNeverBecomesConnected() = runTest {
+    fun rootIdentityConnectsAndIsReportedAsRoot() = runTest {
         val backend = backend(alive = true, granted = true, uid = 0)
         val controller = ShizukuController(backend, backgroundScope)
-        assertEquals(ShizukuStatus.WrongIdentity, controller.state.value.status)
-        assertEquals("Not the shell user", controller.state.value.summary())
+        assertEquals(ShizukuStatus.Available, controller.state.value.status)
         controller.setEnabled(true)
-        assertEquals(ShizukuCopy.ROOT, controller.state.value.message)
+        assertEquals(1, backend.binds)
+        val channel = FakeChannel().apply { stdoutChunks = listOf("0\n") }
+        backend.events.onConnected(channel)
+        assertEquals(ShizukuStatus.Connected, controller.state.value.status)
+        assertEquals("Connected · root", controller.state.value.summary())
+        assertTrue(controller.state.value.toggleOn)
+        assertNull(controller.blockReason)
+        assertEquals(0, controller.run("id -u", "/sdcard", 10_000) { _, _, _ -> }.exitCode)
+    }
+
+    @Test
+    fun unknownIdentityIsRefusedWithAPlainReason() = runTest {
+        val backend = backend(alive = true, granted = true, uid = 1000)
+        val controller = ShizukuController(backend, backgroundScope)
+        assertEquals(ShizukuStatus.WrongIdentity, controller.state.value.status)
+        controller.setEnabled(true)
         assertEquals(0, backend.binds)
         assertFalse(controller.state.value.toggleOn)
-        assertEquals("shizuku_not_shell_user", controller.blockReason)
+        assertEquals("shizuku_wrong_identity", controller.blockReason)
+        assertTrue(controller.state.value.message.orEmpty(), "ADB shell" in controller.state.value.message.orEmpty())
+        assertTrue(controller.state.value.message.orEmpty(), "root" in controller.state.value.message.orEmpty())
     }
 
     @Test

@@ -22,10 +22,11 @@ class ShizukuShellToolJiTTest {
             .getValue("shell_user").jsonObject
         assertEquals("boolean", shell.getValue("type").jsonPrimitive.content)
         val description = shell.getValue("description").jsonPrimitive.content
-        assertTrue(description.contains("not root", ignoreCase = true))
-        assertTrue(description.contains("other apps' private data"))
+        assertFalse(description.contains("not root", ignoreCase = true))
+        assertTrue(description.contains("root", ignoreCase = true))
+        assertTrue(description.contains("approval", ignoreCase = true))
         assertTrue(tool.description.contains("shell_user=true"))
-        assertTrue(tool.description.contains("not root"))
+        assertTrue(tool.description.contains("Shizuku"))
     }
 
     @Test
@@ -79,7 +80,8 @@ class ShizukuShellToolJiTTest {
         assertNotNull(prepared.approval)
         assertEquals(AgentToolEffect.ForegroundCommand, prepared.effect)
         assertEquals(BasicAutonomyRisk.Elevated, prepared.basicAutonomyRisk)
-        assertTrue(prepared.approval!!.detail.contains("not root"))
+        assertFalse(prepared.approval!!.detail.contains("not root", ignoreCase = true))
+        assertTrue(prepared.approval!!.detail.contains("Shizuku"))
         assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Ask, prepared))
         assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.BasicYolo, prepared))
         assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Yolo, prepared))
@@ -92,7 +94,8 @@ class ShizukuShellToolJiTTest {
         val body = Json.parseToJsonElement(result.content).jsonObject
         assertEquals("adb_shell_uid_2000", body.getValue("shell_user").jsonPrimitive.content)
         val note = body.getValue("shell_user_note").jsonPrimitive.content
-        assertTrue(note.contains("Not root"))
+        assertFalse(note.contains("Not root"))
+        assertTrue(note.contains("Shizuku"))
         assertTrue(note.contains("project mirror"))
     }
 
@@ -122,14 +125,20 @@ class ShizukuShellToolJiTTest {
     }
 
     @Test
-    fun shellModeDoesNotBypassBlockedSystemCommands() = runTest {
+    fun shellModeExposesSystemCommandsThroughApproval() = runTest {
         val executor = AgentToolExecutor(
             AgentToolExecutorTest.FakeWorkspace(),
             runShellUserCommand = { _, _, _ -> RuntimeCommandResult(0, sync = "not_started") },
             shellUserReady = { true },
         )
-        val prepared = executor.prepare(call("""{"command":"su -c id","shell_user":true}"""))
+        val shell = executor.prepare(call("""{"command":"pm list packages","shell_user":true}"""))
+        assertNotNull(shell.approval)
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Ask, shell))
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.BasicYolo, shell))
+        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Yolo, shell))
+
+        val normal = executor.prepare(call("""{"command":"pm list packages"}"""))
         assertEquals(ApprovalDecision.Blocked("unsupported_system_management"),
-            ApprovalPolicy.decide(AutonomyMode.Yolo, prepared))
+            ApprovalPolicy.decide(AutonomyMode.Yolo, normal))
     }
 }

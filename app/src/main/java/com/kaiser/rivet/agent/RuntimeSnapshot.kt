@@ -126,8 +126,6 @@ internal object RuntimeSnapshot {
         val results = (currentTurn.lastIndex downTo start + 1).asSequence()
             .filter { currentTurn[it].role == AgentRole.Assistant && currentTurn[it].toolCalls.isNotEmpty() }
             .flatMap { currentTurn.receiptsForCallsAt(it).values.toList().asReversed().asSequence() }
-        fun AgentToolResult.field(key: String): String? = if (error || content.length > 65536) null else
-            runCatching { Json.parseToJsonElement(content).jsonObject[key]?.jsonPrimitive?.content }.getOrNull()
         val page = browser?.takeIf { state ->
             state.agentRunActive && state.watchSessionId == session && state.pageReady && !state.teardownRequested &&
                 state.driving == BrowserDriving.Agent && state.error == null && state.chatBrowserError == null &&
@@ -147,13 +145,11 @@ internal object RuntimeSnapshot {
                 BrowserEvidence.Read
             else -> BrowserEvidence.Page
         }
-        val owned = if (active.isEmpty()) emptySet() else results.filter {
-            it.name == "spawn_process" || it.name == "run_command" || it.name == "start_preview"
-        }.mapNotNull { it.field("process_id") }.toSet()
-        val jobs = active.filter { it.id in owned }.sortedBy { it.id }.take(2).map {
+        val hasAssistantActivity = currentTurn.any { it.role == AgentRole.Assistant }
+        val jobs = if (hasAssistantActivity) active.sortedBy { it.id }.take(6).map {
             val start = Instant.ofEpochMilli(it.startedAtMillis).truncatedTo(ChronoUnit.SECONDS)
             "${it.kind} ${it.status} since $start"
-        }
+        } else emptyList()
         val shownOrigin = if (facts.browserAccess == BrowserAccess.CompanionAvailable) facts.browserOrigin else origin
         return facts.copy(browserOrigin = shownOrigin, jobs = jobs, browserEvidence = evidence)
     }

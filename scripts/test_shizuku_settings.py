@@ -26,14 +26,17 @@ class ShizukuSettingsTest(unittest.TestCase):
         self.assertIn('android:multiprocess="false"', manifest)
         self.assertIn('<package android:name="moe.shizuku.privileged.api" />', manifest)
 
-    def test_shell_mode_copy_never_claims_root(self):
+    def test_shizuku_copy_explains_identity_and_approvals(self):
         copy = (ROOT / "app/src/main/java/com/kaiser/rivet/shizuku/ShizukuState.kt").read_text()
         self.assertTrue(copy)
         self.assertNotIn("root access", copy.lower())
-        self.assertIn("not root", copy.lower())
+        self.assertNotIn("not root", copy.lower())
+        self.assertIn("ADB shell", copy)
+        self.assertIn("root", copy)
+        self.assertIn("approval", copy.lower())
         errors = (ROOT / "app/src/main/java/com/kaiser/rivet/agent/AgentToolError.kt").read_text()
-        self.assertIn("shell mode never uses root", errors)
         self.assertIn("Shizuku stopped before the command finished", errors)
+        self.assertIn("shizuku_wrong_identity", errors)
 
 
 if __name__ == "__main__":

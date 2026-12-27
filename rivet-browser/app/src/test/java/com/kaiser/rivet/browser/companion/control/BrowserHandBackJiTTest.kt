@@ -40,4 +40,34 @@ class BrowserHandBackJiTTest {
         val next = control.offer(channel, task, revised)!!
         assertNotNull(control.fullSnapshot(next, revised))
     }
+
+    @Test fun agentNavigationKeepsTakeControlHandBackForTheNewPage() {
+        val control = BrowserControl()
+        control.hold(false)
+        check(control.attach(channel))
+        val home = BrowserPage(UUID.randomUUID(), UUID.randomUUID(), 1, UUID.randomUUID(), PageClass.PUBLIC)
+        val lease = checkNotNull(control.startAgent(channel, task, home))
+        val arrived = home.copy(document = UUID.randomUUID(), revision = 2, scope = UUID.randomUUID())
+        assertNull(control.observe(arrived))
+        assertTrue(control.ownsLease(lease))
+        control.fenced(checkNotNull(control.revoke()))
+        assertTrue(control.humanInputAllowed())
+        assertTrue(control.chrome(home.tab).canResume)
+        val ticket = checkNotNull(control.offer(channel, task, arrived))
+        assertNotNull(control.fullSnapshot(ticket, arrived))
+    }
+
+    @Test fun userNavigationAfterTakeControlStillNeedsANewGrant() {
+        val control = BrowserControl()
+        control.hold(false)
+        check(control.attach(channel))
+        val home = BrowserPage(UUID.randomUUID(), UUID.randomUUID(), 1, UUID.randomUUID(), PageClass.PUBLIC)
+        checkNotNull(control.startAgent(channel, task, home))
+        val arrived = home.copy(document = UUID.randomUUID(), revision = 2, scope = UUID.randomUUID())
+        assertNull(control.observe(arrived))
+        control.fenced(checkNotNull(control.revoke()))
+        control.observe(arrived.copy(scope = UUID.randomUUID()))
+        assertFalse(control.chrome(home.tab).canResume)
+        assertNull(control.offer(channel, task, arrived.copy(scope = UUID.randomUUID())))
+    }
 }

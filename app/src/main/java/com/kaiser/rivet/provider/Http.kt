@@ -371,12 +371,13 @@ internal suspend fun OkHttpClient.sseWithProgress(
     progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
     clockMillis: () -> Long = ::monotonicMillis,
     allowJson: Boolean = false,
+    reuseClaim: Boolean = false,
     onEvent: (String) -> Boolean,
 ): Boolean = coroutineScope {
     requireCurrentAction()
     val context = currentCoroutineContext()
     val reply = context[SingleReply]
-    reply?.claim()
+    if (!reuseClaim) reply?.claim()
     val limit = minOf(reply?.maxBytes ?: MAX_SSE_RESPONSE_BYTES, MAX_SSE_RESPONSE_BYTES)
     val isolated = reply != null || context[SingleAttempt] != null
     val call = if (request.body != null) SingleAttempt.call(this@sseWithProgress, request, isolated)

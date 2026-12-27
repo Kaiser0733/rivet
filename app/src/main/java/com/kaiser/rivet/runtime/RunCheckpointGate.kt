@@ -2,6 +2,8 @@ package com.kaiser.rivet.runtime
 
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolResult
+import com.kaiser.rivet.agent.ApprovalPolicy
+import com.kaiser.rivet.agent.BasicAutonomyRisk
 import com.kaiser.rivet.subagent.ChangedFile
 import com.kaiser.rivet.subagent.FileChangeKind
 import com.kaiser.rivet.subagent.FileScopeRegistry
@@ -194,6 +196,9 @@ class RunCheckpointGate(
     private var turnCheckpointId: String? = null
     @Volatile var checkpointBroken: Boolean = false
         private set
+    @Volatile var undoDegraded: Boolean = false
+        private set
+    private val bypassedCalls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var needsPostCheck: Boolean = false
     private var runCheckpointId: String? = null
     private var pendingRunSummary: String? = null
@@ -217,6 +222,8 @@ class RunCheckpointGate(
             if (!resuming) {
                 mutationCount = 0
                 runCheckpointSequence = 0
+                undoDegraded = false
+                bypassedCalls.clear()
                 synchronized(attributionLock) {
                     writerStates.clear()
                 }
@@ -241,9 +248,23 @@ class RunCheckpointGate(
         turnCheckpointId = null
         turnBeforeManifest = null
         checkpointBroken = false
+        undoDegraded = false
+        bypassedCalls.clear()
         needsPostCheck = false
         boundaryRefreshPending = false
         activePreManifest = null
+    }
+
+    private fun isRivetIgnoreWrite(call: AgentToolCall): Boolean =
+        call.name in setOf("write_file", "apply_patch", "create_file") &&
+            FileScopeRegistry.mutationPaths(call).any { it.value == ".rivetignore" }
+
+    private fun isReadOnlyCommand(call: AgentToolCall): Boolean {
+        if (call.name != "run_command") return false
+        val command = runCatching {
+            (Json.parseToJsonElement(call.arguments) as? JsonObject)?.get("command") as? JsonPrimitive
+        }.getOrNull()?.takeIf { it.isString }?.content ?: return false
+        return ApprovalPolicy.basicCommandRisk(command) == BasicAutonomyRisk.Routine
     }
 
     suspend fun beginRunBoundary(summary: String, allowDirty: Boolean = true) {
@@ -314,21 +335,31 @@ class RunCheckpointGate(
                 return scopeBlocker
             }
 
-            mutationCount += 1
             val ws = workspaceId
+            if (ws == null) {
+                writeLease.unlock()
+                locked = false
+                return "workspace_unavailable"
+            }
+            if (undoDegraded || isRivetIgnoreWrite(call) || isReadOnlyCommand(call)) {
+                bypassedCalls += call.id
+                return null
+            }
+
+            mutationCount += 1
             val rId = runId
-            if (mutationCount > 0 && mutationCount % 10 == 0 && ws != null && rId != null) {
+            if (mutationCount > 0 && mutationCount % 10 == 0 && rId != null) {
                 if (beginRunBoundaryLocked("Every 10 file edits", allowDirty = true)) {
                     boundaryRefreshPending = true
                 }
             }
-            if (ws == null || checkpointBroken) {
+            if (checkpointBroken) {
                 val refresh = boundaryRefreshPending
                 boundaryRefreshPending = false
                 writeLease.unlock()
                 locked = false
                 if (refresh) notifyBoundaryChanged()
-                return if (ws == null) "workspace_unavailable" else "checkpoint_unavailable"
+                return "checkpoint_unavailable"
             }
             val startingCheckpoint = turnCheckpointId == null
             try {
@@ -365,14 +396,22 @@ class RunCheckpointGate(
             } catch (e: CancellationException) {
                 throw e
             } catch (failure: Throwable) {
-                writeLease.unlock()
-                locked = false
-                return when (failure) {
+                val code = when (failure) {
                     is CheckpointFailure -> failure.code
                     is MirrorFailure -> failure.code
                     is com.kaiser.rivet.workspace.WorkspaceFailure -> failure.reason.name.lowercase()
                     else -> "checkpoint_unavailable"
                 }
+                if (code == "checkpoint_limit") {
+                    // Limits degrade Undo only: the tool still runs and the lease is
+                    // released by afterMutation using the bypassed call id.
+                    undoDegraded = true
+                    bypassedCalls += call.id
+                    return null
+                }
+                writeLease.unlock()
+                locked = false
+                return code
             }
             if (checkpointBroken) {
                 writeLease.unlock()
@@ -431,17 +470,21 @@ class RunCheckpointGate(
     }
 
     internal fun canUndoDelete(path: String): Boolean =
-        !checkpointBroken && turnBeforeManifest?.containsKey(path) == true
+        !checkpointBroken && !undoDegraded && turnBeforeManifest?.containsKey(path) == true
 
     internal fun commandCheckpointId(): String? = turnCheckpointId.takeIf { backend.usesScopedCheckpoints }
 
     suspend fun afterMutation(writer: String = COORDINATOR, call: AgentToolCall, result: AgentToolResult?) {
         var refresh = false
         try {
+            if (bypassedCalls.remove(call.id)) return
+            if ((resultFields(result)?.get("undo_warning") as? JsonPrimitive)?.content != null) {
+                undoDegraded = true
+            }
             val ws = workspaceId
             val id = turnCheckpointId
             var postFailed = false
-            if (id != null && ws != null && !checkpointBroken) {
+            if (id != null && ws != null && !checkpointBroken && !undoDegraded) {
                 try {
                     val sync = if (call.name == "run_command") {
                         (resultFields(result)?.get("sync") as? JsonPrimitive)?.content
@@ -456,18 +499,20 @@ class RunCheckpointGate(
                         optionalCheckpoint { backend.markCheckpointDesynced(ws, id) }
                     }
                     throw e
-                } catch (_: Throwable) {
-                    checkpointBroken = true
+                } catch (failure: Throwable) {
+                    val limit = (failure as? CheckpointFailure)?.code == "checkpoint_limit" ||
+                        (failure as? MirrorFailure)?.code == "checkpoint_limit"
+                    if (limit) undoDegraded = true else checkpointBroken = true
                     postFailed = true
                 }
             }
             val preManifest = activePreManifest
             activePreManifest = null
-            val postManifest = if (id != null && ws != null) {
+            val postManifest = if (id != null && ws != null && !undoDegraded) {
                 optionalCheckpoint { backend.readManifest(ws, id, scanLive = postFailed) }
             } else null
 
-            if (ws != null) {
+            if (ws != null && !undoDegraded) {
                 attributeMutation(ws, writer, call, result, preManifest, postManifest)
             }
             refresh = boundaryRefreshPending
@@ -674,7 +719,7 @@ class RunCheckpointGate(
 
     suspend fun finishTurnCheckpoint(): TurnCheckpointOutcome {
         val (ws, id, broken) = writeLease.withLock {
-            Triple(workspaceId, turnCheckpointId, checkpointBroken)
+            Triple(workspaceId, turnCheckpointId, checkpointBroken || undoDegraded)
         }
         if (broken) return TurnCheckpointOutcome.Broken
         if (id == null || ws == null) return TurnCheckpointOutcome.None
@@ -686,7 +731,7 @@ class RunCheckpointGate(
     internal fun detachTurnSeal(): (suspend () -> TurnCheckpointOutcome)? {
         if (!writeLease.tryLock()) return null
         try {
-            if (checkpointBroken) return { TurnCheckpointOutcome.Broken }
+            if (checkpointBroken || undoDegraded) return { TurnCheckpointOutcome.Broken }
             val ws = workspaceId ?: return null
             val id = turnCheckpointId ?: return null
             turnCheckpointId = null

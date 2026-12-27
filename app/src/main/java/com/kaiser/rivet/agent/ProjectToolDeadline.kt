@@ -18,6 +18,8 @@ import kotlinx.serialization.json.longOrNull
 // These tools inspect the live target before deciding whether the user must approve it.
 private val browserTargetChecks = setOf("browser_click", "browser_key", "browser_tap", "browser_upload")
 
+private const val TERMUX_TIMEOUT_GRACE_MS = 20_000L
+
 private val projectTools = setOf(
     "run_command", "termux_command", "start_preview", "spawn_process",
     "write_file", "apply_patch", "create_file", "create_directory", "rename_path", "move_path",
@@ -76,7 +78,14 @@ internal suspend fun <T> AgentToolCall.withProjectDeadline(
     if (execution == AgentToolEffect.ForegroundCommand) {
         val requested = requestedTimeout()?.takeIf { it > 0 }
         if (name == "run_command" && currentCoroutineContext()[CommandWorktreeBudget] != null) return work()
-        val millis = if (name == "run_command") builtinCommandTimeout(requested) else foregroundCommandTimeout(requested)
+        val millis = when (name) {
+            "run_command" -> builtinCommandTimeout(requested)
+            // Give TermuxBridge its own timeout and kill dispatch before the outer
+            // deadline cancels it, scaled so short test/command waits stay short.
+            "termux_command" -> foregroundCommandTimeout(requested) +
+                minOf(TERMUX_TIMEOUT_GRACE_MS, foregroundCommandTimeout(requested))
+            else -> foregroundCommandTimeout(requested)
+        }
         return projectDeadline(millis, work)
     }
     if (name !in projectTools || currentCoroutineContext()[TurnRunContext] == null) return work()

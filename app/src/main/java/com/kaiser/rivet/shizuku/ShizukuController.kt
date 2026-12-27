@@ -32,6 +32,7 @@ internal class ShizukuController(
 ) : ShizukuShellExecutor, ShizukuWatch, ShellServiceEvents {
     private val lock = Any()
     private val commands = Mutex()
+    private val fileOperations = Mutex()
     private val mutableState = MutableStateFlow(ShizukuUiState(ShizukuStatus.NotInstalled))
     val state: StateFlow<ShizukuUiState> = mutableState.asStateFlow()
 
@@ -39,6 +40,7 @@ internal class ShizukuController(
     private var binderAlive = false
     private var permitted = false
     private var shellUid: Int? = null
+    private var rootIdentity = false
     private var unsupported = false
     private var binding = false
     private var serviceConnected = false
@@ -55,7 +57,7 @@ internal class ShizukuController(
     override val blockReason: String?
         get() = when (state.value.status) {
             ShizukuStatus.Connected -> null
-            ShizukuStatus.WrongIdentity -> "shizuku_not_shell_user"
+            ShizukuStatus.WrongIdentity -> "shizuku_wrong_identity"
             ShizukuStatus.Unsupported -> "shizuku_unsupported"
             else -> "shizuku_not_connected"
         }
@@ -67,8 +69,9 @@ internal class ShizukuController(
         unsupported = binderAlive && backend.unsupportedVersion()
         permitted = binderAlive && !unsupported && backend.permissionGranted()
         shellUid = if (permitted) backend.shellUid() else null
+        rootIdentity = shellUid == SHIZUKU_ROOT_UID
 
-        if (!binderAlive || !permitted || unsupported || shellUid != SHIZUKU_SHELL_UID) {
+        if (!binderAlive || !permitted || unsupported || !shizukuIdentityAllowed(shellUid)) {
             val wasConnected = serviceConnected || binding
             bindingJob?.cancel()
             bindingJob = null
@@ -110,7 +113,7 @@ internal class ShizukuController(
             }
             ShizukuStatus.Available -> startBind()
             ShizukuStatus.WrongIdentity -> {
-                message = if (shellUid == 0) ShizukuCopy.ROOT else ShizukuCopy.NOT_SHELL_USER
+                message = ShizukuCopy.WRONG_IDENTITY
                 publish()
             }
             ShizukuStatus.Unsupported -> {
@@ -186,6 +189,7 @@ internal class ShizukuController(
         binderAlive = false
         permitted = false
         shellUid = null
+        rootIdentity = false
         unsupported = false
         binding = false
         serviceConnected = false
@@ -203,6 +207,7 @@ internal class ShizukuController(
             binderAlive = false
             permitted = false
             shellUid = null
+            rootIdentity = false
             message = ShizukuCopy.STOPPED
             publish()
             return
@@ -220,8 +225,9 @@ internal class ShizukuController(
             return
         }
         shellUid = backend.shellUid()
-        if (shellUid != SHIZUKU_SHELL_UID) {
-            message = if (shellUid == 0) ShizukuCopy.ROOT else ShizukuCopy.NOT_SHELL_USER
+        rootIdentity = shellUid == SHIZUKU_ROOT_UID
+        if (!shizukuIdentityAllowed(shellUid)) {
+            message = ShizukuCopy.WRONG_IDENTITY
             publish()
             return
         }
@@ -311,11 +317,48 @@ internal class ShizukuController(
         }
     }
 
+    suspend fun fileList(path: String): String = fileCall { it.fileList(path) }
+
+    suspend fun fileStat(path: String): String = fileCall { it.fileStat(path) }
+
+    suspend fun fileRead(path: String, offset: Long, maxBytes: Int): String =
+        fileCall { it.fileRead(path, offset, maxBytes) }
+
+    suspend fun fileWrite(path: String, offset: Long, data: ByteArray, append: Boolean): String =
+        fileCall { it.fileWrite(path, offset, data, append) }
+
+    suspend fun fileMkdir(path: String, parents: Boolean): String = fileCall { it.fileMkdir(path, parents) }
+
+    suspend fun fileCopy(source: String, target: String, recursive: Boolean, overwrite: Boolean): String =
+        fileCall { it.fileCopy(source, target, recursive, overwrite) }
+
+    suspend fun fileMove(source: String, target: String, overwrite: Boolean): String =
+        fileCall { it.fileMove(source, target, overwrite) }
+
+    suspend fun fileDelete(path: String, recursive: Boolean): String = fileCall { it.fileDelete(path, recursive) }
+
+    private suspend fun fileCall(block: suspend (ShizukuShellChannel) -> String): String =
+        fileOperations.withLock {
+            blockReason?.let { throw ShizukuShellException(it) }
+            val current = channel ?: throw ShizukuShellException("shizuku_not_connected")
+            val result = try {
+                withTimeoutOrNull(FILE_TIMEOUT_MS) { block(current) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ShizukuShellException) {
+                throw e
+            } catch (_: Exception) {
+                throw ShizukuShellException(if (backend.binderAlive()) "shizuku_file_failed" else "shizuku_dead")
+            }
+            result ?: throw ShizukuShellException("shizuku_unresponsive")
+        }
+
     private fun publish() {
         mutableState.value = ShizukuUiState(
             status = status(),
             busy = requesting || binding,
             message = message,
+            root = rootIdentity,
         )
     }
 
@@ -323,7 +366,7 @@ internal class ShizukuController(
         unsupported -> ShizukuStatus.Unsupported
         !binderAlive -> if (installed) ShizukuStatus.NotRunning else ShizukuStatus.NotInstalled
         !permitted -> ShizukuStatus.NotAuthorized
-        shellUid != SHIZUKU_SHELL_UID -> ShizukuStatus.WrongIdentity
+        !shizukuIdentityAllowed(shellUid) -> ShizukuStatus.WrongIdentity
         binding -> ShizukuStatus.Connecting
         serviceConnected -> ShizukuStatus.Connected
         else -> ShizukuStatus.Available
@@ -332,5 +375,6 @@ internal class ShizukuController(
     private companion object {
         const val BIND_TIMEOUT_MS = 35_000L
         const val COMMAND_GRACE_MS = 5_000L
+        const val FILE_TIMEOUT_MS = 120_000L
     }
 }

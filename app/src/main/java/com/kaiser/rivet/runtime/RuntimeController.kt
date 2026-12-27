@@ -61,6 +61,7 @@ data class RuntimeCommandResult(
     val toolchainWarning: String? = null,
     val processId: String? = null,
     val outputWarning: String? = null,
+    val undoWarning: String? = null,
 )
 
 data class PreviewLaunch(
@@ -126,6 +127,11 @@ private data class ForegroundPlan(
 
 private data class ScopedMutationPaths(val requested: Set<String>, val included: Set<String>)
 
+private data class CommandRelease(val sync: MirrorSyncResult?, val undoWarning: String? = null)
+
+private const val UNDO_LIMIT_WARNING =
+    "Undo was skipped for this command because the project exceeds the 50,000 item or 500 MB checkpoint limit."
+
 data class RunCheckpointRestoreResult(
     val restored: List<String>,
     val conflicts: List<String>,
@@ -137,6 +143,7 @@ class RuntimeController(
     private val managedProcesses: ManagedProcesses? = null,
     private val projectName: () -> String? = { null },
 ) {
+    internal val processRegistry: ManagedProcesses? get() = managedProcesses
     private val app = context.applicationContext
     private val outputCache = CommandOutputCache(File(app.cacheDir, "command-outputs"))
     private val backgroundScope = kotlinx.coroutines.CoroutineScope(
@@ -401,7 +408,9 @@ class RuntimeController(
                 refusal = "invalid_cwd"
                 return@withLock null
             }
-            val environment = environment(active, directory) + state?.exports.orEmpty().map { (k, v) -> "$k=$v" }
+            val baseEnvironment = environment(active, directory)
+            val environment = (baseEnvironment.toList() + state?.exports.orEmpty().map { (k, v) -> "$k=$v" })
+                .distinctBy { it.substringBefore('=') }.toTypedArray()
             ForegroundPlan(active, identity, directory, environment, governor.memoryCapBytes(),
                 warning, CompletableDeferred(), checkpointId).also {
                 worktreeCommands.getOrPut(identity) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(it.lease)
@@ -466,8 +475,8 @@ class RuntimeController(
         if (shell != null && turn != null && com.kaiser.rivet.agent.actionIsCurrent()) {
             receipt = shell.complete(command, active.worktree, frame, receipt, turn.sensitive)
         }
-        val pip = pipFailureHint(command, receipt) ?: return receipt
-        return receipt.copy(toolchainWarning = pip)
+        val pip = pipFailureHint(command, receipt)
+        return if (pip != null) receipt.copy(toolchainWarning = pip) else receipt
     }
 
     private suspend fun shellWorktree(active: WorkspaceMirror, identity: String, prepared: MirrorReady? = null): MirrorReady {
@@ -482,29 +491,41 @@ class RuntimeController(
     private fun hasCommandIn(identity: String?): Boolean =
         identity != null && !worktreeCommands[identity].isNullOrEmpty()
 
-    private suspend fun releaseCommandWorktree(plan: ForegroundPlan, sync: Boolean): MirrorSyncResult? =
+    private suspend fun releaseCommandWorktree(plan: ForegroundPlan, sync: Boolean): CommandRelease =
         withContext(NonCancellable) {
             projectLock(plan.identity).withLock {
+                var undoWarning: String? = null
                 try {
                     worktreeCommands[plan.identity]?.let { leases ->
                         leases.remove(plan.lease)
                         if (leases.isEmpty()) worktreeCommands.remove(plan.identity)
                     }
-                    if (!sync || hasCommandIn(plan.identity)) null
+                    val result = if (!sync || hasCommandIn(plan.identity)) null
                     else try {
                         plan.mirror.sync(refreshWhenUnchanged = false) { paths ->
                             val id = plan.checkpointId ?: return@sync
                             val project = safFor(plan.identity)
                             val store = checkpoints(plan.identity)
                             val included = store.includedScope(project, paths)
-                            store.captureScope(project, id, included, null, null)
-                            pendingScopePaths[id] = ScopedMutationPaths(paths, included)
+                            try {
+                                store.captureScope(project, id, included, null, null)
+                                pendingScopePaths[id] = ScopedMutationPaths(paths, included)
+                            } catch (e: CheckpointFailure) {
+                                if (e.code != "checkpoint_limit") throw e
+                                undoWarning = UNDO_LIMIT_WARNING
+                                pendingScopePaths.remove(id)
+                            } catch (e: MirrorFailure) {
+                                if (e.code != "checkpoint_limit") throw e
+                                undoWarning = UNDO_LIMIT_WARNING
+                                pendingScopePaths.remove(id)
+                            }
                         }
                     }
                     catch (e: CheckpointFailure) { MirrorSyncResult(MirrorSync.Failed, failure = e.code) }
                     catch (e: WorkspaceFailure) { MirrorSyncResult(MirrorSync.Failed, failure = e.reason.name.lowercase()) }
                     catch (e: MirrorFailure) { MirrorSyncResult(MirrorSync.Failed, e.path) }
                     catch (_: Exception) { MirrorSyncResult(MirrorSync.Failed) }
+                    CommandRelease(result, undoWarning)
                 } finally {
                     plan.lease.complete(Unit)
                 }
@@ -522,7 +543,8 @@ class RuntimeController(
         val keepOutput = output != null && (output.stdoutTruncated || output.stderrTruncated ||
             CommandOutputCache.worthCaching(output.stdout, output.stderr))
         val spill = runCatching { spool.finish(keepOutput) }
-        val sync = releaseCommandWorktree(plan, sync = dispatched)
+        val release = releaseCommandWorktree(plan, sync = dispatched)
+        val sync = release.sync
         if (sync != null && id != null) managedProcesses?.setProjectSync(id, sync)
         if (output == null) {
             if (id != null) managedProcesses?.failCommand(id, stoppedBeforeStart = !dispatched)
@@ -538,7 +560,7 @@ class RuntimeController(
             tooManyChildren = output.tooManyChildren, memoryLimit = output.memoryLimit,
             stderrPresent = output.stderr.isNotEmpty(), outputId = spill.getOrNull(),
             outputWarning = if (spill.isFailure && keepOutput) "Full command output could not be saved." else null,
-            toolchainWarning = plan.toolchainWarning)
+            toolchainWarning = plan.toolchainWarning, undoWarning = release.undoWarning)
         if (id != null) managedProcesses?.finishCommand(id, result)
         result
     }
@@ -1072,6 +1094,119 @@ class RuntimeController(
         return null
     }
 
+    internal suspend fun spawnShellUserProcess(
+        command: String,
+        cwd: String,
+        readyWaitMs: Long,
+        readyPattern: String?,
+        shell: ShizukuShellExecutor,
+    ): BackgroundLaunch {
+        if (command.isBlank() || '\u0000' in command ||
+            command.toByteArray(Charsets.UTF_8).size > 8_192) {
+            throw MirrorFailure("invalid_arguments")
+        }
+        if (readyWaitMs !in 0L..10_000L) throw MirrorFailure("invalid_arguments")
+        val pattern = readyPattern?.takeIf { it.isNotBlank() }
+        if (pattern != null && pattern.length > 256) throw MirrorFailure("invalid_arguments")
+        if (!ShellUserDirectory.validCwd(cwd)) throw MirrorFailure("invalid_arguments")
+        shell.blockReason?.let { throw ShizukuShellException(it) }
+        val identity = selection.currentIdentity() ?: throw MirrorFailure("workspace_unavailable")
+        val selected = selection.restore()?.first
+        @Suppress("DEPRECATION")
+        val sharedRoot = Environment.getExternalStorageDirectory()
+        val directory = ShellUserDirectory.resolve(cwd, selected?.let { shellProjectRoot(it.tree) }, sharedRoot)
+            ?: throw MirrorFailure("shizuku_cwd_unavailable")
+        val readings = governor.readings()
+        managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
+        commandGate(Long.MAX_VALUE, readings)?.let { throw MirrorFailure(it) }
+        val registry = managedProcesses ?: throw MirrorFailure("runtime_unavailable")
+        if (!registry.canStartBackground()) throw MirrorFailure("process_limit")
+        var job: Job? = null
+        val id = registry.registerBackground(command, identity, projectName()) {
+            job?.cancel(CancellationException("Stopped from Processes"))
+        } ?: throw MirrorFailure("process_limit")
+        try {
+            if (!registry.ensureForegroundService(app)) {
+                registry.finishBackground(id, ManagedProcessStatus.Failed, null)
+                throw MirrorFailure("foreground_service_unavailable")
+            }
+        } catch (e: ActionNoLongerAuthorized) {
+            registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+            throw e
+        } catch (e: CancellationException) {
+            registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+            throw e
+        }
+        val ring = ProcessLogRing().also { backgroundRings[id] = it }
+        val runningJob = backgroundScope.launch(actionDispatchContext(), start = CoroutineStart.LAZY) {
+            try {
+                registry.markBackgroundRunning(id)
+                val outcome = shell.run(command, directory.absolutePath, Int.MAX_VALUE.toLong() - 5_000L) { isStderr, bytes, count ->
+                    ring.append(isStderr, bytes, count)
+                    val output = ring.snapshot()
+                    registry.updateBackgroundOutput(id, output.stdout, output.stderr)
+                }
+                val output = ring.snapshot()
+                registry.updateBackgroundOutput(id, output.stdout, output.stderr)
+                registry.finishBackground(id,
+                    if (outcome.exitCode != 0 || outcome.timedOut) ManagedProcessStatus.Failed
+                    else ManagedProcessStatus.Completed,
+                    outcome.exitCode)
+            } catch (_: ActionNoLongerAuthorized) {
+                registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+            } catch (e: CancellationException) {
+                registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+                throw e
+            } catch (_: ShizukuShellException) {
+                registry.finishBackground(id, ManagedProcessStatus.Failed, null)
+            } catch (_: Exception) {
+                registry.finishBackground(id, ManagedProcessStatus.Failed, null)
+            } finally {
+                retainBackgroundOutput(id, ring)
+            }
+        }
+        job = runningJob
+        runningJob.start()
+        val deadline = System.currentTimeMillis() + readyWaitMs
+        var matched = false
+        while (System.currentTimeMillis() < deadline) {
+            val snap = ring.snapshot()
+            if (pattern == null || pattern in snap.stdout || pattern in snap.stderr) {
+                matched = pattern != null || snap.stdout.isNotEmpty() || snap.stderr.isNotEmpty()
+                if (matched) break
+            }
+            if (!runningJob.isActive) break
+            kotlinx.coroutines.delay(50)
+        }
+        val info = registry.info(id, identity)
+        val snap = ring.snapshot()
+        val status = when (info?.status) {
+            ManagedProcessStatus.Running, ManagedProcessStatus.Starting -> "running"
+            ManagedProcessStatus.Completed -> "completed"
+            ManagedProcessStatus.Stopped -> "stopped"
+            ManagedProcessStatus.Failed -> "failed"
+            else -> "running"
+        }
+        val stdout = snap.stdout.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS)
+        val stderr = snap.stderr.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS)
+        val stdoutTruncated = snap.out.start > 0 || stdout.length < snap.stdout.length
+        val stderrTruncated = snap.err.start > 0 || stderr.length < snap.stderr.length
+        return BackgroundLaunch(
+            id, status,
+            stdout,
+            stderr,
+            snap.stderrPresent,
+            if (pattern != null) matched else null,
+            info?.exitCode,
+            stdoutTruncated = stdoutTruncated,
+            stderrTruncated = stderrTruncated,
+            stdoutEarliestByte = if (stdoutTruncated)
+                (snap.out.end - stdout.toByteArray(Charsets.UTF_8).size).coerceAtLeast(snap.out.start) else snap.out.start,
+            stderrEarliestByte = if (stderrTruncated)
+                (snap.err.end - stderr.toByteArray(Charsets.UTF_8).size).coerceAtLeast(snap.err.start) else snap.err.start,
+        )
+    }
+
     suspend fun spawnProcess(
         command: String,
         cwd: String,
@@ -1384,8 +1519,13 @@ class RuntimeController(
 
     private fun environment(mirror: WorkspaceMirror, cwd: File): Array<String> {
         val home = mirror.home.apply { mkdirs() }
-        val temporary = mirror.temporary.apply { mkdirs() }
-        if (!home.isDirectory || !temporary.isDirectory) throw MirrorFailure("storage")
+        if (!home.isDirectory || !home.canWrite()) throw MirrorFailure("storage")
+        // The mirror's temporary folder can sit on a stale or read-only volume; fall
+        // back to the app cache so TMPDIR is always a writable directory.
+        val mirrorTemporary = mirror.temporary.apply { mkdirs() }
+        val temporary = if (mirrorTemporary.isDirectory && mirrorTemporary.canWrite()) mirrorTemporary
+            else File(app.cacheDir, "runtime-tmp").apply { mkdirs() }
+        if (!temporary.isDirectory || !temporary.canWrite()) throw MirrorFailure("storage")
         return (baseEnvironment(home, toolchain.path(), temporary, cwd) +
             "RIVET_WORKSPACE=${mirror.worktree.canonicalPath}").toTypedArray()
     }

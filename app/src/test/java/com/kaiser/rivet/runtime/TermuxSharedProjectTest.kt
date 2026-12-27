@@ -92,6 +92,8 @@ class TermuxSharedProjectTest {
             override fun getApplicationContext(): Context = this
             override fun startForegroundService(service: Intent): ComponentName? {
                 if (denyTermux) throw SecurityException("RUN_COMMAND permission not granted")
+                val receipt = service.getParcelableExtra<PendingIntent>(
+                    "com.termux.RUN_COMMAND_PENDING_INTENT") ?: return service.component
                 starts++
                 val args = service.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS")!!
                 val cwd = service.getStringExtra("com.termux.RUN_COMMAND_WORKDIR")?.takeIf(String::isNotEmpty)?.let(::File)
@@ -110,7 +112,6 @@ class TermuxSharedProjectTest {
                 longestRequest = maxOf(longestRequest, args[1].toByteArray().size)
                 longestReply = maxOf(longestReply, out.toByteArray().size)
                 beforeCallback(reply)
-                val receipt = service.getParcelableExtra<PendingIntent>("com.termux.RUN_COMMAND_PENDING_INTENT")!!
                 TermuxResultReceiver().onReceive(this, Intent(shadowOf(receipt).savedIntent).putExtra("result", reply))
                 return service.component
             }

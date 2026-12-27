@@ -3,9 +3,9 @@ package com.kaiser.rivet.runtime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -23,8 +23,11 @@ internal suspend fun <T> projectDeadline(millis: Long, work: suspend () -> T): T
         } ?: throw ProjectDeadlineExceeded()
         return completed.getOrThrow()
     } finally {
-        // SAF can block while handling cancellation too.
-        if (!task.isCompleted) CoroutineScope(Dispatchers.IO).launch { task.cancel() }
+        // SAF can block while handling cancellation too; wait briefly for the
+        // cancelled work's own cleanup so child processes and the project lock are
+        // released before returning, without hanging on an uncooperative caller.
+        task.cancel()
+        withContext(NonCancellable) { withTimeoutOrNull(2_000) { task.join() } }
     }
 }
 

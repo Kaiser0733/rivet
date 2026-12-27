@@ -2,6 +2,7 @@ package com.kaiser.rivet.agent
 
 
 import com.kaiser.rivet.runtime.MirrorFailure
+import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
 import com.kaiser.rivet.runtime.RuntimeCommandResult
 import com.kaiser.rivet.runtime.RepositoryDiff
 import com.kaiser.rivet.runtime.RepositoryStatus
@@ -31,6 +32,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import com.kaiser.rivet.runtime.PhoneCaptureTool
+import com.kaiser.rivet.shizuku.ShizukuShellException
 import com.kaiser.rivet.runtime.ShellUserDirectory
 import com.kaiser.rivet.runtime.PhoneIntents
 import com.kaiser.rivet.runtime.TermuxBridge
@@ -66,6 +68,18 @@ data class AgentSearchReport(
     val skipped: Int,
 )
 data class AgentTextEdit(val oldText: String, val newText: String)
+
+data class ShizukuFileCommand(
+    val action: String,
+    val path: String,
+    val target: String? = null,
+    val content: ByteArray? = null,
+    val offset: Long = 0,
+    val maxBytes: Int = 16 * 1024,
+    val recursive: Boolean = false,
+    val overwrite: Boolean = false,
+    val append: Boolean = false,
+)
 
 class AgentWorkspaceFailure(val code: String) : Exception(code)
 
@@ -124,6 +138,9 @@ class AgentToolExecutor(
     private val runCommand: (suspend (String, String, Long) -> RuntimeCommandResult)? = null,
     private val runShellUserCommand: (suspend (String, String, Long) -> RuntimeCommandResult)? = null,
     private val shellUserReady: (() -> Boolean)? = null,
+    private val shellIdentity: (() -> String?)? = null,
+    private val shizukuFile: (suspend (ShizukuFileCommand) -> String)? = null,
+    private val spawnShellUserProcess: (suspend (String, String, Long, String?) -> BackgroundLaunch)? = null,
     private val gitStatus: (suspend () -> RepositoryStatus)? = null,
     private val gitDiff: (suspend (String) -> RepositoryDiff)? = null,
     private val managedProcesses: ManagedProcesses? = null,
@@ -477,11 +494,12 @@ class AgentToolExecutor(
                     val shell = com.kaiser.rivet.runtime.currentShell()
                     val reviewed = shell?.state
                     val cwd = if (shellUser) {
-                        require(ShellUserDirectory.validCwd(args.cwd.orEmpty()))
+                        val requestedCwd = if (args.cwd == ".") "" else args.cwd.orEmpty()
+                        require(ShellUserDirectory.validCwd(requestedCwd))
                         if (runShellUserCommand == null || shellUserReady?.invoke() != true) {
                             return invalid(call, "shizuku_not_connected")
                         }
-                        args.cwd.orEmpty()
+                        requestedCwd
                     } else {
                         val folder = when (args.cwd) {
                             null -> if (args.command.trim() == "rivet-reset") "" else reviewed?.cwd.orEmpty()
@@ -493,7 +511,7 @@ class AgentToolExecutor(
                     val variables = if (shellUser) emptySet() else reviewed?.exports?.keys.orEmpty()
                     val detail = buildString {
                         append(args.command)
-                        if (shellUser) append("\nShell user: ADB shell through Shizuku (not root), outside the project mirror")
+                        if (shellUser) append("\nShizuku: ${shellIdentity?.invoke() ?: "connected identity"} outside the project mirror")
                         else if (reviewed?.persistent == true) append("\nShell session: this chat and project")
                         if (cwd.isNotEmpty()) append("\nIn folder: $cwd")
                         if (variables.isNotEmpty()) append("\nSaved variables: " + variables.joinToString())
@@ -511,7 +529,7 @@ class AgentToolExecutor(
                         basicAutonomyRisk = if (!shellUser && variables.isEmpty())
                             ApprovalPolicy.basicCommandRisk(args.command) else BasicAutonomyRisk.Elevated,
                         modelRequestsApproval = args.askUser,
-                        blockedReason = ApprovalPolicy.blockedCommandReason(args.command),
+                        blockedReason = if (shellUser) null else ApprovalPolicy.blockedCommandReason(args.command),
                     ) {
                         execute(call) {
                             val result = if (shellUser) {
@@ -537,25 +555,43 @@ class AgentToolExecutor(
                         args.command.toByteArray(Charsets.UTF_8).size <= 8192)
                     require(args.readyWaitMs in 0..10_000)
                     require(args.readyPattern == null || args.readyPattern.length <= 256)
-                    val cwd = path(args.cwd, root = true)
+                    val shellUser = args.shellUser
+                    val cwd = if (shellUser) {
+                        val requested = if (args.cwd == ".") "" else args.cwd
+                        require(ShellUserDirectory.validCwd(requested))
+                        if (spawnShellUserProcess == null || shellUserReady?.invoke() != true) {
+                            return invalid(call, "shizuku_not_connected")
+                        }
+                        requested
+                    } else path(args.cwd, root = true)
+                    val detail = buildString {
+                        append(args.command)
+                        if (shellUser) append("\nShizuku: ${shellIdentity?.invoke() ?: "connected identity"} outside the project mirror")
+                        if (cwd.isNotEmpty()) append("\nIn folder: $cwd")
+                    }
                     PreparedAgentTool(
                         call,
-                        AgentApprovalRequest(call, "Run background command",
-                            "${args.command}${if (cwd.isEmpty()) "" else "\nIn folder: $cwd"}",
-                            dangerous = true),
+                        AgentApprovalRequest(call, "Run background command", detail, dangerous = true),
                         effect = AgentToolEffect.PersistentProcess,
                         basicAutonomyRisk = BasicAutonomyRisk.Elevated,
                         modelRequestsApproval = args.askUser,
-                        blockedReason = ApprovalPolicy.blockedCommandReason(args.command),
+                        blockedReason = if (shellUser) null else ApprovalPolicy.blockedCommandReason(args.command),
+                        validateTarget = if (shellUser) { { shellUserReady?.invoke() == true } } else { { true } },
                     ) {
                         execute(call) {
-                            val result = spawnProcess?.invoke(
+                            val result = if (shellUser) {
+                                if (shellUserReady?.invoke() != true) throw AgentWorkspaceFailure("shizuku_not_connected")
+                                spawnShellUserProcess?.invoke(
+                                    args.command, cwd, args.readyWaitMs.toLong(), args.readyPattern,
+                                ) ?: throw AgentWorkspaceFailure("shizuku_not_connected")
+                            } else spawnProcess?.invoke(
                                 args.command, cwd,
                                 args.readyWaitMs.toLong(), args.readyPattern,
                             ) ?: throw AgentWorkspaceFailure("runtime_unavailable")
                             success(call, buildJsonObject {
                                 put("process_id", result.processId)
                                 put("status", result.status)
+                                if (shellUser) put("shell_user", shellIdentity?.invoke() ?: "adb_shell_uid_2000")
                                 result.toolchainWarning?.let { put("toolchain_warning", it) }
                                 result.exitCode?.let { put("exit_code", it) }
                                 put("stdout", result.stdout)
@@ -578,6 +614,7 @@ class AgentToolExecutor(
                         }
                     }
                 }
+                "shizuku_file" -> prepareShizukuFile(call)
                 "read_tool_output" -> {
                     val args = json.decodeFromString<ReadToolOutputArgs>(call.arguments)
                     require(OUTPUT_ID.matches(args.outputId)) { "invalid output_id" }
@@ -895,13 +932,141 @@ class AgentToolExecutor(
         failure(call, e.code)
     } catch (e: ExternalDeleteFailure) {
         failure(call, e.code)
+    } catch (e: ShizukuShellException) {
+        failure(call, e.code)
     } catch (e: MirrorFailure) {
         failure(call, e.code, subject = e.path)
     } catch (e: DownloadFailure) {
         failure(call, e.code, e.statusCode)
-    } catch (_: Exception) {
+    } catch (e: ProjectDeadlineExceeded) {
+        failure(call, if (call.name == "termux_command") "termux_timeout" else "command_timeout")
+    } catch (e: Exception) {
+        runCatching { android.util.Log.w("RivetTools", "Tool failed", e) }
         failure(call, "workspace_error")
     }
+
+    private suspend fun prepareShizukuFile(call: AgentToolCall): PreparedAgentTool {
+        val args = json.decodeFromString<ShizukuFileArgs>(call.arguments)
+        val action = args.action.lowercase(Locale.ROOT)
+        require(action in SHIZUKU_FILE_ACTIONS)
+        require(devicePathValue(args.path))
+        require(args.to == null || devicePathValue(args.to))
+        if (action in setOf("copy", "move")) require(args.to != null)
+        require(args.offset >= 0)
+        require(args.maxBytes in 1..262_144)
+        if (action == "write") {
+            require((args.content?.toByteArray(Charsets.UTF_8)?.size ?: 0) <= 262_144)
+        }
+        if (shizukuFile == null || shellUserReady?.invoke() != true) return invalid(call, "shizuku_not_connected")
+        val reading = action in setOf("stat", "list", "read")
+        val identity = shellIdentity?.invoke() ?: "adb_shell_uid_2000"
+        val detail = buildString {
+            append(action).append(' ').append(args.path)
+            if (action in setOf("copy", "move") && args.to != null) append(" -> ").append(args.to)
+            if (args.recursive) append("\nRecursive")
+            append("\nShizuku: ").append(identity).append(" outside the project mirror. No Undo.")
+        }
+        val approval = AgentApprovalRequest(call, if (reading) "Read device files" else "Change device file",
+            detail, dangerous = !reading)
+        return PreparedAgentTool(
+            call,
+            approval,
+            effect = AgentToolEffect.ForegroundCommand,
+            basicAutonomyRisk = BasicAutonomyRisk.Elevated,
+            validateTarget = { shellUserReady?.invoke() == true },
+        ) {
+            execute(call) {
+                val runner = shizukuFile ?: throw AgentWorkspaceFailure("shizuku_not_connected")
+                val raw = runner(ShizukuFileCommand(
+                    action = action,
+                    path = args.path,
+                    target = args.to,
+                    content = args.content?.toByteArray(Charsets.UTF_8),
+                    offset = args.offset,
+                    maxBytes = args.maxBytes,
+                    recursive = args.recursive,
+                    overwrite = args.overwrite,
+                    append = args.append,
+                ))
+                val reply = runCatching { json.readTreeOrNull(raw) }.getOrNull()
+                    ?: return@execute deviceFileFailure(call, "device_file_io_error",
+                        "Shizuku returned an unreadable file reply.")
+                if (!replyFlag(reply, "ok")) {
+                    val failureCode = deviceFileErrorCode(replyText(reply, "error"))
+                    return@execute deviceFileFailure(call, failureCode,
+                        replyText(reply, "detail").ifBlank { "The device file operation failed." })
+                }
+                if (action == "read") {
+                    val bytes = runCatching {
+                        java.util.Base64.getDecoder().decode(replyText(reply, "data"))
+                    }.getOrNull() ?: return@execute deviceFileFailure(call, "device_file_io_error",
+                        "Shizuku returned invalid file bytes.")
+                    val text = String(bytes, Charsets.UTF_8)
+                    val textLike = bytes.none { it == 0.toByte() } && '\uFFFD' !in text
+                    val offset = replyNumber(reply, "offset")
+                    val read = replyNumber(reply, "bytes_read")
+                    val total = replyNumber(reply, "total_size")
+                    val truncated = replyFlag(reply, "truncated")
+                    return@execute success(call, buildJsonObject {
+                        put("path", replyText(reply, "path"))
+                        put("size", total)
+                        put("offset", offset)
+                        put("bytes_read", read)
+                        put("total_size", total)
+                        put("truncated", truncated)
+                        put("shizuku_identity", identity)
+                        if (textLike) put("text", text) else put("base64", replyText(reply, "data"))
+                        if (truncated) put("next", "Read more with offset ${offset + read}.")
+                    }, "Read device file")
+                }
+                val body = buildJsonObject {
+                    reply.forEach { (key, value) -> if (key != "ok") put(key, value) }
+                    put("shizuku_identity", identity)
+                }
+                success(call, body, when (action) {
+                    "list" -> "Listed device folder"
+                    "stat" -> "Read device file info"
+                    "write" -> "Wrote device file"
+                    "mkdir" -> "Created device folder"
+                    "copy" -> "Copied device files"
+                    "move" -> "Moved device file"
+                    "delete" -> "Deleted device file"
+                    else -> "Changed device file"
+                })
+            }
+        }
+    }
+
+    private fun devicePathValue(raw: String): Boolean =
+        raw.isNotBlank() && raw.length <= 4096 && raw.startsWith("/") &&
+            '\u0000' !in raw && raw.split('/').none { it == ".." }
+
+    private fun deviceFileErrorCode(raw: String): String = when (raw) {
+        "not_found", "permission_denied", "invalid_path", "protected_path", "exists",
+        "is_directory", "not_directory", "io_error", "too_large", "invalid_arguments" ->
+            "device_file_$raw"
+        else -> "device_file_io_error"
+    }
+
+    private fun deviceFileFailure(call: AgentToolCall, code: String, detail: String) = AgentToolResult(
+        call.id, call.name, buildJsonObject {
+            put("error", code)
+            put("detail", detail)
+            AgentToolError.action(code)?.let { put("required_action", it) }
+        }.toString(), true, "Failed  ${call.name}",
+    )
+
+    private fun replyText(reply: JsonObject, key: String): String =
+        (reply[key] as? JsonPrimitive)?.content.orEmpty()
+
+    private fun replyFlag(reply: JsonObject, key: String): Boolean =
+        (reply[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+
+    private fun replyNumber(reply: JsonObject, key: String): Long =
+        (reply[key] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+
+    private fun Json.readTreeOrNull(raw: String): JsonObject =
+        parseToJsonElement(raw).jsonObject
 
     private fun invalid(call: AgentToolCall, code: String) =
         PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { failure(call, code) }
@@ -991,14 +1156,16 @@ class AgentToolExecutor(
             slice.matchedLines?.let { put("matched_lines", it) }
             result.outputId?.let { put("output_id", it) }
             result.outputWarning?.let { put("output_warning", it) }
+            result.undoWarning?.let { put("undo_warning", it) }
             result.processId?.let {
                 put("process_id", it)
                 put("status", "running_in_background")
             }
             result.toolchainWarning?.let { put("toolchain_warning", it) }
             if (args.shellUser) {
-                put("shell_user", "adb_shell_uid_2000")
-                put("shell_user_note", "Not root. Other apps' private data stays blocked. Ran outside the project mirror and Undo.")
+                val identity = shellIdentity?.invoke() ?: "adb_shell_uid_2000"
+                put("shell_user", identity)
+                put("shell_user_note", "Ran through Shizuku as $identity outside the project mirror and Undo. Approvals still apply.")
             }
             put("timed_out", result.timedOut)
             if (result.tooManyChildren) put("too_many_child_processes", true)
@@ -1105,7 +1272,8 @@ class AgentToolExecutor(
     }
 
     private fun path(raw: String, root: Boolean = false): String {
-        val value = (workspace as? RoutedAgentWorkspace)?.grantAlias(raw) ?: raw
+        var value = (workspace as? RoutedAgentWorkspace)?.grantAlias(raw) ?: raw
+        if (root && (value == "." || value == "./")) value = ""
         if (value.isEmpty()) {
             if (root) return value
             throw InvalidPath()
@@ -1218,7 +1386,19 @@ class AgentToolExecutor(
         @kotlinx.serialization.SerialName("ttl_ms") val legacyTtlMs: Int? = null,
         @kotlinx.serialization.SerialName("ready_wait_ms") val readyWaitMs: Int = 1_000,
         @kotlinx.serialization.SerialName("ready_pattern") val readyPattern: String? = null,
+        @kotlinx.serialization.SerialName("shell_user") val shellUser: Boolean = false,
         @kotlinx.serialization.SerialName("ask_user") val askUser: Boolean = false,
+    )
+    @Serializable private data class ShizukuFileArgs(
+        val action: String,
+        val path: String,
+        val to: String? = null,
+        val content: String? = null,
+        val offset: Long = 0,
+        @kotlinx.serialization.SerialName("max_bytes") val maxBytes: Int = 16 * 1024,
+        val append: Boolean = false,
+        val recursive: Boolean = false,
+        val overwrite: Boolean = false,
     )
     @Serializable private data class ReadToolOutputArgs(
         @kotlinx.serialization.SerialName("output_id") val outputId: String,
@@ -1261,6 +1441,7 @@ class AgentToolExecutor(
         private val HASH = Regex("[0-9a-f]{64}")
         private val CONTENT_SHA = Regex("[0-9a-fA-F]{64}")
         private val PROCESS_ID = Regex("[0-9a-fA-F-]{36}")
+        private val SHIZUKU_FILE_ACTIONS = setOf("stat", "list", "read", "write", "mkdir", "copy", "move", "delete")
         private const val MAX_ARGUMENT_BYTES = 1_200_000
         private const val MAX_LIST_ENTRIES = 50
         private const val MAX_READ_CHUNK_BYTES = 8 * 1024
@@ -1304,8 +1485,9 @@ class AgentToolExecutor(
         }
         private val shellUser = buildJsonObject {
             put("type", "boolean")
-            put("description", "Run as the ADB shell user (UID 2000) through Shizuku. Not root; other apps' private data stays blocked.")
+            put("description", "Run through Shizuku as its connected identity (ADB shell UID 2000 or root UID 0). Full device access; commands still need approval.")
         }
+        private val trueFalse = buildJsonObject { put("type", "boolean") }
         private val askUser = "ask_user" to boolean
         private val processId = "process_id" to string
         private val entry = "entry" to string
@@ -1315,7 +1497,7 @@ class AgentToolExecutor(
         private val contentSha = "content_sha256" to string
         private val path = "path" to string
 
-        internal val phoneOnlyNames = PhoneIntents.names + setOf("termux_command", "phone_shot")
+        internal val phoneOnlyNames = PhoneIntents.names + setOf("termux_command", "phone_shot", "shizuku_file")
 
         val definitions = listOf(
             AgentToolDefinition("git_status", "Inspect Git status and conflicts. External folders return repository=false.", schema(emptyList(), path)),
@@ -1359,7 +1541,7 @@ class AgentToolExecutor(
             AgentToolDefinition("rename_path", "Rename a file or directory. Use the returned path afterward.", schema(listOf("path", "new_name"), path, "new_name" to string, askUser)),
             AgentToolDefinition("move_path", "Move into an existing directory; empty destination means root.", schema(listOf("path", "destination"), path, "destination" to string, askUser)),
             AgentToolDefinition("delete_path", "Delete a non-root path. Inspect it first. Check undo_available in the result.", schema(listOf("path"), path, askUser)),
-            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work; termux_command only when the user asks for Termux. offset/tail/grep/max_lines select lines. shell_user=true runs as the ADB shell user (not root) when Shizuku is on.",
+            AgentToolDefinition("run_command", "Run a foreground command (2 min default, 30 max) or page output_id. Use spawn_process for background work; termux_command only when the user asks for Termux. offset/tail/grep/max_lines select lines. shell_user=true runs through Shizuku as its shell or root identity.",
                 schema(emptyList(), "command" to string, "output_id" to storedOutput, "cwd" to string,
                     "shell_user" to shellUser,
                     "timeout_ms" to buildJsonObject { put("type", "integer"); put("minimum", 1000); put("maximum", BUILTIN_COMMAND_MAX_MS) },
@@ -1374,10 +1556,10 @@ class AgentToolExecutor(
                     "max_lines" to lineLimit,
                     askUser),
                 guidance = ToolGuidance.EXIT_CODE),
-            AgentToolDefinition("spawn_process", "Start a stoppable background command. Use ready_pattern and ready_wait_ms to wait for readiness. Use run_command for short foreground commands.",
+            AgentToolDefinition("spawn_process", "Start a stoppable background command. Use ready_pattern and ready_wait_ms to wait for readiness. Use run_command for short foreground commands. shell_user=true runs through Shizuku as its shell or root identity.",
                 schema(listOf("command"), "command" to string, "cwd" to string,
                     "ready_wait_ms" to buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 10000) },
-                    "ready_pattern" to string, askUser),
+                    "ready_pattern" to string, "shell_user" to shellUser, askUser),
                 guidance = ToolGuidance.BACKGROUND),
             AgentToolDefinition("read_tool_output", "Read the full stored output named by an output_id from a trimmed tool result. Page with offset and limit.",
                 schema(listOf("output_id"), "output_id" to string,
@@ -1393,6 +1575,18 @@ class AgentToolExecutor(
             AgentToolDefinition("stop_process", "Stop a Rivet operation by process_id.", schema(listOf("process_id"), processId, askUser)),
             AgentToolDefinition("start_preview", "Serve static files on this device at 127.0.0.1. root is project-relative and entry is relative to root. Use the returned URL.", schema(listOf("entry"), entry, root, askUser)),
             AgentToolDefinition("download_file", "Save a bounded HTTPS download. Replacing a file requires expected_sha256. content_sha256 verifies the download. Never executes the file.", schema(listOf("url", "path"), url, path, expectedSha, contentSha, askUser)),
+            AgentToolDefinition("shizuku_file",
+                "Inspect or change files on the device by absolute path through Shizuku. Requires Shizuku connected. Writes, copies, moves and deletes ask for approval and have no Undo.",
+                schema(listOf("action", "path"),
+                    "action" to buildJsonObject {
+                        put("type", "string")
+                        put("enum", JsonArray(listOf("stat", "list", "read", "write", "mkdir", "copy", "move", "delete").map(::JsonPrimitive)))
+                    },
+                    path, "to" to string,
+                    "content" to buildJsonObject { put("type", "string"); put("description", "UTF-8 content for write.") },
+                    "offset" to nonNegativeInteger,
+                    "max_bytes" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 262144) },
+                    "append" to trueFalse, "recursive" to trueFalse, "overwrite" to trueFalse)),
         ) + PhoneIntents.definitions + TermuxBridge.definition + PhoneCaptureTool.definition
     }
 }

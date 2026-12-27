@@ -23,6 +23,7 @@ internal class BrowserActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         chrome = BrowserProcess.open(this)
+        BrowserWarm.start(this)
         chrome.isSaveFromParentEnabled = false
         chrome.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (Build.VERSION.SDK_INT >= 30) {

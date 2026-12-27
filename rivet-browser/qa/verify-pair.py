@@ -62,10 +62,13 @@ def verify_manifest(manifest, variant):
 
 def verify_resources(res):
     artwork = {
-        "mipmap-anydpi-v26/browser_launcher.xml": "06e48819b530d66089e7a7993020648122c095a40a3cc830d5bc3a4c3f1ab07f",
+        "mipmap-anydpi-v26/browser_launcher.xml": "ac42ccd23ef4d6ba5f4b25cf5eecfa2c5caafccdc7757001e18038e20758d715",
         "drawable/browser_badge.xml": "dcf92d8c6158e811df9540823540e9221011e76c5a429b27fcbba735a50aca81",
         "drawable/browser_frame.xml": "8c7d9284d8495518078b4decbb8e8f3a0f0e7a2db3ea4aa49f67ba09f715f0d1",
+        "drawable/browser_background.xml": "daecfa14b07d81614a6306c109e203f1a97fade38600085ee2228e4c4e544f2b",
+        "drawable/browser_monochrome.xml": "4d78c75b7eb9bd1a1aa01d031ba8f0c1b18c2193cbfd8c000c7a75407f4a2e2e",
         "drawable-nodpi-v4/browser_portrait.png": "96866aad55438066b3bf8f9e7cfdc4277d1197820acdac3cfe65386380e53c3c",
+        "drawable-nodpi-v4/browser_launcher_foreground.png": "dadd49de6cf1b66a72da39d2a647027f011c2f6ad881a55d88cbe652ed2e6e52",
     }
     expected = {*artwork, "values/values.xml", "xml/backup_rules.xml",
                 "xml/data_extraction_rules.xml", "xml/network_security_config.xml"}

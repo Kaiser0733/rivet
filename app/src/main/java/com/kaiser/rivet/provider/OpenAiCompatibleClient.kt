@@ -6,6 +6,7 @@ import com.kaiser.rivet.agent.AgentReasoningBlock
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolCall
+import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.ToolCallJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -171,15 +172,14 @@ internal class OpenAiCompatibleClient(
         } else source to emptyMap()
         val scope = EndpointCatalog.scope(config)
         val chess = request.purpose == RequestPurpose.Chess
-        val body = buildJsonObject {
+        fun body(includeStreamOptions: Boolean) = buildJsonObject {
             put("model", request.model)
             put("stream", true)
             (if (chess) request.outputLimitOverride
                 else request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let {
                 put(if (chess && scope == "deepseek") "max_tokens" else "max_completion_tokens", it)
             }
-            if (config.type == ProviderType.OpenAi || config.type == ProviderType.OpenRouter ||
-                scope == "river" || scope == "openrouter") {
+            if (includeStreamOptions) {
                 put("stream_options", buildJsonObject { put("include_usage", true) })
             }
             put("messages", buildJsonArray {
@@ -205,8 +205,8 @@ internal class OpenAiCompatibleClient(
                 put("reasoning_effort", it)
             }
         }
-        val httpRequest = base(Endpoints.openAiChat(config.baseUrl))
-            .post(request.wireBody(body).toString().toRequestBody("application/json".toMediaType()))
+        fun httpRequest(includeStreamOptions: Boolean) = base(Endpoints.openAiChat(config.baseUrl))
+            .post(request.wireBody(body(includeStreamOptions)).toString().toRequestBody("application/json".toMediaType()))
             .build()
         val stream = OpenAiAgentStream(
             onReasoning = onReasoning,
@@ -220,9 +220,28 @@ internal class OpenAiCompatibleClient(
         val shot = BrowserShotDelivery.attached(messages, images)
         return attempts.attempt(config, request, shot) { transport, facts ->
             stream.facts = facts
+            val includeStreamOptions = config.baseUrl !in streamOptionsRejected
             val completed = try {
                 withFinalUsage({ stream.finalUsage }) {
-                    transport.sseWithProgress(httpRequest, allowJson = chess, onEvent = stream::acceptProgress)
+                    try {
+                        transport.sseWithProgress(httpRequest(includeStreamOptions), allowJson = chess,
+                            onEvent = stream::acceptProgress)
+                    } catch (e: ProviderError) {
+                        if (e.billedUsage != null) throw e
+                        if (includeStreamOptions && stream.canRetryWithoutUsage && isStreamOptionsRejection(e)) {
+                            streamOptionsRejected += config.baseUrl
+                            transport.sseWithProgress(httpRequest(false), allowJson = chess,
+                                reuseClaim = true, onEvent = stream::acceptProgress)
+                        } else {
+                            if (VisionCapability.imageCountRejection(
+                                    e, images.size, videoFrameLimit ?: VisionCapability.RETRY_IMAGE_LIMIT,
+                                )) {
+                                throw ImageInputCountRejected(e, images.size)
+                            }
+                            VisionCapability.visionRejection(e, images.isNotEmpty())?.let { throw ImageInputRejected(it) }
+                            throw e
+                        }
+                    }
                 }
             } catch (e: ProviderError) {
                 if (e.billedUsage != null) throw e
@@ -234,6 +253,19 @@ internal class OpenAiCompatibleClient(
             }
             if (!completed) facts?.markInterrupted()
             ImageResponse(stream.response(completed), images.size)
+        }
+    }
+
+    companion object {
+        // Providers that rejected stream_options once keep the baseline body for the process.
+        private val streamOptionsRejected = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        private fun isStreamOptionsRejection(error: ProviderError): Boolean {
+            val message = error as? ProviderError.ProviderMessage ?: return false
+            val status = message.statusCode ?: return false
+            if (status !in 400..499) return false
+            val text = message.text.lowercase()
+            return "stream_options" in text || "include_usage" in text || "stream options" in text
         }
     }
 
@@ -325,6 +357,8 @@ internal class OpenAiAgentStream(
     private var finishReason: String? = null
     private var sawChoice = false
     internal val finalUsage get() = usage?.takeIf { finishReason != null || it.reportedCostUsd != null }
+    internal val canRetryWithoutUsage: Boolean
+        get() = usage == null && finishReason == null && text.isEmpty() && reasoning.isEmpty() && tools.isEmpty()
 
     fun accept(payload: String) {
         acceptProgress(payload)
@@ -335,7 +369,7 @@ internal class OpenAiAgentStream(
     fun acceptProgress(payload: String): Boolean {
         val root = parseJsonObject(payload) ?: throw ProviderError.InvalidResponse("invalid stream event")
         facts?.accept(root)
-        openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = it }
+        openAiUsage(root, documentedCacheWrites, billingScope)?.let { usage = mergeUsage(usage, it) }
         root["error"]?.takeUnless { chess && it == JsonNull }?.let { error ->
             root.quotaFailure()?.let { throw it }
             val message = error.obj()?.get("message")?.str()
@@ -461,6 +495,19 @@ internal class OpenAiAgentStream(
         )
     }
 }
+
+// Streaming providers often report prompt and cache counts on one chunk and output
+// counts on a later chunk; merging keeps earlier cache evidence instead of erasing it.
+internal fun mergeUsage(previous: AgentUsage?, next: AgentUsage): AgentUsage =
+    if (previous == null) next else AgentUsage(
+        inputTokens = next.inputTokens ?: previous.inputTokens,
+        outputTokens = next.outputTokens ?: previous.outputTokens,
+        cacheReadTokens = next.cacheReadTokens ?: previous.cacheReadTokens,
+        reasoningTokens = next.reasoningTokens ?: previous.reasoningTokens,
+        totalTokens = next.totalTokens ?: previous.totalTokens,
+        cacheCreationTokens = next.cacheCreationTokens ?: previous.cacheCreationTokens,
+        reportedCostUsd = next.reportedCostUsd ?: previous.reportedCostUsd,
+    )
 
 private fun reasoningEffort(
     type: ProviderType,

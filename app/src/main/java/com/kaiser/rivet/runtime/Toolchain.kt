@@ -285,8 +285,14 @@ internal class Toolchain(context: Context) {
     fun commandEnvironment(base: List<String>, owner: Job): List<String> {
         val certificates = caBundle?.takeIf { it.isFile && it.length() > 0 }
         val withPython = if (pythonReady) {
-            pythonEnvironment(base, pythonHome, pythonTmp, certificates) +
-                PythonRunPermits.environment(requireNotNull(dataRoot), owner)
+            val home = pythonHome
+            val temporary = pythonTmp?.takeIf { it.isDirectory || it.mkdirs() }?.takeIf { it.canWrite() }
+                ?: app.cacheDir?.let { File(it, "runtime-tmp").apply { mkdirs() } }
+                    ?.takeIf { it.isDirectory && it.canWrite() }
+            val pythonBase = if (home != null) {
+                pythonEnvironmentForToolchain(base, home, temporary, certificates)
+            } else base
+            pythonBase + PythonRunPermits.environment(requireNotNull(dataRoot), owner)
         } else base
         val withGit = if (gitReady) {
             gitEnvironment(withPython, gitExecDir, gitTemplateDir, certificates)
@@ -707,17 +713,34 @@ internal fun pythonEnvironment(
     certificates: File? = null,
 ): List<String> {
     if (home == null || temporary == null) return base
+    return pythonEnvironmentForToolchain(base, home, temporary, certificates)
+}
+
+/**
+ * Python environment for the command toolchain. A null [temporary] keeps the
+ * existing writable TMPDIR instead of pointing the runtime at an unwritable one.
+ */
+internal fun pythonEnvironmentForToolchain(
+    base: List<String>,
+    home: File,
+    temporary: File?,
+    certificates: File? = null,
+): List<String> {
     val environment = ArrayList<String>(base.size + 3)
     var temporaryReplaced = false
     for (entry in base) {
         if (entry.startsWith("TMPDIR=")) {
-            if (!temporaryReplaced) environment += "TMPDIR=${temporary.absolutePath}"
-            temporaryReplaced = true
+            if (temporary == null) {
+                environment += entry
+            } else if (!temporaryReplaced) {
+                environment += "TMPDIR=${temporary.absolutePath}"
+                temporaryReplaced = true
+            }
         } else {
             environment += entry
         }
     }
-    if (!temporaryReplaced) environment += "TMPDIR=${temporary.absolutePath}"
+    if (temporary != null && !temporaryReplaced) environment += "TMPDIR=${temporary.absolutePath}"
     environment += "PYTHONHOME=${home.absolutePath}"
     environment.removeAll { entry ->
         entry.startsWith("PIP_") || entry.substringBefore('=') in CERTIFICATE_VARIABLES

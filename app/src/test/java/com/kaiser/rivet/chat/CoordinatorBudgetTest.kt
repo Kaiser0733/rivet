@@ -39,15 +39,15 @@ class CoordinatorBudgetTest {
     @Test fun emptyCloudProjectLeavesAtLeastHalfOfASixteenThousandTokenWindowFree() {
         val assembled = request(config("test-model"))
         assertTrue(ContextBudget.estimateRequestTokens(assembled) < 8_000)
-        assertEquals(52, assembled.tools.size)
+        assertEquals(53, assembled.tools.size)
     }
 
     @Test fun emptyCloudProjectPinsTheDeepSeekIdFixture() {
-        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_592)
+        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_939)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_585)
+        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_932)
     }
 
     private fun assertEmptyCloudProject(model: String, expectedModelBytes: Int, expectedEstimate: Long) {
@@ -60,15 +60,15 @@ class CoordinatorBudgetTest {
         }
         val reading = contextReadingForRequest(config, assembled)
 
-        assertEquals(52, assembled.tools.size)
+        assertEquals(53, assembled.tools.size)
         assertEquals(580, systemBytes)
-        assertEquals(17_043, toolBytes)
+        assertEquals(17_986, toolBytes)
         assertEquals(expectedModelBytes, model.encodeToByteArray().size)
         assertEquals(0, ContextBudget.attachedImageCount(assembled.messages))
         assertEquals(expectedEstimate, ContextBudget.estimateRequestTokens(assembled))
         assertEquals(expectedEstimate, reading.usedTokens)
         assertEquals(16_000, reading.contextWindow)
-        assertEquals(47, reading.percent)
+        assertEquals(50, reading.percent)
         println("Empty coordinator fixture: system=$systemBytes UTF-8 B, tools=$toolBytes UTF-8 B, " +
             "model=$expectedModelBytes UTF-8 B, estimated tokens=${reading.usedTokens}, meter=${reading.percent}%")
     }
@@ -92,26 +92,32 @@ class CoordinatorBudgetTest {
             val first = capture(history)
             val second = capture(history + AgentMessage.assistant("ok") + AgentMessage.user("Quote its name."))
             assertEquals(2, server.requestCount)
-            val end = first.indexOf("],\"tools\":".encodeUtf8())
+            val streamedUsage = "\"stream_options\":{\"include_usage\":true}"
+            assertTrue("Custom loopback route must request usage", first.utf8().contains(streamedUsage))
+            fun withoutStreamOptions(body: ByteString) =
+                body.utf8().replace(",$streamedUsage", "").encodeUtf8()
+            val firstClean = withoutStreamOptions(first)
+            val secondClean = withoutStreamOptions(second)
+            val end = firstClean.indexOf("],\"tools\":".encodeUtf8())
             assertTrue("Missing boundary between messages and tool schemas", end >= 0)
             val inserted = """,{"role":"assistant","content":"ok"},{"role":"user","content":"Quote its name."}"""
-            val expected = Buffer().write(first.substring(0, end)).writeUtf8(inserted)
-                .write(first.substring(end)).readByteString()
-            assertEquals(expected, second)
-            println("Loopback chat JSON bodies: ${first.size}, ${second.size} UTF-8 B; first differing byte $end")
-            assertEquals("first body bytes", 21_601, first.size)
-            assertEquals("second body bytes", 21_681, second.size)
+            val expected = Buffer().write(firstClean.substring(0, end)).writeUtf8(inserted)
+                .write(firstClean.substring(end)).readByteString()
+            assertEquals(expected, secondClean)
+            println("Loopback chat JSON bodies: ${firstClean.size}, ${secondClean.size} UTF-8 B; first differing byte $end")
+            assertEquals("first body bytes", 22_618, firstClean.size)
+            assertEquals("second body bytes", 22_698, secondClean.size)
             assertEquals("raw bytes before the append", 698, end)
             // Reverse only the reviewed run_command deltas; pin the current tools and prompt.
-            fun parentDigest(request: ByteString) = request.utf8()
+            fun parentDigest(request: ByteString) = withoutShizukuPowerDeltas(request.utf8())
                 .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",
                     "Run one foreground command (up to two minutes) or page cached output with output_id.")
                 .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")
                 .replaceFirst(" shell_user=true runs as the ADB shell user (not root) when Shizuku is on.", "")
                 .replaceFirst("\"shell_user\":{\"type\":\"boolean\",\"description\":\"Run as the ADB shell user (UID 2000) through Shizuku. Not root; other apps' private data stays blocked.\"},", "")
                 .encodeUtf8().sha256().hex()
-            assertEquals("f6c5de2cc407f1f7f1882d30c29a6827876add55220e480fe89ae954ecfbaf30", parentDigest(first))
-            assertEquals("4e3661e3b3abc76b30207137604ab7404c4c5b59fac43f0a3dc6d79516c916cb", parentDigest(second))
+            assertEquals("f6c5de2cc407f1f7f1882d30c29a6827876add55220e480fe89ae954ecfbaf30", parentDigest(firstClean))
+            assertEquals("4e3661e3b3abc76b30207137604ab7404c4c5b59fac43f0a3dc6d79516c916cb", parentDigest(secondClean))
         }
     }
 }
