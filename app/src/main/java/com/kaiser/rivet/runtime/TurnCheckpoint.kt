@@ -144,14 +144,12 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
             val record = readRecord(location)
             if (record.complete) throw CheckpointFailure("checkpoint_closed")
             if (touched.isEmpty()) return@withContext
-            val included = includedScope(workspace, touched)
-            if (included.isEmpty()) return@withContext
-            val after = record.after.orEmpty().filterKeys { !included.coversCheckpointPath(it) } +
-                safCheckpointEntries(workspace, included)
+            val after = record.after.orEmpty().filterKeys { !touched.coversCheckpointPath(it) } +
+                safCheckpointEntries(workspace, touched)
             if (after.size > MAX_ENTRIES || after.values.sumOf { it.size } > MAX_CONTENT_BYTES) {
                 throw CheckpointFailure("checkpoint_limit")
             }
-            writeRecord(location, record.copy(after = after, scopedPaths = requireNotNull(record.scopedPaths) + included))
+            writeRecord(location, record.copy(after = after, scopedPaths = requireNotNull(record.scopedPaths) + touched))
         }
 
     internal suspend fun undoScope(record: CheckpointRecord, workspace: com.kaiser.rivet.workspace.SafWorkspace) =

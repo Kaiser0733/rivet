@@ -128,7 +128,7 @@ class GitHubLimitsRuntimeJiTTest {
             .start()
         val output = process.inputStream.bufferedReader().readText().trim()
         assertEquals(0, process.waitFor())
-        assertEquals(File(home, ".rivet-tmp").path, output)
+        assertEquals(home.path, output)
     }
 
     @Test fun fileOutputWrapperAlsoDetachesBackgroundChildren() {

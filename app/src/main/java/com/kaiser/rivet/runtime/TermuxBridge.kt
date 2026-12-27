@@ -417,6 +417,7 @@ internal class TermuxBridge(context: Context, private val controller: RuntimeCon
                 fi
             done
             rm -rf -- "${'$'}rundir" 2>/dev/null || true
+            rmdir -- "${'$'}{HOME:-/tmp}/.rivet-runs" 2>/dev/null || true
             true
         """.trimIndent()
     }

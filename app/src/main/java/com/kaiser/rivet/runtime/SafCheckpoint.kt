@@ -25,14 +25,17 @@ internal suspend fun safCheckpointEntries(
     val entries = mutableMapOf<String, CheckpointEntry>()
     val context = currentCoroutineContext()
     val buffer = ByteArray(64 * 1024)
-    val rules = checkpointIgnoreRules(workspace)
+    var rules: List<String>? = null
     var bytes = 0L
 
     suspend fun visit(entry: WorkspaceEntry) {
         context.ensureActive()
         val path = entry.path.value
         if (path in entries) return
-        if (isCheckpointExcludedPath(path, entry.directory, rules)) return
+        if (entry.directory) {
+            val patterns = rules ?: checkpointIgnoreRules(workspace).also { rules = it }
+            if (isCheckpointExcludedPath(path, true, patterns)) return
+        } else if (isCheckpointExcludedPath(path, false, emptyList())) return
         if (entries.size >= 50_000) throw CheckpointFailure("checkpoint_limit")
         if (entry.directory) {
             entries[path] = CheckpointEntry(true)

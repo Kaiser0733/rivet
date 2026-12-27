@@ -127,8 +127,8 @@ class ProcessAndDeadlineTest(unittest.TestCase):
         process = read("app/src/main/java/com/kaiser/rivet/runtime/CommandProcess.kt")
         self.assertIn("withTimeoutOrNull(3_000) { exited.await() }", process)
         deadline = read("app/src/main/java/com/kaiser/rivet/runtime/ProjectDeadline.kt")
-        self.assertIn("coroutineScope", deadline)
         self.assertIn("task.join()", deadline)
+        self.assertIn("task.cancel()", deadline)
         self.assertIn("NonCancellable", deadline)
         tool_deadline = read("app/src/main/java/com/kaiser/rivet/agent/ProjectToolDeadline.kt")
         self.assertIn('"termux_command"', tool_deadline)
@@ -161,7 +161,7 @@ class TmpdirTest(unittest.TestCase):
         shizuku = read("app/src/main/java/com/kaiser/rivet/shizuku/ShizukuShellService.kt")
         self.assertIn("TMPDIR", shizuku)
         termux = read("app/src/main/java/com/kaiser/rivet/runtime/TermuxCommand.kt")
-        self.assertIn(".rivet-tmp", termux)
+        self.assertIn("export TMPDIR", termux)
 
 
 class TermuxBridgeTest(unittest.TestCase):

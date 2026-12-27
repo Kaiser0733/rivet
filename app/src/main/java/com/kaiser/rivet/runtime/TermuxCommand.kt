@@ -31,8 +31,7 @@ internal object TermuxCommand {
         "In Termux, set allow-external-apps=true in ~/.termux/termux.properties, then run termux-reload-settings."
 
     private const val TMPDIR_FALLBACK = """if [ -z "${'$'}{TMPDIR:-}" ] || [ ! -d "${'$'}TMPDIR" ] || [ ! -w "${'$'}TMPDIR" ]; then
-    TMPDIR="${'$'}{HOME:-/tmp}/.rivet-tmp"
-    mkdir -p -- "${'$'}TMPDIR" 2>/dev/null || TMPDIR="${'$'}{HOME:-/tmp}"
+    TMPDIR="${'$'}{HOME:-/tmp}"
 fi
 export TMPDIR"""
 
@@ -55,6 +54,7 @@ export TMPDIR"""
         cat -- "${'$'}rundir/out.txt"
         cat -- "${'$'}rundir/err.txt" >&2
         rm -rf -- "${'$'}rundir" 2>/dev/null || true
+        rmdir -- "${'$'}{HOME:-/tmp}/.rivet-runs" 2>/dev/null || true
         exit "${'$'}code"
     """.trimIndent()
 
@@ -134,6 +134,7 @@ export TMPDIR"""
             printf '%s\n' "${'$'}code" > "${'$'}folder/code.tmp" && mv -- "${'$'}folder/code.tmp" "${'$'}folder/code"
             rm -f -- "${'$'}rundir/outer.pid" "${'$'}rundir/child.pid" 2>/dev/null || true
             rmdir -- "${'$'}rundir" 2>/dev/null || true
+            rmdir -- "${'$'}{HOME:-/tmp}/.rivet-runs" 2>/dev/null || true
             head -c ${previewBytes + 1} -- "${'$'}folder/out.txt"
             head -c ${previewBytes + 1} -- "${'$'}folder/err.txt" >&2
             exit "${'$'}code"

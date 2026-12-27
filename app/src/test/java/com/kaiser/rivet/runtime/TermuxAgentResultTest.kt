@@ -131,10 +131,11 @@ class TermuxAgentResultTest {
         val bridge = TermuxBridge(object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
             override fun startForegroundService(service: Intent): ComponentName? {
+                val token = service.getParcelableExtra<PendingIntent>(
+                    "com.termux.RUN_COMMAND_PENDING_INTENT") ?: return service.component
                 starts++
                 val bundle = shell(service)
                 if (!dropReply(starts)) {
-                    val token = service.getParcelableExtra<PendingIntent>("com.termux.RUN_COMMAND_PENDING_INTENT")!!
                     TermuxResultReceiver().onReceive(this, Intent(shadowOf(token).savedIntent).putExtra("result", bundle))
                 }
                 return service.component
