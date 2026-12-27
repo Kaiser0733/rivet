@@ -44,7 +44,6 @@ internal data class PromptPreset(
         require((id.startsWith("builtin-") || id.startsWith("custom-")) && id.length <= 64)
         require(name.isNotBlank() && name.length <= 48 && description.length <= 150 &&
             (name + description).none { it.isISOControl() || it.category == CharCategory.FORMAT })
-        require(prefix.length + suffix.length <= UserPromptChoice.MAX_BYTES)
         UserPromptChoice.edited(UserPromptMode.Custom, text())
     }
 

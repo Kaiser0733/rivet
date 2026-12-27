@@ -18,9 +18,7 @@ internal data class UserPromptChoice(
     init {
         require((mode == UserPromptMode.Custom) == text.isNotEmpty())
         require(presetRevision == null || presetRevision.matches(Regex("[a-f0-9]{64}")))
-        require(text.length <= MAX_BYTES && '\u0000' !in text &&
-            StandardCharsets.UTF_8.newEncoder().canEncode(text) &&
-            text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
+        require('\u0000' !in text && StandardCharsets.UTF_8.newEncoder().canEncode(text))
     }
 
     // This is a local content key, not a grant. Do not log it or the personal text.
@@ -35,7 +33,6 @@ internal data class UserPromptChoice(
     override fun toString(): String = "UserPromptChoice(${mode.name})"
 
     companion object {
-        const val MAX_BYTES = 4096
         val Defaults = UserPromptChoice(UserPromptMode.Defaults)
         val Blank = UserPromptChoice(UserPromptMode.Blank)
 
