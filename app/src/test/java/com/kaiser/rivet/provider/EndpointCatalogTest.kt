@@ -63,7 +63,7 @@ class EndpointCatalogTest {
         assertNull(rate("2028-02-08T02:00:00Z"))
         val root = Json.parseToJsonElement("""{"usage":{"prompt_tokens":50,"prompt_cache_hit_tokens":40}}""").jsonObject
         assertEquals(40L, openAiUsage(root, billingScope = "deepseek")?.cacheReadTokens)
-        assertNull(openAiUsage(root)?.cacheReadTokens)
+        assertEquals(40L, openAiUsage(root)?.cacheReadTokens)
     }
 
     @Test fun routerReportedCostWinsOverItsRoutingEstimate() {

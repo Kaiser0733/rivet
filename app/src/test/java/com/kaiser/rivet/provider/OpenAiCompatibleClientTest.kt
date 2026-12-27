@@ -682,8 +682,24 @@ class OpenAiCompatibleClientTest {
         OpenAiCompatibleClient(config(), "key").streamAgent(
             AgentRequest("model", emptyList(), "", ReasoningLevel.Default, emptyList())) {}
         val customBody = server.takeRequest().body.readUtf8()
-        assertTrue(!customBody.contains("stream_options"))
+        assertTrue(customBody.contains("\"include_usage\":true"))
         assertTrue(!customBody.contains("max_completion_tokens"))
+    }
+
+    @Test fun customRouteRetriesOnceWithoutStreamOptionsWhenRejected() = runTest {
+        server.enqueue(MockResponse().setResponseCode(400)
+            .setBody("""{"error":{"message":"Unsupported parameter: stream_options"}}"""))
+        server.enqueue(MockResponse().setBody(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n" +
+                "data: [DONE]\n\n",
+        ).setHeader("Content-Type", "text/event-stream"))
+        val response = OpenAiCompatibleClient(config(), "key").streamAgent(
+            AgentRequest("test-model", emptyList(), "", ReasoningLevel.Default, emptyList())) {}
+        assertEquals("ok", response.text)
+        val first = server.takeRequest().body.readUtf8()
+        val second = server.takeRequest().body.readUtf8()
+        assertTrue(first.contains("\"include_usage\":true"))
+        assertFalse(second.contains("stream_options"))
     }
 
     // An endpoint can answer 200 and put the refusal inside the stream. That error has no
