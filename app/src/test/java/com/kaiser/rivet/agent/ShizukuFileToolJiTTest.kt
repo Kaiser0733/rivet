@@ -74,14 +74,17 @@ class ShizukuFileToolJiTTest {
         assertTrue(result.content, "\"bytes_written\":4" in result.content)
     }
 
-    @Test fun readsDecodeTextAndStayReadOnly() = runTest {
+    @Test fun readsDecodeTextAndStillAskForApproval() = runTest {
         val encoded = java.util.Base64.getEncoder().encodeToString("hello".toByteArray())
         val prepared = executor(files = {
             """{"ok":true,"path":"${it.path}","size":5,"offset":0,"bytes_read":5,"total_size":5,"truncated":false,"data":"$encoded"}"""
         }).prepare(call("shizuku_file", """{"action":"read","path":"/sdcard/a.txt"}"""))
-        assertNull(prepared.approval)
-        assertEquals(AgentToolEffect.ReadOnly, prepared.effect)
-        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Ask, prepared))
+        assertNotNull(prepared.approval)
+        assertTrue(prepared.approval!!.title.contains("Read", ignoreCase = true))
+        assertEquals(AgentToolEffect.ForegroundCommand, prepared.effect)
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.Ask, prepared))
+        assertEquals(ApprovalDecision.AskUser, ApprovalPolicy.decide(AutonomyMode.BasicYolo, prepared))
+        assertEquals(ApprovalDecision.AutoAuthorize, ApprovalPolicy.decide(AutonomyMode.Yolo, prepared))
         val result = prepared.execute()
         assertFalse(result.content, result.error)
         val body = Json.parseToJsonElement(result.content).jsonObject

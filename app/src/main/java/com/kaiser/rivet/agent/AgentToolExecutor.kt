@@ -958,7 +958,7 @@ class AgentToolExecutor(
             require((args.content?.toByteArray(Charsets.UTF_8)?.size ?: 0) <= 262_144)
         }
         if (shizukuFile == null || shellUserReady?.invoke() != true) return invalid(call, "shizuku_not_connected")
-        val readOnly = action in setOf("stat", "list", "read")
+        val reading = action in setOf("stat", "list", "read")
         val identity = shellIdentity?.invoke() ?: "adb_shell_uid_2000"
         val detail = buildString {
             append(action).append(' ').append(args.path)
@@ -966,11 +966,12 @@ class AgentToolExecutor(
             if (args.recursive) append("\nRecursive")
             append("\nShizuku: ").append(identity).append(" outside the project mirror. No Undo.")
         }
-        val approval = if (readOnly) null else AgentApprovalRequest(call, "Change device file", detail, dangerous = true)
+        val approval = AgentApprovalRequest(call, if (reading) "Read device files" else "Change device file",
+            detail, dangerous = !reading)
         return PreparedAgentTool(
             call,
             approval,
-            effect = if (readOnly) AgentToolEffect.ReadOnly else AgentToolEffect.ForegroundCommand,
+            effect = AgentToolEffect.ForegroundCommand,
             basicAutonomyRisk = BasicAutonomyRisk.Elevated,
             validateTarget = { shellUserReady?.invoke() == true },
         ) {
@@ -1581,7 +1582,7 @@ class AgentToolExecutor(
                         put("type", "string")
                         put("enum", JsonArray(listOf("stat", "list", "read", "write", "mkdir", "copy", "move", "delete").map(::JsonPrimitive)))
                     },
-                    "path" to path, "to" to string,
+                    path, "to" to string,
                     "content" to buildJsonObject { put("type", "string"); put("description", "UTF-8 content for write.") },
                     "offset" to nonNegativeInteger,
                     "max_bytes" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 262144) },
