@@ -39,7 +39,7 @@ class CoordinatorBudgetTest {
     @Test fun emptyCloudProjectLeavesAtLeastHalfOfASixteenThousandTokenWindowFree() {
         val assembled = request(config("test-model"))
         assertTrue(ContextBudget.estimateRequestTokens(assembled) < 8_000)
-        assertEquals(52, assembled.tools.size)
+        assertEquals(53, assembled.tools.size)
     }
 
     @Test fun emptyCloudProjectPinsTheDeepSeekIdFixture() {
@@ -60,7 +60,7 @@ class CoordinatorBudgetTest {
         }
         val reading = contextReadingForRequest(config, assembled)
 
-        assertEquals(52, assembled.tools.size)
+        assertEquals(53, assembled.tools.size)
         assertEquals(580, systemBytes)
         assertEquals(17_043, toolBytes)
         assertEquals(expectedModelBytes, model.encodeToByteArray().size)

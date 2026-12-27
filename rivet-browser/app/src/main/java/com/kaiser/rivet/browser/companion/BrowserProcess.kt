@@ -62,6 +62,7 @@ internal object BrowserProcess {
         control: BrowserControl,
         val surface: BrowserSurface
     ) : ComponentCallbacks2 {
+        private val appContext = context.applicationContext
         private val memory = context.getSystemService(ActivityManager::class.java)
         private val store = BrowserProfileStore(context.noBackupFilesDir)
         private var layout = store.read()
@@ -162,6 +163,7 @@ internal object BrowserProcess {
             if (stopped) return
             if (browser.chrome.owner == Owner.OFF) {
                 stopped = true
+                BrowserWarm.stop(appContext)
                 surface.shutdown()
                 return
             }

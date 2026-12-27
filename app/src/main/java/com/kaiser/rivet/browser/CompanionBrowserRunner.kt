@@ -36,6 +36,7 @@ internal class CompanionBrowserRunner(
     private val context: Context,
     private val link: CompanionDrivingLink,
     private val projectKey: String,
+    private val openWakeWindowMs: Long = OPEN_WAKE_WINDOW_MS,
 ) {
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
@@ -115,13 +116,16 @@ internal class CompanionBrowserRunner(
      * still be attaching when open arrives. Retry only the pre-navigation failure while it wakes.
      */
     private suspend fun openWithWake(args: org.json.JSONObject): org.json.JSONObject {
-        val deadline = System.currentTimeMillis() + OPEN_WAKE_WINDOW_MS
+        val deadline = System.currentTimeMillis() + openWakeWindowMs
         var woke = false
         while (true) {
             try {
                 return callLink("open", args, 35_000)
             } catch (e: BrowserFailure) {
-                if (e.code != "browser_load_failed" || System.currentTimeMillis() >= deadline) throw e
+                if (e.code != "browser_load_failed") throw e
+                if (System.currentTimeMillis() >= deadline) {
+                    throw BrowserFailure("browser_companion_timeout", BrowserLink.START_TIMEOUT.message)
+                }
                 if (!woke) {
                     if (!link.wake()) {
                         throw BrowserFailure("browser_companion_start_blocked", BrowserLink.START_BLOCKED.message)

@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <permission
         android:name="com.kaiser.rivet.browser.permission.BRIDGE"
@@ -43,5 +45,13 @@
             android:enabled="true"
             android:exported="true"
             android:permission="com.kaiser.rivet.browser.permission.BRIDGE" />
+        <service
+            android:name="com.kaiser.rivet.browser.companion.BrowserWarmService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the Rivet Browser session warm for agent browser tools." />
+        </service>
     </application>
 </manifest>

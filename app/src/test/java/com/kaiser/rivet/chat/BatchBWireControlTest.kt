@@ -163,7 +163,7 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         val menu = requests[i].getValue("tools").jsonArray
         val tools = menu.size
         val alarms = cloudRoute && i != 2
-        assertEquals(if (alarms) 56 else if (i == 2) 1 else 53, tools)
+        assertEquals(if (alarms) 57 else if (i == 2) 1 else 54, tools)
         // H changes the eligible tool prefix once. Verify every byte of the new suffix
         // independently before comparing all previously pinned fields and tool order.
         val originalMenu = if (!alarms) timed else {

@@ -3977,6 +3977,35 @@ class ChatViewModel internal constructor(
                             }
                         } else null,
                         shellUserReady = { shizuku?.blockReason == null },
+                        shellIdentity = { shizuku?.state?.value?.identityLabel() },
+                        shizukuFile = if (coordinator) { command ->
+                            val controller = shizuku
+                            if (controller == null || controller.blockReason != null) {
+                                throw com.kaiser.rivet.agent.AgentWorkspaceFailure(
+                                    controller?.blockReason ?: "shizuku_not_connected")
+                            }
+                            when (command.action) {
+                                "list" -> controller.fileList(command.path)
+                                "stat" -> controller.fileStat(command.path)
+                                "read" -> controller.fileRead(command.path, command.offset, command.maxBytes)
+                                "write" -> controller.fileWrite(command.path, command.offset,
+                                    command.content ?: ByteArray(0), command.append)
+                                "mkdir" -> controller.fileMkdir(command.path, command.recursive)
+                                "copy" -> controller.fileCopy(command.path, command.target ?: "",
+                                    command.recursive, command.overwrite)
+                                "move" -> controller.fileMove(command.path, command.target ?: "", command.overwrite)
+                                "delete" -> controller.fileDelete(command.path, command.recursive)
+                                else -> throw com.kaiser.rivet.agent.AgentWorkspaceFailure("device_file_invalid_arguments")
+                            }
+                        } else null,
+                        spawnShellUserProcess = if (coordinator) { command, cwd, readyWaitMs, readyPattern ->
+                            val controller = shizuku
+                            if (controller == null || controller.blockReason != null) {
+                                throw com.kaiser.rivet.agent.AgentWorkspaceFailure(
+                                    controller?.blockReason ?: "shizuku_not_connected")
+                            }
+                            runtime.spawnShellUserProcess(command, cwd, readyWaitMs, readyPattern, controller)
+                        } else null,
                         gitStatus = runtime::gitStatus,
                         gitDiff = runtime::gitDiff,
                         managedProcesses = managedProcesses,

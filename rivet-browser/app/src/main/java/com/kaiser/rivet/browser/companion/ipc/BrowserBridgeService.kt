@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
 import com.kaiser.rivet.browser.companion.BrowserProcess
+import com.kaiser.rivet.browser.companion.BrowserWarm
 import com.kaiser.rivet.browser.companion.CompanionAgentDriver
 import com.kaiser.rivet.browser.companion.control.BrowserControl
 import com.kaiser.rivet.browser.companion.control.Revocation
@@ -32,6 +33,7 @@ class BrowserBridgeService : Service() {
         val target = intent.component ?: return null
         if (target.packageName != BROWSER || target.className != BRIDGE) return null
         val pair = BrowserPeerIdentity.onDevice(this) ?: return null
+        BrowserWarm.start(this)
         val state = BrowserProcess.ensureState(this)
         return BrowserEndpoint(BrowserProcess.control,
             driverFactory = { channel -> BrowserProcess.makeDriver(channel, state) },

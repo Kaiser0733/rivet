@@ -83,7 +83,11 @@ internal class BrowserControl(val statusOnly: Boolean = false) {
     fun observe(value: BrowserPage?): Revocation? {
         // Agent loads change documents under the UI fence; only private pages or an explicit take end the lease.
         if (owner == Owner.AGENT) {
-            if (value != null) page = value
+            if (value != null) {
+                page = value
+                // Hand-back returns control to the page the agent reached, not the page where it started.
+                if (value.privacy == PageClass.PUBLIC) lastGrant?.page = value
+            }
             return if (value != null && value.privacy != PageClass.PUBLIC) revoke() else null
         }
         page = value

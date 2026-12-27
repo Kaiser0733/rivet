@@ -295,7 +295,7 @@ class CompanionControlTest(unittest.TestCase):
     def test_companion_stays_warm_with_a_foreground_service(self):
         service = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserWarmService.kt")
         self.assertIn("startForeground", service)
-        self.assertIn("FLAG_ONGOING_EVENT", service)
+        self.assertIn("setOngoing(true)", service)
         self.assertIn("SPECIAL_USE", service)
         activity = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserActivity.kt")
         self.assertIn("BrowserWarm.start(this)", activity)

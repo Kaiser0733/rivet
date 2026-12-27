@@ -1094,6 +1094,119 @@ class RuntimeController(
         return null
     }
 
+    internal suspend fun spawnShellUserProcess(
+        command: String,
+        cwd: String,
+        readyWaitMs: Long,
+        readyPattern: String?,
+        shell: ShizukuShellExecutor,
+    ): BackgroundLaunch {
+        if (command.isBlank() || '\u0000' in command ||
+            command.toByteArray(Charsets.UTF_8).size > 8_192) {
+            throw MirrorFailure("invalid_arguments")
+        }
+        if (readyWaitMs !in 0L..10_000L) throw MirrorFailure("invalid_arguments")
+        val pattern = readyPattern?.takeIf { it.isNotBlank() }
+        if (pattern != null && pattern.length > 256) throw MirrorFailure("invalid_arguments")
+        if (!ShellUserDirectory.validCwd(cwd)) throw MirrorFailure("invalid_arguments")
+        shell.blockReason?.let { throw ShizukuShellException(it) }
+        val identity = selection.currentIdentity() ?: throw MirrorFailure("workspace_unavailable")
+        val selected = selection.restore()?.first
+        @Suppress("DEPRECATION")
+        val sharedRoot = Environment.getExternalStorageDirectory()
+        val directory = ShellUserDirectory.resolve(cwd, selected?.let { shellProjectRoot(it.tree) }, sharedRoot)
+            ?: throw MirrorFailure("shizuku_cwd_unavailable")
+        val readings = governor.readings()
+        managedProcesses?.setActiveLimit(effectiveSlots(readings.thermalStatus))
+        commandGate(Long.MAX_VALUE, readings)?.let { throw MirrorFailure(it) }
+        val registry = managedProcesses ?: throw MirrorFailure("runtime_unavailable")
+        if (!registry.canStartBackground()) throw MirrorFailure("process_limit")
+        var job: Job? = null
+        val id = registry.registerBackground(command, identity, projectName()) {
+            job?.cancel(CancellationException("Stopped from Processes"))
+        } ?: throw MirrorFailure("process_limit")
+        try {
+            if (!registry.ensureForegroundService(app)) {
+                registry.finishBackground(id, ManagedProcessStatus.Failed, null)
+                throw MirrorFailure("foreground_service_unavailable")
+            }
+        } catch (e: ActionNoLongerAuthorized) {
+            registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+            throw e
+        } catch (e: CancellationException) {
+            registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+            throw e
+        }
+        val ring = ProcessLogRing().also { backgroundRings[id] = it }
+        val runningJob = backgroundScope.launch(actionDispatchContext(), start = CoroutineStart.LAZY) {
+            try {
+                registry.markBackgroundRunning(id)
+                val outcome = shell.run(command, directory.absolutePath, Int.MAX_VALUE.toLong() - 5_000L) { isStderr, bytes, count ->
+                    ring.append(isStderr, bytes, count)
+                    val output = ring.snapshot()
+                    registry.updateBackgroundOutput(id, output.stdout, output.stderr)
+                }
+                val output = ring.snapshot()
+                registry.updateBackgroundOutput(id, output.stdout, output.stderr)
+                registry.finishBackground(id,
+                    if (outcome.exitCode != 0 || outcome.timedOut) ManagedProcessStatus.Failed
+                    else ManagedProcessStatus.Completed,
+                    outcome.exitCode)
+            } catch (_: ActionNoLongerAuthorized) {
+                registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+            } catch (e: CancellationException) {
+                registry.finishBackground(id, ManagedProcessStatus.Stopped, null)
+                throw e
+            } catch (_: ShizukuShellException) {
+                registry.finishBackground(id, ManagedProcessStatus.Failed, null)
+            } catch (_: Exception) {
+                registry.finishBackground(id, ManagedProcessStatus.Failed, null)
+            } finally {
+                retainBackgroundOutput(id, ring)
+            }
+        }
+        job = runningJob
+        runningJob.start()
+        val deadline = System.currentTimeMillis() + readyWaitMs
+        var matched = false
+        while (System.currentTimeMillis() < deadline) {
+            val snap = ring.snapshot()
+            if (pattern == null || pattern in snap.stdout || pattern in snap.stderr) {
+                matched = pattern != null || snap.stdout.isNotEmpty() || snap.stderr.isNotEmpty()
+                if (matched) break
+            }
+            if (!runningJob.isActive) break
+            kotlinx.coroutines.delay(50)
+        }
+        val info = registry.info(id, identity)
+        val snap = ring.snapshot()
+        val status = when (info?.status) {
+            ManagedProcessStatus.Running, ManagedProcessStatus.Starting -> "running"
+            ManagedProcessStatus.Completed -> "completed"
+            ManagedProcessStatus.Stopped -> "stopped"
+            ManagedProcessStatus.Failed -> "failed"
+            else -> "running"
+        }
+        val stdout = snap.stdout.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS)
+        val stderr = snap.stderr.takeLast(ProcessLogRing.MAX_OUTPUT_CHARS)
+        val stdoutTruncated = snap.out.start > 0 || stdout.length < snap.stdout.length
+        val stderrTruncated = snap.err.start > 0 || stderr.length < snap.stderr.length
+        return BackgroundLaunch(
+            id, status,
+            stdout,
+            stderr,
+            snap.stderrPresent,
+            if (pattern != null) matched else null,
+            info?.exitCode,
+            stdoutTruncated = stdoutTruncated,
+            stderrTruncated = stderrTruncated,
+            stdoutEarliestByte = if (stdoutTruncated)
+                (snap.out.end - stdout.toByteArray(Charsets.UTF_8).size).coerceAtLeast(snap.out.start) else snap.out.start,
+            stderrEarliestByte = if (stderrTruncated)
+                (snap.err.end - stderr.toByteArray(Charsets.UTF_8).size).coerceAtLeast(snap.err.start) else snap.err.start,
+        )
+    }
+
     suspend fun spawnProcess(
         command: String,
         cwd: String,
