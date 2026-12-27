@@ -28,6 +28,47 @@ internal fun isAppCheckpointPath(path: String): Boolean =
     path == ".rivet/runs" || path.startsWith(".rivet/runs/") ||
         path == ".rivet/checkpoints" || path.startsWith(".rivet/checkpoints/")
 
+// Deliberately small: directory patterns only, no negation, no `**`. That covers
+// the generated trees (node_modules, build, dist, .gradle, target) that push a
+// project past the entry cap, without a parser subtle enough to skip real source.
+internal fun checkpointIgnorePatterns(lines: List<String>): List<String> = lines.mapNotNull { raw ->
+    val line = raw.trim()
+    if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) return@mapNotNull null
+    line.trimStart('/').trimEnd('/').takeUnless { it.isEmpty() || it.contains("**") }
+}
+
+internal fun isCheckpointIgnored(path: String, patterns: List<String>): Boolean {
+    if (patterns.isEmpty()) return false
+    val segments = path.split('/')
+    return patterns.any { pattern ->
+        val wanted = pattern.split('/')
+        // A one-part pattern matches a folder name at any depth, as Git does.
+        if (wanted.size == 1) segments.any { checkpointSegmentMatches(wanted[0], it) }
+        else segments.size >= wanted.size && wanted.indices.all {
+            checkpointSegmentMatches(wanted[it], segments[it])
+        }
+    }
+}
+
+private fun checkpointSegmentMatches(pattern: String, segment: String): Boolean {
+    if (pattern.isEmpty()) return false
+    if (!pattern.contains('*')) return pattern == segment
+    val regex = Regex(pattern.split('*').joinToString(".*") { Regex.escape(it) })
+    return regex.matches(segment)
+}
+
+/**
+ * Undo checkpoints exclude repository metadata, build output (both the worktree
+ * `build` tree and any nested generated build directory), runtime scratch and the
+ * app's own checkpoint journals. Rules only apply to directories, matching Git.
+ */
+internal fun isCheckpointExcludedPath(path: String, directory: Boolean, rules: List<String> = emptyList()): Boolean {
+    if (path.isEmpty()) return false
+    if (isVcsPath(path) || isRuntimeScratchPath(path) || isAppCheckpointPath(path)) return true
+    if (path.split('/').any { it == "build" }) return true
+    return directory && isCheckpointIgnored(path, rules)
+}
+
 @Serializable
 data class CheckpointRecord(
     val id: String,
@@ -103,9 +144,14 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
             val record = readRecord(location)
             if (record.complete) throw CheckpointFailure("checkpoint_closed")
             if (touched.isEmpty()) return@withContext
-            val after = record.after.orEmpty().filterKeys { !touched.coversCheckpointPath(it) } +
-                safCheckpointEntries(workspace, touched)
-            writeRecord(location, record.copy(after = after, scopedPaths = requireNotNull(record.scopedPaths) + touched))
+            val included = includedScope(workspace, touched)
+            if (included.isEmpty()) return@withContext
+            val after = record.after.orEmpty().filterKeys { !included.coversCheckpointPath(it) } +
+                safCheckpointEntries(workspace, included)
+            if (after.size > MAX_ENTRIES || after.values.sumOf { it.size } > MAX_CONTENT_BYTES) {
+                throw CheckpointFailure("checkpoint_limit")
+            }
+            writeRecord(location, record.copy(after = after, scopedPaths = requireNotNull(record.scopedPaths) + included))
         }
 
     internal suspend fun undoScope(record: CheckpointRecord, workspace: com.kaiser.rivet.workspace.SafWorkspace) =
@@ -139,8 +185,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
     private fun preparedEntries(base: MirrorCheckpointBase): Map<String, CheckpointEntry> {
         val ignored = ignoredDirectories(base.worktree)
         val entries = base.entries.filter { (path, entry) ->
-            val dir = if (entry.directory) path else path.substringBeforeLast('/', "")
-            path != GOAL_PATH && !isAppCheckpointPath(path) && !isIgnored(dir, ignored)
+            path != GOAL_PATH && !isCheckpointExcludedPath(path, entry.directory, ignored)
         }.toMutableMap()
         if (entries.keys.none { it.startsWith(".rivet/") }) entries.remove(".rivet")
         if (entries.size > MAX_ENTRIES || entries.values.sumOf { it.size } > MAX_CONTENT_BYTES) {
@@ -246,7 +291,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
         val ignored = ignoredDirectories(root)
         for (raw in touched) {
             val path = validateEntryRelativePath(raw)
-            if (isRuntimeScratchPath(path) || isAppCheckpointPath(path) || isVcsPath(path) || isIgnored(path, ignored) ||
+            if (isCheckpointExcludedPath(path, false, ignored) ||
                 ignoresGoalProgress && path == GOAL_PATH) continue
             val file = File(root, path)
             val parents = generateSequence(file.parentFile) { it.parentFile }.takeWhile { it != root }
@@ -416,56 +461,25 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
     // Deliberately small: directory patterns only, no negation, no `**`. That covers
     // the generated trees (node_modules, build, dist, .gradle, target) that push a
     // project past the entry cap, without a parser subtle enough to skip real source.
-    private fun ignoredDirectories(root: File): List<String> = ignorePatterns(
+    private fun ignoredDirectories(root: File): List<String> = checkpointIgnorePatterns(
         listOf(".rivetignore", ".gitignore").flatMap { name ->
             File(root, name).takeIf { it.isFile }?.readLines().orEmpty()
         },
     )
 
-    private fun ignorePatterns(lines: List<String>): List<String> = lines.mapNotNull { raw ->
-        val line = raw.trim()
-        if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) return@mapNotNull null
-        line.trimStart('/').trimEnd('/').takeUnless { it.isEmpty() || it.contains("**") }
-    }
-
     internal suspend fun includedScope(workspace: com.kaiser.rivet.workspace.SafWorkspace,
                                        paths: Set<String>): Set<String> {
         if (paths.isEmpty()) return paths
-        val rules = ignorePatterns(listOf(".rivetignore", ".gitignore").flatMap { name ->
-            val path = com.kaiser.rivet.workspace.WorkspacePath.parse(name)
-            val document = workspace.checkpointStat(path)
-            if (document == null || document.directory) emptyList()
-            else workspace.readProjectInstruction(path, 256 * 1024).lines()
-        })
+        val rules = checkpointIgnoreRules(workspace)
         val included = linkedSetOf<String>()
         for (path in paths) {
-            if (isRuntimeScratchPath(path) || isVcsPath(path) || isAppCheckpointPath(path) ||
-                isIgnored(path.substringBeforeLast('/', ""), rules)) continue
-            if (isIgnored(path, rules) &&
+            if (isCheckpointExcludedPath(path, false, emptyList())) continue
+            if (isCheckpointIgnored(path.substringBeforeLast('/', ""), rules)) continue
+            if (isCheckpointIgnored(path, rules) &&
                 workspace.checkpointStat(com.kaiser.rivet.workspace.WorkspacePath.parse(path))?.directory == true) continue
             included += path
         }
         return included
-    }
-
-    private fun isIgnored(path: String, patterns: List<String>): Boolean {
-        if (patterns.isEmpty()) return false
-        val segments = path.split('/')
-        return patterns.any { pattern ->
-            val wanted = pattern.split('/')
-            // A one-part pattern matches a folder name at any depth, as Git does.
-            if (wanted.size == 1) segments.any { segmentMatches(wanted[0], it) }
-            else segments.size >= wanted.size && wanted.indices.all {
-                segmentMatches(wanted[it], segments[it])
-            }
-        }
-    }
-
-    private fun segmentMatches(pattern: String, segment: String): Boolean {
-        if (pattern.isEmpty()) return false
-        if (!pattern.contains('*')) return pattern == segment
-        val regex = Regex(pattern.split('*').joinToString(".*") { Regex.escape(it) })
-        return regex.matches(segment)
     }
 
     private suspend fun scan(root: File, storeObjects: Boolean = false,
@@ -495,7 +509,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
                     }
                     if (dir != root.toPath()) {
                         val path = relative(root, dir)
-                        if (isRuntimeScratchPath(path) || isIgnored(path, ignored)) return FileVisitResult.SKIP_SUBTREE
+                        if (isCheckpointExcludedPath(path, true, ignored)) return FileVisitResult.SKIP_SUBTREE
                         // Defer `.rivet` until postVisitDirectory: when `.rivet` is created
                         // solely to hold skipped app state (`.rivet/runs`, `.rivet/checkpoints`),
                         // recording an empty `.rivet` directory poisons Undo after recordPost.
@@ -529,6 +543,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
                     }
                     val path = relative(root, file)
                     if (ignoresGoalProgress && path == GOAL_PATH) return FileVisitResult.CONTINUE
+                    if (isCheckpointExcludedPath(path, false, ignored)) return FileVisitResult.CONTINUE
                     bytes += attrs.size()
                     if (bytes > MAX_CONTENT_BYTES || entries.size >= MAX_ENTRIES) throw CheckpointFailure("checkpoint_limit")
                     val entry = index.fingerprintLocal(root, path, buffer, context::ensureActive)
@@ -556,7 +571,6 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
 
     private fun preserveIgnoredDirectories(current: File, stage: File, recordedPaths: Set<String>) {
         val ignored = ignoredDirectories(stage)
-        if (ignored.isEmpty()) return
         val currentRoot = current.toPath()
         Files.walkFileTree(currentRoot, object : SimpleFileVisitor<Path>() {
             override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
@@ -565,7 +579,7 @@ class TurnCheckpoint(private val storage: File, private val workspace: String) {
                 if (dir.fileName?.toString() == ".git") return FileVisitResult.SKIP_SUBTREE
                 val rel = relative(current, dir)
                 if (rel == ".rivet/runs" || rel == ".rivet/checkpoints") return FileVisitResult.SKIP_SUBTREE
-                if (isIgnored(rel, ignored)) {
+                if (isCheckpointExcludedPath(rel, true, ignored)) {
                     if (!recordedPaths.contains(rel)) {
                         copyTreePreservingRegularEntries(dir, File(stage, rel).toPath())
                     }

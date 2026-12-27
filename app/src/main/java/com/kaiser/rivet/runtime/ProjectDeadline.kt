@@ -1,11 +1,9 @@
 package com.kaiser.rivet.runtime
 
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -14,17 +12,19 @@ internal const val CHECKPOINT_TIMEOUT_MS = 120_000L
 
 internal class ProjectDeadlineExceeded : Exception("Project operation timed out")
 
-internal suspend fun <T> projectDeadline(millis: Long, work: suspend () -> T): T {
-    val io = CoroutineScope(currentCoroutineContext().minusKey(Job) + Dispatchers.IO)
-    val task = io.async { work() }
+internal suspend fun <T> projectDeadline(millis: Long, work: suspend () -> T): T = coroutineScope {
+    val task = async(Dispatchers.IO) { work() }
     try {
         val completed = withContext(Dispatchers.Default) {
             withTimeoutOrNull(millis) { Result.success(task.await()) }
         } ?: throw ProjectDeadlineExceeded()
-        return completed.getOrThrow()
+        completed.getOrThrow()
     } finally {
-        // SAF can block while handling cancellation too.
-        if (!task.isCompleted) CoroutineScope(Dispatchers.IO).launch { task.cancel() }
+        // SAF can block while handling cancellation too; wait for the cancelled
+        // work's own cleanup before returning so child processes are actually gone
+        // and the project lock is released.
+        task.cancel()
+        withContext(NonCancellable) { withTimeoutOrNull(3_000) { task.join() } }
     }
 }
 

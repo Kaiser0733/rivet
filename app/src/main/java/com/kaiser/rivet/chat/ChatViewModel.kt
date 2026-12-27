@@ -4730,10 +4730,15 @@ class ChatViewModel internal constructor(
                                 reasoningNow = ::liveReasoning,
                                 onToolLifecycle = { event ->
                                     if (runRegistry.isActive(owner) && !userCancelled) owner.update { state ->
-                                        val current = state.toolLifecycle.filterNot {
-                                            it.correlationKey == event.correlationKey
-                                        }
-                                        state.copy(toolLifecycle = (current + event).takeLast(MAX_LIVE_TOOL_EVENTS))
+                                        val merged = mergeToolLifecycle(state.toolLifecycle, event, MAX_LIVE_TOOL_EVENTS)
+                                        if (merged === state.toolLifecycle) return@update state
+                                        val stillActive = activeToolOperations(merged).isNotEmpty()
+                                        val terminal = event.stage in terminalToolStages
+                                        state.copy(
+                                            toolLifecycle = merged,
+                                            activity = if (terminal && !stillActive) "Working on it…" else state.activity,
+                                            commandRunning = if (terminal && !stillActive) false else state.commandRunning,
+                                        )
                                     }
                                 },
                                 onMessage = { message ->

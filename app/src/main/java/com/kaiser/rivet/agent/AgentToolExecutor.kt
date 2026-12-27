@@ -2,6 +2,7 @@ package com.kaiser.rivet.agent
 
 
 import com.kaiser.rivet.runtime.MirrorFailure
+import com.kaiser.rivet.runtime.ProjectDeadlineExceeded
 import com.kaiser.rivet.runtime.RuntimeCommandResult
 import com.kaiser.rivet.runtime.RepositoryDiff
 import com.kaiser.rivet.runtime.RepositoryStatus
@@ -477,11 +478,12 @@ class AgentToolExecutor(
                     val shell = com.kaiser.rivet.runtime.currentShell()
                     val reviewed = shell?.state
                     val cwd = if (shellUser) {
-                        require(ShellUserDirectory.validCwd(args.cwd.orEmpty()))
+                        val requestedCwd = if (args.cwd == ".") "" else args.cwd.orEmpty()
+                        require(ShellUserDirectory.validCwd(requestedCwd))
                         if (runShellUserCommand == null || shellUserReady?.invoke() != true) {
                             return invalid(call, "shizuku_not_connected")
                         }
-                        args.cwd.orEmpty()
+                        requestedCwd
                     } else {
                         val folder = when (args.cwd) {
                             null -> if (args.command.trim() == "rivet-reset") "" else reviewed?.cwd.orEmpty()
@@ -899,7 +901,10 @@ class AgentToolExecutor(
         failure(call, e.code, subject = e.path)
     } catch (e: DownloadFailure) {
         failure(call, e.code, e.statusCode)
-    } catch (_: Exception) {
+    } catch (e: ProjectDeadlineExceeded) {
+        failure(call, if (call.name == "termux_command") "termux_timeout" else "command_timeout")
+    } catch (e: Exception) {
+        runCatching { android.util.Log.w("RivetTools", "Tool failed", e) }
         failure(call, "workspace_error")
     }
 
@@ -991,6 +996,7 @@ class AgentToolExecutor(
             slice.matchedLines?.let { put("matched_lines", it) }
             result.outputId?.let { put("output_id", it) }
             result.outputWarning?.let { put("output_warning", it) }
+            result.undoWarning?.let { put("undo_warning", it) }
             result.processId?.let {
                 put("process_id", it)
                 put("status", "running_in_background")
@@ -1105,7 +1111,8 @@ class AgentToolExecutor(
     }
 
     private fun path(raw: String, root: Boolean = false): String {
-        val value = (workspace as? RoutedAgentWorkspace)?.grantAlias(raw) ?: raw
+        var value = (workspace as? RoutedAgentWorkspace)?.grantAlias(raw) ?: raw
+        if (root && (value == "." || value == "./")) value = ""
         if (value.isEmpty()) {
             if (root) return value
             throw InvalidPath()

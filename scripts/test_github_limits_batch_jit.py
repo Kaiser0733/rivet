@@ -174,8 +174,8 @@ class TermuxBridgeTest(unittest.TestCase):
         self.assertIn("TMPDIR", command)
         self.assertIn("bridgeWrapper", command)
         private = read("app/src/main/java/com/kaiser/rivet/runtime/TermuxPrivateCwd.kt")
-        self.assertIn("< /dev/null", private)
-        self.assertIn(".rivet-runs/", private)
+        self.assertIn("bridgeWrapper", private)
+        self.assertIn("runToken", private)
         bridge = read("app/src/main/java/com/kaiser/rivet/runtime/TermuxBridge.kt")
         self.assertIn("bridgeWrapper", bridge)
 
@@ -238,8 +238,9 @@ class LogosTest(unittest.TestCase):
             ("rivet-browser/app/src/main/res/drawable/browser_monochrome.xml", "108"),
         ):
             root = ET.fromstring(read(rel))
-            self.assertEqual(viewport, root.attrib.get("android:viewportWidth"), rel)
-            self.assertTrue(any(p.attrib.get("android:pathData") for p in root.iter()), rel)
+            android = "{http://schemas.android.com/apk/res/android}"
+            self.assertEqual(viewport, root.attrib.get(android + "viewportWidth"), rel)
+            self.assertTrue(any(p.attrib.get(android + "pathData") for p in root.iter()), rel)
         service = read("app/src/main/java/com/kaiser/rivet/runtime/PersistentProcessService.kt")
         self.assertIn("R.drawable.ic_rivet_notification", service)
         self.assertNotIn("setSmallIcon(R.drawable.ic_processes)", service)

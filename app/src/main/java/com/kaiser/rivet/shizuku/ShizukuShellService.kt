@@ -39,6 +39,7 @@ class ShizukuShellService @Keep constructor() : IShizukuShellService.Stub() {
         val process = try {
             ProcessBuilder("/system/bin/sh", "-c", command)
                 .directory(directory)
+                .apply { environment()["TMPDIR"] = "/data/local/tmp" }
                 .start()
         } catch (_: Exception) {
             return ShizukuShellResult(-1, false, false, "start")

@@ -11,7 +11,7 @@ internal class TermuxPrivateCwd private constructor(
 ) {
     // Resolve in the Termux UID. A missed lexical match is not proof a cwd
     // is private; run user code only after shell-side disjointness is established.
-    fun command(command: String, marker: String): String {
+    fun command(command: String, marker: String, runToken: String = marker): String {
         val privateBoundary = appData?.let {
             """
                 rivet_data=${'$'}(rivet_physical ${TermuxCommand.quote(it)}) || rivet_refuse
@@ -46,8 +46,7 @@ internal class TermuxPrivateCwd private constructor(
                 if rivet_below_inode "${'$'}PWD" "${'$'}rivet_project" ||
                     rivet_below_inode "${'$'}rivet_project" "${'$'}PWD"; then rivet_refuse; fi
             done
-            exec ${TermuxCommand.BASH} -c ${TermuxCommand.quote(command)}
-        """.trimIndent()
+        """.trimIndent() + "\n" + TermuxCommand.bridgeWrapper(command, runToken)
     }
 
     fun wasRefused(result: TermuxRunResult, marker: String) =

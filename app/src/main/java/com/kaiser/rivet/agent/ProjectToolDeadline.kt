@@ -76,7 +76,11 @@ internal suspend fun <T> AgentToolCall.withProjectDeadline(
     if (execution == AgentToolEffect.ForegroundCommand) {
         val requested = requestedTimeout()?.takeIf { it > 0 }
         if (name == "run_command" && currentCoroutineContext()[CommandWorktreeBudget] != null) return work()
-        val millis = if (name == "run_command") builtinCommandTimeout(requested) else foregroundCommandTimeout(requested)
+        val millis = when (name) {
+            "run_command" -> builtinCommandTimeout(requested)
+            "termux_command" -> foregroundCommandTimeout(requested) + 20_000L
+            else -> foregroundCommandTimeout(requested)
+        }
         return projectDeadline(millis, work)
     }
     if (name !in projectTools || currentCoroutineContext()[TurnRunContext] == null) return work()

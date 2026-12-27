@@ -31,9 +31,11 @@ import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -46,7 +48,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
-internal class TermuxBridge(context: Context, controller: RuntimeController? = null) {
+internal class TermuxBridge(context: Context, private val controller: RuntimeController? = null) {
     private val app = context.applicationContext
     private val runtime by lazy { controller ?: RuntimeController(app) }
 
@@ -279,13 +281,35 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
     private suspend fun execute(args: Arguments, location: Location, wrapper: String? = null): TermuxRunResult = withContext(Dispatchers.Main.immediate) {
         val fallback = location.files
         val returned = CompletableDeferred<TermuxRunResult>()
-        val id = UUID.randomUUID().toString()
+        val runToken = UUID.randomUUID().toString()
+        val id = runToken
         val action = app.packageName + ".TERMUX_RESULT." + id
         val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val callback = PendingIntent.getBroadcast(app, 0,
             Intent(app, TermuxResultReceiver::class.java).setAction(action)
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
             PendingIntent.FLAG_ONE_SHOT or mutable)
+        val registry = controller?.processRegistry
+        val runJob = Job()
+        val killRequested = AtomicBoolean(false)
+        fun requestKill() {
+            if (killRequested.compareAndSet(false, true)) {
+                runCatching { app.startForegroundService(killTermuxRun(runToken)) }
+            }
+        }
+        val workspaceIdentity = location.files?.workspace?.tree?.toString()
+            ?: location.copy?.workspace?.tree?.toString().orEmpty()
+        val projectLabel = location.root?.let { File(it).name }?.takeIf { it.isNotBlank() } ?: "Termux"
+        val processId = registry?.registerCommand(args.command, location.cwd, workspaceIdentity, projectLabel,
+            runJob, started = false)
+        runJob.invokeOnCompletion { cause ->
+            if (cause != null) {
+                requestKill()
+                returned.complete(TermuxRunResult(error = "interrupted"))
+            }
+        }
+        var killNeeded = false
+        var finished: TermuxRunResult? = null
         try {
             val privateCwd = location.privateCwd
             TermuxResultReceiver.register(action) { outcome ->
@@ -294,10 +318,13 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
                     TermuxRunResult(error = privateCwd.refusalCode)
                 } else result)
             }
-            val command = wrapper ?: fallback?.let {
-                TermuxCommand.inSharedDirectory(args.command, requireNotNull(location.root), location.cwd,
-                    it.absolute, it.token, OUTPUT_BYTES, location.sharedRoot, location.aliasCwd)
-            } ?: privateCwd?.command(args.command, id) ?: TermuxCommand.inTermuxOnlyDirectory(args.command, location.cwd)
+            val command = wrapper?.let { TermuxCommand.bridgeWrapper(it, runToken) }
+                ?: fallback?.let {
+                    TermuxCommand.inSharedDirectory(args.command, requireNotNull(location.root), location.cwd,
+                        it.absolute, it.token, OUTPUT_BYTES, location.sharedRoot, location.aliasCwd,
+                        runToken = runToken)
+                } ?: privateCwd?.command(args.command, id, runToken)
+                ?: TermuxCommand.inTermuxOnlyDirectory(args.command, location.cwd, runToken)
             // Enter cwd in the shell: a missing workdir must never send a project command to HOME.
             val spec = buildRunCommandIntent(args.command, "")
             val intent = Intent(spec.action).setClassName(TermuxCommand.PACKAGE, spec.service)
@@ -310,23 +337,88 @@ internal class TermuxBridge(context: Context, controller: RuntimeController? = n
             location.checkAccess()
             requireCurrentAction()
             markActionDispatched()
-            if (app.startForegroundService(intent) == null) return@withContext TermuxRunResult(error = "termux_missing")
-
-            if (fallback == null) {
-                withTimeoutOrNull(args.timeout) { returned.await() } ?: termuxTimeout()
+            if (app.startForegroundService(intent) == null) {
+                finished = TermuxRunResult(error = "termux_missing")
             } else {
-                TermuxFileWait(fallback.outputPath, fallback::completedResult, onReadOutcome = { outcome ->
-                    Log.d("RivetTermux", "Saved command output: $outcome")
-                }).await(returned, args.timeout)
+                processId?.let { registry?.markCommandRunning(it) }
+                finished = if (fallback == null) {
+                    val value = withTimeoutOrNull(args.timeout) { returned.await() }
+                    if (value == null) {
+                        killNeeded = true
+                        termuxTimeout()
+                    } else value
+                } else {
+                    val value = TermuxFileWait(fallback.outputPath, fallback::completedResult, onReadOutcome = { outcome ->
+                        Log.d("RivetTermux", "Saved command output: $outcome")
+                    }).await(returned, args.timeout)
+                    if (value.error == "termux_timeout") killNeeded = true
+                    value
+                }
             }
+        } catch (e: CancellationException) {
+            killNeeded = true
+            throw e
         } catch (_: SecurityException) {
-            TermuxRunResult(error = "termux_permission_required")
+            finished = TermuxRunResult(error = "termux_permission_required")
         } catch (_: IllegalStateException) {
-            TermuxRunResult(error = "termux_unavailable")
+            finished = TermuxRunResult(error = "termux_unavailable")
         } finally {
             callback.cancel()
             TermuxResultReceiver.unregister(action)
+            if (killNeeded) requestKill()
+            runJob.complete()
+            if (processId != null) {
+                val result = finished
+                if (result != null) {
+                    registry.finishCommand(processId, RuntimeCommandResult(
+                        exitCode = result.exitCode,
+                        stdout = result.stdout,
+                        stderr = result.stderr,
+                        timedOut = result.error == "termux_timeout",
+                        error = result.error,
+                        stderrPresent = result.stderr.isNotEmpty(),
+                        sync = "not_applicable",
+                    ))
+                } else {
+                    registry.failCommand(processId)
+                }
+            }
         }
+        finished ?: TermuxRunResult(error = "termux_unavailable")
+    }
+
+    private fun killTermuxRun(runToken: String): Intent {
+        val script = killScript(runToken)
+        val spec = buildRunCommandIntent(script, "")
+        return Intent(spec.action).setClassName(TermuxCommand.PACKAGE, spec.service)
+            .putExtra("com.termux.RUN_COMMAND_PATH", spec.path)
+            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf(spec.arguments.first(), script))
+            .putExtra("com.termux.RUN_COMMAND_WORKDIR", spec.cwd)
+            .putExtra("com.termux.RUN_COMMAND_BACKGROUND", spec.background)
+            .putExtra("com.termux.RUN_COMMAND_RUNNER", "app-shell")
+    }
+
+    private fun killScript(runToken: String): String {
+        val token = TermuxCommand.safeRunToken(runToken)
+        return """
+            rundir="${'$'}{HOME:-/tmp}/.rivet-runs/$token"
+            rivet_kill() {
+                local pid="${'$'}1" sig="${'$'}2" child
+                for child in ${'$'}(cat /proc/${'$'}pid/task/*/children 2>/dev/null); do rivet_kill "${'$'}child" "${'$'}sig"; done
+                kill -"${'$'}sig" "${'$'}pid" 2>/dev/null
+            }
+            for file in child.pid outer.pid; do
+                if [ -f "${'$'}rundir/${'$'}file" ]; then
+                    pid=${'$'}(cat "${'$'}rundir/${'$'}file" 2>/dev/null)
+                    case "${'$'}pid" in
+                        ''|*[!0-9]*) ;;
+                        *) rivet_kill "${'$'}pid" TERM; rivet_kill "${'$'}pid" KILL ;;
+                    esac
+                fi
+            done
+            rm -rf -- "${'$'}rundir" 2>/dev/null || true
+            true
+        """.trimIndent()
     }
 
     private class OutputFiles(

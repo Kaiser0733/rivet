@@ -8,6 +8,14 @@ import java.io.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+internal suspend fun checkpointIgnoreRules(workspace: SafWorkspace): List<String> =
+    checkpointIgnorePatterns(listOf(".rivetignore", ".gitignore").flatMap { name ->
+        val path = WorkspacePath.parse(name)
+        val document = workspace.checkpointStat(path)
+        if (document == null || document.directory) emptyList()
+        else workspace.readProjectInstruction(path, 256 * 1024).lines()
+    })
+
 internal suspend fun safCheckpointEntries(
     workspace: SafWorkspace,
     paths: Set<String>,
@@ -17,27 +25,36 @@ internal suspend fun safCheckpointEntries(
     val entries = mutableMapOf<String, CheckpointEntry>()
     val context = currentCoroutineContext()
     val buffer = ByteArray(64 * 1024)
+    val rules = checkpointIgnoreRules(workspace)
     var bytes = 0L
 
     suspend fun visit(entry: WorkspaceEntry) {
         context.ensureActive()
         val path = entry.path.value
         if (path in entries) return
+        if (isCheckpointExcludedPath(path, entry.directory, rules)) return
         if (entries.size >= 50_000) throw CheckpointFailure("checkpoint_limit")
         if (entry.directory) {
             entries[path] = CheckpointEntry(true)
             workspace.listDirectory(entry).forEach { visit(it) }
         } else {
-            if (entry.size?.let { it > 500L * 1024 * 1024 - bytes } == true) throw CheckpointFailure("checkpoint_limit")
             val target = backup?.takeIf { needsBackup(path) }?.let { File(it, path) }
+            if (target != null && entry.size?.let { it > 500L * 1024 * 1024 - bytes } == true) {
+                throw CheckpointFailure("checkpoint_limit")
+            }
             val data = if (target == null) workspace.fingerprint(entry, buffer) else {
                 target.parentFile?.mkdirs()
                 target.outputStream().use {
                     workspace.copyFileTo(entry.path, it, 500L * 1024 * 1024 - bytes)
                 }
             }
-            bytes += data.size
-            if (bytes > 500L * 1024 * 1024) throw CheckpointFailure("checkpoint_limit")
+            // Fingerprint-only entries (already covered by an earlier snapshot) are
+            // not copied into this backup, so their bytes must not spend the 500 MB
+            // checkpoint budget a second time.
+            if (target != null) {
+                bytes += data.size
+                if (bytes > 500L * 1024 * 1024) throw CheckpointFailure("checkpoint_limit")
+            }
             entries[path] = CheckpointEntry(false, data.size, data.sha256)
         }
     }

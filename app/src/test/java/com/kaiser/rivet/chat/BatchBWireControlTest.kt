@@ -154,7 +154,12 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         for (marker in listOf("review-diff", "diagnose-test-failure", "project-overview", "rivetpack")) {
             assertFalse("Unused $marker appeared on request $i", body.contains(marker))
         }
+        val streamedUsage = "\"stream_options\":{\"include_usage\":true}"
+        assertTrue("Custom route must request stream usage", streamedUsage in body)
+        // stream_options is a reviewed top-level field outside the cached prompt
+        // prefix; strip it before checking the previously pinned envelope and tools.
         val timed = body.replace(clock, "Current time: fixture.")
+            .replace(",$streamedUsage", "")
         val menu = requests[i].getValue("tools").jsonArray
         val tools = menu.size
         val alarms = cloudRoute && i != 2

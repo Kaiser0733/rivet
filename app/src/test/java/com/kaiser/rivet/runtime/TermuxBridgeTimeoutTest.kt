@@ -55,7 +55,7 @@ class TermuxBridgeTimeoutTest {
             assertEquals("true", wire["timed_out"]?.jsonPrimitive?.content)
             assertTrue("operation_id" !in wire)
             assertEquals(120_000L, testScheduler.currentTime)
-            assertEquals(1, starts.size)
+            assertEquals(2, starts.size)
 
             val command = AgentToolExecutor.definitions.single { it.name == "run_command" }
             val termux = TermuxBridge.definition

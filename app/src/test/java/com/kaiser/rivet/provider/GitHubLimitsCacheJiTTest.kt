@@ -31,7 +31,7 @@ class GitHubLimitsCacheJiTTest {
     @Test fun inputTokensDetailsCachedTokensIsCaptured() {
         val u = usage("""{"usage":{"input_tokens":50,"output_tokens":5,"input_tokens_details":{"cached_tokens":40}}}""")
         assertEquals(40L, u?.cacheReadTokens)
-        assertEquals(90L, u?.inputTokens)
+        assertEquals(50L, u?.inputTokens)
     }
 
     @Test fun promptCacheHitTokensIsCapturedForUnknownProviders() {

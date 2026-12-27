@@ -199,7 +199,10 @@ internal open class CommandProcess {
             } finally {
                 treeWatch.cancel()
                 outputPublisher?.cancel()
-                if (!exited.isCompleted) CommandNative.stop(pid, OsConstants.SIGKILL)
+                if (!exited.isCompleted) {
+                    CommandNative.stop(pid, OsConstants.SIGKILL)
+                    withContext(NonCancellable) { withTimeoutOrNull(3_000) { exited.await() } }
+                }
                 streams.forEach { it.close() }
                 readers.forEach { it.cancel() }
             }

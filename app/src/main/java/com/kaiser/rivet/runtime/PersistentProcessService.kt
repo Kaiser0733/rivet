@@ -167,7 +167,7 @@ class PersistentProcessService : Service() {
         }
         val stopLabel = if (turnActive && state.activeTurns == 1) "Stop" else "Stop all"
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_processes)
+            .setSmallIcon(R.drawable.ic_rivet_notification)
             .setContentTitle(state.runTitle?.takeIf { turnActive }?.let { "Rivet · $it" } ?: "Rivet")
             .setContentText(statusText)
             .setCategory(Notification.CATEGORY_SERVICE)
