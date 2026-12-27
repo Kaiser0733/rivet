@@ -281,5 +281,80 @@ class LogosTest(unittest.TestCase):
             self.assertEqual(artwork[key], digest, f"stale hash for {key}")
 
 
+class CompanionControlTest(unittest.TestCase):
+    def test_hand_control_stays_after_take_control_follows_agent_navigation(self):
+        control = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/control/BrowserControl.kt")
+        self.assertIn("class HandBack", read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/control/BrowserLease.kt"))
+        self.assertIn("var page: BrowserPage", read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/control/BrowserLease.kt"))
+        observe = control[control.index("fun observe("):control.index("fun currentPage(")]
+        self.assertIn("lastGrant?.page = value", observe)
+        test = read("rivet-browser/app/src/test/java/com/kaiser/rivet/browser/companion/control/BrowserHandBackJiTTest.kt")
+        self.assertIn("agentNavigationKeepsTakeControlHandBackForTheNewPage", test)
+        self.assertIn("userNavigationAfterTakeControlStillNeedsANewGrant", test)
+
+    def test_companion_stays_warm_with_a_foreground_service(self):
+        service = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserWarmService.kt")
+        self.assertIn("startForeground", service)
+        self.assertIn("FLAG_ONGOING_EVENT", service)
+        self.assertIn("SPECIAL_USE", service)
+        activity = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserActivity.kt")
+        self.assertIn("BrowserWarm.start(this)", activity)
+        process = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserProcess.kt")
+        self.assertIn("BrowserWarm.stop(", process)
+        manifest = read("rivet-browser/app/src/qualified/AndroidManifest.xml")
+        self.assertIn("android.permission.FOREGROUND_SERVICE", manifest)
+        self.assertIn("android.permission.FOREGROUND_SERVICE_SPECIAL_USE", manifest)
+        self.assertIn("com.kaiser.rivet.browser.companion.BrowserWarmService", manifest)
+        self.assertIn("foregroundServiceType=\"specialUse\"", manifest)
+
+    def test_companion_start_waits_retries_and_reports_honest_start_errors(self):
+        link = read("app/src/main/java/com/kaiser/rivet/browser/CompanionDrivingLink.kt")
+        self.assertIn("startupWindowMs", link)
+        self.assertIn("BrowserLink.START_TIMEOUT", link)
+        runner = read("app/src/main/java/com/kaiser/rivet/browser/CompanionBrowserRunner.kt")
+        wake = runner[runner.index("private suspend fun openWithWake"):runner.index("private suspend fun runScript")]
+        self.assertIn("browser_companion_timeout", wake)
+        self.assertIn("BrowserLink.START_TIMEOUT", wake)
+        tests = read("app/src/test/java/com/kaiser/rivet/browser/CompanionLifecycleJiTTest.kt")
+        self.assertIn("coldStartRetriesUntilTheCompanionConnects", tests)
+        self.assertIn("openThatNeverAttachesReportsStartFailure", tests)
+
+
+class ShizukuPowerTest(unittest.TestCase):
+    def test_bound_service_exposes_direct_file_operations(self):
+        aidl = read("app/src/main/aidl/com/kaiser/rivet/shizuku/IShizukuShellService.aidl")
+        for method in ("fileList", "fileStat", "fileRead", "fileWrite", "fileMkdir",
+                       "fileCopy", "fileMove", "fileDelete"):
+            self.assertIn(method, aidl)
+        service = read("app/src/main/java/com/kaiser/rivet/shizuku/ShizukuShellService.kt")
+        for method in ("override fun fileList", "override fun fileRead", "override fun fileWrite",
+                       "override fun fileCopy", "override fun fileMove", "override fun fileDelete"):
+            self.assertIn(method, service)
+        self.assertIn("protected_path", service)
+        self.assertNotIn("ProcessBuilder(\"/system/bin/rm", service)
+
+    def test_shizuku_allows_root_and_full_approval_gated_shell(self):
+        state = read("app/src/main/java/com/kaiser/rivet/shizuku/ShizukuState.kt")
+        self.assertIn("SHIZUKU_ROOT_UID", state)
+        self.assertIn("root", state.lower())
+        self.assertNotIn("not root", state.lower())
+        controller = read("app/src/main/java/com/kaiser/rivet/shizuku/ShizukuController.kt")
+        self.assertIn("SHIZUKU_ROOT_UID", controller)
+        self.assertIn("suspend fun fileList", controller)
+        executor = read("app/src/main/java/com/kaiser/rivet/agent/AgentToolExecutor.kt")
+        self.assertIn('"shizuku_file"', executor)
+        self.assertIn("shizukuFile", executor)
+        self.assertIn("spawnShellUserProcess", executor)
+        self.assertIn("if (shellUser) null else ApprovalPolicy.blockedCommandReason", executor)
+        errors = read("app/src/main/java/com/kaiser/rivet/agent/AgentToolError.kt")
+        self.assertIn("shizuku_file_failed", errors)
+        self.assertIn("device_file_permission_denied", errors)
+        view_model = read("app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt")
+        self.assertIn("shizukuFile =", view_model)
+        self.assertIn("spawnShellUserProcess =", view_model)
+        runtime = read("app/src/main/java/com/kaiser/rivet/runtime/RuntimeController.kt")
+        self.assertIn("spawnShellUserProcess", runtime)
+
+
 if __name__ == "__main__":
     unittest.main()
