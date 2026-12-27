@@ -37,7 +37,7 @@ class ManagedProcessesTest {
         assertTrue(first.isCancelled)
         assertFalse(second.isCancelled)
         assertFalse(processes.stop("stale-id"))
-        assertFalse(processes.stop(one))
+        assertTrue("a repeated stop agrees with the Stopping row", processes.stop(one))
         processes.failCommand(one)
         assertEquals(ManagedProcessStatus.Stopped, processes.processes.value.single { it.id == one }.status)
         assertEquals(ManagedProcessStatus.Running, processes.processes.value.single { it.id == two }.status)
@@ -239,6 +239,20 @@ class ManagedProcessesTest {
             action()
             AgentToolResult(call.id, call.name, "{}")
         }
+
+    @Test fun aStoppingCommandStaysStoppableUntilItsCleanupFinishes() {
+        val processes = ManagedProcesses()
+        val id = processes.registerCommand("rm -rf build", "", "tree", "Project", Job())!!
+        assertTrue(processes.stop(id))
+        assertEquals(ManagedProcessStatus.Stopping, processes.info(id, "tree")!!.status)
+        assertTrue(processes.activeForWorkspace("tree").any { it.id == id })
+        assertNotNull(processes.stopDescription(id, "tree"))
+        assertTrue("stop_process must not report no-longer-active for a listed row", processes.stop(id))
+        processes.failCommand(id, stoppedBeforeStart = true)
+        assertEquals(ManagedProcessStatus.Stopped, processes.info(id, "tree")!!.status)
+        assertFalse(processes.activeForWorkspace("tree").any { it.id == id })
+        assertFalse(processes.stop(id))
+    }
 
     @Test fun failedPersistentPreviewStopStillReleasesPersistentSlot() {
         val processes = ManagedProcesses()

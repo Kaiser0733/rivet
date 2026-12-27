@@ -159,15 +159,17 @@ class RunCheckpointGateTest {
     }
 
     @Test
-    fun aTurnCheckpointErrorBlocksBeforeTakingTheMutationLease() = runTest {
+    fun aTurnCheckpointErrorDegradesUndoWithoutBlockingTheMutation() = runTest {
         val backend = FakeCheckpointBackend().apply { throwOnBegin = StackOverflowError() }
         val lease = kotlinx.coroutines.sync.Mutex()
         val gate = RunCheckpointGate(backend, writeLease = lease)
         gate.beginTurn("ws-1", "run-1", "sess-1")
 
-        assertEquals("checkpoint_unavailable", gate.beforeMutation(call = call("c1")))
+        assertNull(gate.beforeMutation(call = call("c1")))
+        assertTrue(gate.undoDegraded)
+        gate.afterMutation(RunCheckpointGate.COORDINATOR, call("c1"), ok("c1"))
         assertFalse(lease.isLocked)
-        assertEquals(TurnCheckpointOutcome.None, gate.finishTurnCheckpoint())
+        assertEquals(TurnCheckpointOutcome.Broken, gate.finishTurnCheckpoint())
     }
 
     @Test
@@ -215,8 +217,10 @@ class RunCheckpointGateTest {
         // Untracked external edit changes the workspace without afterMutation updating post.
         backend.mirrorGeneration += 1
 
-        assertEquals("undo_conflict", gate.beforeMutation("worker-1", call("w1")))
+        assertNull(gate.beforeMutation("worker-1", call("w1")))
         assertTrue(gate.checkpointBroken)
+        assertTrue(gate.undoDegraded)
+        gate.afterMutation("worker-1", call("w1"), ok("w1"))
         assertEquals(TurnCheckpointOutcome.Broken, gate.finishTurnCheckpoint())
     }
 
@@ -245,7 +249,9 @@ class RunCheckpointGateTest {
         // write lease through afterMutation, so the next writer is not wedged.
         gate.beginTurn("ws-1", "run-1", "sess-2")
         backend.throwOnBegin = MirrorFailure("sync_required")
-        assertEquals("sync_required", gate.beforeMutation(RunCheckpointGate.COORDINATOR, call("c2")))
+        assertNull(gate.beforeMutation(RunCheckpointGate.COORDINATOR, call("c2")))
+        assertTrue(gate.undoDegraded)
+        gate.afterMutation(RunCheckpointGate.COORDINATOR, call("c2"), ok("c2"))
         backend.throwOnBegin = null
         assertNull(gate.beforeMutation("worker-1", call("w2")))
         gate.afterMutation("worker-1", call("w2"), ok("w2"))

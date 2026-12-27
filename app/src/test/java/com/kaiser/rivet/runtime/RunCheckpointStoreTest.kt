@@ -109,6 +109,23 @@ class RunCheckpointStoreTest {
         assertFalse(File(restore.stage, "addedDir").exists())
     }
 
+    @Test fun runCheckpointSkipsDirectoriesNamedInRivetignore() = runBlocking {
+        val project = temp.newFolder("ignored-run")
+        project.resolve("src").mkdirs()
+        project.resolve("src/main.kt").writeText("val a = 1\n")
+        project.resolve(".rivetignore").writeText(".clone-check/\n")
+        project.resolve(".clone-check/pkg").mkdirs()
+        project.resolve(".clone-check/pkg/big.js").writeText("generated\n")
+        val store = RunCheckpointStore(temp.newFolder("ignore-store"), "ws")
+        val id = store.begin(project, "run-ignore", 0, "Before edit")
+        project.resolve("src/main.kt").writeText("val a = 2\n")
+        assertTrue(store.finish(id, project))
+        val record = store.history().single()
+        assertTrue(record.before.keys.none { it.startsWith(".clone-check") })
+        assertTrue(record.after!!.keys.none { it.startsWith(".clone-check") })
+        assertTrue("src/main.kt" in record.before.keys)
+    }
+
     @Test fun gitCheckpointRestoresModifiedGitignoredFilesViaDeltaFallback() = runBlocking {
         val project = gitProject()
         project.resolve(".gitignore").writeText("*.secret\n")
