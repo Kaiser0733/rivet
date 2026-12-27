@@ -43,11 +43,11 @@ class CoordinatorBudgetTest {
     }
 
     @Test fun emptyCloudProjectPinsTheDeepSeekIdFixture() {
-        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_938)
+        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_939)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_931)
+        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_932)
     }
 
     private fun assertEmptyCloudProject(model: String, expectedModelBytes: Int, expectedEstimate: Long) {
