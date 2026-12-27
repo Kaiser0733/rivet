@@ -47,7 +47,6 @@ import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.storage.PromptPreset
 import com.kaiser.rivet.storage.PromptPresetSession
 import com.kaiser.rivet.storage.PromptPresetStore
-import com.kaiser.rivet.storage.UserPromptChoice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -242,7 +241,7 @@ private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, sa
             try { operation(); onDone() }
             catch (e: CancellationException) { throw e }
             catch (e: IllegalArgumentException) {
-                problem = e.message?.takeIf { it.endsWith('.') } ?: "Check the name and prompt length."
+                problem = e.message?.takeIf { it.endsWith('.') } ?: "Check the preset name and prompt."
             }
             catch (_: Exception) { problem = "Rivet couldn't update this preset." }
             finally { setSaving(false); delete = false }
@@ -258,7 +257,7 @@ private fun PresetEditor(original: PromptPreset?, library: PromptPresetStore, sa
             problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             OutlinedTextField(name, { if (it.length <= 48) name = it },
                 modifier = Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-            OutlinedTextField(prefix, { if (it.length <= UserPromptChoice.MAX_BYTES) prefix = it },
+            OutlinedTextField(prefix, { prefix = it },
                 modifier = Modifier.fillMaxWidth(), label = { Text("Prompt") }, minLines = 3, maxLines = 6)
             if (original != null) {
                 TextButton(onClick = { delete = true }, enabled = !saving) { Text("Delete preset") }

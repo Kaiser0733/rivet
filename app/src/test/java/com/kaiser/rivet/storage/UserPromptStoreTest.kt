@@ -40,15 +40,16 @@ class UserPromptStoreTest {
         assertEquals(false, reopened.selectPromptPreset(first, null))
     }
 
-    @Test fun editorKeepsExactTextAndRejectsUnsupportedOrOversizedInput() {
+    @Test fun editorKeepsExactTextAndRejectsUnsupportedInput() {
         assertEquals(UserPromptChoice.Blank, UserPromptChoice.edited(UserPromptMode.Custom, ""))
         val text = " use \nspaces 🙂  "
         assertEquals(text, UserPromptChoice.decode(
             UserPromptChoice.edited(UserPromptMode.Custom, text).encoded()).text)
-        for (bad in listOf("🙂".repeat(1025), "Bad \u0000", "\uD800")) {
+        for (bad in listOf("Bad \u0000", "\uD800")) {
             assertTrue(runCatching { UserPromptChoice.edited(UserPromptMode.Custom, bad) }.isFailure)
         }
-        assertEquals(4096, UserPromptChoice.edited(UserPromptMode.Custom, "🙂".repeat(1024))
-            .text.toByteArray(Charsets.UTF_8).size)
+        val long = (1..500).joinToString("\n") { "Persona line $it" }
+        assertEquals(long, UserPromptChoice.decode(
+            UserPromptChoice.edited(UserPromptMode.Custom, long).encoded()).text)
     }
 }
