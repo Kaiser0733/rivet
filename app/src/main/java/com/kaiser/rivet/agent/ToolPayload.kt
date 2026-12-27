@@ -37,7 +37,6 @@ internal object ToolPayload {
                 content = """{"error":"missing_read_payload","detail":"No read payload. Do not infer content or zero matches."}""")
         }
         val body = parsed ?: parseJsonObject(result.content)
-        if (body?.get("state") == JsonPrimitive("browser_user_driving")) return result
         val text = body?.get("text") as? JsonPrimitive
         if (text?.isString == true && text.content.isNotBlank()) return result
         return result.copy(error = true, content = AgentToolError.content("browser_empty"),

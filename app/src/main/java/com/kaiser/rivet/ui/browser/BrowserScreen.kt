@@ -100,7 +100,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaiser.rivet.R
-import com.kaiser.rivet.browser.BrowserDriving
 import com.kaiser.rivet.browser.BrowserFailure
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserUrlPolicy
@@ -257,17 +256,6 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                                 Button(onClick = { session.confirmDownload() }) { Text("Download") }
                                 TextButton(onClick = { session.dismissDownload() }) { Text("Cancel") }
                             }
-                        }
-                    }
-                }
-                if (com.kaiser.rivet.browser.BrowserDrivingPolicy.bannerVisible(
-                        state.agentRunActive, state.agentVisualActive, state.driving)) {
-                    BrowserNotice(MaterialTheme.colorScheme.primaryContainer) {
-                        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text("You're driving. Rivet is paused.", Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { session.handBack() }) { Text("Hand back") }
                         }
                     }
                 }
@@ -558,14 +546,6 @@ private fun BrowserOptions(state: BrowserUiState, session: BrowserSession, onBac
             RivetPageHeader("Page options", onBack)
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
                 TextButton(onClick = { memoryPage = true }) { Text("Browser memory") }
-                TextButton(onClick = {
-                    val changed = if (state.driving == BrowserDriving.Agent) {
-                        session.takeControl()
-                    } else {
-                        session.handBack()
-                    }
-                    if (changed) onBack()
-                }) { Text(if (state.driving == BrowserDriving.Agent) "Take control" else "Hand back") }
                 state.notice?.let { reason ->
                     Text(reason, Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.bodySmall,

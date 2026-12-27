@@ -1,6 +1,5 @@
 package com.kaiser.rivet.agent
 
-import com.kaiser.rivet.browser.BrowserDriving
 import com.kaiser.rivet.browser.BrowserEvalPolicy
 import com.kaiser.rivet.browser.BrowserUiState
 import com.kaiser.rivet.runtime.ManagedProcessInfo
@@ -128,7 +127,7 @@ internal object RuntimeSnapshot {
             .flatMap { currentTurn.receiptsForCallsAt(it).values.toList().asReversed().asSequence() }
         val page = browser?.takeIf { state ->
             state.agentRunActive && state.watchSessionId == session && state.pageReady && !state.teardownRequested &&
-                state.driving == BrowserDriving.Agent && state.error == null && state.chatBrowserError == null &&
+                state.error == null && state.chatBrowserError == null &&
                 state.modal == null && state.chatPage?.url == state.url
         }
         val receipt = if (page == null) null else results.firstOrNull { it.name.startsWith("browser_") }
@@ -136,7 +135,7 @@ internal object RuntimeSnapshot {
             ?.let { runCatching { Json.parseToJsonElement(it.content).jsonObject }.getOrNull() }
         val origin = page?.takeIf {
             data != null && data["url"] == JsonPrimitive(it.url) && data["output_pruned"] == null &&
-                data["payload_notice"] == null && data["state"] != JsonPrimitive("browser_user_driving")
+                data["payload_notice"] == null
         }?.let { BrowserEvalPolicy.originOf(it.url)?.takeIf { origin -> origin.length <= 96 } }
         val text = data?.get("text") as? JsonPrimitive
         val evidence = when {

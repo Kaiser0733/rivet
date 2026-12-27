@@ -109,7 +109,7 @@ class BrowserWindowTest {
         state.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
         assertNull(fake.active)
         assertEquals(1, stopped)
-        assertEquals(BrowserControl.Owner.OFF, browser.chrome.owner)
+        assertFalse(browser.manual)
         assertEquals(1, fake.requests.size)
     }
 

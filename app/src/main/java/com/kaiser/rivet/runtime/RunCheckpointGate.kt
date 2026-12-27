@@ -354,12 +354,9 @@ class RunCheckpointGate(
                 }
             }
             if (checkpointBroken) {
-                val refresh = boundaryRefreshPending
-                boundaryRefreshPending = false
-                writeLease.unlock()
-                locked = false
-                if (refresh) notifyBoundaryChanged()
-                return "checkpoint_unavailable"
+                undoDegraded = true
+                bypassedCalls += call.id
+                return null
             }
             val startingCheckpoint = turnCheckpointId == null
             try {
@@ -396,27 +393,16 @@ class RunCheckpointGate(
             } catch (e: CancellationException) {
                 throw e
             } catch (failure: Throwable) {
-                val code = when (failure) {
-                    is CheckpointFailure -> failure.code
-                    is MirrorFailure -> failure.code
-                    is com.kaiser.rivet.workspace.WorkspaceFailure -> failure.reason.name.lowercase()
-                    else -> "checkpoint_unavailable"
-                }
-                if (code == "checkpoint_limit") {
-                    // Limits degrade Undo only: the tool still runs and the lease is
-                    // released by afterMutation using the bypassed call id.
-                    undoDegraded = true
-                    bypassedCalls += call.id
-                    return null
-                }
-                writeLease.unlock()
-                locked = false
-                return code
+                // Checkpoint trouble degrades Undo only. The tool still runs and the
+                // lease is released through afterMutation using the bypassed call id.
+                undoDegraded = true
+                bypassedCalls += call.id
+                return null
             }
             if (checkpointBroken) {
-                writeLease.unlock()
-                locked = false
-                return "undo_conflict"
+                undoDegraded = true
+                bypassedCalls += call.id
+                return null
             }
 
             val currentCheckpointId = turnCheckpointId
@@ -472,6 +458,8 @@ class RunCheckpointGate(
     internal fun canUndoDelete(path: String): Boolean =
         !checkpointBroken && !undoDegraded && turnBeforeManifest?.containsKey(path) == true
 
+    fun degradeUndo() { undoDegraded = true }
+
     internal fun commandCheckpointId(): String? = turnCheckpointId.takeIf { backend.usesScopedCheckpoints }
 
     suspend fun afterMutation(writer: String = COORDINATOR, call: AgentToolCall, result: AgentToolResult?) {
@@ -499,10 +487,8 @@ class RunCheckpointGate(
                         optionalCheckpoint { backend.markCheckpointDesynced(ws, id) }
                     }
                     throw e
-                } catch (failure: Throwable) {
-                    val limit = (failure as? CheckpointFailure)?.code == "checkpoint_limit" ||
-                        (failure as? MirrorFailure)?.code == "checkpoint_limit"
-                    if (limit) undoDegraded = true else checkpointBroken = true
+                } catch (_: Throwable) {
+                    undoDegraded = true
                     postFailed = true
                 }
             }

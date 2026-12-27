@@ -21,10 +21,7 @@ internal object UserCapture {
     )
 
     fun allowed(browser: ManualBrowser, text: String): Boolean {
-        val state = browser.chrome
-        if (!browser.foreground || !browser.manual || browser.loading || state.paused || state.checkResult) {
-            return false
-        }
+        if (!browser.foreground || !browser.manual || browser.loading) return false
         val address = browser.address
         if (address == null) {
             return browser.live == null && browser.origin == null && text.isEmpty() &&

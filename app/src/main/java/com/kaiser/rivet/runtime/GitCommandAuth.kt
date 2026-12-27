@@ -36,3 +36,27 @@ internal object GitCommandAuth {
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 }
+
+/** Repairs a helper path saved by `gh auth setup-git` when an app update moves native libs. */
+internal object GitCredentialHelper {
+    private val helper = Regex(
+        """^([^\n]*?helper[ \t]*=[ \t]*!["']?)([^"'\s]*librivet_gh\.so)(["']?.*)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun refresh(home: File, gh: File?): Boolean {
+        if (gh == null || !gh.exists()) return false
+        val file = File(home, ".gitconfig")
+        if (!file.isFile) return false
+        val original = runCatching { file.readText() }.getOrNull() ?: return false
+        var changed = false
+        val lines = original.split("\n").map { line ->
+            val match = helper.matchEntire(line) ?: return@map line
+            if (match.groupValues[2] == gh.absolutePath) return@map line
+            changed = true
+            match.groupValues[1] + gh.absolutePath + match.groupValues[3]
+        }
+        if (!changed) return false
+        return runCatching { file.writeText(lines.joinToString("\n")); true }.getOrDefault(false)
+    }
+}

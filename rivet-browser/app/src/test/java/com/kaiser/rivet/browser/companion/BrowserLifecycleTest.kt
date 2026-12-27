@@ -2,13 +2,12 @@ package com.kaiser.rivet.browser.companion
 
 import com.kaiser.rivet.browser.companion.control.BrowserControl
 import com.kaiser.rivet.browser.companion.control.BrowserPage
-import com.kaiser.rivet.browser.companion.control.BrowserTask
 import com.kaiser.rivet.browser.companion.control.PageClass
+import com.kaiser.rivet.browser.companion.engine.BrowserDocument
 import com.kaiser.rivet.browser.companion.engine.BrowserIdleController
 import com.kaiser.rivet.browser.companion.engine.BrowserProfileStore
 import com.kaiser.rivet.browser.companion.engine.InertPort
 import com.kaiser.rivet.browser.companion.engine.Navigation.History
-import com.kaiser.rivet.browser.ipc.BrowserWire.State
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -25,9 +24,10 @@ class BrowserLifecycleTest {
     private var clock = 0L
     private val port = InertPort()
     private val control = BrowserControl()
-    private val browser = ManualBrowser(control, port, idle = BrowserIdleController { clock })
-    private val channel = UUID.randomUUID()
-    private val task = BrowserTask(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
+    private val browser = ManualBrowser(control, port, idle = BrowserIdleController { clock }).apply {
+        var shutdowns = 0
+        onShutdown = { shutdowns++ }
+    }
     private val site = BrowserAddressPolicy.commit("fixture.example")!!
 
     private fun load(): BrowserPage {
@@ -37,26 +37,9 @@ class BrowserLifecycleTest {
         return page
     }
 
-    @Test fun staleOrUncertainLeasesCannotExtendIdleOrHandBack() {
-        control.hold(false)
-        assertTrue(control.attach(channel))
-        val page = load()
-        val lease = control.fullSnapshot(control.offer(channel, task, page)!!, page)!!
-        browser.activity(false)
-        assertNull(browser.remaining())
-        assertTrue(browser.requestIdle(lease, 10))
-        browser.take()
-        assertFalse(browser.requestIdle(lease, 20))
-        port.barriers.single().invoke()
-        assertEquals(600_000L, browser.remaining())
-        control.hold(true)
-        browser.handBack()
-        assertTrue(port.snapshots.isEmpty())
-        assertFalse(browser.history(History.RELOAD))
-        assertEquals(State.CHECK_RESULT, control.state())
-    }
-
     @Test fun activeWorkPreventsShutdownAndTheLastIdleTickNeedsALocalFence() {
+        var shutdowns = 0
+        browser.onShutdown = { shutdowns++ }
         browser.go(site.address)
         browser.activity(false)
         assertNull(browser.remaining())
@@ -71,10 +54,38 @@ class BrowserLifecycleTest {
         assertNotNull(port.active)
         port.barriers.single().invoke()
         assertNull(port.active)
-        assertEquals(BrowserControl.Owner.OFF, browser.chrome.owner)
+        assertEquals(1, shutdowns)
         browser.activity(true)
-        assertEquals(1, port.opened)
-        assertEquals(1, port.requests.size)
+    }
+
+    @Test fun anAgentCommandKeepsTheBrowserAlivePastTheIdleDeadline() {
+        load()
+        var shutdowns = 0
+        browser.onShutdown = { shutdowns++ }
+        browser.agentWorking(true)
+        browser.activity(false)
+        assertNull(browser.remaining())
+        clock += 1_000_000
+        browser.checkIdle()
+        assertTrue(port.barriers.isEmpty())
+        assertEquals(0, shutdowns)
+        browser.agentWorking(false)
+        assertEquals(300_000L, browser.remaining())
+    }
+
+    @Test fun foregroundEntryCancelsAnIdleShutdownBeforeItsFenceRuns() {
+        load()
+        var shutdowns = 0
+        browser.onShutdown = { shutdowns++ }
+        browser.activity(false)
+        assertEquals(300_000L, browser.remaining())
+        clock += 300_000
+        browser.checkIdle()
+        browser.activity(true)
+        port.barriers.single().invoke()
+        assertEquals(0, shutdowns)
+        assertNotNull(port.active)
+        assertTrue(browser.manual)
     }
 
     @Test fun aNewControllerRepairsOnlyTheSlotLayoutAndCannotReplayPriorNavigation() {
@@ -93,24 +104,33 @@ class BrowserLifecycleTest {
         assertEquals(1, port.requests.size)
     }
 
-    @Test fun changedSiteCannotResumeTheOldConsentOrExportAnotherTabsView() {
-        control.hold(false)
-        assertTrue(control.attach(channel))
+    @Test fun userAndAgentNavigationShareTheLiveTabAndLatestActionWins() {
+        load()
+        browser.agentGo("https://agent.example/")
+        assertEquals(2, port.requests.size)
+        val doc = BrowserDocument(browser, checkNotNull(port.active))
+        doc.begin(port.load)
+        doc.start()
+        assertTrue(doc.location("https://agent.example/"))
+        doc.stop(true)
+        assertEquals("https://agent.example", browser.origin)
+        browser.go("https://user.example/")
+        assertEquals(3, port.requests.size)
+        assertEquals((port.requests.last() as com.kaiser.rivet.browser.companion.engine.Navigation.Go)
+            .target.address, "https://user.example/")
+    }
+
+    @Test fun privatePageClearsHistoryAndAgentAccessUntilAPublicPageSettles() {
+        control.attach(UUID.randomUUID())
         val page = load()
-        control.fullSnapshot(control.offer(channel, task, page)!!, page)
-        browser.take()
-        port.barriers.single().invoke()
-        browser.go(site.address)
-        browser.settled(port.load, page.copy(scope = UUID.randomUUID()), site, emptySet())
-        assertFalse(browser.chrome.canResume)
-        browser.handBack()
-        assertTrue(port.snapshots.isEmpty())
-        browser.add()
-        browser.go(site.address)
-        browser.settled(port.load, page, site, History.entries.toSet())
+        browser.go("accounts.example")
+        val auth = page.copy(document = UUID.randomUUID(), revision = 2L, privacy = PageClass.AUTH)
+        browser.settled(port.load, auth, BrowserAddressPolicy.web("https://accounts.example/"), History.entries.toSet())
+        assertEquals(ManualBrowser.Notice.PRIVATE, browser.notice)
+        assertEquals(com.kaiser.rivet.browser.ipc.BrowserWire.State.PRIVATE, control.state())
         assertNull(browser.origin)
         assertFalse(browser.history(History.BACK))
-        assertEquals(State.PRIVATE, control.state())
+        assertFalse(browser.agentHistory(History.RELOAD))
     }
 
     @Test fun failedActionOrUnverifiedHistoryNeverFallsBackToSearchOrRetransmit() {

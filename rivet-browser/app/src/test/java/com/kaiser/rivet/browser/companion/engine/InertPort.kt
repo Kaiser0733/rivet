@@ -1,7 +1,5 @@
 package com.kaiser.rivet.browser.companion.engine
 
-import com.kaiser.rivet.browser.companion.control.BrowserPage
-
 internal class InertPort : ManualBrowserPort {
     override val available = true
     var active: TabVisit? = null
@@ -12,7 +10,6 @@ internal class InertPort : ManualBrowserPort {
     val requests = mutableListOf<Navigation>()
     lateinit var load: Load
     val barriers = mutableListOf<() -> Unit>()
-    val snapshots = mutableListOf<(BrowserPage?) -> Unit>()
 
     override fun openBlank(visit: TabVisit): Boolean {
         check(active == null)
@@ -38,10 +35,5 @@ internal class InertPort : ManualBrowserPort {
 
     override fun drainInput(completed: () -> Unit) {
         barriers.add(completed)
-    }
-
-    override fun freshPublicView(visit: TabVisit, completed: (BrowserPage?) -> Unit) {
-        check(visit === active)
-        snapshots.add(completed)
     }
 }

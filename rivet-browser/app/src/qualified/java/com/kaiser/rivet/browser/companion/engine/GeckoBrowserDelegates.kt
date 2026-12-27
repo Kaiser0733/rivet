@@ -38,10 +38,9 @@ internal class GeckoBrowserDelegates(
     private val valid get() = !disposed && current() && browser.live === visit
     private val human get() = valid && browser.manual
     private val driving get() = valid && browser.sessionActive
-    private val canDrive get() = human || browser.agentDriving
+    private val canDrive get() = human || browser.agentAvailable
     private val timeout = Runnable {
-        if (browser.manual && document.pending) browser.cancelLoad()
-        else if (browser.agentDriving && document.pending) browser.agentCancelLoad()
+        if (document.pending) browser.cancelLoad()
     }
     private var audio: GeckoResult<Int>? = null
     private val deny = Runnable { dismissPermission() }

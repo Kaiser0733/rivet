@@ -29,7 +29,7 @@ object BrowserFormSafety {
 
     fun refusal(field: BrowserFormField): String? =
         if (isSensitive(field)) {
-            "Rivet will not type into a password, one-time-code, or payment field. Use the page in your browser or take over and type it yourself."
+            "Rivet will not type into a password, one-time-code, or payment field. Use the page in your browser and type it yourself."
         } else null
 
     fun capturable(fields: List<BrowserFormField>): List<BrowserFormField> =

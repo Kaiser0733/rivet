@@ -29,7 +29,6 @@ internal data class RecoveryPage(
     val url: String,
     val run: Long?,
     val chat: String?,
-    val driving: BrowserDriving,
     val epoch: Long,
 )
 

@@ -1,7 +1,6 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.browser.BrowserChatPage
-import com.kaiser.rivet.browser.BrowserDriving
 import com.kaiser.rivet.browser.BrowserUiState
 import java.time.Instant
 import org.junit.Assert.*
@@ -26,7 +25,7 @@ class HContextCardJiTTest {
         assertTrue(read, "account: unknown" in read && "quota: unknown" in read)
         assertTrue(read, "run/version, queue age, step, GPU jobs: unknown." in read)
         listOf("personal", "90", "99", "private", "claimed", "/user/job").forEach { assertFalse(it in read) }
-        for (other in listOf(page.copy(driving = BrowserDriving.User), page.copy(watchSessionId = "elsewhere"),
+        for (other in listOf(page.copy(watchSessionId = "elsewhere"),
             page.copy(error = "stopped"), page.copy(teardownRequested = true), page.copy(pageReady = false))) {
             assertFalse("page text read" in card(rows(), other))
         }

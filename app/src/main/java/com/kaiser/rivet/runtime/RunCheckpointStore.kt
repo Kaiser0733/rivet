@@ -155,8 +155,9 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         sequence: Int,
         summary: String,
     ): RunCheckpointInfo? {
-        val before = base.entries.filterKeys { path ->
-            !isAppCheckpointPath(path) && !ignored(base.worktree, path)
+        val rules = ignoreRules(base.worktree)
+        val before = base.entries.filter { (path, entry) ->
+            !isAppCheckpointPath(path) && !ignored(path, entry.directory, rules)
         }
         val files = before.filterValues { !it.directory }
         if (files.values.distinctBy { it.sha256 }.sumOf { it.size } > maxBytes) return null
@@ -405,6 +406,7 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         val entries = linkedMapOf<String, CheckpointEntry>()
         var bytes = 0L
         val seen = mutableSetOf<String>()
+        val rules = ignoreRules(root)
         if (!root.isDirectory) return entries
         (if (storeObjects) objects.Capture() else null).use { capture ->
             Files.walkFileTree(root.toPath(), object : SimpleFileVisitor<Path>() {
@@ -413,7 +415,7 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
                     val path = relative(root, dir)
                     if (isRuntimeScratchPath(path) || path == ".git" || path == ".rivet/runs" ||
                         path == ".rivet/checkpoints" ||
-                        (path.isNotEmpty() && ignored(root, path))) return FileVisitResult.SKIP_SUBTREE
+                        (path.isNotEmpty() && ignored(path, true, rules))) return FileVisitResult.SKIP_SUBTREE
                     if (path.isNotEmpty()) entries[path] = CheckpointEntry(true)
                     return FileVisitResult.CONTINUE
                 }
@@ -421,7 +423,7 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
                     context.ensureActive()
                     if (!attrs.isRegularFile || Files.isSymbolicLink(file)) return FileVisitResult.CONTINUE
                     val path = relative(root, file)
-                    if (ignored(root, path)) return FileVisitResult.CONTINUE
+                    if (ignored(path, false, rules)) return FileVisitResult.CONTINUE
                     val entry = index.fingerprintLocal(root, path, buffer, context::ensureActive)
                     if (capture != null) {
                         if (seen.add(requireNotNull(entry.sha256))) bytes += entry.size
@@ -438,10 +440,22 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         return entries
     }
 
-    private fun ignored(root: File, path: String): Boolean {
-        val first = path.substringBefore('/')
-        val ignored = listOf("build", "node_modules", ".gradle", "dist", "target", "__pycache__")
-        return first in ignored
+    private fun ignoreRules(root: File): List<String> = checkpointIgnorePatterns(
+        listOf(".rivetignore", ".gitignore").flatMap { name ->
+            val file = File(root, name)
+            if (file.isFile) runCatching { file.readLines() }.getOrDefault(emptyList()) else emptyList()
+        },
+    )
+
+    private fun ignored(path: String, directory: Boolean, rules: List<String>): Boolean {
+        if (path.substringBefore('/') in ALWAYS_IGNORED) return true
+        if (directory && isCheckpointIgnored(path, rules)) return true
+        var slash = path.indexOf('/')
+        while (slash > 0) {
+            if (isCheckpointIgnored(path.substring(0, slash), rules)) return true
+            slash = path.indexOf('/', slash + 1)
+        }
+        return false
     }
 
     private fun changedPaths(before: Map<String, CheckpointEntry>, after: Map<String, CheckpointEntry>): List<String> =
@@ -488,6 +502,7 @@ class RunCheckpointStore(private val root: File, private val workspace: String,
         "refs/rivet/checkpoints/${runId.filter { it.isLetterOrDigit() || it == '-' }}/$sequence"
 
     companion object {
+        private val ALWAYS_IGNORED = setOf("build", "node_modules", ".gradle", "dist", "target", "__pycache__")
         private fun sha256(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
     }

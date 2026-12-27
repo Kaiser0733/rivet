@@ -131,7 +131,6 @@ data class BrowserUiState(
     val domains: List<BrowserVisit> = emptyList(),
     val windows: List<BrowserWindowSummary> = emptyList(),
     val activeWindowId: String? = null,
-    val driving: BrowserDriving = BrowserDriving.Agent,
     val agentRunActive: Boolean = false,
     val agentRendererUse: Boolean = false,
     val downloadPrompt: BrowserDownloadPrompt? = null,
@@ -150,9 +149,8 @@ data class BrowserUiState(
     internal fun chatPreviewVisible(chatId: String?): Boolean =
         chatPage != null && chatId != null && watchSessionId == chatId && !visible
 
-    /** Derived, never written: both the button and the banner read this. */
     val agentVisualActive: Boolean
-        get() = BrowserDrivingPolicy.visualActive(
+        get() = BrowserVisualPolicy.visualActive(
             agentRunActive, agentRendererUse, rendererVisible && !teardownRequested)
 }
 
@@ -203,7 +201,6 @@ data class BrowserStatusResult(
     val viewportHeight: Int,
     val pageReady: Boolean,
     val allowJs: Boolean,
-    val userDriving: Boolean,
     val jsErrors: Int,
     val lastError: String?,
     val hint: String? = null,
@@ -360,7 +357,6 @@ class BrowserSession(
     private var budget = BrowserGovernor.decide(BrowserMemorySignals(0))
     private var lastRendererStart = 0L
     private var lastActivityAt = 0L
-    private var userControlAt = 0L
     internal var memoryProbe = BrowserMemoryProbe(rendererPss = { sampleRendererPss() })
     private var baselineOwnPss = 0L
     private var baselineAvailMem = 0L
@@ -378,7 +374,6 @@ class BrowserSession(
     private val destroyedViews = java.util.Collections.newSetFromMap(java.util.WeakHashMap<WebView, Boolean>())
     private var pendingGoneView: WebView? = null
     private var pendingGoneJob: kotlinx.coroutines.Job? = null
-    private var releaseJob: kotlinx.coroutines.Job? = null
     private var periodic: kotlinx.coroutines.Job? = null
     private var baselineJob: kotlinx.coroutines.Job? = null
     private var postLoadBudgetJob: kotlinx.coroutines.Job? = null
@@ -409,7 +404,7 @@ class BrowserSession(
      */
     internal suspend fun awaitPendingWorkForTest() {
         val pending = listOfNotNull(
-            baselineJob, periodic, postLoadBudgetJob, teardownWatchdog, releaseJob,
+            baselineJob, periodic, postLoadBudgetJob, teardownWatchdog,
             idleJob, readerSampleJob, paintRecoveryJob, paintWatchdogJob, pendingGoneJob, restartJob, commitProbe,
             headlessAttachJob, headlessReleaseJob, tabLoadJob,
         )
@@ -431,13 +426,8 @@ class BrowserSession(
     @Synchronized fun beginAgentRun(sessionId: String?, runId: String) {
         if (!backend.current.value.builtIn) return
         uploads.bind(runId)
-        if (_state.value.driving == BrowserDriving.User) {
-            releaseJob?.cancel()
-            releaseJob = null
-        }
         replaceBrowserRun(BrowserRunProgress(nextRunMarker.incrementAndGet()))
         _state.update { it.copy(agentRunActive = true,
-            agentRendererUse = it.driving == BrowserDriving.User && it.rendererVisible,
             watchVisible = it.watchVisible && it.watchSessionId == sessionId, watchSessionId = sessionId,
             chatPage = if (it.watchSessionId == sessionId) it.chatPage else null,
             chatBrowserError = if (it.watchSessionId == sessionId) it.chatBrowserError else null,
@@ -489,8 +479,6 @@ class BrowserSession(
     @Synchronized fun endAgentRun() {
         uploads.bind(null)
         replaceBrowserRun(null)
-        releaseJob?.cancel()
-        releaseJob = null
         _state.update { it.copy(agentRunActive = false, agentRendererUse = false,
             chatBrowserWorking = false) }
     }
@@ -699,8 +687,6 @@ class BrowserSession(
         rotationScroll.clear()
         postLoadBudgetJob?.cancel()
         postLoadBudgetJob = null
-        releaseJob?.cancel()
-        releaseJob = null
         retireBrowserUse()
         readerSampleJob?.cancel()
         readerSampleJob = null
@@ -718,7 +704,7 @@ class BrowserSession(
         pendingSnapshotRestore = null
         _state.update {
             it.copy(visible = false, readerMode = false,
-                visualScreenshot = null, watchVisible = false, pageReady = false, driving = BrowserDriving.Agent,
+                visualScreenshot = null, watchVisible = false, pageReady = false,
                 chatPage = null, chatBrowserWorking = false,
                 agentRendererUse = false, budgetCloseAction = false,
                 downloadPrompt = null, loadValveNotice = null)
@@ -886,7 +872,6 @@ class BrowserSession(
         projectPreview: Boolean,
         mode: BrowserOpenMode = BrowserOpenMode.Auto,
     ): BrowserOpenResult {
-        if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
         val page = BrowserChatPage(url)
         markChatBrowserWork(page)
         try {
@@ -966,7 +951,6 @@ class BrowserSession(
     suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false,
                          sourceText: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
-            if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
             val url = BrowserUrlPolicy.normalize(rawUrl)
             requireCurrentAction()
             markActionDispatched()
@@ -974,8 +958,7 @@ class BrowserSession(
             val page = readerService.fetchPage(url, visibleOnly = true, sourceText = sourceText)
             val document = page.document
             withContext(Dispatchers.Main.immediate) {
-                if (renderer != null && !_state.value.visible && !_state.value.teardownRequested &&
-                    _state.value.driving != BrowserDriving.User) {
+                if (renderer != null && !_state.value.visible && !_state.value.teardownRequested) {
                     requestRendererTeardown()
                 }
                 historyView = null
@@ -1038,8 +1021,7 @@ class BrowserSession(
                     readerMode = false, error = null, errorRetry = false, notice = null,
                     loadValveNotice = null)
             }
-            val view = ensureRenderer(showWatch = !userInitiated,
-                allowUserDriving = userInitiated, agentAction = agentAction)
+            val view = ensureRenderer(showWatch = !userInitiated, agentAction = agentAction)
             loadForInteraction(view, url, waitForExistingLoad = true)
             awaitLaidOut(view)
             pendingMainFrameError?.let { throw it }
@@ -1239,7 +1221,6 @@ class BrowserSession(
             viewportHeight = height,
             pageReady = (readerMode && readerReady) || (alive && _state.value.pageReady),
             allowJs = _state.value.allowJs,
-            userDriving = _state.value.driving == BrowserDriving.User,
             jsErrors = consoleBuffer.errorCount(),
             lastError = if (readerMode) consoleBuffer.lastErrorMessage() else rendererFailure?.message
                 ?: if (blocked) BrowserGovernor.refusalReason(budget) else consoleBuffer.lastErrorMessage(),
@@ -1253,7 +1234,6 @@ class BrowserSession(
 
     suspend fun reset(reopen: Boolean = true, clearStorage: Boolean = false): BrowserResetResult {
         requireCurrentAction()
-        if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
         tabLoadJob?.cancel()
         tabLoadJob = null
         if (!reopen) {
@@ -1377,10 +1357,6 @@ class BrowserSession(
         while (true) {
             val url = actionLock.withLock {
                 requireNoPageModal()
-                if (_state.value.driving == BrowserDriving.User) {
-                    throw BrowserFailure("browser_user_driving",
-                        "The user is driving the browser. Ask them to hand it back.")
-                }
                 withContext(Dispatchers.Main.immediate) {
                     if (textPage != null) activeUrl.ifBlank { _state.value.url }
                     else liveRenderer?.url ?: activeUrl.ifBlank { _state.value.url }
@@ -1413,9 +1389,6 @@ class BrowserSession(
         while (true) {
             val match = actionLock.withLock {
                 requireNoPageModal()
-                if (_state.value.driving == BrowserDriving.User) {
-                    throw BrowserFailure("browser_user_driving", "The user is driving the browser. Ask them to hand it back.")
-                }
                 requireRenderer(view)
                 val url = withContext(Dispatchers.Main) { view.url }
                 if (url != lastUrl) lastCount = -1
@@ -1570,7 +1543,7 @@ class BrowserSession(
         val target = keyTarget(view, spec, selector)
         if (target.sensitive) {
             throw BrowserFailure("browser_sensitive_field",
-                "Rivet will not send keys to a password, one-time-code, or payment field. Use the page in your browser or take over and type it yourself.")
+                "Rivet will not send keys to a password, one-time-code, or payment field. Use the page in your browser and type it yourself.")
         }
         if (!target.found) {
             throw BrowserFailure("browser_target",
@@ -1747,13 +1720,11 @@ class BrowserSession(
     private suspend inline fun <T> withReadLock(runId: String?, action: () -> T): T {
         // A slow visual recovery owns the action lock. Wait for it outside the normal 5s busy gate.
         val restoring = withContext(Dispatchers.Main.immediate) {
-            if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
             pendingRestart?.takeIf { it.restoring }
         }
         if (restoring != null && !restoring.finished.await()) throw changedDuringRecovery()
         return actionLock.withLock {
             if (runId != null && !uploads.owns(runId)) throw changedDuringRecovery()
-            if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
             if (restoring != null) requireReadOwner(restoring.page)
             action()
         }
@@ -1779,7 +1750,6 @@ class BrowserSession(
 
     private suspend fun requireReadOwner(page: RecoveryPage) {
         requireCurrentAction()
-        if (_state.value.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
         if (page != recoveryPage() || !anonymousRecovery(page.url)) throw changedDuringRecovery()
     }
 
@@ -2188,7 +2158,7 @@ class BrowserSession(
         val state = _state.value
         if (view !== renderer || rendererFailure != null || state.teardownRequested || state.readerMode ||
             textPage != null || !state.pageReady || pageLoading || !state.allowJs || state.modal != null ||
-            state.driving == BrowserDriving.User || view.url != activeUrl || view.url != state.url ||
+            view.url != activeUrl || view.url != state.url ||
             !BrowserGovernor.canOpenRenderer(budget.tier, interaction = true)) return null
         return try { uploads.target(activeUrl) } catch (_: BrowserFailure) { null }
     }
@@ -2354,7 +2324,6 @@ class BrowserSession(
             val view = renderer?.takeUnless { _state.value.teardownRequested || resetNativeHistoryOnFinish }
                 ?: throw unavailable
             if (back && !view.canGoBack() || !back && !view.canGoForward()) throw unavailable
-            awaitBrowserControl(userInitiated)
             if (renderer !== view || _state.value.teardownRequested || resetNativeHistoryOnFinish) throw unavailable
 
             pausePaintRecovery()
@@ -2389,7 +2358,7 @@ class BrowserSession(
         historyView = null
         val target = activeUrl.ifBlank { _state.value.url }
         if (target.isBlank()) throw BrowserFailure("browser_not_open", "Open a page first.")
-        val view = ensureRenderer(showWatch = false, allowUserDriving = true, agentAction = false)
+        val view = ensureRenderer(showWatch = false, agentAction = false)
         // After idle teardown ensureRenderer attaches a fresh blank view; load that
         // document once instead of calling reload() on a page it never loaded.
         if (view.url != target || pageLoading) {
@@ -2466,13 +2435,8 @@ class BrowserSession(
 
     internal fun onHumanPageInput(view: WebView) {
         if (view !== liveRenderer) return
-        val state = _state.value
-        if (!state.agentVisualActive || state.driving == BrowserDriving.User) {
-            humanInput.incrementAndGet()
-            humanEditedPage = true
-            if (state.driving == BrowserDriving.User) armControlRelease()
-            if (pendingRestart?.page?.driving == BrowserDriving.User) cancelRecovery()
-        }
+        humanInput.incrementAndGet()
+        humanEditedPage = true
     }
 
     /** Attaches the host-owned WebView. Called on the main thread. */
@@ -2682,7 +2646,6 @@ class BrowserSession(
     private fun currentUploadTarget(runId: String?): BrowserUploadTarget {
         if (runId == null || !uploads.owns(runId)) throw BrowserUploads.pageChanged()
         val state = _state.value
-        if (state.driving == BrowserDriving.User) throw BrowserUploads.userDriving()
         requireNoPageModal()
         val view = renderer
         if (!state.agentRunActive || view == null || !state.pageReady || state.teardownRequested ||
@@ -2740,7 +2703,8 @@ class BrowserSession(
             return true
         }
         val live = runCatching { uploads.target(view.url.orEmpty()) }.getOrNull()
-        val user = state.visible && (!state.agentRunActive || state.driving == BrowserDriving.User || !state.agentVisualActive)
+        val pendingChooser = uploads.pendingForChooser()
+        val user = state.visible && pendingChooser == null
         val spec = UploadInput(params.mode, params.isCaptureEnabled, params.acceptTypes.orEmpty().toList())
         if (!user) {
             val pending = uploads.pendingForChooser()
@@ -2752,8 +2716,7 @@ class BrowserSession(
                     throw e
                 } catch (_: Exception) { false }
                 val current = _state.value
-                val stillAgent = current.agentRunActive && current.driving != BrowserDriving.User
-                val here = if (view === renderer && !current.teardownRequested && stillAgent) {
+                val here = if (view === renderer && !current.teardownRequested && current.agentRunActive) {
                     runCatching { uploads.target(view.url.orEmpty()) }.getOrNull()
                 } else null
                 uploads.agentChooser(pending, here, spec, allowed, callback::onReceiveValue)
@@ -2934,72 +2897,6 @@ class BrowserSession(
     /** Reader-first gets one interaction step, then the renderer is destroyed. */
     fun afterInteraction() {
         if (budget.tier == BrowserTier.ReaderFirst) requestRendererTeardown()
-    }
-
-    /**
-     * The same handler both ownership pills call. It always produces visible feedback:
-     * a state flip on success, or a plain explanation when the page view cannot hand off yet.
-     */
-    fun takeControl(): Boolean {
-        val state = _state.value
-        if (state.driving == BrowserDriving.User) return true
-        val refusal = when {
-            !state.agentRunActive -> "Rivet isn't driving the browser right now."
-            state.teardownRequested || !state.rendererVisible ->
-                "The page view is closing. Take control again in a moment."
-            !state.agentVisualActive -> "Rivet isn't using the page view right now."
-            else -> null
-        }
-        if (refusal != null) {
-            _state.update { it.copy(notice = refusal) }
-            return false
-        }
-        cancelRecovery()
-        abortActiveNavigationForUser()
-        uploads.invalidate(BrowserUploads.userDriving(), documentChanged = false)
-        lastActivityAt = System.currentTimeMillis()
-        userControlAt = lastActivityAt
-        _state.update { it.copy(driving = BrowserDriving.User, notice = null) }
-        armControlRelease()
-        return true
-    }
-
-    private fun armControlRelease() {
-        releaseJob?.cancel()
-        releaseJob = scope.launch {
-            kotlinx.coroutines.delay(BrowserDrivingPolicy.RELEASE_CONTROL_AFTER_MS)
-            if (_state.value.driving == BrowserDriving.User) handBack()
-        }
-    }
-
-    private fun abortActiveNavigationForUser() {
-        val ready = pageFinished
-        if (ready != null && !ready.isCompleted) {
-            pageLoading = false
-            ready.completeExceptionally(BrowserFailure("browser_user_driving",
-                "The user is driving the browser. Ask them to hand it back."))
-        }
-        val view = renderer?.takeIf { it === liveRenderer } ?: return
-        if (Looper.myLooper() == Looper.getMainLooper()) runCatching { view.stopLoading() }
-        else Handler(Looper.getMainLooper()).post {
-            if (view === liveRenderer) runCatching { view.stopLoading() }
-        }
-    }
-
-    fun setDriving(userDriving: Boolean) {
-        if (userDriving) takeControl() else handBack()
-    }
-
-    fun handBack(): Boolean {
-        if (_state.value.driving != BrowserDriving.User) {
-            _state.update { it.copy(notice = "Rivet already has control of the browser.") }
-            return true
-        }
-        cancelRecovery()
-        releaseJob?.cancel()
-        releaseJob = null
-        _state.update { it.copy(driving = BrowserDriving.Agent, notice = "Rivet can act again.") }
-        return true
     }
 
     fun confirmDownload() {
@@ -3687,24 +3584,10 @@ class BrowserSession(
         requestRendererTeardown()
     }
 
-    private suspend fun awaitBrowserControl(allowUserDriving: Boolean) {
-        if (!allowUserDriving && _state.value.driving == BrowserDriving.User) {
-            withTimeoutOrNull(2_000) {
-                while (_state.value.driving == BrowserDriving.User) kotlinx.coroutines.delay(200)
-            }
-            if (_state.value.driving == BrowserDriving.User) {
-                throw BrowserFailure("browser_user_driving",
-                    "The user is driving the browser. Ask them to hand it back.")
-            }
-        }
-    }
-
     private suspend fun ensureRenderer(showWatch: Boolean = true,
-                                       allowUserDriving: Boolean = false,
                                        agentAction: Boolean = true,
                                        recovery: RendererRestart? = null): WebView = withContext(Dispatchers.Main.immediate) {
         if (recovery == null) unreportedDeath.getAndSet(null)?.let { throw it }
-        awaitBrowserControl(allowUserDriving)
         textPage?.let {
             activeUrl = it.document.url
             activeTitle = it.document.title
@@ -4406,11 +4289,8 @@ class BrowserSession(
             val combined = listOfNotNull(it.error, message).distinct().joinToString(" ")
             it.copy(teardownRequested = false, rendererVisible = false,
                 watchVisible = restart != null && it.watchVisible,
-                driving = if (restart?.page?.driving == BrowserDriving.User || it.agentRunActive) it.driving
-                    else BrowserDriving.Agent,
                 pageReady = false, mode = BrowserMode.Reader, budgetCloseAction = false,
-                agentRendererUse = restart?.agentUse == true ||
-                    (it.agentRunActive && it.driving == BrowserDriving.User && it.agentRendererUse),
+                agentRendererUse = restart?.agentUse == true,
                 error = combined.ifBlank { null })
         }
         if (failure != null) android.util.Log.w("BrowserHost", "Renderer cleanup failed", failure)
@@ -4440,7 +4320,7 @@ class BrowserSession(
         val window = activeWindowId ?: return null
         val state = _state.value
         return RecoveryPage(backend.current.value, projectKey, window, activeUrl,
-            runProgress.value?.marker, state.watchSessionId, state.driving, recoveryEpoch.get())
+            runProgress.value?.marker, state.watchSessionId, recoveryEpoch.get())
     }
 
     private fun currentRestart(): RendererRestart? {
@@ -4468,10 +4348,6 @@ class BrowserSession(
         val observed = mainGet
         if (observed == null || observed.view !== renderer || observed.url != page.url ||
             observed.humanInput != humanInput.get()) return decision("get_unproven")
-        if (state.driving == BrowserDriving.User &&
-            (cause == "paint" || !state.visible || (run?.activeTools ?: 0) != 0)) {
-            return decision("manual_active")
-        }
         if (!state.pageReady || pageLoading || resetNativeHistoryOnFinish || historyView != null ||
             pageFinished != null || pendingMainFrameError != null ||
             state.url != page.url || windows[page.window]?.currentUrl != page.url) return decision("navigation")
@@ -4520,10 +4396,9 @@ class BrowserSession(
         requireRestart(restart)
         restart.restoring = true
         val death = unreportedDeath.get()
-        val manual = restart.page.driving == BrowserDriving.User
         try {
-            val view = ensureRenderer(showWatch = _state.value.watchVisible, allowUserDriving = manual,
-                agentAction = !manual && (restart.agentUse || holdsBrowser()), recovery = restart)
+            val view = ensureRenderer(showWatch = _state.value.watchVisible,
+                agentAction = restart.agentUse || holdsBrowser(), recovery = restart)
             requireRestart(restart)
             navigateReader()
             loadForInteraction(view, restart.page.url, waitForExistingLoad = true, recovery = restart)

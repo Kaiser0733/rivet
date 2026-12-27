@@ -3900,11 +3900,11 @@ class ChatViewModel internal constructor(
                     { capturePath ->
                         val file = File(capturePath)
                         val name = "screenshot-${file.name}"
-                        val gate = checkpoints ?: throw com.kaiser.rivet.agent.AgentWorkspaceFailure("checkpoint_unavailable")
+                        val gate = checkpoints
                         val save = AgentToolCall("phone-save", "create_file",
                             buildJsonObject { put("path", name) }.toString())
                         requireCurrentAction()
-                        gate.beforeMutation(RunCheckpointGate.COORDINATOR, save)?.let { reason ->
+                        gate?.beforeMutation(RunCheckpointGate.COORDINATOR, save)?.let { reason ->
                             throw com.kaiser.rivet.agent.AgentWorkspaceFailure(reason)
                         }
                         var saved: AgentFileSnapshot? = null
@@ -3922,7 +3922,7 @@ class ChatViewModel internal constructor(
                                 val receipt = saved?.let {
                                     AgentToolResult(save.id, save.name, buildJsonObject { put("path", it.path) }.toString())
                                 }
-                                gate.afterMutation(RunCheckpointGate.COORDINATOR, save, receipt)
+                                gate?.afterMutation(RunCheckpointGate.COORDINATOR, save, receipt)
                             }
                         }
                     }
@@ -4245,20 +4245,18 @@ class ChatViewModel internal constructor(
                             val linkState = turnSupport("companion status") { link.statusLink() } ?: link.linkState
                             if (linkState == BrowserLink.NOT_RUNNING) {
                                 browserAccess = RuntimeSnapshot.BrowserAccess.CompanionAvailable
-                                browserDetail = "not running; agent tools start it"
+                                browserDetail = "not running; starts on the next browser action"
                             } else if (!linkState.available) {
                                 browserDetail = linkState.message
                             } else {
                                 val status = link.snapshot()
                                 if (status?.optBoolean("alive", true) == false) {
-                                    browserDetail = "Rivet Browser is off. Open it from Rivet before agent tools run."
+                                    browserDetail = "Rivet Browser is starting; retry in a moment."
                                 } else {
                                     browserAccess = RuntimeSnapshot.BrowserAccess.CompanionAvailable
                                     browserDetail = when {
                                         status == null -> "agent tools available"
-                                        status.optBoolean("private_page", false) -> "private tab; only the user can drive"
-                                        status.optBoolean("agent_driving", false) -> "agent driving"
-                                        status.optBoolean("paused", false) -> "user driving; hand back in Rivet Browser"
+                                        status.optBoolean("private_page", false) -> "private tab; only you can view it"
                                         else -> "agent tools available"
                                     }
                                     browserOrigin = pageLabel(status?.optString("url").orEmpty())
@@ -4680,6 +4678,7 @@ class ChatViewModel internal constructor(
                             if (!externalMutation(call) && !(prepareTermux != null && call.name == "termux_command"))
                                 checkpoints?.afterMutation(RunCheckpointGate.COORDINATOR, call, result)
                         },
+                        degradeCheckpoint = { checkpoints?.degradeUndo() },
                         canUndoProjectDelete = { path -> checkpoints?.canUndoDelete(path) == true },
                         onContextLimitObserved = { error, estimate ->
                             ModelLimitLearningPolicy.observeContext(

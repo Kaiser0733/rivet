@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class RuntimeCommandResult(
     val exitCode: Int? = null,
@@ -502,22 +503,24 @@ class RuntimeController(
                     }
                     val result = if (!sync || hasCommandIn(plan.identity)) null
                     else try {
-                        plan.mirror.sync(refreshWhenUnchanged = false) { paths ->
-                            val id = plan.checkpointId ?: return@sync
-                            val project = safFor(plan.identity)
-                            val store = checkpoints(plan.identity)
-                            val included = store.includedScope(project, paths)
-                            try {
-                                store.captureScope(project, id, included, null, null)
-                                pendingScopePaths[id] = ScopedMutationPaths(paths, included)
-                            } catch (e: CheckpointFailure) {
-                                if (e.code != "checkpoint_limit") throw e
-                                undoWarning = UNDO_LIMIT_WARNING
-                                pendingScopePaths.remove(id)
-                            } catch (e: MirrorFailure) {
-                                if (e.code != "checkpoint_limit") throw e
-                                undoWarning = UNDO_LIMIT_WARNING
-                                pendingScopePaths.remove(id)
+                        boundedCommandSync(WORKSPACE_SYNC_TIMEOUT_MS) {
+                            plan.mirror.sync(refreshWhenUnchanged = false) { paths ->
+                                val id = plan.checkpointId ?: return@sync
+                                val project = safFor(plan.identity)
+                                val store = checkpoints(plan.identity)
+                                val included = store.includedScope(project, paths)
+                                try {
+                                    store.captureScope(project, id, included, null, null)
+                                    pendingScopePaths[id] = ScopedMutationPaths(paths, included)
+                                } catch (e: CheckpointFailure) {
+                                    if (e.code != "checkpoint_limit") throw e
+                                    undoWarning = UNDO_LIMIT_WARNING
+                                    pendingScopePaths.remove(id)
+                                } catch (e: MirrorFailure) {
+                                    if (e.code != "checkpoint_limit") throw e
+                                    undoWarning = UNDO_LIMIT_WARNING
+                                    pendingScopePaths.remove(id)
+                                }
                             }
                         }
                     }
@@ -543,13 +546,22 @@ class RuntimeController(
         val keepOutput = output != null && (output.stdoutTruncated || output.stderrTruncated ||
             CommandOutputCache.worthCaching(output.stdout, output.stderr))
         val spill = runCatching { spool.finish(keepOutput) }
+        // Clear the live row before the slow mirror/checkpoint sync so a stopped or
+        // timed-out command never stays listed as active while cleanup runs.
+        if (output == null) {
+            if (id != null) managedProcesses?.failCommand(id, stoppedBeforeStart = !dispatched)
+        } else {
+            val provisional = RuntimeCommandResult(output.exitCode, output.stdout, output.stderr,
+                output.stdoutTruncated, output.stderrTruncated, output.timedOut, cwd,
+                if (dispatched) "pending" else "not_started",
+                tooManyChildren = output.tooManyChildren, memoryLimit = output.memoryLimit,
+                stderrPresent = output.stderr.isNotEmpty(), outputId = spill.getOrNull())
+            if (id != null) managedProcesses?.finishCommand(id, provisional)
+        }
         val release = releaseCommandWorktree(plan, sync = dispatched)
         val sync = release.sync
         if (sync != null && id != null) managedProcesses?.setProjectSync(id, sync)
-        if (output == null) {
-            if (id != null) managedProcesses?.failCommand(id, stoppedBeforeStart = !dispatched)
-            return@withContext null
-        }
+        if (output == null) return@withContext null
         if (output.memoryLimit) governor.recordStop("memory limit")
         else if (output.tooManyChildren) governor.recordStop("too many child processes")
         val result = RuntimeCommandResult(output.exitCode, output.stdout, output.stderr,
@@ -691,7 +703,12 @@ class RuntimeController(
     internal suspend fun syncTerminal(identity: String, turnOwned: Boolean = false): MirrorSyncResult? = projectLock(identity).withLock {
         if (!turnOwned && (mirrorIdentity != identity || selection.currentIdentity() != identity)) return@withLock null
         if (hasCommandIn(identity)) return@withLock MirrorSyncResult(MirrorSync.Conflict)
-        try { (if (turnOwned) mirrorFor(identity) else mirror)?.sync() } catch (e: CancellationException) { throw e }
+        try {
+            boundedCommandSync(WORKSPACE_SYNC_TIMEOUT_MS) {
+                (if (turnOwned) mirrorFor(identity) else mirror)?.sync()
+                    ?: MirrorSyncResult(MirrorSync.NoChanges)
+            }
+        } catch (e: CancellationException) { throw e }
         catch (e: MirrorFailure) { MirrorSyncResult(MirrorSync.Failed, e.path) }
         catch (_: Exception) { MirrorSyncResult(MirrorSync.Failed) }
     }
@@ -1520,6 +1537,7 @@ class RuntimeController(
     private fun environment(mirror: WorkspaceMirror, cwd: File): Array<String> {
         val home = mirror.home.apply { mkdirs() }
         if (!home.isDirectory || !home.canWrite()) throw MirrorFailure("storage")
+        GitCredentialHelper.refresh(home, toolchain.binDir?.let { File(it, "gh") })
         // The mirror's temporary folder can sit on a stale or read-only volume; fall
         // back to the app cache so TMPDIR is always a writable directory.
         val mirrorTemporary = mirror.temporary.apply { mkdirs() }
@@ -1557,6 +1575,10 @@ internal fun terminalEnvironment(base: List<String>): List<String> {
     return kept + "PAGER=cat" + "GIT_PAGER=cat" + "MANPAGER=cat" + "ENV=/dev/null" +
         "TERM=xterm-256color" + "PS1=${TerminalPrompt.PS1}"
 }
+
+/** A slow SAF sync must not hold the project lock past the tool deadline. */
+internal suspend fun boundedCommandSync(timeoutMs: Long, sync: suspend () -> MirrorSyncResult): MirrorSyncResult =
+    withTimeoutOrNull(timeoutMs) { sync() } ?: MirrorSyncResult(MirrorSync.Failed, failure = "sync_timeout")
 
 internal suspend fun syncAfterCommand(sync: suspend () -> MirrorSyncResult): MirrorSyncResult =
     runPhase("sync") {

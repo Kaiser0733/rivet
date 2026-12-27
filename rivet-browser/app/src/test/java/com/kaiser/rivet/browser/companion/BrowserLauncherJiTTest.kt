@@ -189,8 +189,6 @@ class BrowserLauncherJiTTest {
         fun shown(text: String) = views().filterIsInstance<TextView>().any { it.isShown && it.text == text }
         assertTrue(shown("New tab · Agent access is off"))
         assertFalse(button(R.string.turn_off).isShown)
-        assertFalse(button(R.string.take).isShown)
-        assertFalse(button(R.string.hand_back).isShown)
 
         repeat(2) {
             more.performClick()
@@ -228,14 +226,14 @@ class BrowserLauncherJiTTest {
         assertFalse(button(R.string.turn_off).isShown)
         assertEquals(BrowserWire.State.DETACHED, control.state())
         assertTrue(port.requests.isEmpty())
-        assertTrue(port.snapshots.isEmpty())
     }
 
     @Test fun settingsStatusProbeDoesNotGrantAgentAccessOrChangeImeGo() {
         val id = UUID.randomUUID()
         assertTrue(control.attach(id))
         assertEquals(BrowserWire.State.PRIVATE, control.state())
-        assertNull(control.disconnect(id))
+        control.disconnect(id)
+        assertEquals(BrowserWire.State.DETACHED, control.state())
         launch {
             go(ime = true)
             finishPage()
@@ -309,8 +307,6 @@ class BrowserLauncherJiTTest {
         finishPage()
         fun check() {
             assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text == "Agent access is off" })
-            assertFalse(button(R.string.take).isShown)
-            assertFalse(button(R.string.hand_back).isShown)
         }
         check()
         views().single { it.contentDescription == app.getText(R.string.more) }.performClick()

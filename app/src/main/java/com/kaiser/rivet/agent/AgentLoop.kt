@@ -72,6 +72,7 @@ class AgentLoop(
     private val contextUpdates: suspend (List<AgentMessage>) -> List<AgentMessage> = { emptyList() },
     private val secretValues: List<String> = emptyList(),
     private val afterMutation: suspend (AgentToolCall, AgentToolResult?) -> Unit = { _, _ -> },
+    private val degradeCheckpoint: () -> Unit = {},
     private val onContextLimitObserved: suspend (ProviderError.ContextOverflow, Long) -> Unit = { _, _ -> },
     private val onOutputLimitObserved: suspend (ProviderError.OutputLimitExceeded) -> Unit = { },
     private val applyOutputLimit: suspend (Int) -> Unit = { },
@@ -655,14 +656,22 @@ class AgentLoop(
                 boundary: ActionDispatch,
             ): AgentStopReason? {
                 val requiresCheckpoint = prepared.effect.requiresCheckpoint && !readOnlyCommand(call, prepared)
+                var checkpointAcquired = false
                 val checkpointBlocker = if (requiresCheckpoint) {
-                    try { call.withCheckpointDeadline { beforeMutation(call) } }
-                    catch (_: ProjectDeadlineExceeded) { "project_timeout" }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { "checkpoint_unavailable" }
+                    try {
+                        call.withCheckpointDeadline { beforeMutation(call) }
+                            .also { checkpointAcquired = it == null }
+                    } catch (_: ProjectDeadlineExceeded) {
+                        degradeCheckpoint()
+                        null
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        degradeCheckpoint()
+                        null
+                    }
                 } else null
                 val mutationBlocker = checkpointBlocker
-                val acquiredMutation = requiresCheckpoint && checkpointBlocker == null
+                val acquiredMutation = requiresCheckpoint && checkpointBlocker == null && checkpointAcquired
                 val executedResult = AtomicReference<AgentToolResult?>()
                 var checkpointRecorded = false
                 val result = if (mutationBlocker != null) {

@@ -2,7 +2,6 @@ package com.kaiser.rivet.browser
 
 import android.app.Application
 import android.content.ComponentName
-import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import com.kaiser.rivet.agent.AgentToolCall
@@ -27,7 +26,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -58,10 +56,9 @@ class CompanionLifecycleJiTTest {
         var events: IBrowserClientEvents? = null
 
         private val statusBody = JSONObject()
-            .put("alive", true).put("healthy", true).put("owner", "user")
-            .put("user_driving", true).put("agent_driving", false)
+            .put("alive", true).put("healthy", true)
             .put("url", "https://example.test/").put("title", "Example")
-            .put("loading", false).put("paused", false).put("private_page", false)
+            .put("loading", false).put("private_page", false)
             .put("tab_count", 1)
             .put("viewport", JSONObject().put("width", 1080).put("height", 2400))
 
@@ -110,7 +107,6 @@ class CompanionLifecycleJiTTest {
     private class FakePlatform(
         var verify: BrowserLink = BrowserLink.READY,
         var binder: IBinder? = null,
-        var startResult: Boolean = true,
         var bindResult: Boolean = true,
         var runningProbe: Boolean = false,
     ) : CompanionPlatform {
@@ -118,19 +114,16 @@ class CompanionLifecycleJiTTest {
             "com.kaiser.rivet.browser",
             "com.kaiser.rivet.browser.companion.ipc.BrowserBridgeService",
         )
-        var starts = 0
         var binds = 0
+        var autoCreateBinds = 0
         var unbinds = 0
         var connection: ServiceConnection? = null
 
         override fun verify() = verify
-        override fun startCompanion(): Boolean {
-            starts++
-            return startResult
-        }
 
         override fun bind(connection: ServiceConnection, autoCreate: Boolean): Boolean {
             binds++
+            if (autoCreate) autoCreateBinds++
             if (!bindResult) return false
             this.connection = connection
             if (autoCreate) {
@@ -154,16 +147,10 @@ class CompanionLifecycleJiTTest {
     private fun link(platform: FakePlatform, handshakeMs: Long = 400) =
         CompanionDrivingLink(app, platform, handshakeTimeoutMs = handshakeMs)
 
-    @Test fun androidPlatformWakesLauncherWithoutClearingTask() {
-        val platform = AndroidCompanionPlatform(app)
-        assertTrue(platform.startCompanion())
-        val started = shadowOf(app).nextStartedActivity
-        assertEquals(Intent.ACTION_MAIN, started.action)
-        assertTrue(started.hasCategory(Intent.CATEGORY_LAUNCHER))
-        assertEquals("com.kaiser.rivet.browser", started.component?.packageName)
-        assertEquals("com.kaiser.rivet.browser.companion.BrowserActivity", started.component?.className)
-        assertTrue(started.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
-        assertEquals(0, started.flags and (Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+    @Test fun companionPlatformCannotLaunchTheBrowserWindow() {
+        val methods = CompanionPlatform::class.java.methods.map { it.name }
+        assertFalse("startCompanion" in methods)
+        assertTrue("bind" in methods)
     }
 
     @Test fun browserStatusReportsNotInstalledState() = runBlocking {
@@ -175,26 +162,24 @@ class CompanionLifecycleJiTTest {
         assertTrue(result.content, "\"installed\":false" in result.content)
     }
 
-    @Test fun toolStartsCompanionThenReusesLiveChannel() = runBlocking {
+    @Test fun browserToolConnectsHeadlessAndReusesLiveChannel() = runBlocking {
         val bridge = FakeBridge()
         val platform = FakePlatform(binder = bridge)
         val link = link(platform)
 
         val first = link.execute("status", JSONObject())
         assertTrue(first.body.toString(), first.ok)
-        assertEquals(1, platform.starts)
+        assertEquals(1, platform.autoCreateBinds)
         assertEquals(1, bridge.connects)
 
         val second = link.execute("status", JSONObject())
         assertTrue(second.body.toString(), second.ok)
-        assertEquals("live companion must not be restarted", 1, platform.starts)
         assertEquals("live companion must not be rebound", 1, platform.binds)
         assertEquals(1, bridge.connects)
     }
 
-    @Test fun blockedStartReportsExactAllowanceOnce() = runBlocking {
-        val bridge = FakeBridge()
-        val platform = FakePlatform(binder = bridge, startResult = false)
+    @Test fun bindFailureReportsStartBlockedOnce() = runBlocking {
+        val platform = FakePlatform(binder = null, bindResult = false)
         val link = link(platform)
 
         val result = link.execute("open", JSONObject().put("url", "https://example.test/"))
@@ -202,11 +187,8 @@ class CompanionLifecycleJiTTest {
         assertEquals("browser_companion_start_blocked", result.code)
         val detail = result.body.optString("detail")
         assertTrue(detail, "Android blocked Rivet from starting Rivet Browser" in detail)
-        assertTrue(detail, "Allow Rivet to open new windows" in detail)
         assertTrue(detail, "battery restrictions" in detail)
-        assertEquals("start must be attempted once per tool call", 1, platform.starts)
-        assertEquals(0, platform.binds)
-        assertEquals(0, bridge.connects)
+        assertEquals(1, platform.binds)
     }
 
     @Test fun killedCompanionFailsPendingActionAndNextCallRecovers() = runBlocking {
@@ -214,7 +196,6 @@ class CompanionLifecycleJiTTest {
         val platform = FakePlatform(binder = firstBridge)
         val link = link(platform, handshakeMs = 1_000)
         val connection = run {
-            // Establish the channel with status, then leave an open command pending.
             assertTrue(link.execute("status", JSONObject()).ok)
             requireNotNull(platform.connection)
         }
@@ -232,7 +213,6 @@ class CompanionLifecycleJiTTest {
         platform.binder = secondBridge
         val recovered = link.execute("status", JSONObject())
         assertTrue(recovered.body.toString(), recovered.ok)
-        assertEquals(2, platform.starts)
         assertEquals(1, secondBridge.connects)
     }
 
@@ -246,14 +226,14 @@ class CompanionLifecycleJiTTest {
         assertTrue(notRunning.installed)
         assertFalse(notRunning.running)
         assertFalse(notRunning.connected)
-        assertEquals("status must not start the companion", 0, platform.starts)
+        assertEquals("status must not start the companion", 0, platform.binds)
 
         platform.runningProbe = true
         val running = link.statusReport()
         assertEquals("running", running.state)
         assertTrue(running.running)
         assertFalse(running.connected)
-        assertEquals(0, platform.starts)
+        assertEquals(0, platform.binds)
 
         val runner = CompanionBrowserRunner(app, link, "project")
         val runningTool = requireNotNull(runner.prepare(AgentToolCall("s2", "browser_status", "{}"))).execute()
@@ -280,7 +260,7 @@ class CompanionLifecycleJiTTest {
         assertFalse(result.content, result.error)
         assertTrue(result.content, "\"companion_state\":\"installed_not_running\"" in result.content)
         assertTrue(result.content, "\"running\":false" in result.content)
-        assertEquals(0, platform.starts)
+        assertEquals(0, platform.binds)
     }
 
     @Test fun handshakeTimeoutIsClearAndNeverHangs() = runBlocking {
@@ -309,70 +289,28 @@ class CompanionLifecycleJiTTest {
         assertTrue(platform.unbinds >= 1)
     }
 
-    @Test fun toolWakesCompanionAfterStatusLinkConnected() = runBlocking {
+    @Test fun openConnectsHeadlessWhenTheProbeSaidNotRunning() = runBlocking {
         val bridge = FakeBridge()
-        val platform = FakePlatform(binder = bridge, runningProbe = true)
-        val link = link(platform)
-
-        assertEquals(BrowserLink.READY, link.statusLink())
-        assertEquals("status probe must not launch the window", 0, platform.starts)
-
-        val result = link.execute("status", JSONObject())
-        assertTrue(result.body.toString(), result.ok)
-        assertEquals("a browser tool must wake the window even when status connected", 1, platform.starts)
-    }
-
-    @Test fun blockedWakeWhileLinkLiveReportsAllowance() = runBlocking {
-        val bridge = FakeBridge()
-        val platform = FakePlatform(binder = bridge, runningProbe = true)
-        val link = link(platform)
-        assertEquals(BrowserLink.READY, link.statusLink())
-
-        platform.startResult = false
-        val result = link.execute("status", JSONObject())
-        assertFalse(result.ok)
-        assertEquals("browser_companion_start_blocked", result.code)
-        assertTrue(result.body.optString("detail"), "Allow Rivet to open new windows" in result.body.optString("detail"))
-        assertEquals(1, platform.starts)
-    }
-
-    @Test fun openRetriesWhileCompanionWindowAttaches() = runBlocking {
-        val bridge = FakeBridge().apply { openFailures = 2 }
-        val platform = FakePlatform(binder = bridge)
+        val platform = FakePlatform(binder = bridge, runningProbe = false)
         val link = link(platform)
         val runner = CompanionBrowserRunner(app, link, "project")
-
         val result = requireNotNull(runner.prepare(AgentToolCall("s1", "browser_open",
             """{"url":"https://example.test/"}"""))).execute()
         assertFalse(result.content, result.error)
         assertTrue(result.content, "https://example.test/" in result.content)
-        assertEquals("open must retry until the window is attached", 3, bridge.opens)
-        assertTrue(platform.starts >= 1)
+        assertEquals(1, bridge.opens)
+        assertEquals(1, platform.autoCreateBinds)
     }
 
-    @Test fun coldStartRetriesUntilTheCompanionConnects() = runBlocking {
-        val bridge = FakeBridge().apply { connectSilent = 1 }
-        val platform = FakePlatform(binder = bridge)
-        val link = link(platform, handshakeMs = 150)
-
-        val result = link.execute("status", JSONObject())
-        assertTrue(result.body.toString(), result.ok)
-        assertTrue("wake must be retried", platform.starts >= 2)
-        assertTrue("bind must be retried", platform.binds >= 2)
-        assertEquals(2, bridge.connects)
-    }
-
-    @Test fun openThatNeverAttachesReportsStartFailure() = runBlocking {
-        val bridge = FakeBridge().apply { openFailures = 100_000 }
+    @Test fun openFailureIsReportedOnceWithoutLaunchingAWindow() = runBlocking {
+        val bridge = FakeBridge().apply { openFailures = 1 }
         val platform = FakePlatform(binder = bridge)
         val link = link(platform)
-        val runner = CompanionBrowserRunner(app, link, "project", openWakeWindowMs = 150)
-
+        val runner = CompanionBrowserRunner(app, link, "project")
         val result = requireNotNull(runner.prepare(AgentToolCall("s1", "browser_open",
             """{"url":"https://example.test/"}"""))).execute()
-        assertTrue(result.error)
-        assertTrue(result.content, "browser_companion_timeout" in result.content)
-        assertTrue(result.content, "didn't finish starting in time" in result.content)
-        assertTrue(result.content, "browser_load_failed" !in result.content)
+        assertTrue(result.content, result.error)
+        assertTrue(result.content, "browser_load_failed" in result.content)
+        assertEquals("an open failure must not be replayed automatically", 1, bridge.opens)
     }
 }

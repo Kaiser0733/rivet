@@ -3,7 +3,6 @@ package com.kaiser.rivet.browser.companion
 import android.os.Looper
 import com.kaiser.rivet.browser.companion.control.BrowserControl
 import com.kaiser.rivet.browser.companion.control.BrowserPage
-import com.kaiser.rivet.browser.companion.control.BrowserTask
 import com.kaiser.rivet.browser.companion.control.PageClass
 import com.kaiser.rivet.browser.companion.engine.AgentBrowserPort
 import com.kaiser.rivet.browser.companion.engine.AgentShot
@@ -14,11 +13,11 @@ import com.kaiser.rivet.browser.companion.ipc.BrowserEndpoint
 import com.kaiser.rivet.browser.ipc.BrowserWire
 import com.kaiser.rivet.browser.ipc.IBrowserClientEvents
 import com.kaiser.rivet.browser.ipc.IRivetBrowser
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowBinder
@@ -63,72 +62,126 @@ class CompanionAgentDriveJiTTest {
     private fun publicPage(browser: ManualBrowser) = BrowserPage(
         browser.slot, UUID.randomUUID(), 2L, UUID.randomUUID(), PageClass.PUBLIC)
 
-    @Test fun sharedProcessControlAllowsAgentDrivingAndBrandedHandBack() {
-        assertFalse(BrowserProcess.control.statusOnly)
-        val port = InertPort()
-        val browser = ManualBrowser(BrowserProcess.control, port)
-        assertFalse(browser.personalOnly)
-        assertEquals("Hand browser to Rivet",
-            RuntimeEnvironment.getApplication().getString(R.string.hand_back))
-    }
-
-    @Test fun publicPageTransitionDuringAgentDrivingDoesNotRevokeTheLease() {
-        val control = BrowserControl().apply { hold(false) }
-        val page = BrowserPage(UUID.randomUUID(), UUID.randomUUID(), 1L, UUID.randomUUID(), PageClass.PUBLIC)
-        val channel = UUID.randomUUID()
-        assertTrue(control.attach(channel))
-        control.observe(page)
-        val task = BrowserTask(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
-        val lease = control.fullSnapshot(control.offer(channel, task, page)!!, page)!!
-        val moved = page.copy(document = UUID.randomUUID(), revision = 2L)
-        assertNull(control.observe(moved))
-        assertEquals(BrowserWire.State.WATCH, control.state())
-        assertTrue(control.export(lease) { })
-    }
-
-    @Test fun committedPublicPageInAgentCapableBrowserSettlesPublicInsteadOfPersonal() {
-        val control = BrowserControl().apply { hold(false) }
-        val port = InertPort()
+    private fun settledBrowser(control: BrowserControl, port: InertPort): ManualBrowser {
         val browser = ManualBrowser(control, port)
-        browser.go("https://news.example/start")
-        val doc = BrowserDocument(browser, port.active!!)
-        doc.begin(port.load)
-        doc.start()
-        assertTrue(doc.location("https://news.example/final"))
-        doc.stop(true)
-        assertEquals(ManualBrowser.Notice.READY, browser.notice)
-        assertEquals("https://news.example/final", browser.address)
+        browser.go("https://example.com/")
+        browser.settled(port.load, publicPage(browser),
+            BrowserAddressPolicy.web("https://example.com/"), setOf(History.RELOAD))
+        return browser
     }
 
-    @Test fun takeControlMidActionWinsAndLateRendererReplyNeverReachesModel() {
-        val control = BrowserControl().apply { hold(false) }
-        val livePort = InertPort()
-        val liveBrowser = ManualBrowser(control, livePort)
-        liveBrowser.go("https://example.com/")
-        liveBrowser.settled(livePort.load, publicPage(liveBrowser),
-            BrowserAddressPolicy.web("https://example.com/"), setOf(History.RELOAD))
+    @Test fun userCanNavigateWhileAnAgentCommandIsRunning() {
+        val control = BrowserControl()
+        val port = InertPort()
+        val browser = settledBrowser(control, port)
         val channel = UUID.randomUUID()
         assertTrue(control.attach(channel))
         val hooks = FakeHooks().apply { autoReply = false }
-        val active = CompanionAgentDriver(channel, control, liveBrowser, hooks)
+        val driver = CompanionAgentDriver(channel, control, browser, hooks)
         val replies = mutableListOf<DriverReply>()
-        active.submit("script", "{\"script\":\"document.title\"}") { replies.add(it) }
+        driver.submit("script", "{\"script\":\"document.title\"}") { replies.add(it) }
         drainMain()
         assertEquals(1, hooks.pending.size)
 
-        liveBrowser.take()
-        drainMain()
-        livePort.barriers.toList().forEach { it() }
-        drainMain()
-        assertTrue(control.humanInputAllowed())
+        browser.go("https://second.example/")
+        val doc = BrowserDocument(browser, checkNotNull(port.active))
+        doc.begin(port.load)
+        doc.start()
+        assertTrue(doc.location("https://second.example/"))
+        doc.stop(true)
+        assertEquals("https://second.example/", browser.address)
+        assertEquals(2, port.requests.size)
 
-        val stale = hooks.pending.removeAt(0).second
-        stale("{\"secret\":\"page-text-after-take\"}")
+        hooks.pending.removeAt(0).second("{\"title\":\"Example\"}")
         drainMain()
         assertEquals(1, replies.size)
-        assertTrue(replies.single().userDriving)
-        assertFalse(replies.single().body.contains("secret"))
-        active.close()
+        assertTrue(replies.single().ok)
+        assertFalse(replies.single().body.contains("user_driving"))
+        assertTrue(replies.single().body.contains("Example"))
+        driver.submit("status", "{}") { replies.add(it) }
+        drainMain()
+        val current = JSONObject(replies.last().body)
+        assertEquals("https://second.example/", current.optString("url"))
+        driver.close()
+    }
+
+    @Test fun statusHasNoOwnershipOrPauseFields() {
+        val control = BrowserControl()
+        val port = InertPort()
+        val browser = settledBrowser(control, port)
+        val channel = UUID.randomUUID()
+        assertTrue(control.attach(channel))
+        val driver = CompanionAgentDriver(channel, control, browser, FakeHooks())
+        val replies = mutableListOf<DriverReply>()
+        driver.submit("status", "{}") { replies.add(it) }
+        drainMain()
+        val body = JSONObject(replies.single().body)
+        assertFalse(body.has("user_driving"))
+        assertFalse(body.has("agent_driving"))
+        assertFalse(body.has("owner"))
+        assertFalse(body.has("paused"))
+        assertFalse(body.has("can_resume"))
+        assertTrue(body.optBoolean("alive"))
+        assertFalse(body.optBoolean("private_page"))
+        driver.close()
+    }
+
+    @Test fun cancellingAnAgentCommandStopsTheActiveReplyAndLateDataNeverLeaks() {
+        val control = BrowserControl()
+        val port = InertPort()
+        val browser = settledBrowser(control, port)
+        val channel = UUID.randomUUID()
+        assertTrue(control.attach(channel))
+        val hooks = FakeHooks().apply { autoReply = false }
+        val driver = CompanionAgentDriver(channel, control, browser, hooks)
+        val replies = mutableListOf<DriverReply>()
+        driver.submit("script", "{\"script\":\"secret\"}") { replies.add(it) }
+        drainMain()
+        driver.submit("cancel", "{}") { }
+        drainMain()
+        assertEquals(1, replies.size)
+        assertFalse(replies.single().ok)
+        assertEquals("browser_stopped", replies.single().code)
+        hooks.pending.removeAt(0).second("{\"secret\":\"page-text\"}")
+        drainMain()
+        assertEquals("late reply must not reach the model", 1, replies.size)
+        driver.close()
+    }
+
+    @Test fun privatePageStillRefusesAgentCommands() {
+        val control = BrowserControl()
+        val port = InertPort()
+        val browser = ManualBrowser(control, port)
+        browser.go("https://accounts.example/")
+        val page = publicPage(browser).copy(privacy = PageClass.AUTH)
+        browser.settled(port.load, page, BrowserAddressPolicy.web("https://accounts.example/"), emptySet())
+        val channel = UUID.randomUUID()
+        assertTrue(control.attach(channel))
+        val driver = CompanionAgentDriver(channel, control, browser, FakeHooks())
+        val replies = mutableListOf<DriverReply>()
+        driver.submit("script", "{\"script\":\"document.title\"}") { replies.add(it) }
+        drainMain()
+        assertFalse(replies.single().ok)
+        assertEquals("browser_private_tab", replies.single().code)
+        driver.close()
+    }
+
+    @Test fun cancellingWithNoAgentWorkLeavesAUserLoadAlone() {
+        val control = BrowserControl()
+        val port = InertPort()
+        val browser = ManualBrowser(control, port)
+        val channel = UUID.randomUUID()
+        assertTrue(control.attach(channel))
+        val driver = CompanionAgentDriver(channel, control, browser, FakeHooks())
+        browser.go("https://example.com/")
+        assertTrue(browser.loading)
+        val requests = port.requests.size
+        driver.submit("cancel", "{}") { }
+        drainMain()
+        assertTrue("a user navigation must keep loading", browser.loading)
+        assertEquals(requests, port.requests.size)
+        assertEquals(ManualBrowser.Notice.BUSY, browser.notice)
+        driver.close()
     }
 
     private class Pipe(private val target: android.os.IBinder) : android.os.Binder() {
@@ -146,9 +199,9 @@ class CompanionAgentDriveJiTTest {
     }
 
     @Test fun endpointDeliversDrivingCommandsOnlyForDrivingFeatureAndConfirmedChannel() {
-        val control = BrowserControl().apply { hold(false) }
+        val control = BrowserControl()
         val port = InertPort()
-        val browser = ManualBrowser(control, port)
+        val browser = settledBrowser(control, port)
         val hooks = FakeHooks()
         val replies = LinkedBlockingQueue<DriverReply>()
         val channels = LinkedBlockingQueue<UUID>()
@@ -165,7 +218,7 @@ class CompanionAgentDriveJiTTest {
         }
         val endpoint = BrowserEndpoint(control, driverFactory = { channel ->
             CompanionAgentDriver(channel, control, browser, hooks)
-        }, drainRevocation = { ticket -> control.fenced(ticket) }, isRivet = { true })
+        }, isRivet = { true })
         val service = IRivetBrowser.Stub.asInterface(Pipe(endpoint))
         try {
             ShadowBinder.setCallingUid(12001)
