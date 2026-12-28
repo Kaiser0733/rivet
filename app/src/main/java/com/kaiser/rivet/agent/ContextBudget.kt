@@ -65,16 +65,11 @@ internal object ContextBudget {
     private const val IMAGE_TOKEN_ESTIMATE = 1_024L
 
     fun attachedImageCount(messages: List<AgentMessage>): Int {
-        val trailing = messages.lastOrNull() ?: return 0
-        val trailingCount = if (trailing.role == AgentRole.User) trailing.imagePaths.size
-            else ProviderVisionAttachments.trailingImageResults(messages).size
-        val frames = ProviderVisionAttachments.historyVideoFrames(messages)
-        val latestHistoryPhoto = messages.dropLast(1).asReversed().firstOrNull {
-            it.role == AgentRole.User && it.imagePaths.any { path -> path !in frames }
-        }
-        val historyPhotos = latestHistoryPhoto?.imagePaths.orEmpty().count { it !in frames }
-        return trailingCount + historyPhotos + ProviderVisionAttachments.projectImageInputs(messages).size +
-            frames.size
+        val userImages = messages.asSequence()
+            .filter { it.role == AgentRole.User }
+            .sumOf { it.imagePaths.size }
+        return userImages + ProviderVisionAttachments.trailingImageResults(messages).size +
+            ProviderVisionAttachments.projectImageInputs(messages).size
     }
 
     private fun historyBytes(messages: List<AgentMessage>): Long =

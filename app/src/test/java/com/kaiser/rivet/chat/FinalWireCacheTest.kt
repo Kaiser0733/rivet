@@ -247,7 +247,65 @@ class FinalWireCacheTest {
         fingerprints("river-clock", first, unchanged, changed)
     }
 
-    @Test fun transientScreenshotsAndNewPhotosChangeOnlyTheMediaBoundary() = runBlocking {
+    @Test fun durableImagesStayInTheirOriginalWirePositionsAcrossTurns() = runBlocking {
+        val firstPhoto = File(app.cacheDir, "photo-one.png")
+        val secondPhoto = File(app.cacheDir, "photo-two.png")
+        val projectImage = File(app.cacheDir, "project-one.png")
+        try {
+            for ((index, file) in listOf(firstPhoto, secondPhoto, projectImage).withIndex()) {
+                val bitmap = Bitmap.createBitmap(3 + index, 3, Bitmap.Config.ARGB_8888)
+                file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                bitmap.recycle()
+            }
+            val first = listOf(
+                AgentMessage.user("First photo").copy(userImagePath = firstPhoto.path),
+                AgentMessage.assistant("Seen"),
+                AgentMessage.assistant("", listOf(AgentToolCall("read_1", "read_image", "{}"))),
+                AgentMessage.tools(listOf(AgentToolResult("read_1", "read_image", """{"path":"project-one.png"}""",
+                    projectImages = listOf(ProjectImageInput("project-one.png", projectImage.path))))),
+            )
+            val next = first + AgentMessage.assistant("Done") +
+                AgentMessage.user("Second photo").copy(userImagePath = secondPhoto.path)
+            for (route in routes) {
+                val before = send(route, first)
+                val after = send(route, next)
+                val beforeRaw = before.raw.toByteArray(Charsets.UTF_8)
+                val afterRaw = after.raw.toByteArray(Charsets.UTF_8)
+                var rawCommon = 0
+                while (rawCommon < minOf(beforeRaw.size, afterRaw.size) &&
+                    beforeRaw[rawCommon] == afterRaw[rawCommon]) rawCommon++
+                val rawBeforeContext = beforeRaw.copyOfRange(maxOf(0, rawCommon - 32), minOf(beforeRaw.size, rawCommon + 32))
+                    .toString(Charsets.UTF_8)
+                val rawAfterContext = afterRaw.copyOfRange(maxOf(0, rawCommon - 32), minOf(afterRaw.size, rawCommon + 32))
+                    .toString(Charsets.UTF_8)
+                val beforeItems = before.items.joinToString(",").toByteArray(Charsets.UTF_8)
+                val afterItems = after.items.joinToString(",").toByteArray(Charsets.UTF_8)
+                var itemCommon = 0
+                while (itemCommon < minOf(beforeItems.size, afterItems.size) &&
+                    beforeItems[itemCommon] == afterItems[itemCommon]) itemCommon++
+                val priorItemsEqual = before.items.indices.all { before.items[it] == after.items[it] }
+                println("PREFIX_DIFF route=${route.type}/${route.model} bodyBytes=${beforeRaw.size}->" +
+                    "${afterRaw.size} items=${before.items.size}->${after.items.size} " +
+                    "beforeSha=${InternalContext.digest(before.raw)} afterSha=${InternalContext.digest(after.raw)} " +
+                    "rawCommonBytes=$rawCommon firstRawDiffByte=$rawCommon " +
+                    "beforeByte=${beforeRaw.getOrNull(rawCommon)?.toInt()?.and(0xff)} " +
+                    "afterByte=${afterRaw.getOrNull(rawCommon)?.toInt()?.and(0xff)} " +
+                    "rawBeforeContext=${rawBeforeContext.replace("\n", "\\n")} " +
+                    "rawAfterContext=${rawAfterContext.replace("\n", "\\n")} " +
+                    "itemCommonBytes=$itemCommon beforeItemBytes=${beforeItems.size} " +
+                    "priorItemsEqual=$priorItemsEqual")
+                before.prefixOf(after, route.model)
+                assertTrue(route.model, priorItemsEqual)
+                assertTrue(route.model, itemCommon == beforeItems.size)
+            }
+        } finally {
+            firstPhoto.delete()
+            secondPhoto.delete()
+            projectImage.delete()
+        }
+    }
+
+    @Test fun transientScreenshotsAreTailOnlyAndNewPhotosExtendThePrefix() = runBlocking {
         val image = File(app.cacheDir, "first.png")
         val other = File(app.cacheDir, "second.png")
         try {
@@ -274,10 +332,11 @@ class FinalWireCacheTest {
                 attached.prefixOf(send(route, text), route.model)
                 val swapped = send(route, replaced)
                 val i = attached.items.lastIndex
-                assertTrue(route.model, attached.items.take(i) == swapped.items.take(i))
                 assertTrue(route.model, "image/jpeg" in attached.items[i])
-                assertTrue(route.model, "first photo" in swapped.items[i] && "image/jpeg" !in swapped.items[i])
-                assertEquals(route.model, 1, swapped.items.count { "image/jpeg" in it })
+                assertTrue(route.model, "first photo" in swapped.items[i])
+                assertTrue(route.model, "image/jpeg" in swapped.items[i])
+                assertEquals(route.model, 2, swapped.items.count { "image/jpeg" in it })
+                attached.prefixOf(swapped, route.model)
             }
         } finally {
             image.delete()

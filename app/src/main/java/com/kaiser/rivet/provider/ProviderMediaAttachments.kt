@@ -26,7 +26,6 @@ internal object ProviderMediaAttachments {
             return PreparedMedia(messages, emptyMap())
         }
         val inputs = InputCapability.resolve(config, model)
-        val latestUser = messages.indexOfLast { it.role == AgentRole.User }
         val payloads = linkedMapOf<MediaInput, String>()
         var budget = MAX_INLINE_MEDIA_BYTES
         fun available(media: List<MediaInput>): Pair<List<MediaInput>, List<String>> {
@@ -47,14 +46,17 @@ internal object ProviderMediaAttachments {
             }
             return sent to notes.distinct()
         }
-        val prepared = messages.flatMapIndexed { index, message ->
+        // Earlier media stays in its original message. Replacing it on later turns
+        // would invalidate the provider's cached prefix. The inline budget is spent
+        // oldest-first so an appended attachment cannot erase what was already sent.
+        val prepared = messages.flatMap { message ->
             when {
-                index == messages.lastIndex && message.role == AgentRole.User && message.mediaInputs.isNotEmpty() -> {
+                message.role == AgentRole.User && message.mediaInputs.isNotEmpty() -> {
                     val (sent, notes) = available(message.mediaInputs)
                     val cleaned = message.copy(mediaInputs = sent)
                     if (notes.isEmpty()) listOf(cleaned) else listOf(cleaned, attachmentObservation(notes.joinToString(" ")))
                 }
-                index > latestUser && message.role == AgentRole.Tool -> listOf(
+                message.role == AgentRole.Tool -> listOf(
                     message.copy(toolResults = message.toolResults.map { result ->
                         if (result.mediaInputs.isEmpty()) return@map result
                         val (sent, notes) = available(result.mediaInputs)

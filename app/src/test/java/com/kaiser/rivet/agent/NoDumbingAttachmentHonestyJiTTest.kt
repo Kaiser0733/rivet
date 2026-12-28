@@ -10,6 +10,7 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ProviderVisionAttachments
 import com.kaiser.rivet.provider.VisionSupport
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,23 +38,51 @@ class NoDumbingAttachmentHonestyJiTTest {
         assertTrue(text, "Attachment observation" in text)
     }
 
-    @Test fun providerImageNotesAreObservationsAndDetachedImagesAreAnnounced() {
+    @Test fun providerImageNotesAreObservationsAndEarlierImagesStayAttached() {
         val old = AgentMessage.user("first").copy(userImagePath = "/cache/inbox/old.png")
         val newer = AgentMessage.user("second").copy(userImagePath = "/cache/inbox/new.png")
         val history = listOf(old, AgentMessage.assistant("seen"), newer)
 
-        val (messages, _) = ProviderVisionAttachments.prepare(history, VisionSupport.Supported) {
+        val (messages, images) = ProviderVisionAttachments.prepare(history, VisionSupport.Supported) {
             EncodedImage("image/jpeg", it)
         }
         assertEquals("first", messages[0].text)
         assertEquals("second", messages[2].text)
-        assertTrue(messages.any { "no longer attached" in it.text && "old.png" in it.text })
+        assertEquals(old.imagePaths, messages[0].imagePaths)
+        assertEquals(newer.imagePaths, messages[2].imagePaths)
+        assertFalse(messages.any { "no longer attached" in it.text })
+        assertEquals(listOf("/cache/inbox/old.png", "/cache/inbox/new.png"),
+            ProviderVisionAttachments.userImages(messages[0], images).map { it.base64 } +
+                ProviderVisionAttachments.userImages(messages[2], images).map { it.base64 })
 
-        val (missing, images) = ProviderVisionAttachments.prepare(listOf(old), VisionSupport.Supported) { null }
-        assertTrue(images.isEmpty())
+        val (missing, missingImages) = ProviderVisionAttachments.prepare(listOf(old), VisionSupport.Supported) { null }
+        assertTrue(missingImages.isEmpty())
         assertEquals("first", missing.first().text)
         assertTrue(missing.drop(1).any { "Shared image no longer available." in it.text })
         assertEquals(MessageProvenance.Observation, missing.last().provenance)
+    }
+
+    @Test fun earlierMediaStaysInItsOriginalMessageWhenANewerAttachmentArrives() {
+        val first = java.io.File.createTempFile("rivet-media-one", ".m4a").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val second = java.io.File.createTempFile("rivet-media-two", ".m4a").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        try {
+            val config = ProviderConfig("g", ProviderType.Gemini, "Gemini",
+                "https://example.invalid", "gemini-2.5-pro-preview-fixture")
+            val firstInput = MediaInput(InputModality.Audio, first.absolutePath, "audio/m4a")
+            val secondInput = MediaInput(InputModality.Audio, second.absolutePath, "audio/m4a")
+            val history = listOf(
+                AgentMessage.user("first clip").copy(mediaInputs = listOf(firstInput)),
+                AgentMessage.assistant("heard"),
+                AgentMessage.user("second clip").copy(mediaInputs = listOf(secondInput)),
+            )
+            val prepared = ProviderMediaAttachments.prepare(history, config, config.model)
+            assertEquals(2, prepared.payloads.size)
+            assertEquals(listOf(firstInput), prepared.messages[0].mediaInputs)
+            assertEquals(listOf(secondInput), prepared.messages[2].mediaInputs)
+        } finally {
+            first.delete()
+            second.delete()
+        }
     }
 
     @Test fun unsupportedMediaNoteIsAnObservationNotUserText() {
