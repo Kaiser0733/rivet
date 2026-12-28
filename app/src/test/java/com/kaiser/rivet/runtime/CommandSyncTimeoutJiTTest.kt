@@ -6,7 +6,7 @@ import org.junit.Test
 
 class CommandSyncTimeoutJiTTest {
     @Test fun exitZeroWithSyncTimeoutStaysCompleted() {
-        val registry = ManagedProcessRegistry()
+        val registry = ManagedProcesses()
         val id = checkNotNull(registry.registerCommand(
             command = "git clone --depth 1 https://example.invalid/repo.git .probe-clone",
             cwd = "",
@@ -28,7 +28,7 @@ class CommandSyncTimeoutJiTTest {
     }
 
     @Test fun realCommandFailureStillMarksFailed() {
-        val registry = ManagedProcessRegistry()
+        val registry = ManagedProcesses()
         val id = checkNotNull(registry.registerCommand(
             command = "false",
             cwd = "",
