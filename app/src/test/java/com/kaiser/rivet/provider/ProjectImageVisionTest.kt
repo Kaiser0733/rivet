@@ -4,6 +4,7 @@ import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentToolCall
 import com.kaiser.rivet.agent.AgentToolExecutor
 import com.kaiser.rivet.agent.AgentToolExecutorTest.FakeWorkspace
+import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.ProjectImageInput
 import com.kaiser.rivet.agent.ProjectImageRead
 import com.kaiser.rivet.ui.chat.streamingAssistantText
@@ -40,6 +41,30 @@ class ProjectImageVisionTest {
                 assertTrue(wire.toString().contains(image.path))
                 assertTrue(wire.toString().contains("QUJD"))
             }
+        }
+    }
+
+    @Test fun earlierProjectImagesStayInTheirOriginalRowsBeyondFour() {
+        val inputs = (0 until 6).map { ProjectImageInput("shots/$it.png", "/cache/project-$it") }
+        val results = inputs.mapIndexed { index, input ->
+            AgentToolResult("read_$index", "read_image", """{"path":"${input.path}"}""",
+                projectImages = listOf(input))
+        }
+        val history = buildList {
+            add(AgentMessage.user("Inspect"))
+            results.forEachIndexed { index, result ->
+                add(AgentMessage.assistant("", listOf(AgentToolCall("read_$index", "read_image", "{}"))))
+                add(AgentMessage.tools(listOf(result)))
+            }
+            add(AgentMessage.assistant("Done"))
+            add(AgentMessage.user("Later question"))
+        }
+        val (_, encoded) = ProviderVisionAttachments.prepare(history, VisionSupport.Supported) { path ->
+            EncodedImage("image/jpeg", path)
+        }
+        assertEquals(6, encoded.size)
+        results.forEach { result ->
+            assertEquals(1, ProviderVisionAttachments.toolImages(result, encoded).size)
         }
     }
 

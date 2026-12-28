@@ -269,22 +269,34 @@ class FinalWireCacheTest {
             for (route in routes) {
                 val before = send(route, first)
                 val after = send(route, next)
+                val beforeRaw = before.raw.toByteArray(Charsets.UTF_8)
+                val afterRaw = after.raw.toByteArray(Charsets.UTF_8)
+                var rawCommon = 0
+                while (rawCommon < minOf(beforeRaw.size, afterRaw.size) &&
+                    beforeRaw[rawCommon] == afterRaw[rawCommon]) rawCommon++
+                val rawBeforeContext = beforeRaw.copyOfRange(maxOf(0, rawCommon - 32), minOf(beforeRaw.size, rawCommon + 32))
+                    .toString(Charsets.UTF_8)
+                val rawAfterContext = afterRaw.copyOfRange(maxOf(0, rawCommon - 32), minOf(afterRaw.size, rawCommon + 32))
+                    .toString(Charsets.UTF_8)
                 val beforeItems = before.items.joinToString(",").toByteArray(Charsets.UTF_8)
                 val afterItems = after.items.joinToString(",").toByteArray(Charsets.UTF_8)
-                var common = 0
-                while (common < minOf(beforeItems.size, afterItems.size) &&
-                    beforeItems[common] == afterItems[common]) common++
-                val beforeText = beforeItems.copyOfRange(maxOf(0, common - 32), minOf(beforeItems.size, common + 32))
-                    .toString(Charsets.UTF_8)
-                val afterText = afterItems.copyOfRange(maxOf(0, common - 32), minOf(afterItems.size, common + 32))
-                    .toString(Charsets.UTF_8)
-                println("PREFIX_DIFF route=${route.type}/${route.model} bodyBytes=${before.raw.toByteArray().size}->" +
-                    "${after.raw.toByteArray().size} items=${before.items.size}->${after.items.size} " +
+                var itemCommon = 0
+                while (itemCommon < minOf(beforeItems.size, afterItems.size) &&
+                    beforeItems[itemCommon] == afterItems[itemCommon]) itemCommon++
+                val priorItemsEqual = before.items.indices.all { before.items[it] == after.items[it] }
+                println("PREFIX_DIFF route=${route.type}/${route.model} bodyBytes=${beforeRaw.size}->" +
+                    "${afterRaw.size} items=${before.items.size}->${after.items.size} " +
                     "beforeSha=${InternalContext.digest(before.raw)} afterSha=${InternalContext.digest(after.raw)} " +
-                    "commonMessageBytes=$common beforeMessageBytes=${beforeItems.size} firstDiffByte=$common " +
-                    "beforeContext=${beforeText.replace("\n", "\\n")} afterContext=${afterText.replace("\n", "\\n")}")
+                    "rawCommonBytes=$rawCommon firstRawDiffByte=$rawCommon " +
+                    "beforeByte=${beforeRaw.getOrNull(rawCommon)?.toInt()?.and(0xff)} " +
+                    "afterByte=${afterRaw.getOrNull(rawCommon)?.toInt()?.and(0xff)} " +
+                    "rawBeforeContext=${rawBeforeContext.replace("\n", "\\n")} " +
+                    "rawAfterContext=${rawAfterContext.replace("\n", "\\n")} " +
+                    "itemCommonBytes=$itemCommon beforeItemBytes=${beforeItems.size} " +
+                    "priorItemsEqual=$priorItemsEqual")
                 before.prefixOf(after, route.model)
-                assertTrue(route.model, common == beforeItems.size)
+                assertTrue(route.model, priorItemsEqual)
+                assertTrue(route.model, itemCommon == beforeItems.size)
             }
         } finally {
             firstPhoto.delete()
@@ -293,7 +305,7 @@ class FinalWireCacheTest {
         }
     }
 
-    @Test fun transientScreenshotsAndNewPhotosChangeOnlyTheMediaBoundary() = runBlocking {
+    @Test fun transientScreenshotsAreTailOnlyAndNewPhotosExtendThePrefix() = runBlocking {
         val image = File(app.cacheDir, "first.png")
         val other = File(app.cacheDir, "second.png")
         try {
@@ -320,10 +332,11 @@ class FinalWireCacheTest {
                 attached.prefixOf(send(route, text), route.model)
                 val swapped = send(route, replaced)
                 val i = attached.items.lastIndex
-                assertTrue(route.model, attached.items.take(i) == swapped.items.take(i))
                 assertTrue(route.model, "image/jpeg" in attached.items[i])
-                assertTrue(route.model, "first photo" in swapped.items[i] && "image/jpeg" !in swapped.items[i])
-                assertEquals(route.model, 1, swapped.items.count { "image/jpeg" in it })
+                assertTrue(route.model, "first photo" in swapped.items[i])
+                assertTrue(route.model, "image/jpeg" in swapped.items[i])
+                assertEquals(route.model, 2, swapped.items.count { "image/jpeg" in it })
+                attached.prefixOf(swapped, route.model)
             }
         } finally {
             image.delete()

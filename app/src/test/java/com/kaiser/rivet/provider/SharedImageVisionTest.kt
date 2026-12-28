@@ -1,6 +1,7 @@
 package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentMessage
+import com.kaiser.rivet.agent.ContextBudget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,7 +41,7 @@ class SharedImageVisionTest {
         assertEquals("as you can see in the screenshot", messages.last().text)
     }
 
-    @Test fun aNewerSharedImageReplacesTheEarlierOne() {
+    @Test fun aNewerSharedImageKeepsTheEarlierOneInItsOriginalMessage() {
         val newer = AgentMessage.user("this one now").copy(userImagePath = "/cache/shared-in/inbox/newer.jpg")
         val history = listOf(
             shared.single(),
@@ -53,10 +54,17 @@ class SharedImageVisionTest {
             EncodedImage("image/jpeg", path)
         }
 
-        assertEquals(1, images.size)
-        assertTrue(ProviderVisionAttachments.userImages(messages.first(), images).isEmpty())
+        assertEquals(2, images.size)
+        assertEquals(path, ProviderVisionAttachments.userImages(messages[0], images).single().base64)
         assertEquals("/cache/shared-in/inbox/newer.jpg",
             ProviderVisionAttachments.userImages(messages[2], images).single().base64)
+    }
+
+    @Test fun contextBudgetCountsAllEarlierSharedImages() {
+        val second = AgentMessage.user("second").copy(userImagePath = "/cache/shared-in/inbox/second.jpg")
+        val history = listOf(shared.single(), AgentMessage.assistant("seen"), second)
+        assertEquals(2, ContextBudget.attachedImageCount(history))
+        assertEquals(1, ContextBudget.attachedImageCount(listOf(second)))
     }
 
     @Test fun carryingTheImageForwardDoesNotMutateTheEarlierTranscript() {

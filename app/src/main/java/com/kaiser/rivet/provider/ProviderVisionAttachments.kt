@@ -16,7 +16,7 @@ internal data class ToolImage(val label: String, val image: EncodedImage)
 
 internal object ProviderVisionAttachments {
     /**
-     * Only the tool message at the very end of the active loop may hydrate images.
+     * Only the tool message at the very end of the active loop may hydrate transient screenshots.
      * Older screenshots keep their JSON path so a cleaned shot file cannot break a turn.
      */
     fun trailingImageResults(messages: List<AgentMessage>): List<AgentToolResult> {
@@ -82,15 +82,14 @@ internal object ProviderVisionAttachments {
                 withProjectImageStatus(message, unavailable, "Rivet couldn't load these images for the model.")
             } else message
         }
+        // Keep every durable attachment in the message that first sent it so later turns
+        // extend the provider prefix instead of rewriting it.
+        val userPaths = messages.asSequence()
+            .filter { it.role == AgentRole.User }
+            .flatMap { it.imagePaths.asSequence() }
+            .distinct()
+            .toList()
         val framePaths = videoFramePaths(messages)
-        val historicPaths = historyVideoFrames(messages)
-        val last = messages.lastOrNull()?.takeIf { it.role == AgentRole.User && it.imagePaths.isNotEmpty() }
-        val latestImage = messages.asReversed().firstOrNull { message ->
-            message.role == AgentRole.User && message.imagePaths.any { it !in framePaths }
-        }
-        val latestPaths = latestImage?.imagePaths.orEmpty().filter { it !in framePaths }
-        val lastFrames = last?.imagePaths.orEmpty().filter { it in framePaths }
-        val userPaths = (historicPaths + lastFrames + latestPaths).distinct()
         val userFrames = userPaths.filter { it in framePaths }
         val keptUserFrames = videoFrameLimit?.let { evenlySpaced(userFrames, it).toSet() }
         val selectedUserPaths = if (keptUserFrames == null) userPaths else
@@ -98,22 +97,11 @@ internal object ProviderVisionAttachments {
         val encoded = selectedUserPaths
             .mapNotNull { path -> encodeFile(path)?.let { path to it } }.toMap()
         val userImages = encoded.mapKeys { userKey(it.key) }
-        val missing = latestPaths.filter { it in selectedUserPaths && it !in encoded }
-        val detached = if (latestImage == null) emptyList() else messages.asSequence()
-            .filter { it.role == AgentRole.User && it !== latestImage }
-            .flatMap { it.imagePaths.asSequence() }
-            .filter { it !in framePaths && it !in encoded }
-            .distinct().toList()
-        val notices = if (detached.isEmpty()) "" else
-            "Earlier attached image(s) are no longer attached to this request: " +
-                detached.joinToString(", ") { "inbox/${it.substringAfterLast('/')}" } +
-                ". Only the most recent image is sent; ask to share them again if needed."
-        val prepared = if (latestImage == null) withProjectStatus else withProjectStatus.flatMap { message ->
-            if (message !== latestImage) listOf(message) else {
-                val base = if (missing.isEmpty()) listOf(message) else
-                    withImageObservations(message, missing, "Shared image no longer available.",
-                        latestImage.imagePaths.filter { it in encoded })
-                if (notices.isBlank()) base else base + attachmentObservation(notices)
+        val prepared = withProjectStatus.flatMap { message ->
+            if (message.role != AgentRole.User || message.imagePaths.isEmpty()) listOf(message) else {
+                val missing = message.imagePaths.filter { it in selectedUserPaths && it !in encoded }
+                if (missing.isEmpty()) listOf(message) else withImageObservations(message, missing,
+                    "Shared image no longer available.", message.imagePaths.filter { it in encoded })
             }
         }
         val images = trailingImages(prepared, encode) + projectEncoded + userImages
@@ -136,9 +124,6 @@ internal object ProviderVisionAttachments {
             }
         }
     }
-
-    internal fun historyVideoFrames(messages: List<AgentMessage>): List<String> =
-        messages.dropLast(1).flatMap { it.videoFramePaths() }
 
     private fun withImageObservations(
         message: AgentMessage, paths: List<String>, note: String, available: List<String>,
@@ -171,18 +156,14 @@ internal object ProviderVisionAttachments {
     private fun projectKey(result: AgentToolResult, input: ProjectImageInput): String =
         "\u0000project-image:${result.callId}:${input.path}"
 
-    internal fun projectImageInputs(messages: List<AgentMessage>): Map<String, ProjectImageInput> {
-        val results = messages.asReversed().asSequence().takeWhile { it.role != AgentRole.User }
-            .filter { it.role == AgentRole.Tool }
-            .flatMap { it.toolResults.asReversed().asSequence() }
-        val frames = results.firstOrNull { it.videoFrames.isNotEmpty() }?.let { result ->
-            result.videoFrames.map { projectKey(result, it) to it }
-        }.orEmpty()
-        val images = results
-            .flatMap { result -> result.projectImages.asReversed().asSequence().map { projectKey(result, it) to it } }
-            .distinctBy { (_, input) -> input.path }
-            .take(4)
-        return (images.toList() + frames).toMap()
+    internal fun projectImageInputs(messages: List<AgentMessage>): Map<String, ProjectImageInput> = buildMap {
+        for (message in messages) {
+            if (message.role != AgentRole.Tool) continue
+            for (result in message.toolResults) {
+                result.projectImages.forEach { put(projectKey(result, it), it) }
+                result.videoFrames.forEach { put(projectKey(result, it), it) }
+            }
+        }
     }
 
     private fun withProjectImageStatus(
