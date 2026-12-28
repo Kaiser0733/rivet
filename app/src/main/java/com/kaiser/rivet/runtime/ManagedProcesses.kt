@@ -131,8 +131,8 @@ class ManagedProcesses(applicationContext: Context? = null) {
         val entry = entries[id] ?: return@synchronized
         val status = when {
             entry.info.status == ManagedProcessStatus.Stopping -> ManagedProcessStatus.Stopped
-            result.timedOut || result.error != null || result.exitCode != 0 ||
-                result.memoryLimit || result.tooManyChildren -> ManagedProcessStatus.Failed
+            result.timedOut || result.exitCode != 0 || result.memoryLimit || result.tooManyChildren ||
+                (result.error != null && result.error != "sync_timeout") -> ManagedProcessStatus.Failed
             else -> ManagedProcessStatus.Completed
         }
         entry.info = entry.info.copy(status = status, exitCode = result.exitCode, outputId = result.outputId,

@@ -326,6 +326,7 @@ class WorkspaceMirror(
                     (it !in local || local[it]?.directory != before.entries[it]?.directory) }
                     .sortedByDescending { it.count { char -> char == '/' } }
                 for (path in removed) {
+                    currentCoroutineContext().ensureActive()
                     if (isExcludedPath(path, excluded)) continue
                     selected()
                     if (external[path] == null) continue
@@ -347,6 +348,7 @@ class WorkspaceMirror(
                     !isExcludedPath(path, excluded) && before.entries[path] != entry }
                     .keys.sortedBy { it.count { char -> char == '/' } }
                 for (path in addedDirs) {
+                    currentCoroutineContext().ensureActive()
                     if (isExcludedPath(path, excluded)) continue
                     selected()
                     if (external[path]?.directory == true) continue
@@ -368,6 +370,7 @@ class WorkspaceMirror(
                 val changedFiles = local.filter { (path, entry) -> !entry.directory &&
                     !isExcludedPath(path, excluded) && entry != before.entries[path] }.keys.sorted()
                 for (path in changedFiles) {
+                    currentCoroutineContext().ensureActive()
                     if (isExcludedPath(path, excluded)) continue
                     selected()
                     if (external[path] == local[path]) continue
@@ -733,8 +736,10 @@ class WorkspaceMirror(
         val buffer = ByteArray(64 * 1024)
         var available = target?.usableSpace?.minus(8L * 1024 * 1024) ?: Long.MAX_VALUE
         suspend fun visit(parent: WorkspaceEntry) {
+            currentCoroutineContext().ensureActive()
             selected()
             for (entry in workspace.listDirectory(parent)) {
+                currentCoroutineContext().ensureActive()
                 selected()
                 val path = entry.path.value
                 if (isVcsPath(path) || isRuntimeScratchPath(path)) continue

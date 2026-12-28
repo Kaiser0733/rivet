@@ -492,17 +492,15 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 val composerAttachments by chatViewModel.composerAttachments.collectAsState()
                 key(chatViewModel, state.currentSessionId) {
                     val spend = SpendAccounting.footerText(state.spendLabel) ?: state.spendEstimate
-                    if (spend != null || cache != null) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            if (spend != null) Text(spend, Modifier.weight(1f, fill = false),
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            if (spend != null) Text(spend,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            cache?.let { reading ->
-                                ChatCacheHitBar(reading.percent, reading.recordedOnly, onClick = { usageOpen = true })
-                            }
                         }
+                        ChatCacheHitBar(cache?.percent, cache?.recordedOnly == true, onClick = { usageOpen = true })
                     }
                 }
                 val runningWorkers = workers.count { it.state == RunPhase.Running }

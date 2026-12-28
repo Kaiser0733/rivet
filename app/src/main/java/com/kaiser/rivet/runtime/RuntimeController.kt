@@ -484,7 +484,8 @@ class RuntimeController(
         if (hasCommandIn(identity)) return MirrorReady(active.worktree, dirty = false)
         val ready = prepared ?: worktreePreparations[identity]?.await() ?: active.prepare()
         if (!ready.dirty) return ready
-        try { active.sync() } catch (e: CancellationException) { throw e }
+        try { boundedCommandSync(WORKSPACE_SYNC_TIMEOUT_MS) { active.sync() } }
+        catch (e: CancellationException) { throw e }
         catch (_: Exception) { }
         return active.prepare()
     }
