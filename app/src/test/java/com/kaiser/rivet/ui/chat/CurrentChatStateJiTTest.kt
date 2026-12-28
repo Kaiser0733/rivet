@@ -59,7 +59,8 @@ class CurrentChatStateJiTTest {
             "Meter fixture", "https://example.invalid/v1", "fixture-model") else null
         val providers = ComposerProviderFixture(app, files.newFolder(), config)
         val meter = SemanticsMatcher("context and usage meter") {
-            it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show context and usage"
+            it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show context and usage" &&
+                !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Text)
         }
         val stateButton = hasText("Current state") and hasClickAction()
         val chat = ChatViewModel(app, store, ProviderRuntimeSource {
