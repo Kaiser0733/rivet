@@ -217,18 +217,6 @@ class BrowserUploadChooserTest {
         assertEquals("dataset.csv:32:text/csv", attempt(run = "turn-b"))
     }
 
-    @Test fun aNewChatDoesNotSilentlyTakeTheBrowserFromTheUser() = runTest {
-        session.watch()
-        onActivate = { session.takeControl() }
-        assertEquals("browser_user_driving", attempt())
-        begin("another-chat", "turn-b")
-        assertEquals(BrowserDriving.User, session.state.value.driving)
-        assertEquals("browser_user_driving", attempt(run = "turn-b"))
-        session.handBack()
-        onActivate = { chooser() }
-        assertEquals("dataset.csv:32:text/csv", attempt(run = "turn-b"))
-    }
-
     @Test fun switchingChatsBetweenStagingAndCallbackDoesNotDeliverTheFiles() = runTest {
         onActivate = { begin("another-chat", "turn-b"); chooser() }
         assertEquals("browser_upload_page", attempt())
@@ -243,21 +231,6 @@ class BrowserUploadChooserTest {
         assertEquals("dataset.csv", result)
     }
 
-    @Test fun takeoverLeavesTheSystemPickerWithTheUser() = runTest {
-        session.watch()
-        if (session.javaClass.methods.any { it.name.startsWith("setUserFilePicker") }) {
-            UploadFixture.humanPicker(session, human)
-        }
-        onActivate = {
-            session.takeControl()
-            assertTrue(chooser(".csv"))
-        }
-        assertEquals("browser_user_driving", attempt())
-        assertEquals(listOf(listOf(human)), callbacks)
-        assertEquals(0, handoffs)
-        assertTrue(chooser())
-        assertEquals(listOf(listOf(human), null), callbacks)
-    }
 }
 
 

@@ -109,7 +109,6 @@ class ToolPayloadJiTTest {
             "browser_find" to """{"hits":[]}""",
             "search_files" to """{"hits":[],"files_scanned":12}""",
             "browser_read" to """{"text":"A real menu"}""",
-            "browser_read" to """{"state":"browser_user_driving","detail":"Paused"}""",
         )) {
             val result = dispatch(name, data)
             assertFalse(result.error)

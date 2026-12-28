@@ -17,11 +17,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Platform edges that verify, start and bind Rivet Browser. Injectable for JVM tests. */
+/** Platform edges that verify and bind Rivet Browser. Injectable for JVM tests. */
 internal interface CompanionPlatform {
     val bridge: ComponentName
     fun verify(): BrowserLink
-    fun startCompanion(): Boolean
     fun bind(connection: ServiceConnection, autoCreate: Boolean): Boolean
     fun unbind(connection: ServiceConnection)
     fun isPeer(uid: Int): Boolean
@@ -30,20 +29,8 @@ internal interface CompanionPlatform {
 
 internal class AndroidCompanionPlatform(private val app: Application) : CompanionPlatform {
     override val bridge = ComponentName(BROWSER, BRIDGE)
-    private val activity = ComponentName(BROWSER, "$BROWSER.companion.BrowserActivity")
 
     override fun verify(): BrowserLink = verifyCompanionPackage(app)
-
-    override fun startCompanion(): Boolean = try {
-        // singleTask launcher entry brings the existing window and signed-in profile forward.
-        // It never sends a URL, clears the task, or wipes site data.
-        app.startActivity(Intent.makeMainActivity(activity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        true
-    } catch (_: SecurityException) {
-        false
-    } catch (_: RuntimeException) {
-        false
-    }
 
     override fun bind(connection: ServiceConnection, autoCreate: Boolean): Boolean = try {
         app.bindService(

@@ -22,10 +22,10 @@ class BrowserRepeatJiTTest {
     private val port = InertPort()
     private val browser = ManualBrowser(BrowserControl(), port)
 
-    @Test fun repeatedGoWhileTheOriginalRequestIsInFlightIsNotAnotherHandoff() {
+    @Test fun aNewerGoWhileTheFirstRequestIsInFlightReplacesIt() {
         browser.go("one.example")
         browser.go("one.example")
-        assertEquals(1, port.requests.size)
+        assertEquals(2, port.requests.size)
     }
 
     @Test fun anotherDeliberateGoAfterFailureIsAllowed() {

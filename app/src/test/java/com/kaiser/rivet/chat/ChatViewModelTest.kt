@@ -1636,7 +1636,7 @@ class ChatViewModelTest {
         assertNull(RuntimeController(app).commandBlocker())
     }
 
-    @Test fun laterCheckpointPostFailureKeepsTheFirstWriteAndBlocksTheSecond() = runBlocking {
+    @Test fun laterCheckpointPostFailureKeepsBothWritesAndOnlyDropsUndo() = runBlocking {
         val authority = "com.kaiser.rivet.checkpoint-post-chat"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
         val info = ProviderInfo().apply {
@@ -1671,7 +1671,7 @@ class ChatViewModelTest {
 
         // A checkpoint that cannot be finished costs the Undo row, not the edit.
         assertTrue(workspace.listDirectory(WorkspacePath.ROOT).any { it.path.value == "A.kt" })
-        assertFalse(workspace.listDirectory(WorkspacePath.ROOT).any { it.path.value == "B.kt" })
+        assertTrue(workspace.listDirectory(WorkspacePath.ROOT).any { it.path.value == "B.kt" })
         assertNull(stopped.error)
         assertNull(stopped.undoCheckpointId)
     }

@@ -111,14 +111,6 @@ class BrowserControlJiTTest {
         assertEquals(0, view.actions)
     }
 
-    @Test fun handBackDoesNotRestoreAnOldReview() = runTest {
-        val prepared = tools.prepare(tap)!!
-        session.takeControl()
-        assertEquals(BrowserDriving.User, session.state.value.driving)
-        session.handBack()
-        assertFalse("Taking control retired the earlier review", prepared.validateTarget())
-    }
-
     @Test fun changedControlFailsTheLiveGrantCheck() = runTest {
         val prepared = tools.prepare(click)!!
         view.descriptor = ordinary

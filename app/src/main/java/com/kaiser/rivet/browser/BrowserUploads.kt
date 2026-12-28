@@ -143,7 +143,8 @@ internal class BrowserUploads(private val now: () -> Long) {
         val p = current
         current = null
         if (user) {
-            p?.reply?.completeExceptionally(userDriving())
+            p?.reply?.completeExceptionally(BrowserFailure("browser_upload_chooser",
+                "A different file chooser opened. Nothing sent."))
             if (spec.accept.none(TAGGED::containsMatchIn)) return false
             deliver(null)
             return true
@@ -181,6 +182,5 @@ internal class BrowserUploads(private val now: () -> Long) {
         private val TAGGED = Regex("""(?:^|,)\s*${MARKER}[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\s*(?=,|$)""", RegexOption.IGNORE_CASE)
         fun expired() = BrowserFailure("browser_upload_expired", "The upload expired without a matching chooser. Nothing sent.")
         fun pageChanged() = BrowserFailure("browser_upload_page", "The upload page or browser session changed. Check the page and choose the files again.")
-        fun userDriving() = BrowserFailure("browser_user_driving", "The user is driving the browser. Ask them to hand it back.")
     }
 }

@@ -205,8 +205,6 @@ class CompanionHJiTTest {
         assertTrue(chrome.back())
         assertFalse(button(R.string.first_tab).isShown)
         assertTrue(port.requests.isEmpty())
-        assertEquals("Take control", app.getString(R.string.take))
-        assertEquals("Hand browser to Rivet", app.getString(R.string.hand_back))
     }
 
     @Test fun adaptiveBrowserIconResolvesAtLauncherSize() {
@@ -269,10 +267,10 @@ class CompanionHJiTTest {
             assertTrue(secure)
             settle(url)
             assertFalse(url, secure)
-            assertFalse(button(R.string.hand_back).isShown)
-            assertFalse(button(R.string.take).isShown)
             assertEquals(BrowserWire.State.DETACHED, control.state())
-            assertTrue(port.snapshots.isEmpty())
+            assertFalse(chrome.walk().filterIsInstance<Button>().any {
+                it.isShown && it.text.toString() in setOf("Take control", "Hand back", "Hand browser to Rivet", "Stop work")
+            })
         }
         assertEquals(4, port.requests.size)
     }

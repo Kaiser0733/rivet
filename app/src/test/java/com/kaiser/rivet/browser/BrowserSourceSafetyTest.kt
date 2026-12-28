@@ -61,8 +61,7 @@ class BrowserSourceSafetyTest {
     }
 
     @Test fun theFullScreenBrowserShowsTheAgentsLiveSession() {
-        // The chat watch card was replaced by the full-screen browser (brief §8): the
-        // live session and the agent-driving banner live on BrowserScreen now.
+        // The full-screen browser hosts the agent's live session without a control banner.
         val chat = listOf(File("src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt"),
             File("app/src/main/java/com/kaiser/rivet/ui/chat/ChatScreen.kt")).first { it.isFile }.readText()
         assertFalse(chat.contains("BrowserWatchCard"))
@@ -78,9 +77,10 @@ class BrowserSourceSafetyTest {
             File("app/src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt")).first { it.isFile }.readText()
         assertTrue(app.contains("BrowserHost(chatViewModel.browser, hostModifier)"))
         assertTrue(screen.contains("hostContent(Modifier.fillMaxSize())"))
-        assertTrue(screen.contains("BrowserDrivingPolicy.bannerVisible("))
-        assertTrue(screen.contains("state.agentRunActive, state.agentVisualActive, state.driving"))
-        assertTrue(screen.contains("session.takeControl()"))
+        assertFalse(screen.contains("BrowserDrivingPolicy.bannerVisible("))
+        assertFalse(screen.contains("Take control"))
+        assertFalse(screen.contains("Hand back"))
+        assertFalse(screen.contains("session.takeControl()"))
     }
 
     @Test fun passwordFieldsAreOnTheRefusalPath() {

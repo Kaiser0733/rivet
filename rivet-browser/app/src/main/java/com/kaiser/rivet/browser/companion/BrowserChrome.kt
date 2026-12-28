@@ -20,7 +20,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.kaiser.rivet.browser.companion.ManualBrowser.Notice
-import com.kaiser.rivet.browser.companion.control.BrowserControl.Owner
 import com.kaiser.rivet.browser.companion.engine.Navigation.History
 
 internal class BrowserChrome(context: Context, private val browser: ManualBrowser) : LinearLayout(context) {
@@ -73,7 +72,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         setTextColor(ink)
         visibility = GONE
     }
-    val viewport = HumanInputFence(context) { attached && !menuOpen && browser.manual && browser.origin != null && !browser.loading }
+    val viewport = HumanInputFence(context) { attached && !menuOpen && browser.manual && browser.origin != null }
     val permissions = LinearLayout(context).apply { orientation = VERTICAL }
     val transfers = LinearLayout(context).apply { orientation = VERTICAL }
     private val fence = HumanInputFence(context) { attached && !menuOpen && browser.manual }
@@ -117,7 +116,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         val settled = browser.can(History.RELOAD) && !address.hasFocus() &&
             browser.address != null && address.text.toString() == browser.address
         refresh.visible(settled && !browser.loading)
-        go.visible(!settled && !browser.loading && address.text.isNotBlank())
+        go.visible(!settled && address.text.isNotBlank())
         updateCapture()
     }
 
@@ -146,12 +145,6 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private val back = button(R.string.back) { browser.history(History.BACK) }
     private val forward = button(R.string.forward) { browser.history(History.FORWARD) }
     private val reload = button(R.string.reload) { browser.history(History.RELOAD) }
-    private val take = button(R.string.take, true, browser::take)
-    private val give = button(R.string.hand_back, true, browser::handBack)
-    private val stop = button(R.string.stop_work, action = browser::stop).apply {
-        setTextColor(0xffd0d6df.toInt())
-        background = style.action(style.frame)
-    }
     private var selectedSlot = browser.slot
     private var priorNotice: Notice? = null
     private var priorAddress: String? = null
@@ -242,9 +235,6 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         addView(more, LayoutParams(dp(48), dp(48)))
     }
 
-    private val controlActions = row(take, give, stop).apply {
-        setPadding(dp(8), 0, dp(8), dp(6))
-    }
     private val body = LinearLayout(context).apply {
         orientation = VERTICAL
         background = style.shape(style.page, 20)
@@ -282,7 +272,6 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         transfers.setOnHierarchyChangeListener(promptGuard)
         setBackgroundColor(style.frame)
         addView(controlStrip)
-        addView(controlActions)
         addView(FrameLayout(context).apply {
             addView(body)
             addView(menuOverlay)
@@ -333,7 +322,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     }
 
     private fun navigate(text: String) {
-        if (!attached || menuOpen || !browser.manual || browser.loading) return
+        if (!attached || menuOpen || !browser.manual) return
         window?.addFlags(FLAG_SECURE)
         browser.go(text)
         updateCapture()
@@ -354,7 +343,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
 
     fun openPendingUrl() {
         val url = pendingUrl ?: return
-        if (!attached || menuOpen || !browser.manual || browser.loading) return
+        if (!attached || menuOpen || !browser.manual) return
         pendingUrl = null
         navigate(url)
     }
@@ -379,7 +368,6 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
 
     fun render() {
         if (!attached) return
-        val state = browser.chrome
         val human = browser.manual
         if (!human && !browser.needsRestart) menuOpen = false
         menuOverlay.visible(menuOpen)
@@ -404,10 +392,10 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         priorNotice = browser.notice
         priorAddress = browser.address
         selectedSlot = browser.slot
-        status.setText(message(state.owner, state.checkResult, state.paused))
+        status.setText(message(browser.notice))
         val onHome = home()
         placeAddress(onHome)
-        val personal = browser.personalOnly && state.owner == Owner.USER
+        val personal = browser.personalOnly
         site.setText(when {
             personal && onHome -> R.string.personal_new_tab
             personal -> R.string.agent_access_off
@@ -426,11 +414,11 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         tabActions.visible(human)
         historyActions.visible(browser.can(History.BACK) || browser.can(History.FORWARD) || browser.can(History.RELOAD))
         off.isEnabled = human || browser.needsRestart
-        address.isEnabled = human && !browser.loading
+        address.isEnabled = human
         go.isEnabled = address.isEnabled
         addressChanged()
         cancel.visible(browser.loading)
-        cancel.isEnabled = human && browser.loading
+        cancel.isEnabled = human
         tabs.forEachIndexed { index, button ->
             button.visible(index < browser.count)
             button.isSelected = index == browser.selected
@@ -441,24 +429,13 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         back.isEnabled = browser.can(History.BACK)
         forward.isEnabled = browser.can(History.FORWARD)
         reload.isEnabled = browser.can(History.RELOAD)
-        take.visible(!browser.personalOnly && (state.owner == Owner.AGENT || state.owner == Owner.HAND_BACK))
-        give.visible(!browser.personalOnly && state.canResume && human && !browser.loading)
-        stop.visible(!browser.personalOnly && state.paused)
-        controlActions.visible(take.visibility == VISIBLE || give.visibility == VISIBLE || stop.visibility == VISIBLE)
         updateCapture()
-        if (resumed && pendingUrl != null && human && !browser.loading) openPendingUrl()
+        if (resumed && pendingUrl != null && human) openPendingUrl()
     }
 
-    private fun message(owner: Owner, unresolved: Boolean, paused: Boolean): Int {
-        val notice = browser.notice
+    private fun message(notice: Notice): Int {
         return when {
             browser.closing -> R.string.closing
-            owner == Owner.OFF && notice == Notice.PRESSURE -> R.string.pressure
-            owner == Owner.OFF -> R.string.off
-            owner == Owner.REVOKING -> R.string.revoking
-            owner == Owner.HAND_BACK -> R.string.handing_back
-            unresolved -> R.string.uncertain
-            owner == Owner.AGENT -> R.string.watch
             browser.needsRestart -> R.string.restart
             notice == Notice.PRIVATE && browser.address == null -> R.string.private_page
             notice == Notice.PRESSURE -> R.string.pressure
@@ -477,8 +454,6 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             notice == Notice.BUSY -> R.string.loading
             notice == Notice.RESTORE -> R.string.restore
             notice == Notice.UNAVAILABLE -> R.string.unavailable
-            notice == Notice.STOPPED -> R.string.stopped
-            paused -> R.string.paused
             else -> R.string.ready
         }
     }

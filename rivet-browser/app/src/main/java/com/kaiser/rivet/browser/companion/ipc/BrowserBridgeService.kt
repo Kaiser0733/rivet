@@ -11,7 +11,6 @@ import com.kaiser.rivet.browser.companion.BrowserProcess
 import com.kaiser.rivet.browser.companion.BrowserWarm
 import com.kaiser.rivet.browser.companion.CompanionAgentDriver
 import com.kaiser.rivet.browser.companion.control.BrowserControl
-import com.kaiser.rivet.browser.companion.control.Revocation
 import com.kaiser.rivet.browser.companion.privacy.SafeBrowserDiagnostics
 import com.kaiser.rivet.browser.companion.privacy.SafeBrowserDiagnostics.Event
 import com.kaiser.rivet.browser.ipc.BRIDGE
@@ -37,7 +36,6 @@ class BrowserBridgeService : Service() {
         val state = BrowserProcess.ensureState(this)
         return BrowserEndpoint(BrowserProcess.control,
             driverFactory = { channel -> BrowserProcess.makeDriver(channel, state) },
-            drainRevocation = { ticket -> BrowserProcess.drainRevocation(ticket) },
             isRivet = { uid ->
                 checkPermission(PERMISSION, -1, uid) == PackageManager.PERMISSION_GRANTED &&
                     pair.accepts(uid, Process.myUid(), BROWSER)
@@ -65,7 +63,6 @@ class BrowserBridgeService : Service() {
 internal class BrowserEndpoint(
     private val control: BrowserControl,
     private val driverFactory: ((UUID) -> CompanionAgentDriver?)? = null,
-    private val drainRevocation: ((Revocation) -> Unit)? = null,
     private val isRivet: (Int) -> Boolean,
 ) : IRivetBrowser.Stub(), AutoCloseable {
     private val diagnostics = SafeBrowserDiagnostics()
@@ -145,6 +142,10 @@ internal class BrowserEndpoint(
                 }
             }
             if (!accepted) return@post
+            if (!confirmed) {
+                sendReply(sequence, false, "browser_backend_changed", "{}")
+                return@post
+            }
             if (!driving) {
                 sendReply(sequence, false, "browser_companion_unsupported", "{}")
                 return@post
@@ -206,11 +207,7 @@ internal class BrowserEndpoint(
         synchronized(this) {
             if (closed) return
             closed = true
-            if (confirmed) {
-                control.disconnect(channel.id)?.let { ticket ->
-                    drainRevocation?.invoke(ticket) ?: control.fenced(ticket)
-                }
-            }
+            if (confirmed) control.disconnect(channel.id)
             events?.let { runCatching { it.asBinder().unlinkToDeath(death, 0) } }
             events = null
         }

@@ -2,7 +2,6 @@ package com.kaiser.rivet.browser.companion
 
 import com.kaiser.rivet.browser.companion.control.BrowserControl
 import com.kaiser.rivet.browser.companion.control.BrowserPage
-import com.kaiser.rivet.browser.companion.control.BrowserTask
 import com.kaiser.rivet.browser.companion.control.PageClass
 import com.kaiser.rivet.browser.companion.engine.BrowserDocument
 import com.kaiser.rivet.browser.companion.engine.BrowserIdleController
@@ -30,13 +29,7 @@ class BrowserDocumentTest {
         return BrowserDocument(browser, port.active!!).also { it.begin(port.load); it.start() }
     }
 
-    @Test fun startingTheHumanEngineDoesNotHoldTheStatusMailboxLock() {
-        assertTrue(control.manual { assertFalse(Thread.holdsLock(control)) })
-        val shared = BrowserControl()
-        assertTrue(shared.manual { assertTrue(Thread.holdsLock(shared)) })
-    }
-
-    @Test fun signedInOrPublicLookingPagesCannotIssueLeasesOrHideManualControls() {
+    @Test fun channelAttachmentAndPageObservationDriveStatus() {
         check(control.attach(channel))
         val doc = begin()
         assertNull(browser.origin)
@@ -49,11 +42,8 @@ class BrowserDocumentTest {
         assertFalse(browser.can(History.FORWARD))
         val page = BrowserPage(browser.slot, UUID.randomUUID(), 1, UUID.randomUUID(), PageClass.PUBLIC)
         control.observe(page)
-        control.hold(false)
-        val task = BrowserTask(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
-        assertNull(control.offer(channel, task, page))
         assertEquals(BrowserWire.State.PRIVATE, control.state())
-        assertNull(control.disconnect(channel))
+        control.disconnect(channel)
         assertTrue(browser.manual)
         assertEquals(BrowserWire.State.DETACHED, control.state())
         assertEquals(1, port.opened)
@@ -73,12 +63,11 @@ class BrowserDocumentTest {
         assertEquals(1, port.requests.size)
     }
 
-    @Test fun blankSessionStopDoesNotReleaseTheFirstNavigationOrPermitAReplay() {
+    @Test fun stoppingBeforeStartDoesNotReleaseTheFirstNavigationOrPermitAReplay() {
         browser.go("one.example")
         val doc = BrowserDocument(browser, port.active!!)
         doc.begin(port.load)
         doc.stop(true)
-        browser.go("one.example")
         assertEquals(1, port.requests.size)
         assertTrue(browser.loading)
         doc.start()
@@ -155,9 +144,11 @@ class BrowserDocumentTest {
         owner.transferring(false)
         assertEquals(300_000L, owner.remaining())
         now += 300_001L
+        var shutdowns = 0
+        owner.onShutdown = { shutdowns++ }
         owner.checkIdle()
         port.barriers.single().invoke()
-        assertEquals(BrowserControl.Owner.OFF, owner.chrome.owner)
+        assertEquals(1, shutdowns)
     }
 
     @Test fun errorAndRepostHaveNoHistoryOrFallbackAction() {

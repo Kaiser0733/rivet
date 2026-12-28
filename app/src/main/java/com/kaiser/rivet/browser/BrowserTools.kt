@@ -105,8 +105,7 @@ class BrowserTools private constructor(
                 }
             }
         } catch (e: BrowserFailure) {
-            if (e.code == "browser_user_driving") userDrivingTool(call, e.message)
-            else failed(call, e.code, e.message)
+            failed(call, e.code, e.message)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -127,22 +126,13 @@ class BrowserTools private constructor(
         AgentToolError.content("browser_backend_changed"), error = true, summary = "Browser changed")
 
     private suspend fun perform(call: AgentToolCall, prepared: PreparedAgentTool): AgentToolResult {
-        // One common pause fence: while the user drives, only status may answer, so
-        // reset/open/close and every other agent action leave the user's page alone.
-        if (call.name != "browser_status" && session.state.value.driving == BrowserDriving.User) {
-            val result = userDriving(call, "The user is driving the browser. Ask them to hand it back.")
-            updateCard(result)
-            return result
-        }
         val task = if (call.name in cardObservers || call.name == "browser_close") null
             else session.beginBrowserTool(runId)
         var success = false
         val result = try {
-            // A handoff reply is deliberately not an error, but didn't do any page work.
-            prepared.execute().also { success = !it.error && it.summary != USER_DRIVING_SUMMARY }
+            prepared.execute().also { success = !it.error }
         } catch (e: BrowserFailure) {
-            if (e.code == "browser_user_driving") userDriving(call, e.message)
-            else failure(call, e.code, e.message)
+            failure(call, e.code, e.message)
         } catch (failure: ActionNoLongerAuthorized) {
             session.finishChatBrowserWork(runId, keepError = true)
             throw failure
@@ -170,7 +160,6 @@ class BrowserTools private constructor(
         var retryUrl: String? = null
         var keepRetry = false
         val reason = when {
-            result.summary == USER_DRIVING_SUMMARY -> "You have control of the browser."
             result.error -> {
                 val details = AgentToolError.details(result)
                 val code = (details?.get("error") as? JsonPrimitive)?.content
@@ -276,7 +265,7 @@ class BrowserTools private constructor(
         val target = session.classifyKeyTarget(spec, selector)
         if (target.sensitive) {
             return failed(call, "browser_sensitive_field",
-                "Rivet will not send keys to a password, one-time-code, or payment field. Use the page in your browser or take over and type it yourself.")
+                "Rivet will not send keys to a password, one-time-code, or payment field. Type it yourself in the browser.")
         }
         if (!target.found) {
             return readOnly(call, ActionReplay.SingleAttempt) { key(call, spec, selector, action, hold) }
@@ -291,10 +280,7 @@ class BrowserTools private constructor(
             basicAutonomyRisk = BasicAutonomyRisk.Elevated,
         ) {
             try { key(call, spec, selector, action, hold) }
-            catch (e: BrowserFailure) {
-                if (e.code == "browser_user_driving") userDriving(call, e.message)
-                else failure(call, e.code, e.message)
-            }
+            catch (e: BrowserFailure) { failure(call, e.code, e.message) }
         }
     }
 
@@ -337,7 +323,7 @@ class BrowserTools private constructor(
     private suspend fun prepareControl(call: AgentToolCall, query: BrowserControlQuery): PreparedAgentTool {
         val control = session.inspectControl(query, runId)
             ?: return failed(call, "browser_target",
-                "Rivet couldn't verify that control. Read the page again or take over to use it.")
+                "Rivet couldn't verify that control. Read the page again before using it.")
         val verb = if (query.tap) "Tap" else "Click"
         val approval = if (control.target.risky) AgentApprovalRequest(
             call, "Approve page action",
@@ -524,7 +510,6 @@ class BrowserTools private constructor(
             })
             put("page_ready", result.pageReady)
             put("allow_js", result.allowJs)
-            put("user_driving", result.userDriving)
             put("js_errors", result.jsErrors)
             put("last_error", result.lastError)
             put("modal_blocked", result.modal != null)
@@ -643,29 +628,12 @@ class BrowserTools private constructor(
                          action: suspend () -> AgentToolResult) =
         PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly, replay = replay) {
             try { action() } catch (e: BrowserFailure) {
-                if (e.code == "browser_user_driving") userDriving(call, e.message)
-                else failure(call, e.code, e.message)
+                failure(call, e.code, e.message)
             }
         }
 
     private fun failed(call: AgentToolCall, code: String, message: String) =
         PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { failure(call, code, message) }
-
-    private fun userDrivingTool(call: AgentToolCall, message: String) =
-        PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) {
-            userDriving(call, message)
-        }
-
-    private fun userDriving(call: AgentToolCall, message: String) = if (call.name == "browser_upload") {
-        failure(call, "browser_user_driving", "You have control of the browser. No files were offered.")
-    } else AgentToolResult(
-        call.id, call.name,
-        buildJsonObject {
-            put("state", "browser_user_driving")
-            put("detail", message)
-        }.toString(),
-        error = false, summary = USER_DRIVING_SUMMARY,
-    )
 
     private fun failure(
         call: AgentToolCall,
@@ -723,7 +691,6 @@ class BrowserTools private constructor(
     }
 
     companion object {
-        private const val USER_DRIVING_SUMMARY = "Browser paused: user driving"
         private val cardObservers = setOf("browser_status", "browser_console")
 
         val NAMES = setOf("browser_open", "browser_upload", "browser_eval", "browser_console", "browser_key", "browser_wait_for", "browser_reset", "browser_status", "browser_read", "browser_find", "browser_click",

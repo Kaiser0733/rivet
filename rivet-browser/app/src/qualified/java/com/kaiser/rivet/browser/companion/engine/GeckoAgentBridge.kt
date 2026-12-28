@@ -55,11 +55,11 @@ internal class GeckoAgentBridge(private val main: Handler = Handler(Looper.getMa
                     waiters.remove(item)
                     if (port != null) eval(script, mainWorld, completed) else completed(null)
                 } else {
-                    main.postDelayed(Runnable { tick() }, 200L)
+                    main.postDelayed(Runnable { tick() }, 50L)
                 }
             }
             waiters.add(item)
-            main.postDelayed(Runnable { tick() }, 200L)
+            main.postDelayed(Runnable { tick() }, 50L)
             return
         }
         val id = nextId++

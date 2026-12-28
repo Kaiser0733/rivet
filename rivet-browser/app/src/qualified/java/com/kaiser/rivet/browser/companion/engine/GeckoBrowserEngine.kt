@@ -15,7 +15,6 @@ import com.kaiser.rivet.browser.companion.BrowserActivity
 import com.kaiser.rivet.browser.companion.BrowserChrome
 import com.kaiser.rivet.browser.companion.BrowserSurface
 import com.kaiser.rivet.browser.companion.ManualBrowser
-import com.kaiser.rivet.browser.companion.control.BrowserPage
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
@@ -26,7 +25,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.StorageController
 
-// The companion is its own application. Only the human surface can create an engine or a session.
+// The companion is its own application. The bridge may open a headless session before any window exists.
 internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface, AgentBrowserPort {
     private lateinit var browser: ManualBrowser
     private lateinit var downloads: HumanDownloads
@@ -69,7 +68,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         renderer.setSession(session)
         check(available && view === renderer)
         screen.viewport.addView(renderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        session.setActive(foreground || browser.agentDriving)
+        session.setActive(true)
     }
 
     private fun removeView() {
@@ -94,7 +93,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         if (!value) pane?.dismissPermission()
         foreground = value
         val current = pane ?: return
-        if (!safely { current.session.setActive(value || browser.agentDriving) }) browser.rendererLost(current.visit)
+        if (!safely { current.session.setActive(browser.sessionActive) }) browser.rendererLost(current.visit)
     }
 
     private fun runtime(): GeckoRuntime {
@@ -141,7 +140,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     }
 
     override fun openBlank(visit: TabVisit): Boolean {
-        if (!available || chrome == null || pane != null || (!browser.manual && !browser.agentDriving)) return false
+        if (!available || pane != null || !browser.sessionActive) return false
         val opened = safely {
             val engine = runtime()
             check(available)
@@ -155,8 +154,12 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
             delegates.install()
             session.open(engine)
             check(available && pane === delegates)
-            display(session)
-            check(available && pane === delegates)
+            if (chrome != null) {
+                display(session)
+                check(available && pane === delegates)
+            } else {
+                session.setActive(true)
+            }
         }
         if (!opened) {
             failed = true
@@ -180,7 +183,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
 
     override fun navigate(load: Load, command: Navigation): Boolean {
         val current = pane ?: return false
-        if (load.visit !== current.visit || (!browser.manual && !browser.agentDriving) || closing) return false
+        if (load.visit !== current.visit || !browser.sessionActive || closing) return false
         return safely { current.navigate(load, command) }
     }
 
@@ -193,9 +196,6 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         main.post { completed() }
     }
 
-    override fun freshPublicView(visit: TabVisit, completed: (BrowserPage?) -> Unit) =
-        completed(browser.publicViewFor(visit))
-
     override fun result(code: Int, data: Intent?) = downloads.result(code, data)
 
     override fun evalJs(script: String, mainWorld: Boolean, completed: (String?) -> Unit) {
@@ -207,7 +207,32 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     }
 
     override fun keyEvent(keyCode: Int, metaState: Int, action: String, holdMs: Int, completed: (Boolean) -> Unit) {
-        val renderer = view ?: return completed(false)
+        val renderer = view
+        if (renderer == null) {
+            val key = when (keyCode) {
+                66 -> "Enter"; 67 -> "Backspace"; 9 -> "Tab"; 4 -> "Escape"; 21 -> "ArrowLeft"
+                22 -> "ArrowRight"; 19 -> "ArrowUp"; 20 -> "ArrowDown"; else -> null
+            }
+            if (key == null) return completed(false)
+            val script = """(() => {
+                const target = document.activeElement || document.body;
+                if (!target) return false;
+                const init = { key: '$key', bubbles: true, cancelable: true };
+                const down = new KeyboardEvent('keydown', init);
+                target.dispatchEvent(down);
+                if (key === 'Enter' && target.form && !down.defaultPrevented) target.form.requestSubmit();
+                if (key === 'Backspace' && 'value' in target && !down.defaultPrevented) {
+                    const start = target.selectionStart ?? target.value.length;
+                    const end = target.selectionEnd ?? start;
+                    if (start === end && start > 0) target.value = target.value.slice(0, start - 1) + target.value.slice(end);
+                    target.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                target.dispatchEvent(new KeyboardEvent('keyup', init));
+                return true;
+            })()"""
+            agentBridge.eval(script, true) { completed(it != null) }
+            return
+        }
         val downTime = SystemClock.uptimeMillis()
         fun event(kind: Int, at: Long) = KeyEvent(downTime, at, kind, keyCode, 0, metaState, -1, 0, 0)
         fun send(kind: Int) = runCatching {
@@ -227,7 +252,17 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     }
 
     override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, completed: (Boolean) -> Unit) {
-        val renderer = view ?: return completed(false)
+        val renderer = view
+        if (renderer == null) {
+            val script = """(() => {
+                const dx = (${x1} - ${x2}) / 1000 * (window.innerWidth || 0);
+                const dy = (${y1} - ${y2}) / 1000 * (window.innerHeight || 0);
+                window.scrollBy(dx, dy);
+                return true;
+            })()"""
+            agentBridge.eval(script, true) { completed(it != null) }
+            return
+        }
         if (renderer.width <= 0 || renderer.height <= 0) return completed(false)
         val startX = x1.coerceIn(0, 1000) * renderer.width / 1000f
         val startY = y1.coerceIn(0, 1000) * renderer.height / 1000f

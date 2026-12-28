@@ -154,36 +154,6 @@ class BrowserAgentIdleJiTTest {
         assertFalse(session.state.value.pageReady)
     }
 
-    private suspend fun assertScrollRefusedWhileUserDrives(owner: String) {
-        val tools = BrowserTools(session, app, null, null, owner)
-        val result = tools.prepare(AgentToolCall("blocked", "browser_scroll", "{}"))!!.execute()
-        assertFalse(result.content, result.error)
-        assertEquals("browser_user_driving", JSONObject(result.content).optString("state"))
-        assertEquals("Only the earlier scroll should reach the page", 1, page.scrolls)
-    }
-
-    @Test fun aRefusedToolCannotAcquireAKeepAlive() = runTest {
-        tool("browser_scroll")
-        session.takeControl()
-        session.beginAgentRun("same chat", "two")
-        assertScrollRefusedWhileUserDrives("two")
-        session.close()
-        advanceTimeBy(BrowserIdleTimer.IDLE_MS + 1)
-        assertFalse("A tool refused during takeover kept a hidden tab alive", session.state.value.pageReady)
-    }
-
-    @Test fun aRefusedToolDoesNotRevokeAnExistingKeepAlive() = runTest {
-        tool("browser_scroll")
-        session.takeControl()
-        assertScrollRefusedWhileUserDrives("one")
-        session.close()
-        advanceTimeBy(BrowserIdleTimer.IDLE_MS + 1)
-        assertTrue(session.state.value.pageReady)
-        session.endAgentRun("one")
-        advanceTimeBy(BrowserIdleTimer.IDLE_MS + 1)
-        assertFalse(session.state.value.pageReady)
-    }
-
     @Test fun aLateToolCannotLeaseTheReplacementRun() = runTest {
         tool("browser_read")
         session.close()

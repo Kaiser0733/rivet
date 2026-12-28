@@ -103,7 +103,9 @@ class CheckpointDegradeTest(unittest.TestCase):
         gate = read("app/src/main/java/com/kaiser/rivet/runtime/RunCheckpointGate.kt")
         self.assertIn("undoDegraded", gate)
         self.assertIn("bypassedCalls", gate)
-        self.assertIn('"checkpoint_limit"', gate)
+        self.assertNotIn('"checkpoint_unavailable"', gate)
+        self.assertNotIn('"undo_conflict"', gate)
+        self.assertIn("degradeUndo", gate)
         self.assertIn('".rivetignore"', gate)
         self.assertRegex(gate, r"undoDegraded\s*=\s*true")
         self.assertIn("undoDegraded", gate[gate.index("finishTurnCheckpoint"):])
@@ -223,9 +225,11 @@ class LogosTest(unittest.TestCase):
     def test_adaptive_xml_wiring_and_monochrome_notification_layers(self):
         main_xml = read("app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")
         self.assertIn('@drawable/ic_launcher_adaptive_foreground', main_xml)
-        self.assertIn('<monochrome android:drawable="@drawable/ic_launcher_monochrome"', main_xml)
+        self.assertNotIn('<monochrome', main_xml)
         round_xml = read("app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml")
         self.assertIn('@drawable/ic_launcher_adaptive_foreground', round_xml)
+        self.assertNotIn('<monochrome', round_xml)
+        self.assertFalse((APP / "src/main/res/drawable/ic_launcher_monochrome.xml").exists())
         browser_xml = read("rivet-browser/app/src/main/res/mipmap-anydpi-v26/browser_launcher.xml")
         for marker in ('@drawable/browser_background', '@drawable/browser_launcher_foreground',
                        '@drawable/browser_monochrome', '<monochrome'):
@@ -233,7 +237,6 @@ class LogosTest(unittest.TestCase):
         background = read("rivet-browser/app/src/main/res/drawable/browser_background.xml")
         self.assertIn("#191617", background)
         for rel, viewport in (
-            ("app/src/main/res/drawable/ic_launcher_monochrome.xml", "108"),
             ("app/src/main/res/drawable/ic_rivet_notification.xml", "24"),
             ("rivet-browser/app/src/main/res/drawable/browser_monochrome.xml", "108"),
         ):
@@ -282,15 +285,17 @@ class LogosTest(unittest.TestCase):
 
 
 class CompanionControlTest(unittest.TestCase):
-    def test_hand_control_stays_after_take_control_follows_agent_navigation(self):
+    def test_control_handoff_removed_from_companion(self):
         control = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/control/BrowserControl.kt")
-        self.assertIn("class HandBack", read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/control/BrowserLease.kt"))
-        self.assertIn("var page: BrowserPage", read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/control/BrowserLease.kt"))
-        observe = control[control.index("fun observe("):control.index("fun currentPage(")]
-        self.assertIn("lastGrant?.page = value", observe)
-        test = read("rivet-browser/app/src/test/java/com/kaiser/rivet/browser/companion/control/BrowserHandBackJiTTest.kt")
-        self.assertIn("agentNavigationKeepsTakeControlHandBackForTheNewPage", test)
-        self.assertIn("userNavigationAfterTakeControlStillNeedsANewGrant", test)
+        for marker in ("Owner", "HandBack", "revoke", "startAgent", "fullSnapshot"):
+            self.assertNotIn(marker, control)
+        self.assertFalse((BROWSER / "app/src/main/java/com/kaiser/rivet/browser/companion/control/BrowserLease.kt").exists())
+        chrome = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserChrome.kt")
+        self.assertNotIn('R.string.take', chrome)
+        self.assertNotIn('R.string.hand_back', chrome)
+        test = read("rivet-browser/app/src/test/java/com/kaiser/rivet/browser/companion/CompanionAgentDriveJiTTest.kt")
+        self.assertIn("userCanNavigateWhileAnAgentCommandIsRunning", test)
+        self.assertIn("statusHasNoOwnershipOrPauseFields", test)
 
     def test_companion_stays_warm_with_a_foreground_service(self):
         service = read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserWarmService.kt")
@@ -307,17 +312,20 @@ class CompanionControlTest(unittest.TestCase):
         self.assertIn("com.kaiser.rivet.browser.companion.BrowserWarmService", manifest)
         self.assertIn("foregroundServiceType=\"specialUse\"", manifest)
 
-    def test_companion_start_waits_retries_and_reports_honest_start_errors(self):
+    def test_companion_connects_headless_without_launching_the_window(self):
+        platform = read("app/src/main/java/com/kaiser/rivet/browser/CompanionPlatform.kt")
+        self.assertNotIn("startCompanion", platform)
         link = read("app/src/main/java/com/kaiser/rivet/browser/CompanionDrivingLink.kt")
-        self.assertIn("startupWindowMs", link)
-        self.assertIn("BrowserLink.START_TIMEOUT", link)
+        self.assertNotIn("startupWindowMs", link)
+        self.assertNotIn("activityStarted", link)
+        self.assertIn("ensureOpen(startIfNeeded", link)
         runner = read("app/src/main/java/com/kaiser/rivet/browser/CompanionBrowserRunner.kt")
-        wake = runner[runner.index("private suspend fun openWithWake"):runner.index("private suspend fun runScript")]
-        self.assertIn("browser_companion_timeout", wake)
-        self.assertIn("BrowserLink.START_TIMEOUT", wake)
+        self.assertNotIn("openWithWake", runner)
+        self.assertNotIn("link.wake()", runner)
         tests = read("app/src/test/java/com/kaiser/rivet/browser/CompanionLifecycleJiTTest.kt")
-        self.assertIn("coldStartRetriesUntilTheCompanionConnects", tests)
-        self.assertIn("openThatNeverAttachesReportsStartFailure", tests)
+        self.assertIn("companionPlatformCannotLaunchTheBrowserWindow", tests)
+        self.assertIn("openConnectsHeadlessWhenTheProbeSaidNotRunning", tests)
+        self.assertIn("openFailureIsReportedOnceWithoutLaunchingAWindow", tests)
 
 
 class ShizukuPowerTest(unittest.TestCase):

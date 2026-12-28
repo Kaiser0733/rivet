@@ -3,24 +3,15 @@ package com.kaiser.rivet.browser.companion
 import android.os.Handler
 import android.os.Looper
 import com.kaiser.rivet.browser.companion.control.BrowserControl
-import com.kaiser.rivet.browser.companion.control.BrowserLease
-import com.kaiser.rivet.browser.companion.control.BrowserPage
-import com.kaiser.rivet.browser.companion.control.BrowserTask
-import com.kaiser.rivet.browser.companion.control.PageClass
 import com.kaiser.rivet.browser.companion.engine.AgentBrowserPort
 import com.kaiser.rivet.browser.companion.engine.Navigation.History
 import com.kaiser.rivet.browser.ipc.BrowserDomScripts
 import org.json.JSONObject
 import java.util.UUID
 
-internal class DriverReply(val ok: Boolean, val code: String = "", val body: String = "{}") {
-    val userDriving get() = !ok && code == "browser_user_driving"
-}
+internal class DriverReply(val ok: Boolean, val code: String = "", val body: String = "{}")
 
-/**
- * Serial agent queue on the main thread. Take control and Stop work live outside the queue in
- * BrowserControl, so a slow page never delays them; late replies re-check the lease before export.
- */
+/** Serial agent queue on the main thread. User input never takes a lock on the page. */
 internal class CompanionAgentDriver(
     private val channel: UUID,
     private val control: BrowserControl,
@@ -31,8 +22,7 @@ internal class CompanionAgentDriver(
     private class Queued(val op: String, val args: JSONObject, val reply: (DriverReply) -> Unit)
 
     private sealed interface Gate {
-        class Ready(val lease: BrowserLease) : Gate
-        object UserDriving : Gate
+        object Ready : Gate
         object PrivatePage : Gate
         class Fail(val code: String, val message: String) : Gate
     }
@@ -40,6 +30,7 @@ internal class CompanionAgentDriver(
     private val queue = ArrayDeque<Queued>()
     private var active = false
     private var activeCancel: (() -> Unit)? = null
+    private var activeFinish: ((DriverReply) -> Unit)? = null
     private var closed = false
     var onStateChange: (() -> Unit)? = null
     private val browserObserver: () -> Unit = { onStateChange?.invoke() }
@@ -78,16 +69,20 @@ internal class CompanionAgentDriver(
         if (closed || active) return
         val next = queue.removeFirstOrNull() ?: return
         active = true
+        browser.agentWorking(true)
         var settled = false
         val finish: (DriverReply) -> Unit = { result ->
             if (!settled) {
                 settled = true
                 activeCancel = null
+                activeFinish = null
                 active = false
+                if (queue.isEmpty()) browser.agentWorking(false)
                 next.reply(result)
                 pump()
             }
         }
+        activeFinish = finish
         runCatching { run(next.op, next.args, finish) }.onFailure {
             finish(error("browser_error", "The browser action could not finish in Rivet Browser."))
         }
@@ -95,15 +90,14 @@ internal class CompanionAgentDriver(
 
     private fun run(op: String, args: JSONObject, finish: (DriverReply) -> Unit) {
         when (op) {
-            "open" -> withGate(finish) { lease -> runOpen(args, lease, finish) }
-            "script" -> withGate(finish) { lease -> runScript(args, lease, finish) }
-            "back" -> withGate(finish) { lease -> runBack(lease, finish) }
-            "key" -> withGate(finish) { lease -> runKey(args, lease, finish) }
-            "swipe" -> withGate(finish) { lease -> runSwipe(args, lease, finish) }
-            "shot" -> withGate(finish) { lease -> runShot(args, lease, finish) }
-            "reset" -> withGate(finish) { lease -> runReset(args, lease, finish) }
+            "open" -> withGate(finish) { runOpen(args, finish) }
+            "script" -> withGate(finish) { runScript(args, finish) }
+            "back" -> withGate(finish) { runBack(finish) }
+            "key" -> withGate(finish) { runKey(args, finish) }
+            "swipe" -> withGate(finish) { runSwipe(args, finish) }
+            "shot" -> withGate(finish) { runShot(args, finish) }
+            "reset" -> withGate(finish) { runReset(args, finish) }
             "close" -> withGate(finish) {
-                browser.agentEndTask()
                 finish(DriverReply(true, body = JSONObject().put("closed", true).toString()))
             }
             else -> finish(error("invalid_arguments", "Unknown Rivet Browser command."))
@@ -111,70 +105,43 @@ internal class CompanionAgentDriver(
     }
 
     private fun cancelActive() {
+        val hadWork = active || activeCancel != null || activeFinish != null
         val cancelled = queue.toList()
         queue.clear()
         for (item in cancelled) item.reply(error("browser_stopped", "Rivet stopped this task in Rivet Browser."))
         val cancel = activeCancel
         activeCancel = null
         cancel?.invoke()
-        browser.agentEndTask()
+        activeFinish?.invoke(error("browser_stopped", "Rivet stopped this task in Rivet Browser."))
+        if (hadWork) browser.agentCancelLoad()
     }
 
-    private fun withGate(finish: (DriverReply) -> Unit, action: (BrowserLease) -> Unit) {
-        gate(0) { result ->
-            when (result) {
-                is Gate.Ready -> action(result.lease)
-                Gate.UserDriving -> finish(userDriving(
-                    "You have control of Rivet Browser. Tap Hand browser to Rivet to return control."))
-                Gate.PrivatePage -> finish(error("browser_private_tab",
-                    "This page in Rivet Browser is private. Only you can view or control it."))
-                is Gate.Fail -> finish(error(result.code, result.message))
-            }
+    private fun withGate(finish: (DriverReply) -> Unit, action: () -> Unit) {
+        when (val result = gate()) {
+            Gate.Ready -> action()
+            Gate.PrivatePage -> finish(error("browser_private_tab",
+                "This page in Rivet Browser is private. Only you can view it."))
+            is Gate.Fail -> finish(error(result.code, result.message))
         }
     }
 
-    private fun gate(attempt: Int, reply: (Gate) -> Unit) {
-        if (closed) {
-            reply(Gate.Fail("browser_companion_offline", "Rivet Browser closed this connection."))
-            return
-        }
+    private fun gate(): Gate {
+        if (closed) return Gate.Fail("browser_companion_offline", "Rivet Browser closed this connection.")
         if (hooks == null) {
-            reply(Gate.Fail("browser_companion_unavailable", "Rivet Browser engine is not available for agent tools."))
-            return
+            return Gate.Fail("browser_companion_unavailable", "Rivet Browser engine is not available for agent tools.")
         }
-        val owner = browser.chrome.owner
-        when {
-            control.attachedChannel() != channel && control.attachedChannel() != null ->
-                reply(Gate.Fail("browser_backend_changed", "Another Rivet connection owns Rivet Browser."))
-            owner == BrowserControl.Owner.AGENT -> {
-                val current = control.currentLease()
-                if (current != null) reply(Gate.Ready(current)) else retryGate(attempt, reply)
-            }
-            owner == BrowserControl.Owner.USER && browser.chrome.paused -> reply(Gate.UserDriving)
-            owner == BrowserControl.Owner.USER && browser.notice == ManualBrowser.Notice.PRIVATE ->
-                reply(Gate.PrivatePage)
-            owner == BrowserControl.Owner.USER -> {
-                val page = control.currentPage()
-                    ?: BrowserPage(browser.slot, UUID.randomUUID(), 1L, browser.slot, PageClass.PUBLIC)
-                val granted = control.startAgent(channel, newTask(), page)
-                if (granted != null) reply(Gate.Ready(granted)) else retryGate(attempt, reply)
-            }
-            owner == BrowserControl.Owner.OFF -> reply(Gate.Fail("browser_companion_off", "Rivet Browser is off."))
-            else -> retryGate(attempt, reply)
+        val attached = control.attachedChannel()
+        if (attached != null && attached != channel) {
+            return Gate.Fail("browser_backend_changed", "Another Rivet connection owns Rivet Browser.")
         }
+        if (browser.personalOnly) {
+            return Gate.Fail("browser_companion_unavailable", "Rivet Browser agent access is off.")
+        }
+        if (browser.notice == ManualBrowser.Notice.PRIVATE) return Gate.PrivatePage
+        return Gate.Ready
     }
 
-    private fun newTask() = BrowserTask(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())
-
-    private fun retryGate(attempt: Int, reply: (Gate) -> Unit) {
-        if (attempt >= 25) {
-            reply(Gate.Fail("browser_busy", "Rivet Browser is still switching control."))
-            return
-        }
-        main.postDelayed({ gate(attempt + 1, reply) }, 60L)
-    }
-
-    private fun runOpen(args: JSONObject, lease: BrowserLease, finish: (DriverReply) -> Unit) {
+    private fun runOpen(args: JSONObject, finish: (DriverReply) -> Unit) {
         val url = args.optString("url").trim()
         if (url.isEmpty()) {
             finish(error("browser_invalid_url", "browser_open needs an HTTPS URL or search words."))
@@ -194,22 +161,22 @@ internal class CompanionAgentDriver(
             }))
             return
         }
-        awaitLoad(lease, timeout) { reason ->
+        awaitLoad(timeout) { reason ->
             if (reason == "browser_stopped") {
                 finish(error(reason, "Rivet stopped this task before the page finished loading."))
             } else if (reason != null) {
                 finish(error(reason, "Page load timed out in Rivet Browser. Check browser_status before retrying.",
                     includeStatus = true))
             } else {
-                deliverDom(lease, finish) { extra -> finish(DriverReply(true, body = extra)) }
+                deliverDom(finish) { extra -> finish(DriverReply(true, body = extra)) }
             }
         }
     }
 
-    private fun deliverDom(lease: BrowserLease, finish: (DriverReply) -> Unit, send: (String) -> Unit) {
+    private fun deliverDom(finish: (DriverReply) -> Unit, send: (String) -> Unit) {
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
         runner.evalJs(BrowserDomScripts.readDom(), false) { raw ->
-            if (!stillOwned(lease, finish)) return@evalJs
+            if (closed) return@evalJs
             if (raw == null) {
                 finish(DriverReply(true, body = statusJson().toString()))
             } else {
@@ -220,7 +187,7 @@ internal class CompanionAgentDriver(
     }
 
     // reason is null when the load settles, "browser_timeout" on timeout, or "browser_stopped" on cancel.
-    private fun awaitLoad(lease: BrowserLease, timeoutMs: Long, done: (String?) -> Unit) {
+    private fun awaitLoad(timeoutMs: Long, done: (String?) -> Unit) {
         var finished = false
         lateinit var callback: () -> Unit
         lateinit var complete: (String?) -> Unit
@@ -236,9 +203,7 @@ internal class CompanionAgentDriver(
             }
         }
         callback = {
-            if (!browser.loading || !control.ownsLease(lease)) {
-                complete(if (control.ownsLease(lease)) null else "browser_stopped")
-            }
+            if (!browser.loading) complete(null)
         }
         activeCancel = { complete("browser_stopped") }
         browser.addObserver(callback)
@@ -246,7 +211,7 @@ internal class CompanionAgentDriver(
         callback()
     }
 
-    private fun runScript(args: JSONObject, lease: BrowserLease, finish: (DriverReply) -> Unit) {
+    private fun runScript(args: JSONObject, finish: (DriverReply) -> Unit) {
         val script = args.optString("script")
         if (script.isBlank() || script.length > 32_000) {
             finish(error("invalid_arguments", "script must be non-empty and within 32000 characters."))
@@ -254,23 +219,27 @@ internal class CompanionAgentDriver(
         }
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
         runner.evalJs(script, args.optBoolean("main_world", false)) { raw ->
-            if (!stillOwned(lease, finish)) return@evalJs
+            if (closed) return@evalJs
             if (raw == null) finish(error("browser_eval_failed", "The page script didn't finish in Rivet Browser."))
             else finish(DriverReply(true, body = JSONObject().put("result", raw).toString()))
         }
     }
 
-    private fun runBack(lease: BrowserLease, finish: (DriverReply) -> Unit) {
+    private fun runBack(finish: (DriverReply) -> Unit) {
         if (!browser.agentHistory(History.BACK)) {
             finish(DriverReply(true, body = statusJson().put("went_back", false).toString()))
             return
         }
-        awaitLoad(lease, 15_000L) {
-            finish(DriverReply(true, body = statusJson().put("went_back", true).toString()))
+        awaitLoad(15_000L) { reason ->
+            if (reason == "browser_stopped") {
+                finish(error(reason, "Rivet stopped this task before the page finished loading."))
+            } else {
+                finish(DriverReply(true, body = statusJson().put("went_back", true).toString()))
+            }
         }
     }
 
-    private fun runKey(args: JSONObject, lease: BrowserLease, finish: (DriverReply) -> Unit) {
+    private fun runKey(args: JSONObject, finish: (DriverReply) -> Unit) {
         val keyCode = args.optInt("key_code", 0)
         if (keyCode <= 0) {
             finish(error("invalid_arguments", "browser_key needs a valid key code."))
@@ -281,7 +250,7 @@ internal class CompanionAgentDriver(
         val dispatch: () -> Unit = {
             runner.keyEvent(keyCode, args.optInt("meta_state", 0), args.optString("action", "press"),
                 args.optInt("hold_ms", 50).coerceIn(0, 2_000)) { ok ->
-                if (!stillOwned(lease, finish)) return@keyEvent
+                if (closed) return@keyEvent
                 if (!ok) finish(error("browser_key_failed", "Rivet Browser couldn't send that key."))
                 else finish(DriverReply(true, body = JSONObject()
                     .put("dispatched", true).put("url", safeUrl()).toString()))
@@ -291,7 +260,7 @@ internal class CompanionAgentDriver(
             dispatch()
         } else {
             runner.evalJs(BrowserDomScripts.focus(selector), false) { raw ->
-                if (!stillOwned(lease, finish)) return@evalJs
+                if (closed) return@evalJs
                 val parsed = runCatching { JSONObject(raw ?: "{}") }.getOrNull()
                 when {
                     parsed?.optBoolean("sensitive") == true -> finish(error("browser_sensitive_field",
@@ -304,24 +273,24 @@ internal class CompanionAgentDriver(
         }
     }
 
-    private fun runSwipe(args: JSONObject, lease: BrowserLease, finish: (DriverReply) -> Unit) {
+    private fun runSwipe(args: JSONObject, finish: (DriverReply) -> Unit) {
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
         runner.swipe(args.optInt("x1", 500), args.optInt("y1", 800),
             args.optInt("x2", 500), args.optInt("y2", 200)) { ok ->
-            if (!stillOwned(lease, finish)) return@swipe
+            if (closed) return@swipe
             if (!ok) finish(error("browser_swipe_failed", "Rivet Browser couldn't complete that swipe."))
             else finish(DriverReply(true, body = JSONObject().put("swiped", true).put("url", safeUrl()).toString()))
         }
     }
 
-    private fun runShot(args: JSONObject, lease: BrowserLease, finish: (DriverReply) -> Unit) {
+    private fun runShot(args: JSONObject, finish: (DriverReply) -> Unit) {
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
         if (browser.notice == ManualBrowser.Notice.PRIVATE) {
             finish(error("browser_private_tab", "Screenshots are blocked on private pages in Rivet Browser."))
             return
         }
         runner.screenshot(args.optInt("max_width", 960).coerceIn(320, 1280)) { shot ->
-            if (!stillOwned(lease, finish)) return@screenshot
+            if (closed) return@screenshot
             if (shot == null) {
                 finish(error("browser_shot_failed", "Rivet Browser couldn't capture the viewport."))
                 return@screenshot
@@ -332,32 +301,28 @@ internal class CompanionAgentDriver(
         }
     }
 
-    private fun runReset(args: JSONObject, lease: BrowserLease, finish: (DriverReply) -> Unit) {
+    private fun runReset(args: JSONObject, finish: (DriverReply) -> Unit) {
         val reopen = if (args.has("reopen")) args.optBoolean("reopen") else true
         val clear = args.optBoolean("clear_storage", false)
         val afterClear: () -> Unit = {
             if (reopen && browser.live != null && browser.agentHistory(History.RELOAD)) {
-                awaitLoad(lease, 20_000L) { finish(DriverReply(true, body = statusJson().toString())) }
+                awaitLoad(20_000L) { reason ->
+                    if (reason == "browser_stopped") {
+                        finish(error(reason, "Rivet stopped this task before the page finished loading."))
+                    } else {
+                        finish(DriverReply(true, body = statusJson().toString()))
+                    }
+                }
             } else {
                 finish(DriverReply(true, body = statusJson().toString()))
             }
         }
         if (clear) {
             hooks?.clearSiteData { ok ->
+                if (closed) return@clearSiteData
                 if (!ok) finish(error("browser_reset_failed", "Rivet Browser couldn't clear site data.")) else afterClear()
             } ?: finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
         } else afterClear()
-    }
-
-    private fun stillOwned(lease: BrowserLease, finish: (DriverReply) -> Unit): Boolean {
-        if (closed) return false
-        if (control.ownsLease(lease)) return true
-        finish(if (browser.chrome.paused) {
-            userDriving("You have control of Rivet Browser. The last action was stopped and not replayed.")
-        } else {
-            error("browser_stopped", "Rivet stopped this task in Rivet Browser before the action finished.")
-        })
-        return false
     }
 
     private fun safeUrl(): String =
@@ -365,20 +330,14 @@ internal class CompanionAgentDriver(
 
     private fun statusJson(): JSONObject {
         val size = hooks?.viewportSize() ?: (0 to 0)
-        val state = control.state()
         return JSONObject()
-            .put("alive", hooks != null && browser.chrome.owner != BrowserControl.Owner.OFF)
-            .put("healthy", hooks != null && state != com.kaiser.rivet.browser.ipc.BrowserWire.State.PRIVATE)
+            .put("alive", hooks != null && browser.sessionActive)
+            .put("healthy", hooks != null && browser.notice != ManualBrowser.Notice.PRIVATE)
             .put("mode", "companion")
             .put("backend", "companion")
             .put("url", safeUrl())
             .put("title", browser.title.orEmpty())
             .put("tier", "normal")
-            .put("user_driving", browser.chrome.owner != BrowserControl.Owner.AGENT)
-            .put("agent_driving", browser.chrome.owner == BrowserControl.Owner.AGENT)
-            .put("owner", browser.chrome.owner.name.lowercase())
-            .put("paused", browser.chrome.paused)
-            .put("can_resume", browser.chrome.canResume)
             .put("private_page", browser.notice == ManualBrowser.Notice.PRIVATE)
             .put("loading", browser.loading)
             .put("tab_count", browser.count)
@@ -392,9 +351,6 @@ internal class CompanionAgentDriver(
         if (includeStatus) body.put("url", safeUrl()).put("title", browser.title.orEmpty())
         return DriverReply(false, code, body.toString())
     }
-
-    private fun userDriving(message: String) = DriverReply(false, "browser_user_driving",
-        JSONObject().put("detail", message).toString())
 
     override fun close() {
         closed = true

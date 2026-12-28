@@ -5,6 +5,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -57,6 +58,19 @@ class GitHubLimitsRuntimeJiTTest {
             assertEquals(TurnCheckpointOutcome.Broken, gate.finishTurnCheckpoint())
             assertEquals(0, backend.posts)
         }
+    }
+
+    @Test fun commandReleaseSyncIsBoundedSoTheProjectLockCannotWedge() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val result = withTimeout(5_000) {
+            boundedCommandSync(50L) {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        assertTrue(started.isCompleted)
+        assertEquals(MirrorSync.Failed, result.state)
+        assertEquals("sync_timeout", result.failure)
     }
 
     @Test fun projectDeadlineWaitsForTimedOutWorkToFinishItsCleanup() = runBlocking {

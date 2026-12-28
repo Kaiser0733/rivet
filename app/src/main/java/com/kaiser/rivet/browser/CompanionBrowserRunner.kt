@@ -36,7 +36,6 @@ internal class CompanionBrowserRunner(
     private val context: Context,
     private val link: CompanionDrivingLink,
     private val projectKey: String,
-    private val openWakeWindowMs: Long = OPEN_WAKE_WINDOW_MS,
 ) {
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
@@ -63,13 +62,11 @@ internal class CompanionBrowserRunner(
                 "browser_close" -> readOnly(call, ActionReplay.SingleAttempt) { close(call) }
                 "browser_reset" -> prepareReset(call, args)
                 "browser_upload" -> failedTool(call, "browser_upload_unavailable",
-                    "File upload in Rivet Browser isn't supported over the bridge yet. Switch to the built-in browser or pick the file yourself after Take control.")
+                    "File upload in Rivet Browser isn't supported yet. Switch to the built-in browser to upload files.")
                 else -> null
             }
         } catch (e: BrowserFailure) {
-            if (e.code == "browser_user_driving") PreparedAgentTool(call, null,
-                effect = AgentToolEffect.ReadOnly) { userDrivingResult(call, e.message) }
-            else failedTool(call, e.code, e.message)
+            failedTool(call, e.code, e.message)
         } catch (_: Exception) {
             failedTool(call, "invalid_arguments", "The browser tool arguments were invalid.")
         }
@@ -89,7 +86,6 @@ internal class CompanionBrowserRunner(
             block()
         } catch (e: BrowserFailure) {
             when (e.code) {
-                "browser_user_driving" -> userDrivingResult(call, e.message)
                 "browser_stopped" -> stoppedResult(call, e.message)
                 else -> failure(call, e.code, e.message)
             }
@@ -111,32 +107,6 @@ internal class CompanionBrowserRunner(
         return result.body
     }
 
-    /**
-     * A freshly woken companion has no GeckoView until its first tab opens, so the window may
-     * still be attaching when open arrives. Retry only the pre-navigation failure while it wakes.
-     */
-    private suspend fun openWithWake(args: org.json.JSONObject): org.json.JSONObject {
-        val deadline = System.currentTimeMillis() + openWakeWindowMs
-        var woke = false
-        while (true) {
-            try {
-                return callLink("open", args, 35_000)
-            } catch (e: BrowserFailure) {
-                if (e.code != "browser_load_failed") throw e
-                if (System.currentTimeMillis() >= deadline) {
-                    throw BrowserFailure("browser_companion_timeout", BrowserLink.START_TIMEOUT.message)
-                }
-                if (!woke) {
-                    if (!link.wake()) {
-                        throw BrowserFailure("browser_companion_start_blocked", BrowserLink.START_BLOCKED.message)
-                    }
-                    woke = true
-                }
-                delay(150)
-            }
-        }
-    }
-
     private suspend fun runScript(script: String, timeoutMs: Long = 30_000, mainWorld: Boolean = false): String {
         val body = callLink("script", org.json.JSONObject()
             .put("script", script).put("main_world", mainWorld), timeoutMs)
@@ -149,8 +119,9 @@ internal class CompanionBrowserRunner(
         return (status?.optString("url").orEmpty()) to (status?.optString("title").orEmpty())
     }
 
-    private suspend fun ensureDrivingIfNeeded() {
-        callLink("status", org.json.JSONObject(), 8_000)
+    private fun cachedPageInfo(): Pair<String, String>? {
+        val status = link.snapshot() ?: return null
+        return status.optString("url") to status.optString("title")
     }
 
     private fun prepareOpen(call: AgentToolCall, args: JsonObject): PreparedAgentTool {
@@ -180,8 +151,8 @@ internal class CompanionBrowserRunner(
         }
         return readOnly(call, ActionReplay.SingleAttempt) {
             markActionDispatched()
-            val body = openWithWake(org.json.JSONObject()
-                .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000))
+            val body = callLink("open", org.json.JSONObject()
+                .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000), 35_000)
             val url = body.optString("url", normalized)
             if (body.optBoolean("private_page", false)) {
                 throw BrowserFailure("browser_private_tab", "That page in Rivet Browser is private. Only you can use it.")
@@ -228,7 +199,6 @@ internal class CompanionBrowserRunner(
     }
 
     private suspend fun read(call: AgentToolCall, args: JsonObject): AgentToolResult {
-        ensureDrivingIfNeeded()
         val dom = readDom()
         val url = dom.optString("url")
         val title = dom.optString("title")
@@ -267,7 +237,6 @@ internal class CompanionBrowserRunner(
     private suspend fun find(call: AgentToolCall, args: JsonObject): AgentToolResult {
         val query = args.str("text")
         if (query.isBlank()) throw BrowserFailure("invalid_arguments", "browser_find needs text.")
-        ensureDrivingIfNeeded()
         val dom = readDom()
         val document = ReaderExtractor.extract(dom.optString("html"), dom.optString("url"), true)
         val found = ReaderExtractor.findDetailed(document.text, query)
@@ -299,15 +268,13 @@ internal class CompanionBrowserRunner(
         val vh = body?.optJSONObject("viewport")?.optInt("height") ?: 0
         val hint = when (report.state) {
             "installed_not_running" ->
-                "Rivet Browser is installed but not running. The next browser action starts it automatically."
+                "Rivet Browser is installed but not running. The next browser action starts it in the background."
             "running" ->
                 "Rivet Browser is running but not connected yet. The next browser action reconnects."
             else -> when {
-                privatePage -> "This tab is private; only the user can see or drive it."
-                body?.optBoolean("paused", false) == true && body.optBoolean("agent_driving", false).not() ->
-                    "The user is driving Rivet Browser. Ask them to tap Hand browser to Rivet or Stop work."
+                privatePage -> "This tab is private; only the user can see it."
                 body?.optBoolean("alive", false) == false ->
-                    "Open Rivet Browser on screen before agent tools run."
+                    "Rivet Browser needs a moment to start. Retry the browser action."
                 else -> null
             }
         }
@@ -324,10 +291,7 @@ internal class CompanionBrowserRunner(
             put("title", body?.optString("title").orEmpty())
             put("tier", "normal")
             put("cap_mb", 0)
-            put("user_driving", body?.optBoolean("user_driving", true) ?: true)
-            put("agent_driving", body?.optBoolean("agent_driving", false) ?: false)
             put("private_page", privatePage)
-            put("paused", body?.optBoolean("paused", false) ?: false)
             put("tab_count", body?.optInt("tab_count", 1) ?: 1)
             put("viewport", buildJsonObject { put("width", vw); put("height", vh) })
             put("page_ready", body?.optBoolean("loading", false)?.not() ?: false)
@@ -368,7 +332,7 @@ internal class CompanionBrowserRunner(
         val target = inspectControl(selector, text, x, y)
         if (!target.optBoolean("found")) {
             return failedTool(call, "browser_target",
-                "Rivet couldn't verify that control. Read the page again or take over to use it.")
+                "Rivet couldn't verify that control. Read the page again before using it.")
         }
         val signature = target.optString("signature")
         val description = target.optString("description")
@@ -383,7 +347,8 @@ internal class CompanionBrowserRunner(
             replay = ActionReplay.SingleAttempt,
             validateTarget = { controlMatches(signature, selector, text, x, y) }) {
             safe(call) {
-                val (beforeUrl, beforeTitle) = currentPageInfo()
+                val before = cachedPageInfo() ?: currentPageInfo()
+                val (beforeUrl, beforeTitle) = before
                 markActionDispatched()
                 val raw = runScript(BrowserDomScripts.act(selector, text, x, y, signature))
                 val acted = runCatching { org.json.JSONObject(raw) }.getOrNull()
@@ -411,7 +376,8 @@ internal class CompanionBrowserRunner(
         return PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly,
             replay = ActionReplay.SingleAttempt) {
             safe(call) {
-                val (beforeUrl, beforeTitle) = currentPageInfo()
+                val before = cachedPageInfo() ?: currentPageInfo()
+                val (beforeUrl, beforeTitle) = before
                 markActionDispatched()
                 val clean = runScript(BrowserFieldResolver.script(field, text, includeSelector = true))
                 val error = runCatching { org.json.JSONObject(clean).optString("error") }.getOrNull()
@@ -446,7 +412,7 @@ internal class CompanionBrowserRunner(
         val target = if (selector != null) inspectControl(selector, null, null, null) else null
         if (target?.optBoolean("sensitive") == true) {
             return failedTool(call, "browser_sensitive_field",
-                "Rivet will not send keys to a password, one-time-code, or payment field. Use the page in your browser or take over and type it yourself.")
+                "Rivet will not send keys to a password, one-time-code, or payment field. Use the page in your browser and type it yourself.")
         }
         val riskyEnter = spec.key in setOf("Enter", " ") && target?.optBoolean("risky") == true
         val approval = if (riskyEnter) AgentApprovalRequest(call, "Approve page action",
@@ -455,7 +421,8 @@ internal class CompanionBrowserRunner(
             effect = if (approval != null) AgentToolEffect.BrowserAction else AgentToolEffect.ReadOnly,
             replay = ActionReplay.SingleAttempt) {
             safe(call) {
-                val (beforeUrl, beforeTitle) = currentPageInfo()
+                val before = cachedPageInfo() ?: currentPageInfo()
+                val (beforeUrl, beforeTitle) = before
                 markActionDispatched()
                 callLink("key", org.json.JSONObject()
                     .put("key_code", spec.keyCode).put("meta_state", spec.metaState)
@@ -480,7 +447,8 @@ internal class CompanionBrowserRunner(
         if (direction.lowercase() !in setOf("up", "down")) throw BrowserFailure("invalid_arguments", "direction must be up or down.")
         if (amount !in 1..5) throw BrowserFailure("invalid_arguments", "amount must be 1..5.")
         return readOnly(call, ActionReplay.SingleAttempt) {
-            val (beforeUrl, beforeTitle) = currentPageInfo()
+            val before = cachedPageInfo() ?: currentPageInfo()
+            val (beforeUrl, beforeTitle) = before
             markActionDispatched()
             val raw = runScript(BrowserDomScripts.scroll(direction, amount))
             val after = currentPageInfo()
@@ -493,7 +461,8 @@ internal class CompanionBrowserRunner(
     }
 
     private suspend fun back(call: AgentToolCall): AgentToolResult {
-        val (beforeUrl, beforeTitle) = currentPageInfo()
+        val before = cachedPageInfo() ?: currentPageInfo()
+        val (beforeUrl, beforeTitle) = before
         markActionDispatched()
         val body = callLink("back", org.json.JSONObject(), 20_000)
         return valueResult(call, buildJsonObject {
@@ -511,7 +480,8 @@ internal class CompanionBrowserRunner(
             throw BrowserFailure("invalid_arguments", "browser_swipe coordinates are 0..1000.")
         }
         return readOnly(call, ActionReplay.SingleAttempt) {
-            val (beforeUrl, beforeTitle) = currentPageInfo()
+            val before = cachedPageInfo() ?: currentPageInfo()
+            val (beforeUrl, beforeTitle) = before
             markActionDispatched()
             callLink("swipe", org.json.JSONObject()
                 .put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2))
@@ -697,12 +667,6 @@ internal class CompanionBrowserRunner(
     private fun failedTool(call: AgentToolCall, code: String, message: String) =
         PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly) { failure(call, code, message) }
 
-    private fun userDrivingResult(call: AgentToolCall, message: String) = AgentToolResult(
-        call.id, call.name,
-        buildJsonObject { put("state", "browser_user_driving"); put("detail", message) }.toString(),
-        error = false, summary = USER_DRIVING_SUMMARY,
-    )
-
     private fun stoppedResult(call: AgentToolCall, message: String) = AgentToolResult(
         call.id, call.name,
         buildJsonObject { put("state", "browser_stopped"); put("detail", message) }.toString(),
@@ -744,8 +708,4 @@ internal class CompanionBrowserRunner(
         return arr.map { it.jsonPrimitive.content }
     }
 
-    private companion object {
-        private const val USER_DRIVING_SUMMARY = "Browser paused: user driving"
-        private const val OPEN_WAKE_WINDOW_MS = 8_000L
-    }
 }

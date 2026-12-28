@@ -9,7 +9,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import com.kaiser.rivet.browser.BrowserDriving
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserUiState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,7 +44,7 @@ class BrowserUiErrorJiTTest {
         try {
             state(session).value = state(session).value.copy(
                 visible = true, url = "https://example.test/", pageReady = true,
-                rendererVisible = false, activeWindowId = "window", driving = BrowserDriving.Agent,
+                rendererVisible = false, activeWindowId = "window",
             )
             compose.setContent {
                 BrowserScreen(session, onClose = {}, browserSettings = null, hostContent = {})

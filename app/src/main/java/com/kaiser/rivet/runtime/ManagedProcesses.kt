@@ -352,6 +352,7 @@ class ManagedProcesses(applicationContext: Context? = null) {
     fun stop(id: String): Boolean {
         val stopAndKind = synchronized(lock) {
             val entry = entries[id] ?: return false
+            if (entry.info.status == ManagedProcessStatus.Stopping) return true
             if (entry.info.status !in setOf(ManagedProcessStatus.Starting, ManagedProcessStatus.Running)) return false
             entry.info = entry.info.copy(status = ManagedProcessStatus.Stopping)
             publishLocked()

@@ -501,7 +501,7 @@ class AgentLoopTest {
 
 
 
-    @Test fun undoUnavailableBlocksYoloMutation() = runTest {
+    @Test fun aWorkspaceBlockerStillBlocksYoloMutation() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
         var executions = 0
         var checkpoints = 0
@@ -518,13 +518,51 @@ class AgentLoopTest {
                 AgentToolResult(call.id, call.name, "{}")
             } },
             requestApproval = { error("YOLO does not request approval") },
-            beforeMutation = { checkpoints++; "checkpoint_unavailable" },
+            beforeMutation = { checkpoints++; "workspace_unavailable" },
         ).run(listOf(AgentMessage.user("Edit it")), emptyList(), currentAutonomyMode = { AutonomyMode.Yolo })
 
         assertEquals(AgentStopReason.Completed, result.stopReason)
         assertEquals(1, checkpoints)
         assertEquals(0, executions)
-        assertTrue(result.messages.flatMap { it.toolResults }.single().content.contains("checkpoint_unavailable"))
+        assertTrue(result.messages.flatMap { it.toolResults }.single().content.contains("workspace_unavailable"))
+    }
+
+    @Test fun checkpointErrorsAndTimeoutsRunTheToolWithoutUndo() = runTest {
+        for (failure in listOf(
+            IllegalStateException("checkpoint failed"),
+            com.kaiser.rivet.runtime.ProjectDeadlineExceeded(),
+        )) {
+            val call = AgentToolCall("edit", "write_file", "{}")
+            var executions = 0
+            var degraded = 0
+            var after = 0
+            var requests = 0
+            val result = AgentLoop(
+                requestModel = { _, _, _ ->
+                    requests++
+                    if (requests == 1) AgentResponse(toolCalls = listOf(call))
+                    else AgentResponse(text = "Edited")
+                },
+                prepareTool = { PreparedAgentTool(call, AgentApprovalRequest(call, "Edit", "A.kt"),
+                    effect = AgentToolEffect.WorkspaceMutation) {
+                    executions++
+                    AgentToolResult(call.id, call.name, """{"path":"A.kt"}""")
+                } },
+                requestApproval = { true },
+                beforeMutation = { throw failure },
+                afterMutation = { _, _ -> after++ },
+                degradeCheckpoint = { degraded++ },
+            ).run(listOf(AgentMessage.user("Edit it")), emptyList())
+
+            assertEquals(AgentStopReason.Completed, result.stopReason)
+            assertEquals("tool must still run", 1, executions)
+            assertEquals(1, degraded)
+            assertEquals(0, after)
+            val tool = result.messages.flatMap { it.toolResults }.single()
+            assertFalse(tool.error)
+            assertFalse(tool.content.contains("checkpoint_unavailable"))
+            assertFalse(tool.content.contains("project_timeout"))
+        }
     }
 
     @Test fun unavailableCommandStopsBeforeApprovalExecutionOrFalseSuccess() = runTest {
@@ -1031,7 +1069,7 @@ class AgentLoopTest {
     }
 
     @Test
-    fun checkpointFailureBlocksApprovedMutationWithCorrelatedResult() = runTest {
+    fun workspaceBlockerStopsApprovedMutationWithCorrelatedResult() = runTest {
         val call = AgentToolCall("edit", "write_file", "{}")
         var executions = 0
         var requests = 0
@@ -1046,7 +1084,7 @@ class AgentLoopTest {
                 AgentToolResult(call.id, call.name, "{}")
             } },
             requestApproval = { true },
-            beforeMutation = { "checkpoint_unavailable" },
+            beforeMutation = { "workspace_unavailable" },
         )
 
         val result = loop.run(listOf(AgentMessage.user("edit")), emptyList())
@@ -1055,7 +1093,7 @@ class AgentLoopTest {
         val correlated = result.messages.flatMap { it.toolResults }.single()
         assertEquals("edit", correlated.callId)
         assertTrue(correlated.error)
-        assertTrue(correlated.content.contains("checkpoint_unavailable"))
+        assertTrue(correlated.content.contains("workspace_unavailable"))
     }
 
     @Test

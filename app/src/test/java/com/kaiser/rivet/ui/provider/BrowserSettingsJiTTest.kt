@@ -82,7 +82,7 @@ class BrowserSettingsJiTTest {
             compose.onNodeWithText("Switching closes open pages. Tabs and logins stay separate.")
                 .performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Agent tools work here.").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Agent tools drive Rivet Browser. You can take control in the app.")
+            compose.onNodeWithText("Agent tools and you share Rivet Browser.")
                 .performScrollTo().assertIsDisplayed()
             if (choice == "companion") {
                 await("Using Rivet Browser")

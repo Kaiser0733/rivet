@@ -338,7 +338,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                                             coroutineScope.launch {
                                                                 chatViewModel.openCompanion(activity)?.let(::browserNotice)
                                                             }
-                                                        } else if (com.kaiser.rivet.browser.BrowserDrivingPolicy.cardVisible(
+                                                        } else if (com.kaiser.rivet.browser.BrowserVisualPolicy.cardVisible(
                                                                 browserState.agentRunActive, browserState.agentVisualActive,
                                                                 browserState.watchVisible, browserState.visible))
                                                             chatViewModel.browser.watch()

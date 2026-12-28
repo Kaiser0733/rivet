@@ -12,7 +12,6 @@ import com.kaiser.rivet.browser.ipc.IRivetBrowser
 import com.kaiser.rivet.browser.ipc.fitsBrowserWire
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -52,7 +51,6 @@ internal class CompanionDrivingLink(
     private val app: Application,
     private val platform: CompanionPlatform = AndroidCompanionPlatform(app),
     private val handshakeTimeoutMs: Long = 5_000L,
-    private val startupWindowMs: Long = maxOf(handshakeTimeoutMs * 2, 1_000L),
     private val legacyStatusProbe: suspend () -> BrowserLink = {
         CompanionBrowserClient(app, skipShared = true).status()
     },
@@ -66,7 +64,6 @@ internal class CompanionDrivingLink(
     private var service: IRivetBrowser? = null
     private var channel: UUID? = null
     private var bound = false
-    private var activityStarted = false
     private var closing = false
     private var commandSeq = 0L
     private var statusSeq = 0L
@@ -178,7 +175,6 @@ internal class CompanionDrivingLink(
     private fun closeLocked(reason: BrowserLink) {
         service = null
         channel = null
-        activityStarted = false
         linkState = reason
         val waiters = pending.values.toList()
         pending.clear()
@@ -201,55 +197,27 @@ internal class CompanionDrivingLink(
         if (wasBound) platform.unbind(connection)
     }
 
-    /** Connects a live driving channel. A browser tool passes launch=true to wake the companion. */
-    suspend fun ensureOpen(launch: Boolean = true): BrowserLink {
+    /** Connects to the companion service. Starting the service never opens its window. */
+    suspend fun ensureOpen(startIfNeeded: Boolean = true): BrowserLink {
         val live = synchronized(lock) { if (isLiveLocked()) linkState else null }
-        if (live != null) {
-            if (launch && !synchronized(lock) { activityStarted }) {
-                if (!wake()) return BrowserLink.START_BLOCKED
-            }
-            return synchronized(lock) { if (isLiveLocked()) linkState else BrowserLink.OFFLINE }
-        }
+        if (live != null) return live
         return connectMutex.withLock {
             val again = synchronized(lock) { if (isLiveLocked()) linkState else null }
-            if (again != null) {
-                if (launch && !synchronized(lock) { activityStarted }) {
-                    if (!wake()) return@withLock BrowserLink.START_BLOCKED
-                }
-                return@withLock synchronized(lock) { if (isLiveLocked()) linkState else BrowserLink.OFFLINE }
-            }
-            val startedAt = System.currentTimeMillis()
-            var result = establishConnection(launch)
-            while (launch && result in TRANSIENT_START_FAILURES &&
-                System.currentTimeMillis() - startedAt < startupWindowMs) {
-                delay(START_RETRY_DELAY_MS)
-                result = establishConnection(launch)
-            }
-            result
+            if (again != null) return@withLock again
+            establishConnection(startIfNeeded)
         }
     }
 
-    /** Brings the existing Rivet Browser window forward without touching its session. */
-    suspend fun wake(): Boolean {
-        val ok = withContext(Dispatchers.Main.immediate) { platform.startCompanion() }
-        if (ok) synchronized(lock) { activityStarted = true }
-        return ok
-    }
-
-    private suspend fun establishConnection(launch: Boolean): BrowserLink {
+    private suspend fun establishConnection(startIfNeeded: Boolean): BrowserLink {
         val verified = withContext(Dispatchers.IO) { platform.verify() }
         if (verified != BrowserLink.READY) return verified
-        if (launch) {
-            if (!wake()) return BrowserLink.START_BLOCKED
-        } else if (!platform.probeRunning()) {
-            return BrowserLink.NOT_RUNNING
-        }
+        if (!startIfNeeded && !platform.probeRunning()) return BrowserLink.NOT_RUNNING
         val waiter = CompletableDeferred<BrowserLink>()
         val bindOk = withContext(Dispatchers.Main.immediate) {
             synchronized(lock) {
                 if (closing) return@synchronized false
                 handshake = waiter
-                val ok = platform.bind(connection, autoCreate = true)
+                val ok = platform.bind(connection, autoCreate = startIfNeeded)
                 if (ok) bound = true else handshake = null
                 ok
             }
@@ -317,7 +285,9 @@ internal class CompanionDrivingLink(
             return LinkResult(false, "browser_tool_timeout", JSONObject()
                 .put("detail", "Rivet Browser didn't reply in time. Check browser_status before retrying; the action may have started."))
         }
-        if (result.ok && op == "status") latestStatus = result.body
+        if (result.ok && (op == "status" || result.body.has("url") && result.body.has("title"))) {
+            latestStatus = result.body
+        }
         return result
     }
 
@@ -336,19 +306,14 @@ internal class CompanionDrivingLink(
     }
 
     suspend fun statusLink(): BrowserLink {
-        val link = ensureOpen(launch = false)
+        val link = ensureOpen(startIfNeeded = false)
         if (link != BrowserLink.READY) return link
         val reply = sendCommand("status", JSONObject(), 4_000)
         return when {
             reply.ok -> {
                 latestStatus = reply.body
                 linkState = BrowserLink.READY
-                when {
-                    reply.body.optBoolean("private_page", false) -> BrowserLink.PRIVATE
-                    reply.body.optBoolean("paused", false) && !reply.body.optBoolean("agent_driving", false) ->
-                        BrowserLink.PAUSED
-                    else -> BrowserLink.READY
-                }
+                if (reply.body.optBoolean("private_page", false)) BrowserLink.PRIVATE else BrowserLink.READY
             }
             reply.link != null -> reply.link
             else -> {
@@ -394,10 +359,5 @@ internal class CompanionDrivingLink(
             closeLocked(BrowserLink.OFFLINE)
         }
         unbindNow()
-    }
-
-    private companion object {
-        val TRANSIENT_START_FAILURES = setOf(BrowserLink.START_TIMEOUT, BrowserLink.OFFLINE)
-        const val START_RETRY_DELAY_MS = 120L
     }
 }

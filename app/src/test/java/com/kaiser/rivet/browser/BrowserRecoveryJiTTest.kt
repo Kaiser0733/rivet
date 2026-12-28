@@ -313,10 +313,9 @@ class BrowserRecoveryJiTTest {
         assertEquals(listOf(url), page.loads)
     }
 
-    @Test fun idleHumanWatchRecoversASameGetTwiceWithoutHandingBackControl() = runTest {
+    @Test fun idleHumanWatchRecoversASameGetTwiceWithoutLosingThePage() = runTest {
         var shown = open()
         session.watch()
-        session.takeControl()
         ShadowLog.clear()
         repeat(2) { loss ->
             if (loss == 1) session.onAppBackground()
@@ -333,15 +332,12 @@ class BrowserRecoveryJiTTest {
             testScheduler.advanceTimeBy(100)
             assertEquals(listOf(url), shown.loads)
             assertEquals(1900 + loss, shown.lastOffset)
-            assertEquals(BrowserDriving.User, session.state.value.driving)
-            assertEquals("browser_user_driving", tool("browser_read").optString("state"))
             assertEquals(0, shown.readCount)
         }
         val evidence = ShadowLog.getLogsForTag("BrowserHost").map { it.msg }
         assertTrue(evidence.any { "cause=kill" in it && "priority=important" in it && "webview=" in it })
         assertTrue(evidence.any { "cause=crash" in it && "priority=important" in it })
         assertFalse(evidence.any { ("cause=crash" in it || "cause=kill" in it) && "fixture.invalid" in it })
-        session.handBack()
         assertTrue(tool("browser_read").optString("text").contains("RECOVERED_1"))
         assertEquals(1, shown.readCount)
     }
@@ -512,22 +508,6 @@ class BrowserRecoveryJiTTest {
         previous.gone()
         session.onRendererReleased(previous) { null }
         assertTrue(terminated.isEmpty())
-    }
-
-    @Test fun takeoverDuringHydrationDoesNotReadAgainEvenAfterHandBack() = runTest {
-        val old = open()
-        old.gone()
-        session.onRendererReleased(old) { null }
-        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
-        val fresh = attach("NOT_MINE", initialBlank = true)
-        testScheduler.advanceTimeBy(100)
-        session.takeControl()
-        session.handBack()
-        fresh.hydrating = false
-        testScheduler.advanceTimeBy(2_000)
-        assertTrue(read.await().has("error"))
-        assertEquals(1, fresh.readCount)
-        assertEquals(listOf(url), fresh.loads)
     }
 
     @Test fun blankReplacementIsBoundedAndNeverMasqueradesAsSuccess() = runTest {
@@ -764,7 +744,6 @@ class BrowserRecoveryJiTTest {
     @Test fun aHumanEditedPageIsNotRecoveredOrReadBehindThem() = runTest {
         val old = open()
         session.watch()
-        session.takeControl()
         old.tapPage()
         // A native page gesture can launch a GET-form submission. It isn't an app-issued reload.
         old.webViewClient.onPageStarted(old, url, null)
@@ -773,24 +752,9 @@ class BrowserRecoveryJiTTest {
         old.gone()
         session.onRendererReleased(old) { null }
         assertFalse(session.state.value.rendererVisible)
-        assertEquals(BrowserDriving.User, session.state.value.driving)
         val blocked = tool("browser_read")
-        assertEquals("browser_user_driving", blocked.optString("state"))
         assertFalse(blocked.has("text"))
         assertEquals(0, old.readCount)
-    }
-
-    @Test fun takingControlAndHandingBackDoesNotRenewAnOldRead() = runTest {
-        val old = open()
-        old.gone()
-        session.onRendererReleased(old) { null }
-        val read = async(start = CoroutineStart.UNDISPATCHED) { tool("browser_read") }
-        session.takeControl()
-        session.handBack()
-        val stale = attach("DO_NOT_READ")
-        assertTrue(read.await().has("error"))
-        assertTrue(stale.loads.isEmpty())
-        assertEquals(0, stale.readCount)
     }
 
     @Test fun noAutomaticLoginOrCredentialNavigation() = runTest {

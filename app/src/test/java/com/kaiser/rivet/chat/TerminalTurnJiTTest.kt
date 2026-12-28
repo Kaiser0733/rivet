@@ -115,7 +115,7 @@ class TerminalTurnJiTTest {
                 vm.stop()
             } else {
                 assertTrue(registry.stop(process.id, tree.toString()))
-                assertFalse(registry.stop(process.id, tree.toString()))
+                assertTrue("a repeated stop agrees with the Stopping row", registry.stop(process.id, tree.toString()))
             }
             val final = withTimeout(15_000) {
                 ended.await()

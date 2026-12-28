@@ -9,8 +9,6 @@ import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import com.kaiser.rivet.browser.companion.control.BrowserControl
-import com.kaiser.rivet.browser.companion.control.BrowserControl.Owner
-import com.kaiser.rivet.browser.companion.control.Revocation
 import com.kaiser.rivet.browser.companion.engine.AgentBrowserPort
 import com.kaiser.rivet.browser.companion.engine.BrowserProfileStore
 import com.kaiser.rivet.browser.companion.engine.ManualBrowserPort
@@ -26,7 +24,7 @@ internal interface BrowserSurface : ManualBrowserPort {
 
 // The bridge channel keeps the browser process reachable before any Activity window exists.
 internal object BrowserProcess {
-    val control = BrowserControl().apply { hold(false) }
+    val control = BrowserControl()
     val bridgeEnabled get() = BROWSER_BRIDGE
 
     private var state: State? = null
@@ -41,13 +39,6 @@ internal object BrowserProcess {
 
     fun makeDriver(channel: java.util.UUID, state: State): CompanionAgentDriver =
         CompanionAgentDriver(channel, control, state.browser, state.surface as? AgentBrowserPort)
-
-    fun drainRevocation(ticket: Revocation) {
-        Handler(Looper.getMainLooper()).post {
-            val current = state
-            if (current != null) current.browser.drainRevocation(ticket) else control.fenced(ticket)
-        }
-    }
 
     fun open(activity: BrowserActivity): BrowserChrome =
         ensureState(activity.applicationContext).attach(activity)
@@ -75,6 +66,15 @@ internal object BrowserProcess {
         init {
             surface.bind(browser)
             browser.changed = ::refresh
+            browser.onShutdown = ::shutdown
+        }
+
+        private fun shutdown() {
+            if (stopped) return
+            stopped = true
+            handler.removeCallbacks(clock)
+            BrowserWarm.stop(appContext)
+            surface.shutdown()
         }
 
         fun attach(activity: Activity): BrowserChrome {
@@ -121,9 +121,8 @@ internal object BrowserProcess {
 
         private fun pressure() {
             if (stopped) return
-            if (chrome != null && browser.foreground && browser.chrome.owner == Owner.USER) {
-                // Full shutdown exits this process. Discard only the expensive page while
-                // visible; an explicit Turn off remains available if the engine cannot restart.
+            if (chrome != null && browser.foreground) {
+                // Full shutdown exits this process. Discard only the expensive page while visible.
                 browser.discardForMemory()
             } else {
                 browser.off(pressure = true)
@@ -153,6 +152,7 @@ internal object BrowserProcess {
 
         private fun refresh() {
             handler.removeCallbacks(clock)
+            if (stopped) return
             val next = browser.layout()
             if (next.selected != layout?.selected || next.count != layout?.count) {
                 val saved = store.save(next)
@@ -160,13 +160,6 @@ internal object BrowserProcess {
                 chrome?.warnLayout(!saved)
             }
             chrome?.render()
-            if (stopped) return
-            if (browser.chrome.owner == Owner.OFF) {
-                stopped = true
-                BrowserWarm.stop(appContext)
-                surface.shutdown()
-                return
-            }
             browser.remaining()?.let { handler.postDelayed(clock, it) }
         }
     }

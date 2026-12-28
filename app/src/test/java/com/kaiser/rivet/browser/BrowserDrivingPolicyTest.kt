@@ -19,25 +19,16 @@ class BrowserDrivingPolicyTest {
         assertFalse(opening.copy(chatPage = null).chatPreviewVisible("chat-a"))
     }
 
-    @Test fun aManualOpenHasNoDrivingBannerOrChatCard() {
-        assertFalse(BrowserDrivingPolicy.bannerVisible(false, false, BrowserDriving.User))
-        assertFalse(BrowserDrivingPolicy.cardVisible(false, false, true, false))
+    @Test fun onlyAnActiveAgentVisualRunShowsTheChatCard() {
+        assertFalse(BrowserVisualPolicy.cardVisible(false, false, true, false))
+        assertFalse(BrowserVisualPolicy.cardVisible(true, false, true, false))
+        assertTrue(BrowserVisualPolicy.cardVisible(true, true, true, false))
+        assertFalse(BrowserVisualPolicy.cardVisible(true, true, true, true))
     }
 
-    @Test fun aRunThatNeverWentVisualHasNoBannerOrCard() {
-        assertFalse(BrowserDrivingPolicy.bannerVisible(true, false, BrowserDriving.User))
-        assertFalse(BrowserDrivingPolicy.cardVisible(true, false, true, false))
-    }
-
-    @Test fun onlyAnActiveAgentVisualRunShowsTheBannerAndCard() {
-        assertTrue(BrowserDrivingPolicy.bannerVisible(true, true, BrowserDriving.User))
-        assertTrue(BrowserDrivingPolicy.cardVisible(true, true, true, false))
-        assertFalse(BrowserDrivingPolicy.cardVisible(true, true, true, true))
-    }
-
-    @Test fun theAgentCannotActWhileTheUserDrives() {
-        assertFalse(BrowserDrivingPolicy.mayAgentAct(true, true, BrowserDriving.User))
-        assertTrue(BrowserDrivingPolicy.mayAgentAct(true, true, BrowserDriving.Agent))
-        assertTrue(BrowserDrivingPolicy.mayAgentAct(false, false, BrowserDriving.User))
+    @Test fun visualActivityFollowsTheAgentRunAndLiveRenderer() {
+        assertTrue(BrowserVisualPolicy.visualActive(true, true, true))
+        assertFalse(BrowserVisualPolicy.visualActive(true, true, false))
+        assertFalse(BrowserVisualPolicy.visualActive(false, true, true))
     }
 }

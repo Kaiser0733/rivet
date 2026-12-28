@@ -1,7 +1,6 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.browser.BrowserChatPage
-import com.kaiser.rivet.browser.BrowserDriving
 import com.kaiser.rivet.browser.BrowserUiState
 import com.kaiser.rivet.runtime.ManagedProcessInfo
 import com.kaiser.rivet.runtime.ManagedProcessKind
@@ -63,7 +62,7 @@ class CanonicalObservationTest {
         assertFalse("private" in rendered)
         assertTrue("unknown" in rendered && "quota" in rendered && "account" in rendered)
         assertNull(live(chat = "different").browserOrigin)
-        assertNull(live(page = browser.copy(driving = BrowserDriving.User)).browserOrigin)
+        assertNull(live(page = browser.copy(agentRunActive = false)).browserOrigin)
         assertNull(live(page = browser.copy(teardownRequested = true)).browserOrigin)
         assertEquals(facts, live(rows.filterNot { it.role == AgentRole.Assistant }))
         assertEquals(facts, live(listOf(task.copy(composerTurnId = "new-turn"))))

@@ -6,7 +6,7 @@ import org.junit.Test
 
 class BrowserRendererUseTest {
     @Test fun aQuietReadEscalationStillCountsAsVisualActivity() {
-        assertTrue(BrowserDrivingPolicy.visualActive(
+        assertTrue(BrowserVisualPolicy.visualActive(
             agentRunActive = true,
             agentRendererUse = true,
             rendererAlive = true,
@@ -14,7 +14,7 @@ class BrowserRendererUseTest {
     }
 
     @Test fun aManualOpenWithNoRunIsNotVisualActivity() {
-        assertFalse(BrowserDrivingPolicy.visualActive(
+        assertFalse(BrowserVisualPolicy.visualActive(
             agentRunActive = false,
             agentRendererUse = false,
             rendererAlive = true,
@@ -22,7 +22,7 @@ class BrowserRendererUseTest {
     }
 
     @Test fun endingTheRunOrLosingTheRendererDropsVisualActivity() {
-        assertFalse(BrowserDrivingPolicy.visualActive(true, true, false))
-        assertFalse(BrowserDrivingPolicy.visualActive(false, true, true))
+        assertFalse(BrowserVisualPolicy.visualActive(true, true, false))
+        assertFalse(BrowserVisualPolicy.visualActive(false, true, true))
     }
 }
