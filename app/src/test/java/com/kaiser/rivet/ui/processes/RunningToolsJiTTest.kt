@@ -47,7 +47,7 @@ class RunningToolsJiTTest {
             assertTrue(first.isCancelled)
             assertTrue(second.isActive)
             assertEquals(ManagedProcessStatus.Stopping, processes.info(one, "a")?.status)
-            assertFalse(processes.stop(one))
+            assertTrue("a repeated stop agrees with the Stopping row", processes.stop(one))
             processes.failCommand(one)
             compose.onNodeWithText("Stop").assertIsDisplayed()
             assertEquals(ManagedProcessStatus.Stopped, processes.info(one, "a")?.status)
