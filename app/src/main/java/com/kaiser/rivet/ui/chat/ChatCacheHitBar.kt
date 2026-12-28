@@ -15,12 +15,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ChatCacheHitBar(percent: Int, recordedOnly: Boolean = false, onClick: (() -> Unit)? = null) {
-    val label = if (recordedOnly) "Recorded cache $percent%" else "Cache $percent%"
+internal fun ChatCacheHitBar(percent: Int?, recordedOnly: Boolean = false, onClick: (() -> Unit)? = null) {
+    val label = when {
+        percent == null -> "Cache —"
+        recordedOnly -> "Recorded cache $percent%"
+        else -> "Cache $percent%"
+    }
     val modifier = if (onClick == null) Modifier else Modifier
         .clickable(onClickLabel = "Show context and usage", onClick = onClick).padding(vertical = 4.dp)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        LinearProgressIndicator(progress = { percent / 100f },
+        LinearProgressIndicator(progress = { (percent ?: 0) / 100f },
             modifier = Modifier.width(44.dp).height(3.dp))
         Text(label, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
