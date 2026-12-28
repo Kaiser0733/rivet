@@ -247,6 +247,52 @@ class FinalWireCacheTest {
         fingerprints("river-clock", first, unchanged, changed)
     }
 
+    @Test fun durableImagesStayInTheirOriginalWirePositionsAcrossTurns() = runBlocking {
+        val firstPhoto = File(app.cacheDir, "photo-one.png")
+        val secondPhoto = File(app.cacheDir, "photo-two.png")
+        val projectImage = File(app.cacheDir, "project-one.png")
+        try {
+            for ((index, file) in listOf(firstPhoto, secondPhoto, projectImage).withIndex()) {
+                val bitmap = Bitmap.createBitmap(3 + index, 3, Bitmap.Config.ARGB_8888)
+                file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                bitmap.recycle()
+            }
+            val first = listOf(
+                AgentMessage.user("First photo").copy(userImagePath = firstPhoto.path),
+                AgentMessage.assistant("Seen"),
+                AgentMessage.assistant("", listOf(AgentToolCall("read_1", "read_image", "{}"))),
+                AgentMessage.tools(listOf(AgentToolResult("read_1", "read_image", """{"path":"project-one.png"}""",
+                    projectImages = listOf(ProjectImageInput("project-one.png", projectImage.path))))),
+            )
+            val next = first + AgentMessage.assistant("Done") +
+                AgentMessage.user("Second photo").copy(userImagePath = secondPhoto.path)
+            for (route in routes) {
+                val before = send(route, first)
+                val after = send(route, next)
+                val beforeItems = before.items.joinToString(",").toByteArray(Charsets.UTF_8)
+                val afterItems = after.items.joinToString(",").toByteArray(Charsets.UTF_8)
+                var common = 0
+                while (common < minOf(beforeItems.size, afterItems.size) &&
+                    beforeItems[common] == afterItems[common]) common++
+                val beforeText = beforeItems.copyOfRange(maxOf(0, common - 32), minOf(beforeItems.size, common + 32))
+                    .toString(Charsets.UTF_8)
+                val afterText = afterItems.copyOfRange(maxOf(0, common - 32), minOf(afterItems.size, common + 32))
+                    .toString(Charsets.UTF_8)
+                println("PREFIX_DIFF route=${route.type}/${route.model} bodyBytes=${before.raw.toByteArray().size}->" +
+                    "${after.raw.toByteArray().size} items=${before.items.size}->${after.items.size} " +
+                    "beforeSha=${InternalContext.digest(before.raw)} afterSha=${InternalContext.digest(after.raw)} " +
+                    "commonMessageBytes=$common beforeMessageBytes=${beforeItems.size} firstDiffByte=$common " +
+                    "beforeContext=${beforeText.replace("\n", "\\n")} afterContext=${afterText.replace("\n", "\\n")}")
+                before.prefixOf(after, route.model)
+                assertTrue(route.model, common == beforeItems.size)
+            }
+        } finally {
+            firstPhoto.delete()
+            secondPhoto.delete()
+            projectImage.delete()
+        }
+    }
+
     @Test fun transientScreenshotsAndNewPhotosChangeOnlyTheMediaBoundary() = runBlocking {
         val image = File(app.cacheDir, "first.png")
         val other = File(app.cacheDir, "second.png")
