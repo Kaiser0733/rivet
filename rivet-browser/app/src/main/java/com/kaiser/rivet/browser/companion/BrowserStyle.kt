@@ -8,7 +8,6 @@ import android.graphics.ColorFilter
 import android.graphics.PixelFormat
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -91,29 +90,10 @@ internal class BrowserStyle(private val context: Context) {
         }
     }
 
-    fun portrait() = object : ImageView(context) {
-        private val circle = Path()
-
-        init {
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            setImageResource(R.drawable.browser_portrait)
-            scaleType = ScaleType.CENTER_CROP
-        }
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            circle.rewind()
-            circle.addCircle(w / 2f, h / 2f, minOf(w, h) / 2f, Path.Direction.CW)
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val save = canvas.save()
-            canvas.clipPath(circle)
-            // Remove the adaptive icon's outer safe zone, keeping its original white ring.
-            canvas.scale(1.48f, 1.48f, width / 2f, height / 2f)
-            super.onDraw(canvas)
-            canvas.restoreToCount(save)
-        }
+    fun portrait() = ImageView(context).apply {
+        importantForAccessibility = ImageView.IMPORTANT_FOR_ACCESSIBILITY_NO
+        setImageResource(R.drawable.browser_portrait)
+        scaleType = ImageView.ScaleType.FIT_CENTER
     }
 
     fun icon(label: Int, onTap: () -> Unit) = object : ImageButton(context) {

@@ -15,7 +15,9 @@ class BrowserArtTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.res = Path(directory.name)
-        for folder in ("xml", "drawable", "mipmap-anydpi-v26"):
+        for folder in ("xml", "drawable", "mipmap-anydpi-v26",
+                       "mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi",
+                       "mipmap-xxhdpi", "mipmap-xxxhdpi"):
             shutil.copytree(SOURCE / folder, self.res / folder)
         shutil.copytree(SOURCE / "drawable-nodpi", self.res / "drawable-nodpi-v4")
         (self.res / "values").mkdir()

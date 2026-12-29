@@ -216,34 +216,24 @@ class LogosTest(unittest.TestCase):
         for path in (main, browser):
             self.assertTrue(path.is_file(), f"missing {path}")
             assert_centered_safe_zone(self, path)
-        # Both foregrounds share the dark interior so the pair reads as one family.
-        for path in (main, browser):
-            _, _, pixels = decode_rgba_png(path)
-            colors = {tuple(pixels[i:i + 4]) for i in range(0, len(pixels), 4)}
-            self.assertIn((25, 22, 23, 255), colors, f"{path} does not use the shared #191617")
 
     def test_adaptive_xml_wiring_and_monochrome_notification_layers(self):
         main_xml = read("app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")
         self.assertIn('@drawable/ic_launcher_adaptive_foreground', main_xml)
-        self.assertNotIn('<monochrome', main_xml)
+        self.assertIn('@drawable/ic_launcher_monochrome', main_xml)
         round_xml = read("app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml")
         self.assertIn('@drawable/ic_launcher_adaptive_foreground', round_xml)
-        self.assertNotIn('<monochrome', round_xml)
+        self.assertIn('@drawable/ic_launcher_monochrome', round_xml)
         self.assertFalse((APP / "src/main/res/drawable/ic_launcher_monochrome.xml").exists())
+        self.assertTrue((APP / "src/main/res/drawable-nodpi/ic_launcher_monochrome.png").is_file())
         browser_xml = read("rivet-browser/app/src/main/res/mipmap-anydpi-v26/browser_launcher.xml")
         for marker in ('@drawable/browser_background', '@drawable/browser_launcher_foreground',
                        '@drawable/browser_monochrome', '<monochrome'):
             self.assertIn(marker, browser_xml)
+        self.assertFalse((BROWSER / "app/src/main/res/drawable/browser_monochrome.xml").exists())
+        self.assertTrue((BROWSER / "app/src/main/res/drawable-nodpi/browser_monochrome.png").is_file())
         background = read("rivet-browser/app/src/main/res/drawable/browser_background.xml")
-        self.assertIn("#191617", background)
-        for rel, viewport in (
-            ("app/src/main/res/drawable/ic_rivet_notification.xml", "24"),
-            ("rivet-browser/app/src/main/res/drawable/browser_monochrome.xml", "108"),
-        ):
-            root = ET.fromstring(read(rel))
-            android = "{http://schemas.android.com/apk/res/android}"
-            self.assertEqual(viewport, root.attrib.get(android + "viewportWidth"), rel)
-            self.assertTrue(any(p.attrib.get(android + "pathData") for p in root.iter()), rel)
+        self.assertIn("#FFFFFF", background)
         service = read("app/src/main/java/com/kaiser/rivet/runtime/PersistentProcessService.kt")
         self.assertIn("R.drawable.ic_rivet_notification", service)
         self.assertNotIn("setSmallIcon(R.drawable.ic_processes)", service)
@@ -258,11 +248,19 @@ class LogosTest(unittest.TestCase):
                     header = handle.read(24)
                 width, height = struct.unpack(">II", header[16:24])
                 self.assertEqual((size, size), (width, height), str(path))
+            for name in ("browser_launcher.png", "browser_launcher_round.png"):
+                path = BROWSER / f"app/src/main/res/mipmap-{density}/{name}"
+                self.assertTrue(path.is_file(), f"missing {path}")
+                with path.open("rb") as handle:
+                    header = handle.read(24)
+                width, height = struct.unpack(">II", header[16:24])
+                self.assertEqual((size, size), (width, height), str(path))
         logo = APP.parent / "docs/logo.png"
         self.assertTrue(logo.is_file(), "docs/logo.png missing")
         with logo.open("rb") as handle:
             width, height = struct.unpack(">II", handle.read(24)[16:24])
-        self.assertEqual((432, 432), (width, height))
+        self.assertGreaterEqual(width, 2048)
+        self.assertEqual(width, height)
 
         import hashlib
         verify = read("rivet-browser/qa/verify-pair.py")
@@ -270,10 +268,10 @@ class LogosTest(unittest.TestCase):
         res = BROWSER / "app/src/main/res"
         required = {
             "mipmap-anydpi-v26/browser_launcher.xml",
+            "mipmap-anydpi-v26/browser_launcher_round.xml",
             "drawable/browser_badge.xml",
-            "drawable/browser_frame.xml",
             "drawable/browser_background.xml",
-            "drawable/browser_monochrome.xml",
+            "drawable-nodpi-v4/browser_monochrome.png",
             "drawable-nodpi-v4/browser_portrait.png",
             "drawable-nodpi-v4/browser_launcher_foreground.png",
         }

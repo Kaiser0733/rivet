@@ -65,10 +65,14 @@ class GitHubLimitsIconJiTTest {
         assertCenteredInSafeZone(icon, "browser adaptive foreground")
     }
 
-    @Test fun notificationIconExistsWithoutTheWashedOutMonochromeLayer() {
+    @Test fun notificationIconAndHqMonochromeExist() {
         val notification = app.resources.getIdentifier("ic_rivet_notification", "drawable", app.packageName)
         val monochrome = app.resources.getIdentifier("ic_launcher_monochrome", "drawable", app.packageName)
         assertTrue("notification small icon missing", notification != 0)
-        assertEquals("launcher must not opt into the grey monochrome layer", 0, monochrome)
+        assertTrue("monochrome layer missing", monochrome != 0)
+        val monoBmp = BitmapFactory.decodeStream(app.resources.openRawResource(monochrome))
+        assertNotNull(monoBmp)
+        assertTrue("low resolution ${monoBmp.width}x${monoBmp.height}", monoBmp.width >= 864 && monoBmp.height >= 864)
+        assertCenteredInSafeZone(monoBmp, "main monochrome")
     }
 }
