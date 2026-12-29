@@ -63,12 +63,22 @@ def verify_manifest(manifest, variant):
 def verify_resources(res):
     artwork = {
         "mipmap-anydpi-v26/browser_launcher.xml": "ac42ccd23ef4d6ba5f4b25cf5eecfa2c5caafccdc7757001e18038e20758d715",
-        "drawable/browser_badge.xml": "dcf92d8c6158e811df9540823540e9221011e76c5a429b27fcbba735a50aca81",
-        "drawable/browser_frame.xml": "8c7d9284d8495518078b4decbb8e8f3a0f0e7a2db3ea4aa49f67ba09f715f0d1",
-        "drawable/browser_background.xml": "daecfa14b07d81614a6306c109e203f1a97fade38600085ee2228e4c4e544f2b",
-        "drawable/browser_monochrome.xml": "4d78c75b7eb9bd1a1aa01d031ba8f0c1b18c2193cbfd8c000c7a75407f4a2e2e",
-        "drawable-nodpi-v4/browser_portrait.png": "90fb09035073ae08b295477f415b41b81d6cf25541219977a2cc45253f32c972",
-        "drawable-nodpi-v4/browser_launcher_foreground.png": "c5fe7d529d597631bad3bd82bc46deb1e4b6ac426ad278dd102768f4f7eab1c3",
+        "mipmap-anydpi-v26/browser_launcher_round.xml": "ac42ccd23ef4d6ba5f4b25cf5eecfa2c5caafccdc7757001e18038e20758d715",
+        "drawable/browser_badge.xml": "e0076618e70d7da938621387ac1b7dc6127db7c2f5d1f82b032c88db0c6cb45a",
+        "drawable/browser_background.xml": "3630ecffe05fc305f6fc40c517f4a0974a27af668f07a138aa1bfcc423d765fa",
+        "drawable-nodpi-v4/browser_monochrome.png": "475d39b833f3b22e2ce83c16be4f4a4c2923a77271c0988f6d289fcc1f61e05f",
+        "drawable-nodpi-v4/browser_portrait.png": "18ed1d5f68fb635edc657b42bd656aac7ce3ce2b8700311eac65b63209682a17",
+        "drawable-nodpi-v4/browser_launcher_foreground.png": "5ad9532e8d8b6457b807820bb8941159e8e4776bd14aec5427423400471ac3b2",
+        "mipmap-mdpi/browser_launcher.png": "5314349dd625bf9a1cea6821c4bcb85476b3236f15c2ce8635e1a39d42a14d8b",
+        "mipmap-hdpi/browser_launcher.png": "41fdd5e9fe48fdcf9a097b1fa86b8f63e9760a8f075a3351c83afaa0c236022b",
+        "mipmap-xhdpi/browser_launcher.png": "b73a2063ee13d70474d28eba52d70172589285b9b746a8c35c57eaaa93f58e39",
+        "mipmap-xxhdpi/browser_launcher.png": "2187db4273fcf7821212614f45df1be4a911624b06acb343816aa5b87d8f8e03",
+        "mipmap-xxxhdpi/browser_launcher.png": "39f8ec15b9a318f93b1a1b1ad573bc91b014c5d74a4621ab1262f9fe8e0ad990",
+        "mipmap-mdpi/browser_launcher_round.png": "cb1391a9981b448d7a06ad017a7b2a0b3d6ae59ffce94d8fc33199896436c1a5",
+        "mipmap-hdpi/browser_launcher_round.png": "88036c561e598880853bb63018e56be3f265fa15b2112267b00e1b7afdfa11cd",
+        "mipmap-xhdpi/browser_launcher_round.png": "e86e7ebdaa5932a6c416082d6ceca6c4751e08a067f16d8bcdc0af2079d1c2e2",
+        "mipmap-xxhdpi/browser_launcher_round.png": "24cd5e2e920e96f08baba628a986e4f861dd67becd1514ea0d7691ef5100e44b",
+        "mipmap-xxxhdpi/browser_launcher_round.png": "d2af07ca0a1def707aca0340f0ba39248eb63292eb3a6162b571d9cf907e0bcc",
     }
     expected = {*artwork, "values/values.xml", "xml/backup_rules.xml",
                 "xml/data_extraction_rules.xml", "xml/network_security_config.xml"}
