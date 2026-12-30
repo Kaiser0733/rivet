@@ -15,7 +15,15 @@ internal fun ProviderConfig.chatChoices(query: String = ""): List<ModelInfo> {
 }
 
 internal fun ProviderConfig.withChoice(info: ModelInfo, selected: Boolean): ProviderConfig {
-    if (info.id.isBlank() || info.id == model) return this
+    if (info.id.isBlank()) return this
+    if (info.id == model) {
+        if (selected) return this
+        // Unticking the default promotes the first remaining visible model; the last
+        // visible model cannot be hidden because chat still needs a default.
+        val fallback = chatChoices().firstOrNull { it.id != info.id } ?: return this
+        val ids = chatModelIds ?: rememberedModels.keys
+        return selectChatModel(fallback).copy(chatModelIds = (ids - info.id) + fallback.id)
+    }
     val ids = chatModelIds ?: rememberedModels.keys
     // Visibility and historical bindings have different lifetimes.
     return if (selected) copy(

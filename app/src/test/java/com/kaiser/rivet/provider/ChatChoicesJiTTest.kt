@@ -54,4 +54,14 @@ class ChatChoicesJiTTest {
         assertEquals("main", edit.withChatModel("main")?.model)
         assertNull(edit.withChatModel("a"))
     }
+
+    @Test fun untickingTheDefaultPromotesTheFirstTickedModelAndKeepsTheLast() {
+        val both = legacy.rememberDefault()
+        val promoted = both.withChoice(both.chatChoices().first { it.id == "main" }, false)
+        assertEquals("old", promoted.model)
+        assertEquals(listOf("old"), promoted.chatChoices().map { it.id })
+        val last = promoted.withChoice(promoted.chatChoices().single(), false)
+        assertEquals("old", last.model)
+        assertEquals(listOf("old"), last.chatChoices().map { it.id })
+    }
 }

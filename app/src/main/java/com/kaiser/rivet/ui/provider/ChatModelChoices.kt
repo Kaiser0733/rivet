@@ -1,11 +1,13 @@
 package com.kaiser.rivet.ui.provider
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -16,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -45,7 +48,7 @@ internal fun ChatModelChoices(state: ProviderEditorState, viewModel: ProvidersVi
         }
         var query by remember(config.id, config.baseUrl) { mutableStateOf("") }
         val filtered = remember(available, query) { filterModels(available, "", query) }
-        Text("Tap a name to set the default. Tick others to show them in chat.",
+        Text("Tap a row to set the default. Tick to show it in chat.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         RivetOutlinedButton(onClick = viewModel::fetchModels,
             enabled = !state.busy && !state.fetching && !state.signingIn) {
@@ -66,24 +69,30 @@ internal fun ChatModelChoices(state: ProviderEditorState, viewModel: ProvidersVi
         }
         filtered.models.forEach { info ->
             val isDefault = config.model == info.id
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).heightIn(min = 48.dp)
-                    .clickable(role = Role.Button, onClickLabel = "Set as default") {
+            val rowShape = MaterialTheme.shapes.medium
+            Row(
+                Modifier.fillMaxWidth().clip(rowShape)
+                    .then(if (isDefault) Modifier
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .border(1.dp, MaterialTheme.colorScheme.primary, rowShape) else Modifier)
+                    .selectable(selected = isDefault, role = Role.RadioButton) {
                         viewModel.updateConfig { it.selectChatModel(info) }
-                    }.padding(vertical = 6.dp)) {
+                    }
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(start = 8.dp, top = 6.dp, bottom = 6.dp)) {
                     Text(displaySafeText(info.label.ifBlank { info.id }), style = MaterialTheme.typography.bodyMedium)
                     if (info.label != info.id) Text(displaySafeText(info.id), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (isDefault) {
-                    Text("Default", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                } else {
-                    Checkbox(checked = info.id in picked, modifier = Modifier.semantics {
-                        contentDescription = "Show ${displaySafeText(info.id)} in chat"
-                    }, onCheckedChange = { checked ->
-                        viewModel.updateConfig { it.withChoice(info, checked) }
-                    })
-                }
+                if (isDefault) Text("Default", Modifier.padding(start = 8.dp),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Checkbox(checked = info.id in picked, modifier = Modifier.semantics {
+                    contentDescription = "Show ${displaySafeText(info.id)} in chat"
+                }, onCheckedChange = { checked ->
+                    viewModel.updateConfig { it.withChoice(info, checked) }
+                })
             }
         }
     }
