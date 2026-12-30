@@ -196,7 +196,7 @@ class RuntimeController(
                 try {
                     withProjectLockBounded(identity, COMMAND_LOCK_TIMEOUT_MS) {
                         if (hasCommandIn(identity)) return@withProjectLockBounded
-                        active.sync(refreshWhenUnchanged = false)
+                        active.sync(refreshWhenUnchanged = false) { }
                     }
                 } catch (e: CancellationException) {
                     throw e
