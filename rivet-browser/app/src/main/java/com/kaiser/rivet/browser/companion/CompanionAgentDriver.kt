@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import com.kaiser.rivet.browser.companion.control.BrowserControl
 import com.kaiser.rivet.browser.companion.engine.AgentBrowserPort
+import com.kaiser.rivet.browser.companion.engine.EvalOutcome
 import com.kaiser.rivet.browser.companion.engine.Navigation.History
 import com.kaiser.rivet.browser.ipc.BrowserDomScripts
 import org.json.JSONObject
@@ -31,6 +32,7 @@ internal class CompanionAgentDriver(
     private var active = false
     private var activeCancel: (() -> Unit)? = null
     private var activeFinish: ((DriverReply) -> Unit)? = null
+    private var recovering = false
     private var closed = false
     var onStateChange: (() -> Unit)? = null
     private val browserObserver: () -> Unit = { onStateChange?.invoke() }
@@ -51,7 +53,7 @@ internal class CompanionAgentDriver(
                 return@post
             }
             when (op) {
-                "status" -> reply(DriverReply(true, body = statusJson().toString()))
+                "status" -> replyStatus(reply)
                 "cancel" -> cancelActive()
                 else -> {
                     if (queue.size >= MAX_QUEUED) {
@@ -173,15 +175,73 @@ internal class CompanionAgentDriver(
         }
     }
 
+    private fun replyStatus(reply: (DriverReply) -> Unit) {
+        val runner = hooks
+        if (runner == null || browser.live == null || browser.notice == ManualBrowser.Notice.PRIVATE) {
+            val detail = when {
+                runner == null -> "Rivet Browser engine is not available."
+                browser.notice == ManualBrowser.Notice.PRIVATE -> "This page is private."
+                else -> null
+            }
+            val healthy = runner != null && browser.notice != ManualBrowser.Notice.PRIVATE
+            reply(DriverReply(true, body = statusJson(healthy, detail).toString()))
+            return
+        }
+        var done = false
+        val timeout = Runnable {
+            if (done || closed) return@Runnable
+            done = true
+            reply(DriverReply(true, body = statusJson(false, "The script bridge probe timed out.").toString()))
+        }
+        main.postDelayed(timeout, STATUS_PROBE_TIMEOUT_MS)
+        runner.probeBridge { ok, reason ->
+            if (done || closed) return@probeBridge
+            done = true
+            main.removeCallbacks(timeout)
+            reply(DriverReply(true, body = statusJson(ok, if (ok) null else (reason ?: "The script bridge did not answer.")).toString()))
+        }
+    }
+
+    private fun attemptRecovery(alreadyRetried: Boolean, onRecovered: () -> Unit, onFailed: () -> Unit) {
+        val runner = hooks
+        if (closed || alreadyRetried || recovering || runner == null || browser.live == null) {
+            onFailed()
+            return
+        }
+        recovering = true
+        var cancelled = false
+        activeCancel = {
+            cancelled = true
+            recovering = false
+        }
+        runner.respawnRenderer { ok ->
+            if (cancelled || closed) return@respawnRenderer
+            recovering = false
+            activeCancel = null
+            if (ok) onRecovered() else onFailed()
+        }
+    }
+
     private fun deliverDom(finish: (DriverReply) -> Unit, send: (String) -> Unit) {
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
-        runner.evalJs(BrowserDomScripts.readDom(), false) { raw ->
-            if (closed) return@evalJs
-            if (raw == null) {
-                finish(DriverReply(true, body = statusJson().toString()))
-            } else {
-                val dom = runCatching { JSONObject(raw) }.getOrNull()
-                send(statusJson().apply { if (dom != null) put("dom", dom) }.toString())
+        runner.evalJsOutcome(BrowserDomScripts.readDom(), false) { outcome ->
+            if (closed) return@evalJsOutcome
+            when (outcome) {
+                is EvalOutcome.Value -> {
+                    val raw = outcome.text
+                    if (raw == null) {
+                        finish(DriverReply(true, body = statusJson(true, null).toString()))
+                    } else {
+                        val dom = runCatching { JSONObject(raw) }.getOrNull()
+                        send(statusJson(true, null).apply { if (dom != null) put("dom", dom) }.toString())
+                    }
+                }
+                is EvalOutcome.Failed -> {
+                    val status = statusJson(false, outcome.detail)
+                        .put("dom_error", outcome.code)
+                        .put("dom_error_detail", outcome.detail)
+                    finish(DriverReply(true, body = status.toString()))
+                }
             }
         }
     }
@@ -211,17 +271,33 @@ internal class CompanionAgentDriver(
         callback()
     }
 
-    private fun runScript(args: JSONObject, finish: (DriverReply) -> Unit) {
+    private fun runScript(args: JSONObject, finish: (DriverReply) -> Unit, retried: Boolean = false) {
         val script = args.optString("script")
         if (script.isBlank() || script.length > 32_000) {
             finish(error("invalid_arguments", "script must be non-empty and within 32000 characters."))
             return
         }
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
-        runner.evalJs(script, args.optBoolean("main_world", false)) { raw ->
-            if (closed) return@evalJs
-            if (raw == null) finish(error("browser_eval_failed", "The page script didn't finish in Rivet Browser."))
-            else finish(DriverReply(true, body = JSONObject().put("result", raw).toString()))
+        runner.evalJsOutcome(script, args.optBoolean("main_world", false)) { outcome ->
+            if (closed) return@evalJsOutcome
+            when (outcome) {
+                is EvalOutcome.Value -> {
+                    val body = JSONObject().put("result", outcome.text ?: JSONObject.NULL)
+                    finish(DriverReply(true, body = body.toString()))
+                }
+                is EvalOutcome.Failed -> when (outcome.code) {
+                    "renderer_unresponsive" -> attemptRecovery(
+                        alreadyRetried = retried,
+                        onRecovered = { runScript(args, finish, retried = true) },
+                        onFailed = {
+                            finish(error("renderer_unresponsive",
+                                "Rivet Browser's script bridge is unresponsive after one automatic recovery. ${outcome.detail}"))
+                        },
+                    )
+                    "page_slow" -> finish(error("page_slow", outcome.detail))
+                    else -> finish(error(outcome.code, outcome.detail))
+                }
+            }
         }
     }
 
@@ -283,16 +359,32 @@ internal class CompanionAgentDriver(
         }
     }
 
-    private fun runShot(args: JSONObject, finish: (DriverReply) -> Unit) {
+    private fun runShot(args: JSONObject, finish: (DriverReply) -> Unit, retried: Boolean = false) {
         val runner = hooks ?: return finish(error("browser_companion_unavailable", "Rivet Browser engine unavailable."))
         if (browser.notice == ManualBrowser.Notice.PRIVATE) {
             finish(error("browser_private_tab", "Screenshots are blocked on private pages in Rivet Browser."))
             return
         }
+        val (vw, vh) = runner.viewportSize()
+        if ((vw <= 0 || vh <= 0) && !retried) {
+            attemptRecovery(
+                alreadyRetried = false,
+                onRecovered = { runShot(args, finish, retried = true) },
+                onFailed = {
+                    finish(error("renderer_unresponsive",
+                        "Rivet Browser viewport stayed 0×0 after one automatic recovery."))
+                },
+            )
+            return
+        }
         runner.screenshot(args.optInt("max_width", 960).coerceIn(320, 1280)) { shot ->
             if (closed) return@screenshot
             if (shot == null) {
-                finish(error("browser_shot_failed", "Rivet Browser couldn't capture the viewport."))
+                attemptRecovery(
+                    alreadyRetried = retried,
+                    onRecovered = { runShot(args, finish, retried = true) },
+                    onFailed = { finish(error("browser_shot_failed", "Rivet Browser couldn't capture the viewport.")) },
+                )
                 return@screenshot
             }
             finish(DriverReply(true, body = JSONObject()
@@ -328,11 +420,15 @@ internal class CompanionAgentDriver(
     private fun safeUrl(): String =
         if (browser.notice == ManualBrowser.Notice.PRIVATE) "" else browser.address.orEmpty()
 
-    private fun statusJson(): JSONObject {
+    private fun statusJson(
+        healthy: Boolean = hooks != null && browser.notice != ManualBrowser.Notice.PRIVATE,
+        detail: String? = null,
+    ): JSONObject {
         val size = hooks?.viewportSize() ?: (0 to 0)
         return JSONObject()
             .put("alive", hooks != null && browser.sessionActive)
-            .put("healthy", hooks != null && browser.notice != ManualBrowser.Notice.PRIVATE)
+            .put("healthy", healthy)
+            .apply { if (!detail.isNullOrBlank()) put("status_detail", detail) }
             .put("mode", "companion")
             .put("backend", "companion")
             .put("url", safeUrl())
@@ -354,12 +450,18 @@ internal class CompanionAgentDriver(
 
     override fun close() {
         closed = true
+        val cancel = activeCancel
+        activeCancel = null
+        activeFinish = null
+        recovering = false
+        cancel?.invoke()
         onStateChange = null
         browser.removeObserver(browserObserver)
-        main.post { queue.clear(); activeCancel = null }
+        main.post { queue.clear() }
     }
 
     private companion object {
         const val MAX_QUEUED = 16
+        const val STATUS_PROBE_TIMEOUT_MS = 2_500L
     }
 }

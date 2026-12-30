@@ -1128,11 +1128,18 @@ class AgentToolExecutor(
         var stdoutCut = result.stdoutTruncated || slice.stdoutTruncated
         var stderrCut = result.stderrTruncated || slice.stderrTruncated
         val observation = RuntimeDiagnostics.command(result)
-        val failure = result.error ?: when {
-            result.sync == "failed" -> "sync_failed"
-            result.sync == "conflict" -> "sync_conflict"
-            result.exitCode != null && result.exitCode != 0 -> "command_failed"
-            else -> null
+        val syncDeferred = result.error == "sync_timeout" || result.sync == "deferred"
+        val failure = if (syncDeferred && (result.exitCode == null || result.exitCode == 0) && !result.timedOut) {
+            null
+        } else if (syncDeferred && result.exitCode != null && result.exitCode != 0) {
+            "command_failed"
+        } else {
+            result.error ?: when {
+                result.sync == "failed" -> "sync_failed"
+                result.sync == "conflict" -> "sync_conflict"
+                result.exitCode != null && result.exitCode != 0 -> "command_failed"
+                else -> null
+            }
         }
         fun value() = buildJsonObject {
             observation?.let { put("runtime_observation", it) }
@@ -1172,6 +1179,10 @@ class AgentToolExecutor(
             if (result.memoryLimit) put("memory_limit", true)
             put("cwd", result.cwd)
             put("sync", result.sync)
+            if (syncDeferred) {
+                put("sync_warning", AgentToolError.action("sync_timeout")
+                    ?: "Project sync timed out and is deferred to complete safely in the background.")
+            }
             result.vcsNote?.let { put("worktree_vcs", it) }
             result.syncPath?.let { put("sync_path", it) }
             if (result.syncSkipped.isNotEmpty()) put("sync_skipped", buildJsonArray {
@@ -1193,6 +1204,8 @@ class AgentToolExecutor(
             encoded = value()
         }
         val summary = when {
+            syncDeferred && (result.exitCode == null || result.exitCode == 0) && !result.timedOut ->
+                "Command exited  ${result.exitCode ?: 0} · project sync deferred"
             result.sync == "failed" || result.sync == "conflict" -> "Project sync failed"
             observation == RuntimeDiagnostics.BATTERY -> "Command not started: low battery"
             observation == RuntimeDiagnostics.SSL_LOADER -> "Command failed: stderr reports Python _ssl load failure"

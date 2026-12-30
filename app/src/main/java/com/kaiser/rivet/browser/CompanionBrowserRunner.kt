@@ -180,6 +180,11 @@ internal class CompanionBrowserRunner(
                     put("text", document.chunks.firstOrNull()?.text ?: document.text)
                     put("chunk", 0)
                     put("is_last", document.chunks.size <= 1)
+                } else if (body.optString("dom_error").isNotBlank()) {
+                    val domError = body.optString("dom_error")
+                    put("dom_error", domError)
+                    body.optString("dom_error_detail").takeIf { it.isNotBlank() }?.let { put("dom_error_detail", it) }
+                    AgentToolError.action(domError)?.let { put("required_action", it) }
                 } else if (body.optString("notice") == "failed" || body.optString("notice") == "blocked") {
                     put("page_warning", "Rivet Browser reported a load problem for this page.")
                 }
@@ -266,6 +271,8 @@ internal class CompanionBrowserRunner(
         val privatePage = body?.optBoolean("private_page", false) ?: false
         val vw = body?.optJSONObject("viewport")?.optInt("width") ?: 0
         val vh = body?.optJSONObject("viewport")?.optInt("height") ?: 0
+        val healthy = body?.optBoolean("healthy", connected) ?: false
+        val statusDetail = body?.optString("status_detail")?.takeIf { it.isNotBlank() }
         val hint = when (report.state) {
             "installed_not_running" ->
                 "Rivet Browser is installed but not running. The next browser action starts it in the background."
@@ -273,6 +280,8 @@ internal class CompanionBrowserRunner(
                 "Rivet Browser is running but not connected yet. The next browser action reconnects."
             else -> when {
                 privatePage -> "This tab is private; only the user can see it."
+                !healthy && statusDetail != null -> statusDetail
+                !healthy -> "Rivet Browser's script bridge failed its health check and needs a restart."
                 body?.optBoolean("alive", false) == false ->
                     "Rivet Browser needs a moment to start. Retry the browser action."
                 else -> null
@@ -284,7 +293,8 @@ internal class CompanionBrowserRunner(
             put("running", report.running)
             put("connected", connected)
             put("alive", body?.optBoolean("alive", false) ?: false)
-            put("healthy", body?.optBoolean("healthy", connected) ?: false)
+            put("healthy", healthy)
+            statusDetail?.let { put("status_detail", it) }
             put("mode", "companion")
             put("backend", "companion")
             put("url", body?.optString("url").orEmpty())

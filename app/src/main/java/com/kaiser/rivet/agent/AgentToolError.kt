@@ -139,6 +139,8 @@ internal object AgentToolError {
         "browser_wait_probe_failed" to "Check browser_status or browser_read. If JavaScript is disabled, wait for an exact URL instead.",
         "browser_wait_timeout" to "Inspect current state with browser_status, browser_console, or browser_read before retrying.",
         "browser_renderer_unavailable" to "Try opening the page again or use browser_open with mode=reader for public text.",
+        "renderer_unresponsive" to "The browser engine is unresponsive and one automatic recovery already failed. Do not retry this browser call. Continue without the browser or tell the user Rivet Browser needs a restart.",
+        "page_slow" to "The page script took too long to respond because the page is busy or slow. Try a simpler expression, wait briefly, or read the page instead.",
         "browser_renderer_lost" to "Open the page again before waiting on it.",
         "browser_renderer_died" to "The renderer stopped. Inspect the page in a fresh browser call before repeating any action.",
         "browser_target" to "Check the selector or use browser_read refs before retrying.",

@@ -130,6 +130,8 @@ class AgentLoop(
         private val blockedCalls = mutableMapOf<String, String>()
         private var lastFailure: Triple<String, String, String>? = null
         private var consecutiveFailures = 0
+        private var lastToolError: Pair<String, String>? = null
+        private var consecutiveToolErrors = 0
         private var rejectedArgumentAttempts = 0
         private var lastRejectedArgumentDetail: String? = null
 
@@ -473,16 +475,45 @@ class AgentLoop(
                     code in TERMUX_RUN_FAILURES -> Triple(call.name, "Termux", operationKey(call))
                     else -> null
                 }
+                val toolError = when {
+                    code == null || code == "invalid_tool_call_id" -> null
+                    code == "renderer_unresponsive" && call.name.startsWith("browser_") -> "browser" to code
+                    call.name != "termux_command" -> call.name to code
+                    code in TERMUX_RUN_FAILURES -> call.name to "Termux"
+                    else -> null
+                }
                 consecutiveFailures = when {
                     failure == null -> 0
                     failure == lastFailure -> consecutiveFailures + 1
                     else -> 1
                 }
                 lastFailure = failure
+                consecutiveToolErrors = when {
+                    toolError == null -> 0
+                    toolError == lastToolError -> consecutiveToolErrors + 1
+                    else -> 1
+                }
+                lastToolError = toolError
                 if (consecutiveFailures == 3 && failure != null) blockedCalls[failure.third] = failure.second
-                return if (code == "invalid_arguments" && error != null) {
+                val annotated = if (code == "invalid_arguments" && error != null) {
                     AgentToolError.withExpectedArguments(result, error, toolDefinitions[call.name])
                 } else result
+                // Escalate the 3rd consecutive failure in place while keeping the real error and detail intact.
+                val repeatCount = maxOf(consecutiveFailures, consecutiveToolErrors)
+                if (repeatCount >= 3 && code != null && error != null) {
+                    val base = AgentToolError.details(annotated) ?: error
+                    val priorAction = (base["required_action"] as? JsonPrimitive)?.content
+                    val stopNote = "Repeated failure ($repeatCount consecutive $code errors on ${call.name}). " +
+                        "Stop retrying this call; either continue with a different approach or report this error to the user."
+                    val mergedAction = if (priorAction.isNullOrBlank()) stopNote else "$stopNote Previous guidance: $priorAction"
+                    return annotated.copy(
+                        content = JsonObject(base + mapOf(
+                            "repeated_failures" to JsonPrimitive(repeatCount),
+                            "required_action" to JsonPrimitive(mergedAction),
+                        )).toString(),
+                    )
+                }
+                return annotated
             }
 
             private suspend fun executeCall(call: AgentToolCall): AgentStopReason? {

@@ -30,10 +30,11 @@ import kotlinx.serialization.json.Json
 
 class MirrorFailure(val code: String, val path: String? = null) : Exception(code)
 
-enum class MirrorSync { NoChanges, Ok, Conflict, Failed }
+enum class MirrorSync { NoChanges, Ok, Deferred, Conflict, Failed }
 val MirrorSync.code: String get() = when (this) {
     MirrorSync.NoChanges -> "no_changes"
     MirrorSync.Ok -> "ok"
+    MirrorSync.Deferred -> "deferred"
     MirrorSync.Conflict -> "conflict"
     MirrorSync.Failed -> "failed"
 }
@@ -444,20 +445,27 @@ class WorkspaceMirror(
                 // edited the same path". Without it, a non-overlapping external
                 // change would be baselined but left stale in the mirror forever.
                 adoptExternalOnly(external, before.entries, localChanged, excluded)
-                val verified = safSnapshot()
-                val finalSkipped = mutableListOf<String>()
-                val updatedLocal = localSnapshot(skipped = finalSkipped)
-                val mismatch = (verified.keys + updatedLocal.keys).firstOrNull {
-                    !isExcludedPath(it, excluded) && verified[it] != updatedLocal[it]
+                // Build the confirmed baseline from the already-verified per-file writes
+                // and adopted external entries instead of re-walking and re-hashing both trees.
+                val confirmed = external.toMutableMap()
+                for (path in removed) {
+                    if (!isExcludedPath(path, excluded)) confirmed.remove(path)
                 }
-                if (mismatch != null) return@withLock MirrorSyncResult(MirrorSync.Failed, mismatch, finalSkipped)
-                writeBaseline(current, MirrorBaseline(workspace.tree.toString(), verified,
+                for (path in addedDirs) {
+                    if (!isExcludedPath(path, excluded)) confirmed[path] = MirrorEntry(directory = true)
+                }
+                for (path in changedFiles) {
+                    if (!isExcludedPath(path, excluded)) {
+                        local[path]?.let { confirmed[path] = it }
+                    }
+                }
+                writeBaseline(current, MirrorBaseline(workspace.tree.toString(), confirmed,
                     excluded.toSet()))
                 clearPartialCreate()
                 MirrorSyncResult(
                     if (excluded.isEmpty()) MirrorSync.Ok else MirrorSync.Conflict,
                     excluded.sorted().firstOrNull(),
-                    finalSkipped,
+                    skipped,
                     excluded.sorted(),
                 )
             } catch (e: CancellationException) { throw e

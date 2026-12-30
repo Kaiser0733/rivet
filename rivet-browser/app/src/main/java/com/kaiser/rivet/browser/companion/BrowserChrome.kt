@@ -54,18 +54,32 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         }
     }
 
-    private val status = TextView(context).apply {
-        gravity = Gravity.CENTER
-        textSize = 16f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.WHITE)
-        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+    private val menuStatus = TextView(context).apply {
+        setTextColor(style.muted)
+        textSize = 12f
+        setPadding(dp(8), dp(4), dp(8), dp(6))
     }
-    private val site = TextView(context).apply {
-        setText(R.string.new_tab)
-        setTextColor(0xffb3bac5.toInt())
+    private val noticePill = TextView(context).apply {
+        gravity = Gravity.CENTER
+        textSize = 13f
+        setTextColor(ink)
+        background = style.shape(style.surface, 8)
+        elevation = dp(4).toFloat()
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        visibility = GONE
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        setOnClickListener {
+            removeCallbacks(hideNotice)
+            visible(false)
+        }
+    }
+    private val hideNotice = Runnable { noticePill.visible(false) }
+    private val homeNote = TextView(context).apply {
+        setTextColor(style.muted)
         gravity = Gravity.CENTER
         textSize = 12f
+        setPadding(dp(8), dp(8), dp(8), dp(4))
+        visibility = GONE
     }
     private val warning = TextView(context).apply {
         setText(R.string.save_layout_failed)
@@ -104,8 +118,9 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             true
         }
     }
+    // Concentric corners: body radius 20dp - fence padding 8dp = 12dp addressRow; 12dp - 4dp inset = 8dp go button.
     private val go = button(R.string.go, primary = true) { navigate(address.text.toString()) }.apply {
-        background = style.action(style.blue, 18, 6)
+        background = style.action(style.blue, 8, 4)
         setPadding(dp(18), 0, dp(18), 0)
     }
     private val refresh = style.icon(R.string.reload) {
@@ -123,7 +138,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private val cancel = button(R.string.cancel_load) { browser.cancelLoad() }
     private val addressRow = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
-        background = style.shape(style.surface, 24)
+        background = style.shape(style.surface, 8)
         addView(address, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(go)
         addView(refresh)
@@ -148,11 +163,10 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     private var selectedSlot = browser.slot
     private var priorNotice: Notice? = null
     private var priorAddress: String? = null
-    private val hide = style.icon(R.string.close_browser) {
-        if (attached) (context as? Activity)?.moveTaskToBack(true)
-    }
     private val more = style.icon(R.string.more) {
         if (attached && (browser.manual || browser.needsRestart)) menu(!menuOpen)
+    }.apply {
+        elevation = dp(4).toFloat()
     }
     private val tabPicker = row(tabs[0], tabs[1])
     private val tabActions = row(add, close)
@@ -166,6 +180,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
+            addView(menuStatus, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             for (group in listOf(tabPicker, tabActions, historyActions, gearActions)) {
                 group.background = style.shape(style.surface, 14)
                 addView(group, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -188,7 +203,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         setOnClickListener { menu(false) }
         val width = minOf(268, (resources.configuration.screenWidthDp - 24).coerceAtLeast(180))
         addView(menuCard, FrameLayout.LayoutParams(dp(width), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
-            .apply { setMargins(dp(8), dp(4), dp(8), dp(8)) })
+            .apply { setMargins(dp(8), dp(60), dp(8), dp(8)) })
     }
 
     private val pageAddress = FrameLayout(context)
@@ -204,6 +219,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             val width = minOf(440, (resources.configuration.screenWidthDp - 36).coerceAtLeast(180))
             addView(homeAddress, LayoutParams(dp(width), LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
             addView(homes(), LayoutParams(dp(minOf(width, 306)), LayoutParams.WRAP_CONTENT))
+            addView(homeNote, LayoutParams(dp(width), LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         })
     }
 
@@ -222,25 +238,12 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         dock.addView(fence, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
-    private val controlStrip = LinearLayout(context).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(4), dp(2), dp(4), dp(4))
-        setBackgroundColor(style.frame)
-        addView(hide, LayoutParams(dp(48), dp(48)))
-        addView(LinearLayout(context).apply {
-            orientation = VERTICAL
-            addView(status)
-            addView(site)
-        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        addView(more, LayoutParams(dp(48), dp(48)))
-    }
-
     private val body = LinearLayout(context).apply {
         orientation = VERTICAL
         background = style.shape(style.page, 20)
         clipToOutline = true
         addView(warning.apply { setPadding(dp(12), dp(4), dp(12), dp(4)) })
-        fence.setPadding(dp(10), dp(10), dp(10), dp(8))
+        fence.setPadding(dp(8), dp(8), dp(8), dp(8))
         fence.addView(addressRow)
         pageAddress.addView(fence)
         addView(pageAddress)
@@ -271,12 +274,18 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         permissions.setOnHierarchyChangeListener(promptGuard)
         transfers.setOnHierarchyChangeListener(promptGuard)
         setBackgroundColor(style.frame)
-        addView(controlStrip)
         addView(FrameLayout(context).apply {
             addView(body)
+            addView(more, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END).apply {
+                setMargins(dp(8), dp(8), dp(8), dp(8))
+            })
+            addView(noticePill, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                setMargins(dp(12), dp(12), dp(12), dp(12))
+            })
             addView(menuOverlay)
         }, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
-            setMargins(dp(5), 0, dp(5), dp(5))
+            setMargins(dp(5), dp(5), dp(5), dp(5))
         })
         browser.changed = ::render
         render()
@@ -358,6 +367,8 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
     fun detach() {
         attached = false
         menuOpen = false
+        noticePill.removeCallbacks(hideNotice)
+        noticePill.visible(false)
         menuOverlay.visible(false)
         updateCapture()
         cancelLeave()
@@ -389,19 +400,40 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             cancelLeave()
             address.setText(if (human) browser.address ?: browser.parkedHome.orEmpty() else "")
         }
+        val noticeChanged = priorNotice != browser.notice || browser.needsRestart || browser.closing
         priorNotice = browser.notice
         priorAddress = browser.address
         selectedSlot = browser.slot
-        status.setText(message(browser.notice))
+        val noticeRes = message(browser.notice)
         val onHome = home()
-        placeAddress(onHome)
         val personal = browser.personalOnly
-        site.setText(when {
-            personal && onHome -> R.string.personal_new_tab
-            personal -> R.string.agent_access_off
-            else -> R.string.new_tab
-        })
-        site.visible(onHome || personal)
+        menuStatus.text = if (personal) {
+            context.getString(noticeRes) + " · " + context.getString(R.string.agent_access_off)
+        } else {
+            context.getString(noticeRes)
+        }
+        homeNote.setText(R.string.personal_new_tab)
+        homeNote.visible(onHome && personal)
+        val persistentNotice = browser.closing || browser.needsRestart ||
+            browser.notice == Notice.UNAVAILABLE ||
+            (browser.notice == Notice.PRIVATE && browser.address == null)
+        val quietNotice = browser.notice == Notice.READY || browser.notice == Notice.BUSY
+        if (persistentNotice) {
+            noticePill.removeCallbacks(hideNotice)
+            noticePill.setText(noticeRes)
+            noticePill.visible(true)
+        } else if (quietNotice) {
+            noticePill.removeCallbacks(hideNotice)
+            noticePill.visible(false)
+        } else if (noticeChanged) {
+            noticePill.removeCallbacks(hideNotice)
+            noticePill.setText(noticeRes)
+            noticePill.visible(true)
+            noticePill.postDelayed(hideNotice, NOTICE_TOAST_MS)
+        }
+        placeAddress(onHome)
+        // Reserve right margin on page address bar so the floating 3-dot button never overlaps Go/Stop/Reload.
+        fence.setPadding(dp(8), dp(8), if (onHome) dp(8) else dp(56), dp(8))
         fence.refresh()
         viewport.refresh()
         fence.visible(human || browser.needsRestart)
@@ -490,6 +522,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
 
     private companion object {
         val homeNotices = setOf(Notice.READY, Notice.RESTORE, Notice.INVALID, Notice.FAILED, Notice.CANCELLED)
+        const val NOTICE_TOAST_MS = 3_500L
     }
 
     private fun View.visible(show: Boolean) {

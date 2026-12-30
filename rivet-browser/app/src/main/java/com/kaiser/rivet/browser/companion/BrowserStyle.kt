@@ -109,7 +109,8 @@ internal class BrowserStyle(private val context: Context) {
             tooltipText = contentDescription
             minimumWidth = dp(48)
             minimumHeight = dp(48)
-            background = if (label == R.string.reload) action(surface) else action(0xff2b3038.toInt(), 18, 6)
+            // Concentric with the 20dp content frame at 8dp margin (20 - 8 = 12dp).
+            background = if (label == R.string.reload) action(surface) else action(0xff2b3038.toInt(), 12, 4)
             setOnClickListener { onTap() }
         }
 

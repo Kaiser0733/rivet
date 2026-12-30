@@ -39,6 +39,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     private var foreground = false
     private var closing = false
     private var failed = false
+    private var respawning = false
 
     override val available get() = !failed && !closing
     override val resident get() = runtime != null || failed
@@ -69,6 +70,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         check(available && view === renderer)
         screen.viewport.addView(renderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         session.setActive(true)
+        runtime?.webExtensionController?.setTabActive(session, true)
     }
 
     private fun removeView() {
@@ -159,6 +161,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
                 check(available && pane === delegates)
             } else {
                 session.setActive(true)
+                engine.webExtensionController.setTabActive(session, true)
             }
         }
         if (!opened) {
@@ -173,6 +176,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         if (old.visit !== visit) return false
         val ok = safely {
             old.dispose()
+            runCatching { runtime?.webExtensionController?.setTabActive(old.session, false) }
             removeView()
             if (old.session.isOpen) old.session.close()
             check(!old.session.isOpen)
@@ -199,11 +203,86 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     override fun result(code: Int, data: Intent?) = downloads.result(code, data)
 
     override fun evalJs(script: String, mainWorld: Boolean, completed: (String?) -> Unit) {
-        if (pane == null || browser.notice == ManualBrowser.Notice.PRIVATE) {
-            completed(null)
+        evalJsOutcome(script, mainWorld) { outcome ->
+            completed((outcome as? EvalOutcome.Value)?.text)
+        }
+    }
+
+    override fun evalJsOutcome(script: String, mainWorld: Boolean, completed: (EvalOutcome) -> Unit) {
+        if (closing || failed) {
+            completed(EvalOutcome.Failed("renderer_unresponsive", "Rivet Browser engine is stopped."))
             return
         }
-        agentBridge.eval(script, mainWorld, completed)
+        if (pane == null) {
+            completed(EvalOutcome.Failed("renderer_unresponsive", "No active browser tab is open."))
+            return
+        }
+        if (browser.notice == ManualBrowser.Notice.PRIVATE) {
+            completed(EvalOutcome.Failed("browser_private_tab", "This page in Rivet Browser is private."))
+            return
+        }
+        runtime?.let { agentBridge.reconnectIfNeeded(it) }
+        agentBridge.evalOutcome(script, mainWorld, completed = completed)
+    }
+
+    override fun probeBridge(completed: (Boolean, String?) -> Unit) {
+        if (closing || failed) {
+            completed(false, "Rivet Browser engine is stopped.")
+            return
+        }
+        if (pane == null) {
+            completed(false, "No active browser tab is open.")
+            return
+        }
+        if (browser.notice == ManualBrowser.Notice.PRIVATE) {
+            completed(false, "This page is private.")
+            return
+        }
+        runtime?.let { agentBridge.reconnectIfNeeded(it) }
+        agentBridge.evalOutcome("(function(){return 'rivet_ok'})()", false, timeoutMs = 2_000L) { outcome ->
+            when (outcome) {
+                is EvalOutcome.Value -> completed(true, null)
+                is EvalOutcome.Failed -> completed(false, outcome.detail)
+            }
+        }
+    }
+
+    override fun respawnRenderer(completed: (Boolean) -> Unit) {
+        if (closing || failed || respawning) {
+            completed(false)
+            return
+        }
+        val old = pane ?: return completed(false)
+        val engine = runtime ?: return completed(false)
+        val lastUrl = if (browser.notice == ManualBrowser.Notice.PRIVATE) null else browser.address
+        respawning = true
+        val ok = safely {
+            old.dispose()
+            runCatching { engine.webExtensionController.setTabActive(old.session, false) }
+            removeView()
+            if (old.session.isOpen) old.session.close()
+            pane = null
+            if (closing || failed) return@safely
+            // Keep GeckoRuntime and its profile intact so signed-in sessions survive.
+            agentBridge.reconnectIfNeeded(engine)
+            val session = GeckoSession()
+            val delegates = GeckoBrowserDelegates(
+                session, old.visit, browser, downloads,
+                current = { pane?.visit === old.visit && !closing },
+                screen = { chrome.takeIf { foreground } },
+            )
+            pane = delegates
+            delegates.install()
+            session.open(engine)
+            if (chrome != null) display(session)
+            else {
+                session.setActive(true)
+                engine.webExtensionController.setTabActive(session, true)
+            }
+            if (!lastUrl.isNullOrBlank()) session.loadUri(lastUrl)
+        }
+        respawning = false
+        completed(ok && !closing && pane != null)
     }
 
     override fun keyEvent(keyCode: Int, metaState: Int, action: String, holdMs: Int, completed: (Boolean) -> Unit) {
@@ -293,6 +372,23 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
     override fun screenshot(maxWidth: Int, completed: (AgentShot?) -> Unit) {
         val session = pane?.session ?: return completed(null)
         if (!session.isOpen) return completed(null)
+        val renderer = view
+        if (renderer != null && renderer.width > 0 && renderer.height > 0) {
+            val result = runCatching { renderer.capturePixels() }.getOrElse { return completed(null) }
+            result.accept({ bitmap ->
+                if (bitmap == null) {
+                    completed(null)
+                    return@accept
+                }
+                encoder.execute {
+                    val shot = encodeShot(bitmap, maxWidth)
+                    main.post { completed(shot) }
+                }
+            }, {
+                completed(null)
+            })
+            return
+        }
         val display = runCatching { session.acquireDisplay() }.getOrNull() ?: return completed(null)
         var released = false
         fun release() {

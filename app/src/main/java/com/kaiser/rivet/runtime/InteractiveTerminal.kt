@@ -465,7 +465,7 @@ internal class InteractiveTerminalSession(
             val result = onSync(identity) ?: return@launch
             if (closedGeneration != generation || !finished) return@launch
             val notice = when (result.state) {
-                MirrorSync.Failed, MirrorSync.Conflict -> terminalSyncNotice(result)
+                MirrorSync.Failed, MirrorSync.Conflict, MirrorSync.Deferred -> terminalSyncNotice(result)
                 MirrorSync.NoChanges, MirrorSync.Ok -> null
             }
             if (notice != null) mutableState.update { it.copy(notice = notice) }

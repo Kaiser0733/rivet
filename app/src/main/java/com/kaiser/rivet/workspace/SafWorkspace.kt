@@ -248,8 +248,16 @@ class SafWorkspace(
                         }
                         output.flush()
                     }
-                    val verified = stream(resolve(path), null)
-                    if (verified.size != count || verified.sha256 != written.digest().toHex()) {
+                    val writtenDigest = written.digest().toHex()
+                    val updatedEntry = resolve(path)
+                    // Avoid re-reading bytes we just hashed on write when provider metadata agrees;
+                    // still fall back to full read-back verification if size is missing or mismatched.
+                    val verified = if (updatedEntry.size != null && updatedEntry.size == count) {
+                        BinaryFingerprint(count, writtenDigest)
+                    } else {
+                        stream(updatedEntry, null)
+                    }
+                    if (verified.size != count || verified.sha256 != writtenDigest) {
                         fail(WorkspaceFailure.Reason.WRITE)
                     }
                     verified
@@ -335,11 +343,26 @@ class SafWorkspace(
                     if (!entry.capabilities.write) fail(WorkspaceFailure.Reason.UNSUPPORTED)
                     val descriptor = resolver.openFileDescriptor(uri(entry.documentId), "rwt")
                         ?: fail(WorkspaceFailure.Reason.WRITE)
+                    val written = MessageDigest.getInstance("SHA-256")
+                    var count = 0L
                     ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
-                        input.copyTo(output)
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val size = input.read(buffer)
+                            if (size < 0) break
+                            output.write(buffer, 0, size)
+                            written.update(buffer, 0, size)
+                            count += size
+                        }
                         output.flush()
                     }
-                    if (stream(entry, null) != expected) fail(WorkspaceFailure.Reason.WRITE)
+                    val writtenFingerprint = BinaryFingerprint(count, written.digest().toHex())
+                    if (writtenFingerprint != expected) fail(WorkspaceFailure.Reason.WRITE)
+                    // Only re-read over SAF if the provider cannot confirm the exact byte count.
+                    val createdMeta = returnedChild(parent, created)
+                    if (createdMeta.size == null || createdMeta.size != count) {
+                        if (stream(createdMeta, null) != expected) fail(WorkspaceFailure.Reason.WRITE)
+                    }
                     absent(parent, path.name)
                     val moved = DocumentsContract.renameDocument(resolver, uri(entry.documentId), path.name)
                         ?: fail(WorkspaceFailure.Reason.PROVIDER)

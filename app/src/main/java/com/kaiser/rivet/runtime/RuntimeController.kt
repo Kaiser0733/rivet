@@ -105,6 +105,7 @@ data class ProcessOutputSnapshot(
 /** A project sync is a UI-blocking prerequisite for the terminal; it must never hold
  * the pane forever. On expiry the existing worktree is used and the terminal starts. */
 internal const val WORKSPACE_SYNC_TIMEOUT_MS = 15_000L
+private const val COMMAND_LOCK_TIMEOUT_MS = 15_000L
 private const val COMMAND_COMPLETION_GRACE_MS = 45_000L
 
 private data class BackgroundPlan(
@@ -161,7 +162,52 @@ class RuntimeController(
     private val gitCommands = Mutex()
     private val worktreeCommands = java.util.concurrent.ConcurrentHashMap<String, MutableSet<CompletableDeferred<Unit>>>()
     private val projectLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private val deferredSyncs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private fun projectLock(identity: String) = projectLocks.computeIfAbsent(identity) { Mutex() }
+
+    private suspend fun <T> withProjectLockBounded(
+        identity: String,
+        timeoutMs: Long = COMMAND_LOCK_TIMEOUT_MS,
+        block: suspend () -> T,
+    ): T? {
+        val lock = projectLock(identity)
+        var acquired = false
+        val got = withTimeoutOrNull(timeoutMs) {
+            lock.lock()
+            acquired = true
+            true
+        }
+        if (got == null) {
+            // Guard against acquiring the mutex on the exact tick the timeout cancels.
+            if (acquired) lock.unlock()
+            return null
+        }
+        return try {
+            block()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private fun scheduleDeferredSync(identity: String, active: WorkspaceMirror) {
+        deferredSyncs.compute(identity) { _, existing ->
+            if (existing != null && existing.isActive) return@compute existing
+            backgroundScope.launch {
+                try {
+                    withProjectLockBounded(identity, COMMAND_LOCK_TIMEOUT_MS) {
+                        if (hasCommandIn(identity)) return@withProjectLockBounded
+                        active.sync(refreshWhenUnchanged = false)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Baseline stays at the last confirmed state so the next sync retries safely.
+                } finally {
+                    deferredSyncs.remove(identity, coroutineContext.job)
+                }
+            }
+        }
+    }
     private val externalRevisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val archiveLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private fun archiveLock(identity: String) = archiveLocks.computeIfAbsent(identity) { Mutex() }
@@ -321,6 +367,7 @@ class RuntimeController(
         }
         val externalRevision = externalRevisions[active.workspaceIdentity]
         val ready = prepareCommandWorktree(active)
+            ?: return RuntimeCommandResult(cwd = cwd, sync = "deferred", error = "sync_timeout")
         val execute: suspend () -> RuntimeCommandResult = {
             // Keep the lease in the deadline job until cancelled children finish cleanup.
             val shell = currentShell()
@@ -359,20 +406,24 @@ class RuntimeController(
         return lock(0)
     }
 
-    private suspend fun prepareCommandWorktree(active: WorkspaceMirror): MirrorReady {
+    private suspend fun prepareCommandWorktree(active: WorkspaceMirror): MirrorReady? {
         val identity = active.workspaceIdentity
-        val preparation = projectLock(identity).withLock {
-            if (hasCommandIn(identity)) return MirrorReady(active.worktree, dirty = false)
-            worktreePreparations[identity] ?: backgroundScope.async(start = CoroutineStart.LAZY) {
+        val preparation = withProjectLockBounded(identity) {
+            if (hasCommandIn(identity)) return@withProjectLockBounded null to MirrorReady(active.worktree, dirty = false)
+            (worktreePreparations[identity] ?: backgroundScope.async(start = CoroutineStart.LAZY) {
                 active.prepare()
             }.also { pending ->
                 worktreePreparations[identity] = pending
                 pending.invokeOnCompletion { worktreePreparations.remove(identity, pending) }
-            }
-        }
-        val ready = preparation.await()
+            }) to null
+        } ?: return active.worktree.takeIf { it.isDirectory }?.let { MirrorReady(it, dirty = true) }
+        preparation.second?.let { return it }
+        val pending = checkNotNull(preparation.first)
+        val ready = withTimeoutOrNull(WORKSPACE_SYNC_TIMEOUT_MS) { pending.await() }
+            ?: return active.worktree.takeIf { it.isDirectory }?.let { MirrorReady(it, dirty = true) }
         if (!ready.dirty) return ready
-        return projectLock(identity).withLock { shellWorktree(active, identity, ready) }
+        return withProjectLockBounded(identity) { shellWorktree(active, identity, ready) }
+            ?: active.worktree.takeIf { it.isDirectory }?.let { MirrorReady(it, dirty = true) }
     }
 
     private suspend fun runForeground(active: WorkspaceMirror, ready: MirrorReady, externalRevision: Long?, command: String, cwd: String,
@@ -387,35 +438,42 @@ class RuntimeController(
         currentCoroutineContext()[ShellReview]?.let {
             if (it.state !== state) throw ActionNoLongerAuthorized("approval_changed")
         }
-        val plan = projectLock(active.workspaceIdentity).withLock {
-            val identity = active.workspaceIdentity
-            if (currentCoroutineContext()[TurnRunContext] == null && selection.currentIdentity() != identity) {
-                refusal = "workspace_changed"
-                return@withLock null
+        val plan = try {
+            withProjectLockBounded(active.workspaceIdentity) {
+                val identity = active.workspaceIdentity
+                if (currentCoroutineContext()[TurnRunContext] == null && selection.currentIdentity() != identity) {
+                    refusal = "workspace_changed"
+                    return@withProjectLockBounded null
+                }
+                val readings = governor.readings()
+                registry?.setActiveLimit(effectiveSlots(readings.thermalStatus))
+                commandGate(commandTimeout, readings)?.let {
+                    refusal = it
+                    return@withProjectLockBounded null
+                }
+                governor.commandStarted()
+                val warning = toolchain.ensurePrepared()
+                // A queued Termux writer can slip between preparation and this command's lease.
+                val current = if (externalRevisions[identity] == externalRevision) ready else shellWorktree(active, identity)
+                val directory = runtimeDirectory(current.worktree, cwd)
+                if (state?.directoryKey != null && state.cwd == cwd && command.trim() != "rivet-reset" &&
+                    worktreeCwdKey(directory.path) != state.directoryKey) {
+                    refusal = "invalid_cwd"
+                    return@withProjectLockBounded null
+                }
+                val baseEnvironment = environment(active, directory)
+                val environment = (baseEnvironment.toList() + state?.exports.orEmpty().map { (k, v) -> "$k=$v" })
+                    .distinctBy { it.substringBefore('=') }.toTypedArray()
+                ForegroundPlan(active, identity, directory, environment, governor.memoryCapBytes(),
+                    warning, CompletableDeferred(), checkpointId).also {
+                    worktreeCommands.getOrPut(identity) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(it.lease)
+                }
+            } ?: run {
+                if (refusal == "workspace_unavailable") refusal = "project_timeout"
+                null
             }
-            val readings = governor.readings()
-            registry?.setActiveLimit(effectiveSlots(readings.thermalStatus))
-            commandGate(commandTimeout, readings)?.let {
-                refusal = it
-                return@withLock null
-            }
-            governor.commandStarted()
-            val warning = toolchain.ensurePrepared()
-            // A queued Termux writer can slip between preparation and this command's lease.
-            val current = if (externalRevisions[identity] == externalRevision) ready else shellWorktree(active, identity)
-            val directory = runtimeDirectory(current.worktree, cwd)
-            if (state?.directoryKey != null && state.cwd == cwd && command.trim() != "rivet-reset" &&
-                worktreeCwdKey(directory.path) != state.directoryKey) {
-                refusal = "invalid_cwd"
-                return@withLock null
-            }
-            val baseEnvironment = environment(active, directory)
-            val environment = (baseEnvironment.toList() + state?.exports.orEmpty().map { (k, v) -> "$k=$v" })
-                .distinctBy { it.substringBefore('=') }.toTypedArray()
-            ForegroundPlan(active, identity, directory, environment, governor.memoryCapBytes(),
-                warning, CompletableDeferred(), checkpointId).also {
-                worktreeCommands.getOrPut(identity) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(it.lease)
-            }
+        } catch (e: CancellationException) {
+            throw e
         } ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = refusal)
 
         val spool = outputCache.begin(plan.identity)
@@ -482,12 +540,21 @@ class RuntimeController(
 
     private suspend fun shellWorktree(active: WorkspaceMirror, identity: String, prepared: MirrorReady? = null): MirrorReady {
         if (hasCommandIn(identity)) return MirrorReady(active.worktree, dirty = false)
-        val ready = prepared ?: worktreePreparations[identity]?.await() ?: active.prepare()
+        val ready = prepared ?: worktreePreparations[identity]?.let { pending ->
+            withTimeoutOrNull(WORKSPACE_SYNC_TIMEOUT_MS) { pending.await() }
+                ?: return MirrorReady(active.worktree, dirty = true)
+        } ?: withTimeoutOrNull(WORKSPACE_SYNC_TIMEOUT_MS) { active.prepare() }
+            ?: return MirrorReady(active.worktree, dirty = true)
         if (!ready.dirty) return ready
-        try { boundedCommandSync(WORKSPACE_SYNC_TIMEOUT_MS) { active.sync() } }
+        val syncResult = try { boundedCommandSync(WORKSPACE_SYNC_TIMEOUT_MS) { active.sync() } }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { }
-        return active.prepare()
+        catch (_: Exception) { MirrorSyncResult(MirrorSync.Failed) }
+        if (syncResult.state == MirrorSync.Deferred) {
+            scheduleDeferredSync(identity, active)
+            return MirrorReady(active.worktree, dirty = true)
+        }
+        return withTimeoutOrNull(WORKSPACE_SYNC_TIMEOUT_MS) { active.prepare() }
+            ?: MirrorReady(active.worktree, dirty = true)
     }
 
     private fun hasCommandIn(identity: String?): Boolean =
@@ -495,7 +562,7 @@ class RuntimeController(
 
     private suspend fun releaseCommandWorktree(plan: ForegroundPlan, sync: Boolean): CommandRelease =
         withContext(NonCancellable) {
-            projectLock(plan.identity).withLock {
+            val locked = withProjectLockBounded(plan.identity, COMMAND_LOCK_TIMEOUT_MS) {
                 var undoWarning: String? = null
                 try {
                     worktreeCommands[plan.identity]?.let { leases ->
@@ -529,10 +596,24 @@ class RuntimeController(
                     catch (e: WorkspaceFailure) { MirrorSyncResult(MirrorSync.Failed, failure = e.reason.name.lowercase()) }
                     catch (e: MirrorFailure) { MirrorSyncResult(MirrorSync.Failed, e.path) }
                     catch (_: Exception) { MirrorSyncResult(MirrorSync.Failed) }
+                    if (result?.state == MirrorSync.Deferred) scheduleDeferredSync(plan.identity, plan.mirror)
                     CommandRelease(result, undoWarning)
                 } finally {
                     plan.lease.complete(Unit)
                 }
+            }
+            if (locked != null) return@withContext locked
+            // Another holder kept the project lock past the budget; still release the lease and defer sync.
+            worktreeCommands[plan.identity]?.let { leases ->
+                leases.remove(plan.lease)
+                if (leases.isEmpty()) worktreeCommands.remove(plan.identity)
+            }
+            plan.lease.complete(Unit)
+            if (sync) {
+                scheduleDeferredSync(plan.identity, plan.mirror)
+                CommandRelease(MirrorSyncResult(MirrorSync.Deferred, failure = "sync_timeout"))
+            } else {
+                CommandRelease(null)
             }
         }
 
@@ -1577,9 +1658,18 @@ internal fun terminalEnvironment(base: List<String>): List<String> {
         "TERM=xterm-256color" + "PS1=${TerminalPrompt.PS1}"
 }
 
-/** A slow SAF sync must not hold the project lock past the tool deadline. */
-internal suspend fun boundedCommandSync(timeoutMs: Long, sync: suspend () -> MirrorSyncResult): MirrorSyncResult =
-    withTimeoutOrNull(timeoutMs) { sync() } ?: MirrorSyncResult(MirrorSync.Failed, failure = "sync_timeout")
+/** A slow or uncooperative SAF sync must never block command completion past the budget. */
+internal suspend fun boundedCommandSync(timeoutMs: Long, sync: suspend () -> MirrorSyncResult): MirrorSyncResult {
+    val io = kotlinx.coroutines.CoroutineScope(currentCoroutineContext().minusKey(Job) + Dispatchers.IO)
+    val task = io.async { sync() }
+    val completed = withContext(Dispatchers.Default) {
+        withTimeoutOrNull(timeoutMs) { Result.success(task.await()) }
+    }
+    if (completed != null) return completed.getOrThrow()
+    task.cancel()
+    withContext(NonCancellable) { withTimeoutOrNull(500L) { task.join() } }
+    return MirrorSyncResult(MirrorSync.Deferred, failure = "sync_timeout")
+}
 
 internal suspend fun syncAfterCommand(sync: suspend () -> MirrorSyncResult): MirrorSyncResult =
     runPhase("sync") {
