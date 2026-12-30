@@ -98,6 +98,7 @@ class PresetBuiltinRemovalJiTTest {
 
     @Test fun presetsSheetHasDefaultAndManageOnlyWithoutBuiltIns() = withPicker {
         waitForText("Default")
+        waitForEnabledChip()
         compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
         waitForText("Manage presets")
         compose.onNodeWithText("Built-in").assertDoesNotExist()

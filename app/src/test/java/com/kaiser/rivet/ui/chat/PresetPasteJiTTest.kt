@@ -63,6 +63,11 @@ class PresetPasteJiTTest {
         compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
     }
 
+    private fun waitForEnabledChip() = compose.waitUntil(15_000) {
+        shadowOf(Looper.getMainLooper()).idle()
+        runCatching { compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled() }.isSuccess
+    }
+
     private fun settle() {
         shadowOf(Looper.getMainLooper()).idle()
         compose.waitForIdle()
@@ -91,6 +96,7 @@ class PresetPasteJiTTest {
             runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
             compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
             waitForText("Default")
+            waitForEnabledChip()
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
             waitForText("Manage presets")
             compose.onNodeWithText("Manage presets").assertIsDisplayed().performClick()

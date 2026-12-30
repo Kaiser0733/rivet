@@ -76,6 +76,12 @@ class SessionPresetEntryJiTTest {
             currentState.assertIsDisplayed().performClick()
             compose.onNodeWithText("No state has been recorded for this chat yet.").assertIsDisplayed()
             compose.onNodeWithText("Close", useUnmergedTree = true).performClick()
+            compose.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                runCatching {
+                    compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled()
+                }.isSuccess
+            }
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
             compose.onNodeWithText("Built-in").assertDoesNotExist()
             compose.onNode(hasText("Default") and hasText("Use this chat’s original instructions.")).assertIsDisplayed()

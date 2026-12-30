@@ -63,6 +63,11 @@ class PresetEditorLegacyJiTTest {
         compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
     }
 
+    private fun waitForEnabledChip() = compose.waitUntil(15_000) {
+        shadowOf(Looper.getMainLooper()).idle()
+        runCatching { compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled() }.isSuccess
+    }
+
     @Test fun legacyPresetEditorShowsOnlyNameAndPromptAndKeepsPromptText() {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val id = runBlocking { checkNotNull(store.create(null).id) }
@@ -77,6 +82,7 @@ class PresetEditorLegacyJiTTest {
             }
             compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
             waitForText("Default")
+            waitForEnabledChip()
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
             waitForText("Manage presets")
             compose.waitUntil(15_000) {
@@ -134,6 +140,7 @@ class PresetEditorLegacyJiTTest {
             runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
             compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
             waitForText("Default")
+            waitForEnabledChip()
             compose.onNodeWithContentDescription("System prompt preset").performClick()
             waitForText("Manage presets")
             compose.onNodeWithText("Manage presets").performClick()

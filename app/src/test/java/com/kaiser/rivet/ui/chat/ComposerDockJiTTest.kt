@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.view.View
 import androidx.compose.foundation.layout.fillMaxSize
@@ -261,6 +262,10 @@ class ComposerDockJiTTest {
                 }
             }
             compose.waitForDisplayed(icon("System prompt preset"))
+            compose.waitUntil(15_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                runCatching { icon("System prompt preset").assertIsEnabled() }.isSuccess
+            }
             compose.waitForDisplayed(compose.onNodeWithText("Build a voxel world"))
             walk(chat)
         } finally {

@@ -160,7 +160,7 @@ class ChatPackPickerTest {
             assertEquals(1, requests.first().tools.count { it.name == "plugin_read" })
             compose.onNodeWithText(armed).assertDoesNotExist()
             compose.onNodeWithContentDescription("Stop").performClick()
-            compose.waitUntil(10_000) { !chat.uiState.value.streaming }
+            compose.waitUntil(10_000) { !chat.uiState.value.streaming && !chat.runRegistry.hasActiveRuns() }
             compose.onNode(hasSetTextAction()).performTextInput("/rev")
             await("review-diff")
             compose.onNodeWithText("review-diff").performClick()
