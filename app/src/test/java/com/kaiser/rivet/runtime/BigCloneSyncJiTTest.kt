@@ -8,7 +8,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,10 +35,10 @@ class BigCloneSyncJiTTest {
         val result = executor.prepare(AgentToolCall("c1", "run_command", """{"command":"git clone repo"}""")).execute()
         assertFalse(result.content, result.error)
         assertFalse(result.summary, result.summary.contains("failed", ignoreCase = true))
-        val json = JSONObject(result.content)
-        assertEquals(0, json.getInt("exit_code"))
-        assertEquals("deferred", json.getString("sync"))
-        assertTrue(result.content, json.optString("sync_warning").isNotBlank())
+        val json = Json.parseToJsonElement(result.content).jsonObject
+        assertEquals(0, json.getValue("exit_code").jsonPrimitive.int)
+        assertEquals("deferred", json.getValue("sync").jsonPrimitive.content)
+        assertTrue(result.content, json.getValue("sync_warning").jsonPrimitive.content.isNotBlank())
     }
 
     @Test fun boundedCommandSyncReturnsQuicklyEvenIfSyncIgnoresCancellation() = runBlocking {
@@ -68,6 +71,7 @@ class BigCloneSyncJiTTest {
         )
         val result = executor.prepare(AgentToolCall("c2", "run_command", """{"command":"git clone bad"}""")).execute()
         assertTrue(result.content, result.error)
-        assertEquals(128, JSONObject(result.content).getInt("exit_code"))
+        assertEquals(128, Json.parseToJsonElement(result.content).jsonObject
+            .getValue("exit_code").jsonPrimitive.int)
     }
 }

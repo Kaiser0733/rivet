@@ -69,7 +69,7 @@ class GitHubLimitsRuntimeJiTTest {
             }
         }
         assertTrue(started.isCompleted)
-        assertEquals(MirrorSync.Failed, result.state)
+        assertEquals(MirrorSync.Deferred, result.state)
         assertEquals("sync_timeout", result.failure)
     }
 

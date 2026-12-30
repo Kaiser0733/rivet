@@ -106,6 +106,8 @@ data class ProcessOutputSnapshot(
  * the pane forever. On expiry the existing worktree is used and the terminal starts. */
 internal const val WORKSPACE_SYNC_TIMEOUT_MS = 15_000L
 private const val COMMAND_LOCK_TIMEOUT_MS = 15_000L
+/** Cold mirror preparation can legitimately outlast one sync; it still has a stated ceiling. */
+private const val COMMAND_PREPARE_TIMEOUT_MS = 120_000L
 private const val COMMAND_COMPLETION_GRACE_MS = 45_000L
 
 private data class BackgroundPlan(
@@ -367,7 +369,7 @@ class RuntimeController(
         }
         val externalRevision = externalRevisions[active.workspaceIdentity]
         val ready = prepareCommandWorktree(active)
-            ?: return RuntimeCommandResult(cwd = cwd, sync = "deferred", error = "sync_timeout")
+            ?: return RuntimeCommandResult(cwd = cwd, sync = "not_started", error = "project_timeout")
         val execute: suspend () -> RuntimeCommandResult = {
             // Keep the lease in the deadline job until cancelled children finish cleanup.
             val shell = currentShell()
@@ -416,14 +418,13 @@ class RuntimeController(
                 worktreePreparations[identity] = pending
                 pending.invokeOnCompletion { worktreePreparations.remove(identity, pending) }
             }) to null
-        } ?: return active.worktree.takeIf { it.isDirectory }?.let { MirrorReady(it, dirty = true) }
+        } ?: return null
         preparation.second?.let { return it }
         val pending = checkNotNull(preparation.first)
-        val ready = withTimeoutOrNull(WORKSPACE_SYNC_TIMEOUT_MS) { pending.await() }
-            ?: return active.worktree.takeIf { it.isDirectory }?.let { MirrorReady(it, dirty = true) }
+        val ready = withTimeoutOrNull(COMMAND_PREPARE_TIMEOUT_MS) { pending.await() }
+            ?: return null
         if (!ready.dirty) return ready
         return withProjectLockBounded(identity) { shellWorktree(active, identity, ready) }
-            ?: active.worktree.takeIf { it.isDirectory }?.let { MirrorReady(it, dirty = true) }
     }
 
     private suspend fun runForeground(active: WorkspaceMirror, ready: MirrorReady, externalRevision: Long?, command: String, cwd: String,
