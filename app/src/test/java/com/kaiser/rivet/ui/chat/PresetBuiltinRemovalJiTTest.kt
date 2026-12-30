@@ -1,6 +1,7 @@
 package com.kaiser.rivet.ui.chat
 
 import android.os.Looper
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -63,14 +64,30 @@ class PresetBuiltinRemovalJiTTest {
     private fun withPicker(intro: (String) -> Unit = {}, test: (String) -> Unit) {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val id = runBlocking { checkNotNull(store.create(null).id) }
+        val before = runBlocking { library.custom.first().associate { it.id to it.revision() } }
         val chat = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("Offline") },
             { _, _ -> error("Preset UI must not send a request") })
+        var mounted = false
+        val visible = mutableStateOf(true)
         try {
             runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
             intro(id)
-            compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
+            compose.setContent {
+                if (visible.value) RivetTheme { PromptPresetControls(chat, id, busy = false) }
+            }
+            mounted = true
             test(id)
         } finally {
+            if (mounted) {
+                compose.runOnIdle { visible.value = false }
+                compose.waitForIdle()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            runBlocking {
+                library.custom.first().filter { before[it.id] != it.revision() }.forEach {
+                    library.remove(it.id, it.revision())
+                }
+            }
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
             Dispatchers.resetMain()
@@ -150,7 +167,6 @@ class PresetBuiltinRemovalJiTTest {
             compose.onAllNodesWithText("Manage presets").fetchSemanticsNodes().isEmpty()
         }
         assertEquals(com.kaiser.rivet.storage.UserPromptChoice.Defaults, runBlocking { store.userPrompt(id) })
-        runBlocking { library.custom.first().find { it.id == "custom-$id" }?.let { library.remove(it.id, it.revision()) } }
     }
 
     @Test fun legacyLockedBuiltinSnapshotFallsBackToDefaultLabelButKeepsStoredInstructions() = withPicker(

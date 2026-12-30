@@ -1,6 +1,7 @@
 package com.kaiser.rivet.ui.chat
 
 import android.os.Looper
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnySibling
@@ -61,13 +62,29 @@ class PresetManagementJiTTest {
             if (legacy) store.save(listOf(AgentMessage.user("Earlier turn")), false, id)
             id
         }
+        val before = runBlocking { library.custom.first().associate { it.id to it.revision() } }
         val chat = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("Offline") },
             { _, _ -> error("Preset management must not send a request") })
+        var mounted = false
+        val visible = mutableStateOf(true)
         try {
             runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
-            compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
+            compose.setContent {
+                if (visible.value) RivetTheme { PromptPresetControls(chat, id, busy = false) }
+            }
+            mounted = true
             test(id)
         } finally {
+            if (mounted) {
+                compose.runOnIdle { visible.value = false }
+                compose.waitForIdle()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            runBlocking {
+                library.custom.first().filter { before[it.id] != it.revision() }.forEach {
+                    library.remove(it.id, it.revision())
+                }
+            }
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
             Dispatchers.resetMain()
@@ -90,53 +107,49 @@ class PresetManagementJiTTest {
         val prompt = "Use apricots."
         fun field(label: String) = compose.onNode(hasSetTextAction() and hasText(label))
         fun item(label: String) = compose.onNodeWithText(label)
-        try {
-            compose.waitUntil(15_000) {
-                shadowOf(Looper.getMainLooper()).idle()
-                runCatching { compose.onNodeWithContentDescription("System prompt preset").assertIsDisplayed().assertIsEnabled() }.isSuccess
-            }
-            compose.onNodeWithContentDescription("System prompt preset").performClick()
-            waitForText("Manage presets")
-            item("Built-in").assertDoesNotExist()
-            item("Manage presets").assertIsDisplayed().performClick()
-            item("Add a preset").performClick()
-            item("Description (optional)").assertDoesNotExist()
-            item("Closing instructions (optional)").assertDoesNotExist()
-            item("Cancel").performClick()
-            item("Add a preset").performClick()
-            field("Name").performTextInput(name)
-            field("Prompt").performTextInput(prompt)
-            item("Save").performClick()
-            // The name alone also matches the editor while the save is in flight.
-            val edit = hasText("Edit") and hasAnySibling(hasText(name))
-            compose.waitUntil(15_000) {
-                shadowOf(Looper.getMainLooper()).idle()
-                compose.onAllNodes(edit).fetchSemanticsNodes().isNotEmpty()
-            }
-            compose.onAllNodes(edit)[0].performClick()
-            field("Prompt").performTextReplacement("Use cherries.")
-            item("Save").performClick()
-            waitForText("Done")
-            runBlocking { withTimeout(15_000) { library.custom.first { entries -> entries.any { it.name == name && it.prefix == "Use cherries." } } } }
-            compose.waitForIdle()
-            waitForText(name)
-            item("Done").performClick()
-            assertEquals(null, runBlocking { store.promptPresetSession(id).preset })
-            compose.waitUntil(15_000) {
-                shadowOf(Looper.getMainLooper()).idle()
-                runCatching {
-                    compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(name))
-                }.isSuccess
-            }
-            item(name).performScrollTo().performClick()
-            compose.waitUntil(15_000) {
-                shadowOf(Looper.getMainLooper()).idle()
-                compose.onAllNodesWithText("Manage presets").fetchSemanticsNodes().isEmpty()
-            }
-            assertEquals("Use cherries.", runBlocking { store.userPrompt(id).text })
-            assertTrue(runBlocking { store.load(id).messages.isEmpty() })
-        } finally {
-            runBlocking { library.custom.first().find { it.name == name }?.let { library.remove(it.id, it.revision()) } }
+        compose.waitUntil(15_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            runCatching { compose.onNodeWithContentDescription("System prompt preset").assertIsDisplayed().assertIsEnabled() }.isSuccess
         }
+        compose.onNodeWithContentDescription("System prompt preset").performClick()
+        waitForText("Manage presets")
+        item("Built-in").assertDoesNotExist()
+        item("Manage presets").assertIsDisplayed().performClick()
+        item("Add a preset").performClick()
+        item("Description (optional)").assertDoesNotExist()
+        item("Closing instructions (optional)").assertDoesNotExist()
+        item("Cancel").performClick()
+        item("Add a preset").performClick()
+        field("Name").performTextInput(name)
+        field("Prompt").performTextInput(prompt)
+        item("Save").performClick()
+        // The name alone also matches the editor while the save is in flight.
+        val edit = hasText("Edit") and hasAnySibling(hasText(name))
+        compose.waitUntil(15_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodes(edit).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodes(edit)[0].performClick()
+        field("Prompt").performTextReplacement("Use cherries.")
+        item("Save").performClick()
+        waitForText("Done")
+        runBlocking { withTimeout(15_000) { library.custom.first { entries -> entries.any { it.name == name && it.prefix == "Use cherries." } } } }
+        compose.waitForIdle()
+        waitForText(name)
+        item("Done").performClick()
+        assertEquals(null, runBlocking { store.promptPresetSession(id).preset })
+        compose.waitUntil(15_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            runCatching {
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(name))
+            }.isSuccess
+        }
+        item(name).performScrollTo().performClick()
+        compose.waitUntil(15_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodesWithText("Manage presets").fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals("Use cherries.", runBlocking { store.userPrompt(id).text })
+        assertTrue(runBlocking { store.load(id).messages.isEmpty() })
     }
 }

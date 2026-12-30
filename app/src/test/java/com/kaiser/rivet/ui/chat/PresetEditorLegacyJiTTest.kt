@@ -1,6 +1,7 @@
 package com.kaiser.rivet.ui.chat
 
 import android.os.Looper
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnySibling
@@ -75,12 +76,17 @@ class PresetEditorLegacyJiTTest {
             "Keep this prompt text.", "Closing instructions that used to append.")
         val chat = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("Offline") },
             { _, _ -> error("Preset editor must not send a request") })
+        var mounted = false
+        val visible = mutableStateOf(true)
         try {
             runBlocking {
                 library.save(legacy, null)
                 withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } }
             }
-            compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
+            compose.setContent {
+                if (visible.value) RivetTheme { PromptPresetControls(chat, id, busy = false) }
+            }
+            mounted = true
             waitForText("Default")
             waitForEnabledChip()
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
@@ -123,6 +129,11 @@ class PresetEditorLegacyJiTTest {
                 assertEquals("Keep this prompt text.", legacy.choice().text)
             }
         } finally {
+            if (mounted) {
+                compose.runOnIdle { visible.value = false }
+                compose.waitForIdle()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
             runBlocking { library.custom.first().find { it.id == legacy.id }?.let { library.remove(it.id, it.revision()) } }
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
@@ -136,9 +147,14 @@ class PresetEditorLegacyJiTTest {
         val chat = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("Offline") },
             { _, _ -> error("Preset editor must not send a request") })
         val name = "Name $id"
+        var mounted = false
+        val visible = mutableStateOf(true)
         try {
             runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
-            compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
+            compose.setContent {
+                if (visible.value) RivetTheme { PromptPresetControls(chat, id, busy = false) }
+            }
+            mounted = true
             waitForText("Default")
             waitForEnabledChip()
             compose.onNodeWithContentDescription("System prompt preset").performClick()
@@ -161,6 +177,11 @@ class PresetEditorLegacyJiTTest {
             assertEquals("", saved.description)
             assertEquals("", saved.suffix)
         } finally {
+            if (mounted) {
+                compose.runOnIdle { visible.value = false }
+                compose.waitForIdle()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
             runBlocking { library.custom.first().find { it.name == name }?.let { library.remove(it.id, it.revision()) } }
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()

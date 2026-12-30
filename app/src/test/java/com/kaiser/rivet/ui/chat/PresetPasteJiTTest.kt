@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
@@ -89,12 +90,17 @@ class PresetPasteJiTTest {
         val id = runBlocking { checkNotNull(store.create(null).id) }
         val chat = ChatViewModel(app, store, ProviderRuntimeSource { ProviderRuntimeResult.Failure("Offline") },
             { _, _ -> error("Preset editor must not send a request") })
+        var mounted = false
+        val visible = mutableStateOf(true)
         val name = "Pasted " + id.take(6)
         val prompt = "Use the pasted instructions."
         try {
             clipboard.setPrimaryClip(ClipData.newPlainText("preset", name))
             runBlocking { withTimeout(15_000) { chat.uiState.first { it.ready && !it.projectLoading && it.currentSessionId == id } } }
-            compose.setContent { RivetTheme { PromptPresetControls(chat, id, busy = false) } }
+            compose.setContent {
+                if (visible.value) RivetTheme { PromptPresetControls(chat, id, busy = false) }
+            }
+            mounted = true
             waitForText("Default")
             waitForEnabledChip()
             compose.onNodeWithContentDescription("System prompt preset").assertIsEnabled().performClick()
@@ -128,10 +134,15 @@ class PresetPasteJiTTest {
             }
             org.junit.Assert.assertEquals(prompt, saved.prefix)
         } finally {
+            if (mounted) {
+                compose.runOnIdle { visible.value = false }
+                compose.waitForIdle()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
             runBlocking { library.custom.first().find { it.name == name }?.let { library.remove(it.id, it.revision()) } }
             chat.viewModelScope.cancel()
             chat.runRegistry.scope.cancel()
-            runCatching { Dispatchers.resetMain() }
+            Dispatchers.resetMain()
         }
     }
 }
