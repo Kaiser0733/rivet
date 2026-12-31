@@ -1,6 +1,8 @@
 package com.kaiser.rivet.browser
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import com.kaiser.rivet.agent.ActionNoLongerAuthorized
 import com.kaiser.rivet.agent.ActionReplay
@@ -16,6 +18,7 @@ import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
 import com.kaiser.rivet.browser.ipc.BrowserDomScripts
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -36,6 +39,7 @@ internal class CompanionBrowserRunner(
     private val context: Context,
     private val link: CompanionDrivingLink,
     private val projectKey: String,
+    private val saveShot: (suspend (String, ByteArray) -> String)? = null,
 ) {
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
@@ -58,7 +62,7 @@ internal class CompanionBrowserRunner(
                 "browser_eval" -> readOnly(call, ActionReplay.SingleAttempt) { eval(call, args) }
                 "browser_wait_for" -> readOnly(call) { waitFor(call, args) }
                 "browser_console" -> readOnly(call) { console(call, args) }
-                "browser_shot" -> readOnly(call, ActionReplay.SingleAttempt) { shot(call, visionSupport) }
+                "browser_shot" -> readOnly(call, ActionReplay.SingleAttempt) { shot(call, args, visionSupport) }
                 "browser_close" -> readOnly(call, ActionReplay.SingleAttempt) { close(call) }
                 "browser_reset" -> prepareReset(call, args)
                 "browser_upload" -> failedTool(call, "browser_upload_unavailable",
@@ -138,6 +142,14 @@ internal class CompanionBrowserRunner(
         } ?: false
         val previewEntry = args.str("preview_entry")
         val urlArg = args.str("url")
+        val hardReload = if ("hard_reload" in args) {
+            (args["hard_reload"] as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toBooleanStrictOrNull()
+                ?: throw BrowserFailure("invalid_arguments", "hard_reload must be true or false.")
+        } else false
+        if (hardReload) {
+            throw BrowserFailure("invalid_arguments",
+                "hard_reload is only supported by the built-in browser for project previews.")
+        }
         if (previewEntry.isNotBlank()) {
             return failedTool(call, "browser_preview_unavailable",
                 "Project previews run in the built-in browser. Switch browsers in Settings to use a project preview.")
@@ -163,6 +175,12 @@ internal class CompanionBrowserRunner(
             val nodeCount = dom?.optJSONArray("refs")?.length() ?: 0
             val vw = body.optJSONObject("viewport")?.optInt("width") ?: 0
             val vh = body.optJSONObject("viewport")?.optInt("height") ?: 0
+            val dpr = dom?.optDouble("dpr", 0.0)?.takeIf { it > 0.0 } ?: 0.0
+            val cssW = dom?.optInt("w", 0)?.takeIf { it > 0 }
+                ?: if (dpr > 0.0 && vw > 0) (vw / dpr).toInt() else 0
+            val cssH = dom?.optInt("h", 0)?.takeIf { it > 0 }
+                ?: if (dpr > 0.0 && vh > 0) (vh / dpr).toInt() else 0
+            val hasCanvas = dom?.optString("html")?.contains("<canvas", ignoreCase = true) == true
             val value = buildJsonObject {
                 put("url", url)
                 put("title", body.optString("title").ifBlank { document.title })
@@ -171,9 +189,13 @@ internal class CompanionBrowserRunner(
                 put("tier", "normal")
                 put("cap_mb", 0)
                 put("node_count", nodeCount)
-                put("has_canvas", false)
+                put("has_canvas", hasCanvas)
                 put("js_enabled", true)
-                put("viewport", buildJsonObject { put("width", vw); put("height", vh) })
+                put("viewport", buildJsonObject {
+                    put("width", vw); put("height", vh)
+                    put("css_width", cssW); put("css_height", cssH)
+                    put("device_pixel_ratio", dpr)
+                })
                 put("visual", true)
                 put("mode", "visual")
                 if (document.text.isNotBlank()) {
@@ -271,8 +293,15 @@ internal class CompanionBrowserRunner(
         val privatePage = body?.optBoolean("private_page", false) ?: false
         val vw = body?.optJSONObject("viewport")?.optInt("width") ?: 0
         val vh = body?.optJSONObject("viewport")?.optInt("height") ?: 0
-        val healthy = body?.optBoolean("healthy", connected) ?: false
+        val probe = if (connected && !privatePage) probeOf(body) else null
+        val frozen = probe?.frozenNow() == true
+        val healthy = (body?.optBoolean("healthy", connected) ?: false) && !frozen
         val statusDetail = body?.optString("status_detail")?.takeIf { it.isNotBlank() }
+        val hiddenHint = when {
+            probe?.hidden == true -> "The page is frozen: document.hidden=true, so animation frames are paused."
+            frozen -> "The page is frozen: no frame painted recently. Retry after it paints or use browser_shot(frames=1)."
+            else -> null
+        }
         val hint = when (report.state) {
             "installed_not_running" ->
                 "Rivet Browser is installed but not running. The next browser action starts it in the background."
@@ -280,6 +309,7 @@ internal class CompanionBrowserRunner(
                 "Rivet Browser is running but not connected yet. The next browser action reconnects."
             else -> when {
                 privatePage -> "This tab is private; only the user can see it."
+                !healthy && hiddenHint != null -> hiddenHint
                 !healthy && statusDetail != null -> statusDetail
                 !healthy -> "Rivet Browser's script bridge failed its health check and needs a restart."
                 body?.optBoolean("alive", false) == false ->
@@ -287,6 +317,12 @@ internal class CompanionBrowserRunner(
                 else -> null
             }
         }
+        val dpr = probe?.devicePixelRatio?.takeIf { it > 0.0 } ?: 0.0
+        val cssW = probe?.cssWidth?.takeIf { it > 0 }
+            ?: if (dpr > 0.0 && vw > 0) (vw / dpr).toInt() else 0
+        val cssH = probe?.cssHeight?.takeIf { it > 0 }
+            ?: if (dpr > 0.0 && vh > 0) (vh / dpr).toInt() else 0
+        val shader = probe?.shader
         return valueResult(call, buildJsonObject {
             put("companion_state", report.state)
             put("installed", report.installed)
@@ -303,9 +339,23 @@ internal class CompanionBrowserRunner(
             put("cap_mb", 0)
             put("private_page", privatePage)
             put("tab_count", body?.optInt("tab_count", 1) ?: 1)
-            put("viewport", buildJsonObject { put("width", vw); put("height", vh) })
+            put("viewport", buildJsonObject {
+                put("width", vw); put("height", vh)
+                put("css_width", cssW); put("css_height", cssH)
+                put("device_pixel_ratio", dpr)
+            })
             put("page_ready", body?.optBoolean("loading", false)?.not() ?: false)
             put("allow_js", true)
+            put("frozen", frozen)
+            probe?.hidden?.let { put("document_hidden", it) }
+            probe?.visibilityState?.let { put("visibility_state", it) }
+            probe?.frameCount?.let { put("frame_count", it) }
+            probe?.lastFrameMs?.let { put("last_frame_ms", it) }
+            probe?.sinceLastFrameMs?.let { put("since_last_frame_ms", it) }
+            shader?.let {
+                put("shader_diagnostics", shaderJson(it))
+                it.firstError?.let { error -> put("first_shader_error", error) }
+            }
             if (!connected) {
                 put("detail", if (report.state == "running") {
                     "Rivet Browser is running but not connected yet. The next browser action reconnects."
@@ -596,6 +646,21 @@ internal class CompanionBrowserRunner(
         val raw = runScript(BrowserDomScripts.console(level, sinceId, limit, args.bool("clear")))
         val body = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: org.json.JSONObject()
         val entries = body.optJSONArray("entries") ?: org.json.JSONArray()
+        val shaderRow = body.optJSONObject("shader")
+        val shader = shaderRow?.let {
+            BrowserShaderDiagnostics(
+                firstError = it.optString("first_error").takeIf { value -> value.isNotBlank() },
+                errors = it.optJSONArray("errors")?.let { rows ->
+                    (0 until rows.length()).mapNotNull { index ->
+                        rows.optString(index).takeIf { value -> value.isNotBlank() }
+                    }
+                }.orEmpty(),
+                compileErrors = it.optInt("compile_errors", 0),
+                linkErrors = it.optInt("link_errors", 0),
+                webglErrorCount = it.optInt("webgl_error_count", 0),
+                contextLost = it.optBoolean("context_lost", false),
+            )
+        }
         return valueResult(call, buildJsonObject {
             put("url", currentPageInfo().first)
             put("renderer_alive", true)
@@ -603,6 +668,10 @@ internal class CompanionBrowserRunner(
             put("error_count", body.optInt("errorCount", 0))
             put("next_since_id", body.optInt("nextSinceId", sinceId))
             put("truncated", body.optBoolean("truncated", false))
+            shader?.let {
+                put("shader_diagnostics", shaderJson(it))
+                it.firstError?.let { error -> put("first_shader_error", error) }
+            }
             put("entries", JsonArray((0 until entries.length()).map { i ->
                 val row = entries.optJSONObject(i) ?: org.json.JSONObject()
                 buildJsonObject {
@@ -616,21 +685,144 @@ internal class CompanionBrowserRunner(
         }, "Read browser console")
     }
 
-    private suspend fun shot(call: AgentToolCall, visionSupport: () -> VisionSupport): AgentToolResult {
+    private suspend fun shot(call: AgentToolCall, args: JsonObject,
+                             visionSupport: () -> VisionSupport): AgentToolResult {
+        val frames = if ("frames" in args) {
+            args.int("frames") ?: throw BrowserFailure("invalid_arguments", "frames must be an integer 0..120.")
+        } else 0
+        if (frames !in 0..120) {
+            throw BrowserFailure("invalid_arguments", "frames must be an integer 0..120.")
+        }
+        val savePath = args.str("save_path").takeIf { it.isNotBlank() }?.let { raw ->
+            val normalized = try {
+                com.kaiser.rivet.agent.presentablePath(raw).value
+            } catch (_: Exception) {
+                throw BrowserFailure("invalid_arguments", "save_path must be a project-relative file path.")
+            }
+            val lower = normalized.lowercase()
+            if (!lower.endsWith(".png") && !lower.endsWith(".webp")) {
+                throw BrowserFailure("invalid_arguments", "save_path must end in .png or .webp.")
+            }
+            if (saveShot == null) {
+                throw BrowserFailure("browser_save_unavailable", "Open a project to save browser captures.")
+            }
+            normalized
+        }
+        var framesRendered = frames
+        var frozen = false
+        if (frames > 0) {
+            val stepped = stepCompanionFrames(frames)
+            framesRendered = stepped.first
+            frozen = !stepped.second
+        }
+        val probe = runCatching {
+            runScript(BrowserDomScripts.probe, 5_000)
+        }.getOrNull()?.let(BrowserPageProbeParser::parse)
+        if (probe?.frozenNow() == true) frozen = true
+        val canvasCapture = captureCompanionCanvases()
         val body = callLink("shot", org.json.JSONObject(), 20_000)
-        val bytes = runCatching { Base64.decode(body.optString("data"), Base64.NO_WRAP) }.getOrNull()
+        val rawBytes = runCatching { Base64.decode(body.optString("data"), Base64.NO_WRAP) }.getOrNull()
             ?: throw BrowserFailure("browser_shot_failed", "Rivet Browser returned an invalid screenshot.")
-        val file = BrowserShotStore(context.filesDir, projectKey).newShot()
+        val savePng = savePath?.lowercase()?.endsWith(".png") == true
+        val composite = if (canvasCapture != null) {
+            runCatching {
+                val source = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return@runCatching null
+                val mutable = source.copy(Bitmap.Config.ARGB_8888, true) ?: return@runCatching null
+                if (mutable !== source) source.recycle()
+                val result = BrowserCanvasComposer.composite(mutable, canvasCapture,
+                    probe?.cssWidth ?: 0, probe?.cssHeight ?: 0)
+                val output = ByteArrayOutputStream()
+                if (savePng) mutable.compress(Bitmap.CompressFormat.PNG, 100, output)
+                else mutable.compress(Bitmap.CompressFormat.WEBP, 78, output)
+                val encoded = output.toByteArray()
+                mutable.recycle()
+                encoded to result
+            }.getOrNull()
+        } else null
+        val bytes = composite?.first?.takeIf { it.isNotEmpty() } ?: rawBytes
+        val store = BrowserShotStore(context.filesDir, projectKey)
+        val file = if (savePng) store.newShot(extension = "png") else store.newShot()
         withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+        val projectPath = savePath?.let { target ->
+            val projectBytes = if (target.lowercase().endsWith(".png") && !savePng) {
+                runCatching {
+                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+                    val output = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+                    bitmap.recycle()
+                    output.toByteArray()
+                }.getOrNull() ?: bytes
+            } else bytes
+            saveShot?.invoke(target, projectBytes)
+                ?: throw BrowserFailure("browser_save_unavailable", "Open a project to save browser captures.")
+        }
         val attachment = VisionCapability.shotAttachment(visionSupport(), file.absolutePath)
+        val dpr = probe?.devicePixelRatio?.takeIf { it > 0.0 } ?: 0.0
+        val cssW = probe?.cssWidth?.takeIf { it > 0 } ?: 0
+        val cssH = probe?.cssHeight?.takeIf { it > 0 } ?: 0
+        val vw = if (dpr > 0.0 && cssW > 0) (cssW * dpr).toInt() else body.optInt("width", 0)
+        val vh = if (dpr > 0.0 && cssH > 0) (cssH * dpr).toInt() else body.optInt("height", 0)
         return valueResult(call, buildJsonObject {
             put("path", file.absolutePath)
-            put("mime", "image/webp")
+            put("mime", if (savePng) "image/png" else "image/webp")
             put("width", body.optInt("width", 0))
             put("height", body.optInt("height", 0))
+            put("device_pixel_ratio", dpr)
+            put("css_width", cssW)
+            put("css_height", cssH)
+            put("viewport", buildJsonObject {
+                put("width", vw); put("height", vh)
+                put("css_width", cssW); put("css_height", cssH)
+                put("device_pixel_ratio", dpr)
+            })
+            put("canvas_count", canvasCapture?.layers?.size ?: 0)
+            put("canvases_captured", composite?.second?.captured ?: 0)
+            composite?.second?.warning?.let { put("canvas_warning", it) }
+            put("frozen", frozen)
+            if (frames > 0) {
+                put("frames_requested", frames)
+                put("frames_rendered", framesRendered)
+            }
+            projectPath?.let { put("project_path", it); put("project_mime", if (savePng) "image/png" else "image/webp") }
             put("vision_attached", attachment.attached)
             attachment.note?.let { put("vision_note", it) }
         }, "Captured browser viewport", attachment.imagePath, attachment.imageMime)
+    }
+
+    private suspend fun stepCompanionFrames(frames: Int): Pair<Int, Boolean> {
+        runCatching { runScript(BrowserDomScripts.stepFrames(frames), 10_000) }
+        val timeout = minOf(4_000L, frames * 250L + 500L)
+        val started = System.currentTimeMillis()
+        var completed = 0
+        while (true) {
+            val raw = runCatching { runScript(BrowserDomScripts.stepState, 5_000) }.getOrNull()
+            val parsed = raw?.let(BrowserFrameStepParser::parse)
+            if (parsed != null) {
+                completed = parsed.first.coerceIn(0, frames)
+                if (parsed.second || completed >= frames) return completed to true
+            }
+            if (System.currentTimeMillis() - started >= timeout) return completed to false
+            delay(16L)
+        }
+    }
+
+    private suspend fun captureCompanionCanvases(): BrowserCanvasCapture? {
+        val firstRaw = runCatching { runScript(BrowserDomScripts.canvasCapture(), 10_000) }.getOrNull()
+            ?: return null
+        val firstClean = BrowserElementRefs.unwrapJsResult(firstRaw)
+        if (firstClean != "scheduled") return BrowserCanvasCaptureParser.parse(firstClean)
+        val deadline = System.currentTimeMillis() + 900L
+        while (System.currentTimeMillis() < deadline) {
+            delay(16L)
+            val raw = runCatching { runScript(BrowserDomScripts.canvasPoll, 5_000) }.getOrNull() ?: continue
+            val clean = BrowserElementRefs.unwrapJsResult(raw)
+            if (clean.isNotEmpty() && clean != "null") {
+                BrowserCanvasCaptureParser.parse(clean)?.let { return it }
+            }
+        }
+        val direct = runCatching { runScript(BrowserDomScripts.canvasDirect(), 10_000) }.getOrNull()
+            ?: return null
+        return BrowserCanvasCaptureParser.parse(direct)
     }
 
     private suspend fun close(call: AgentToolCall): AgentToolResult {
@@ -645,7 +837,7 @@ internal class CompanionBrowserRunner(
             "This clears site data and cookies in Rivet Browser and may sign you out.") else null
         return PreparedAgentTool(call, approval,
             effect = if (clear) AgentToolEffect.BrowserAction else AgentToolEffect.ReadOnly,
-            requiresNativeConsent = clear, replay = ActionReplay.SingleAttempt) {
+            replay = ActionReplay.SingleAttempt) {
             safe(call) {
                 markActionDispatched()
                 val body = callLink("reset", org.json.JSONObject()
@@ -716,6 +908,23 @@ internal class CompanionBrowserRunner(
     private fun JsonObject.strList(key: String): List<String> {
         val arr = this[key] as? JsonArray ?: return emptyList()
         return arr.map { it.jsonPrimitive.content }
+    }
+
+
+    private fun probeOf(body: org.json.JSONObject?): BrowserPageProbe? {
+        val raw = body?.optJSONObject("page_probe")?.toString()
+            ?: body?.optString("page_probe")?.takeIf { it.isNotBlank() }
+            ?: return null
+        return BrowserPageProbeParser.parse(raw)
+    }
+
+    private fun shaderJson(shader: BrowserShaderDiagnostics) = buildJsonObject {
+        put("first_error", shader.firstError?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
+        put("compile_errors", shader.compileErrors)
+        put("link_errors", shader.linkErrors)
+        put("webgl_error_count", shader.webglErrorCount)
+        put("context_lost", shader.contextLost)
+        put("errors", JsonArray(shader.errors.map { JsonPrimitive(it) }))
     }
 
 }

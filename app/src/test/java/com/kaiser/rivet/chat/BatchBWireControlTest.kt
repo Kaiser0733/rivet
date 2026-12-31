@@ -143,11 +143,13 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
                 ". HTTP downloads use busybox wget; curl is not part of this toolchain.")
     }
     val baseline = listOf(
-        "b5db285b023c75d91719dfefa76d0aa9471cad6404bd6fa8b214fbe3c177ecc8",
-        "2a662de65bb0c4913c14e35f8cbb729021eecfa205a32108d6623823987f264a",
+        "144c8614e54904b046c80199e9c432468bfb96d2f35db3d38a63a3020aa26738",
+        "0a168801f7181c835560960be0704fa0699559b538bb39a1df967a84179f9a43",
         "b45846742f74d7740af79b7e6289aed45cbfa546bf201dbe56a6c689c269c3ac",
     )
     val clock = Regex("""Current time: \d{4}-\d\d-\d\d \d\d:\d\d [^"]+? \([^)"]+\)\.""")
+    val observedBytes = mutableListOf<Int>()
+    val observedPrior = mutableListOf<String>()
     for ((i, body) in bodies.withIndex()) {
         assertFalse("An ordinary request does not select a plugin", "plugin_read" in body)
         assertFalse("Do not send the whole skill catalogue", "<available_skills>" in body)
@@ -180,14 +182,17 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         val digest = WorkspaceText.sha256(fixed.encodeToByteArray())
         val bytes = fixed.encodeToByteArray().size
         println("Wire $i: bytes=${body.encodeToByteArray().size} normalized=$bytes tools=$tools fixed=$digest")
-        assertEquals(listOf(23910, 24291, 1371)[i], bytes)
-        // Undo only the reviewed run_command deltas; keep the previous full-body hashes.
         val prior = if (i == 2) fixed else withoutShizukuPowerDeltas(fixed)
             .replaceFirst("Run a foreground command (2 min default, 30 max) or page output_id.",
                 "Run one foreground command (up to two minutes) or page cached output with output_id.")
             .replaceFirst(""""minimum":1000,"maximum":1800000""", """"minimum":1000,"maximum":120000""")
             .replaceFirst(" shell_user=true runs as the ADB shell user (not root) when Shizuku is on.", "")
             .replaceFirst("\"shell_user\":{\"type\":\"boolean\",\"description\":\"Run as the ADB shell user (UID 2000) through Shizuku. Not root; other apps' private data stays blocked.\"},", "")
-        assertEquals("Unexpected wire change at $i", baseline[i], WorkspaceText.sha256(prior.encodeToByteArray()))
+        val priorDigest = WorkspaceText.sha256(prior.encodeToByteArray())
+        println("Wire $i: expected_bytes=${listOf(24110, 24491, 1371)[i]} prior=$priorDigest")
+        observedBytes += bytes
+        observedPrior += priorDigest
     }
+    assertEquals(listOf(24110, 24491, 1371), observedBytes)
+    assertEquals(baseline, observedPrior)
 }

@@ -17,7 +17,7 @@ data class ProjectImageRead(
     val size: Long? = null,
 )
 
-private const val PROJECT_IMAGE_BYTES = 8L * 1024 * 1024
+private const val PROJECT_IMAGE_BYTES = 16L * 1024 * 1024
 private val imageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif")
 
 internal suspend fun projectImageRead(
@@ -32,16 +32,11 @@ internal suspend fun projectImageRead(
     } catch (_: WorkspaceFailure) {
         return@withContext ProjectImageRead(false, "The project file could not be opened.")
     }
-    if (entry.directory || (!entry.mimeType.startsWith("image/") &&
-            path.name.substringAfterLast('.', "").lowercase() !in imageExtensions)) {
-        return@withContext ProjectImageRead(false, "This file is not an image.")
-    }
-    when (support) {
-        is VisionSupport.Unsupported -> return@withContext ProjectImageRead(
-            true, VisionCapability.CANNOT_VIEW_IMAGES, size = entry.size,
-        )
-        VisionSupport.Unknown -> Unit
-        VisionSupport.Supported -> Unit
+    if (entry.directory) return@withContext ProjectImageRead(false, "This file is not an image.")
+    val looksLikeImage = entry.mimeType.startsWith("image/") ||
+        path.name.substringAfterLast('.', "").lowercase() in imageExtensions
+    if (looksLikeImage && support is VisionSupport.Unsupported) {
+        return@withContext ProjectImageRead(true, VisionCapability.CANNOT_VIEW_IMAGES, size = entry.size)
     }
     val unavailable = ProjectImageRead(true, "Rivet couldn't load this image for the model.")
     val directory = File(cache, "project-vision")
@@ -53,10 +48,16 @@ internal suspend fun projectImageRead(
         val fingerprint = file.outputStream().use { workspace.copyFileTo(path, it, PROJECT_IMAGE_BYTES) }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext unavailable
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return@withContext if (looksLikeImage) unavailable
+            else ProjectImageRead(false, "This file is not an image.", size = entry.size)
+        }
+        if (support is VisionSupport.Unsupported) {
+            return@withContext ProjectImageRead(true, VisionCapability.CANNOT_VIEW_IMAGES, size = entry.size)
+        }
         val saved = File(directory, fingerprint.sha256)
         if (!saved.isFile && !file.renameTo(saved)) return@withContext unavailable
-        ProjectImageRead(true, "Attached for vision.", ProjectImageInput(relative, saved.absolutePath))
+        ProjectImageRead(true, "Attached for vision.", ProjectImageInput(path.value, saved.absolutePath))
     } catch (_: IOException) {
         unavailable
     } catch (_: WorkspaceFailure) {

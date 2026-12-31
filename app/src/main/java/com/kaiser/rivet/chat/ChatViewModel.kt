@@ -3961,6 +3961,46 @@ class ChatViewModel internal constructor(
                         }
                     }
                 }
+                runBrowser?.shotSaver = workspace?.let { selected ->
+                    val saver: suspend (String, ByteArray) -> String = { savePath, bytes ->
+                        val target = com.kaiser.rivet.agent.presentablePath(savePath).value
+                        val gate = checkpoints
+                        val save = AgentToolCall("browser-shot-save", "create_file",
+                            buildJsonObject { put("path", target) }.toString())
+                        requireCurrentAction()
+                        gate?.beforeMutation(RunCheckpointGate.COORDINATOR, save)?.let { reason ->
+                            throw com.kaiser.rivet.agent.AgentWorkspaceFailure(reason)
+                        }
+                        var saved: AgentFileSnapshot? = null
+                        try {
+                            requireCurrentAction()
+                            if (!projectGrantIsCurrent(write = true)) {
+                                throw com.kaiser.rivet.agent.ActionNoLongerAuthorized("workspace_changed")
+                            }
+                            val files = SafAgentWorkspace(selected)
+                            val exists = runCatching { files.stat(target) }.getOrNull() != null
+                            val expected = if (exists) {
+                                files.contentHash(target)
+                            } else {
+                                files.createFileWithParents(target)
+                                files.contentHash(target)
+                            }
+                            bytes.inputStream().use { input ->
+                                files.writeDownloaded(target, input, expected).also { saved = it }
+                            }
+                        } finally {
+                            withContext(NonCancellable) {
+                                val receipt = saved?.let {
+                                    AgentToolResult(save.id, save.name,
+                                        buildJsonObject { put("path", it.path) }.toString())
+                                }
+                                gate?.afterMutation(RunCheckpointGate.COORDINATOR, save, receipt)
+                            }
+                        }
+                        saved?.path ?: target
+                    }
+                    saver
+                }
                 val prepareCapture = capture?.let { coordinator ->
                     { call: AgentToolCall ->
                         PhoneCaptureTool.prepare(call, ::visionSupport, saveCapture) {

@@ -43,11 +43,11 @@ class CoordinatorBudgetTest {
     }
 
     @Test fun emptyCloudProjectPinsTheDeepSeekIdFixture() {
-        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 7_939)
+        assertEmptyCloudProject("deepseek-ai/DeepSeek-V4.1-Flash", expectedModelBytes = 31, expectedEstimate = 8_005)
     }
 
     @Test fun emptyCloudProjectPinsTheSyntheticBaseline() {
-        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_932)
+        assertEmptyCloudProject("test-model", expectedModelBytes = 10, expectedEstimate = 7_998)
     }
 
     private fun assertEmptyCloudProject(model: String, expectedModelBytes: Int, expectedEstimate: Long) {
@@ -62,7 +62,7 @@ class CoordinatorBudgetTest {
 
         assertEquals(53, assembled.tools.size)
         assertEquals(580, systemBytes)
-        assertEquals(17_986, toolBytes)
+        assertEquals(18_186, toolBytes)
         assertEquals(expectedModelBytes, model.encodeToByteArray().size)
         assertEquals(0, ContextBudget.attachedImageCount(assembled.messages))
         assertEquals(expectedEstimate, ContextBudget.estimateRequestTokens(assembled))
@@ -105,8 +105,8 @@ class CoordinatorBudgetTest {
                 .write(firstClean.substring(end)).readByteString()
             assertEquals(expected, secondClean)
             println("Loopback chat JSON bodies: ${firstClean.size}, ${secondClean.size} UTF-8 B; first differing byte $end")
-            assertEquals("first body bytes", 22_618, firstClean.size)
-            assertEquals("second body bytes", 22_698, secondClean.size)
+            assertEquals("first body bytes", 22_818, firstClean.size)
+            assertEquals("second body bytes", 22_898, secondClean.size)
             assertEquals("raw bytes before the append", 698, end)
             // Reverse only the reviewed run_command deltas; pin the current tools and prompt.
             fun parentDigest(request: ByteString) = withoutShizukuPowerDeltas(request.utf8())
@@ -116,8 +116,9 @@ class CoordinatorBudgetTest {
                 .replaceFirst(" shell_user=true runs as the ADB shell user (not root) when Shizuku is on.", "")
                 .replaceFirst("\"shell_user\":{\"type\":\"boolean\",\"description\":\"Run as the ADB shell user (UID 2000) through Shizuku. Not root; other apps' private data stays blocked.\"},", "")
                 .encodeUtf8().sha256().hex()
-            assertEquals("f6c5de2cc407f1f7f1882d30c29a6827876add55220e480fe89ae954ecfbaf30", parentDigest(firstClean))
-            assertEquals("4e3661e3b3abc76b30207137604ab7404c4c5b59fac43f0a3dc6d79516c916cb", parentDigest(secondClean))
+            println("Loopback parent digests: ${parentDigest(firstClean)}, ${parentDigest(secondClean)}")
+            assertEquals("6fe39fd62f602cf1f956fdf43e618672d950282ef3d0dec5976c5b1dc51e003d", parentDigest(firstClean))
+            assertEquals("ab855fd2dde0eaec68bacc65a3a90df4000bcd59b217dad5297a688df2a941bc", parentDigest(secondClean))
         }
     }
 }

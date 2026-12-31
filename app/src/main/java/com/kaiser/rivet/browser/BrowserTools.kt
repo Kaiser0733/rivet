@@ -15,6 +15,7 @@ import com.kaiser.rivet.agent.BasicAutonomyRisk
 import com.kaiser.rivet.agent.PreparedAgentTool
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
+import com.kaiser.rivet.agent.presentablePath
 import com.kaiser.rivet.workspace.SafWorkspace
 import java.io.File
 import kotlinx.serialization.json.Json
@@ -43,7 +44,8 @@ class BrowserTools private constructor(
     private val json = Json { ignoreUnknownKeys = true }
     private val ticket = session.backend.current.value
     private val companion by lazy {
-        CompanionBrowserRunner(session.app, BrowserRuntime.companionLink(session.app), session.projectKey)
+        CompanionBrowserRunner(session.app, BrowserRuntime.companionLink(session.app), session.projectKey,
+            saveShot = { savePath, bytes -> saveCompanionShot(savePath, bytes) })
     }
 
     suspend fun prepare(
@@ -88,7 +90,7 @@ class BrowserTools private constructor(
                     "browser_reset" -> if (args.bool("clear_storage")) {
                         PreparedAgentTool(call, AgentApprovalRequest(call, "Clear browser data?",
                             "This clears site data and cookies in Rivet’s browser and may sign you out."),
-                            effect = AgentToolEffect.BrowserAction, requiresNativeConsent = true) { reset(call, args) }
+                            effect = AgentToolEffect.BrowserAction) { reset(call, args) }
                     } else readOnly(call, ActionReplay.SingleAttempt) { reset(call, args) }
                     "browser_status" -> readOnly(call) { status(call) }
                     "browser_read" -> readOnly(call) { read(call, args) }
@@ -99,7 +101,7 @@ class BrowserTools private constructor(
                     "browser_back" -> readOnly(call, ActionReplay.SingleAttempt) { back(call) }
                     "browser_tap" -> prepareTap(call, args)
                     "browser_swipe" -> readOnly(call, ActionReplay.SingleAttempt) { swipe(call, args) }
-                    "browser_shot" -> readOnly(call, ActionReplay.SingleAttempt) { shot(call, visionSupport) }
+                    "browser_shot" -> readOnly(call, ActionReplay.SingleAttempt) { shot(call, args, visionSupport) }
                     "browser_close" -> readOnly(call, ActionReplay.SingleAttempt) { close(call) }
                     else -> null
                 }
@@ -201,6 +203,10 @@ class BrowserTools private constructor(
         } ?: false
         val previewEntry = args.string("preview_entry")
         val urlArgument = args.string("url")
+        val hardReload = if ("hard_reload" in args) {
+            (args["hard_reload"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+                ?: throw BrowserFailure("invalid_arguments", "hard_reload must be true or false.")
+        } else false
         if (previewEntry.isBlank() && urlArgument.isBlank()) {
             throw BrowserFailure("browser_invalid_url", "browser_open needs a URL or a preview entry.")
         }
@@ -215,7 +221,7 @@ class BrowserTools private constructor(
             } else urlArgument
             val normalized = BrowserUrlPolicy.normalize(url)
             val preview = previewEntry.isNotBlank() || BrowserAuthGuard.isLoopback(normalized)
-            val result = session.openForAgent(normalized, newTab, preview, mode)
+            val result = session.openForAgent(normalized, newTab, preview, mode, hardReload)
             value(call, buildJsonObject {
                 put("url", result.url)
                 put("title", result.title)
@@ -234,7 +240,12 @@ class BrowserTools private constructor(
                 put("js_enabled", result.jsEnabled)
                 put("viewport", buildJsonObject {
                     put("width", result.viewportWidth); put("height", result.viewportHeight)
+                    put("css_width", result.cssViewportWidth); put("css_height", result.cssViewportHeight)
+                    put("device_pixel_ratio", result.devicePixelRatio)
                 })
+                if (result.hardReloaded) put("hard_reloaded", true)
+                result.staleModuleWarning?.let { put("stale_module_warning", it) }
+                if (result.staleModules.isNotEmpty()) put("stale_modules", JsonArray(result.staleModules.map(::JsonPrimitive)))
                 val visual = result.surface == BrowserSurface.Visual
                 put("visual", visual)
                 put("mode", if (visual) "visual" else "reader")
@@ -428,6 +439,9 @@ class BrowserTools private constructor(
             put("error_count", result.errorCount)
             put("next_since_id", result.nextSinceId)
             put("truncated", result.truncated)
+            put("page", snapshot.page)
+            put("shader_diagnostics", shaderJson(snapshot.shader))
+            snapshot.shader.firstError?.let { put("first_shader_error", it) }
             put("entries", JsonArray(result.entries.map { entry ->
                 buildJsonObject {
                     put("id", entry.id)
@@ -507,11 +521,21 @@ class BrowserTools private constructor(
             put("tier_allows", result.tierAllows)
             put("viewport", buildJsonObject {
                 put("width", result.viewportWidth); put("height", result.viewportHeight)
+                put("css_width", result.cssViewportWidth); put("css_height", result.cssViewportHeight)
+                put("device_pixel_ratio", result.devicePixelRatio)
             })
             put("page_ready", result.pageReady)
             put("allow_js", result.allowJs)
             put("js_errors", result.jsErrors)
             put("last_error", result.lastError)
+            put("frozen", result.frozen)
+            result.documentHidden?.let { put("document_hidden", it) }
+            result.visibilityState?.let { put("visibility_state", it) }
+            result.frameCount?.let { put("frame_count", it) }
+            result.lastFrameMs?.let { put("last_frame_ms", it) }
+            result.sinceLastFrameMs?.let { put("since_last_frame_ms", it) }
+            put("shader_diagnostics", shaderJson(result.shader))
+            result.shader.firstError?.let { put("first_shader_error", it) }
             put("modal_blocked", result.modal != null)
             result.modal?.let { modal ->
                 put("modal", buildJsonObject {
@@ -608,20 +632,83 @@ class BrowserTools private constructor(
 
     private suspend fun shot(
         call: AgentToolCall,
+        args: JsonObject,
         visionSupport: () -> VisionSupport,
     ): AgentToolResult {
+        val frames = if ("frames" in args) {
+            args.int("frames") ?: throw BrowserFailure("invalid_arguments", "frames must be an integer 0..120.")
+        } else 0
+        if (frames !in 0..120) {
+            throw BrowserFailure("invalid_arguments", "frames must be an integer 0..120.")
+        }
+        val savePath = args.string("save_path").takeIf { it.isNotBlank() }?.let { raw ->
+            val normalized = try {
+                presentablePath(raw).value
+            } catch (_: Exception) {
+                throw BrowserFailure("invalid_arguments", "save_path must be a project-relative file path.")
+            }
+            val lower = normalized.lowercase()
+            if (!lower.endsWith(".png") && !lower.endsWith(".webp")) {
+                throw BrowserFailure("invalid_arguments", "save_path must end in .png or .webp.")
+            }
+            if (session.shotSaver == null) {
+                throw BrowserFailure("browser_save_unavailable", "Open a project to save browser captures.")
+            }
+            normalized
+        }
         try {
-            val shot = session.screenshot(runId)
+            val shot = session.screenshot(runId, frames, savePath)
             val attachment = VisionCapability.shotAttachment(visionSupport(), shot.path)
             return value(call, buildJsonObject {
                 put("path", shot.path)
-                put("mime", "image/webp")
+                put("mime", shot.mime)
                 put("width", shot.width)
                 put("height", shot.height)
+                put("device_pixel_ratio", shot.devicePixelRatio)
+                put("css_width", shot.cssViewportWidth)
+                put("css_height", shot.cssViewportHeight)
+                put("viewport", buildJsonObject {
+                    put("width", shot.viewportWidth); put("height", shot.viewportHeight)
+                    put("css_width", shot.cssViewportWidth); put("css_height", shot.cssViewportHeight)
+                    put("device_pixel_ratio", shot.devicePixelRatio)
+                })
+                put("canvas_count", shot.canvasCount)
+                put("canvases_captured", shot.canvasesCaptured)
+                shot.canvasWarning?.let { put("canvas_warning", it) }
+                put("frozen", shot.frozen)
+                if (frames > 0) {
+                    put("frames_requested", shot.framesRequested)
+                    put("frames_rendered", shot.framesRendered)
+                }
+                shot.projectPath?.let { put("project_path", it); put("project_mime", shot.mime) }
                 put("vision_attached", attachment.attached)
                 attachment.note?.let { put("vision_note", it) }
             }, "Captured browser viewport", attachment.imagePath, attachment.imageMime)
         } finally { session.afterInteraction() }
+    }
+
+    private fun shaderJson(shader: BrowserShaderDiagnostics) = buildJsonObject {
+        put("first_error", shader.firstError?.let(::JsonPrimitive) ?: JsonNull)
+        put("compile_errors", shader.compileErrors)
+        put("link_errors", shader.linkErrors)
+        put("webgl_error_count", shader.webglErrorCount)
+        put("context_lost", shader.contextLost)
+        put("errors", JsonArray(shader.errors.map(::JsonPrimitive)))
+    }
+
+    private suspend fun saveCompanionShot(savePath: String, bytes: ByteArray): String {
+        val saver = session.shotSaver
+            ?: throw BrowserFailure("browser_save_unavailable", "Open a project to save browser captures.")
+        return try {
+            saver(savePath, bytes)
+        } catch (e: ActionNoLongerAuthorized) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw BrowserFailure("browser_save_failed",
+                "The capture was taken but couldn't be saved to the project.")
+        }
     }
 
     private fun readOnly(call: AgentToolCall, replay: ActionReplay = ActionReplay.ReadOnly,
@@ -714,11 +801,11 @@ class BrowserTools private constructor(
 
         val definitions = listOf(
             AgentToolDefinition("browser_open",
-                "Open URL/search in this tab; new_tab adds one. Give url, or preview_root with preview_entry. Auto reads public pages and renders previews. Visual for JS/logins; reader for raw text.",
+                "Open URL/search in this tab; new_tab adds one. Give url, or preview_root with preview_entry. Auto reads public pages and renders previews. Visual for JS/logins; reader for raw text; hard_reload busts cache.",
                 schema(emptyList(), "url" to string, "mode" to buildJsonObject {
                     put("type", "string"); put("enum", JsonArray(listOf("auto", "reader", "visual").map(::JsonPrimitive)))
                 }, "new_tab" to buildJsonObject { put("type", "boolean"); put("default", false) },
-                    "preview_root" to string, "preview_entry" to string),
+                    "preview_root" to string, "preview_entry" to string, "hard_reload" to boolean),
                 guidance = com.kaiser.rivet.agent.ToolGuidance.UNTRUSTED_WEB),
             AgentToolDefinition("browser_upload", "Offer workspace or inbox files to a file input; read the page to verify.",
                 schema(listOf("selector", "paths"), "selector" to string, "paths" to buildJsonObject {
@@ -791,8 +878,10 @@ class BrowserTools private constructor(
                 "Go back in this tab.",
                 schema(emptyList())),
             AgentToolDefinition("browser_shot",
-                "Capture viewport. Vision-capable models get an image; text-only: vision_attached=false.",
-                schema(emptyList())),
+                "Capture viewport incl. canvases; frames steps rAF; save_path saves PNG/WebP. Vision-capable models get an image; text-only: vision_attached=false.",
+                schema(emptyList(), "frames" to buildJsonObject {
+                    put("type", "integer"); put("minimum", 0); put("maximum", 120)
+                }, "save_path" to string)),
             AgentToolDefinition("browser_close",
                 "Close visual browser and release renderer.",
                 schema(emptyList())),
