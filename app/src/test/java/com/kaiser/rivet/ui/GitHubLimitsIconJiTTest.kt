@@ -65,14 +65,10 @@ class GitHubLimitsIconJiTTest {
         assertCenteredInSafeZone(icon, "browser adaptive foreground")
     }
 
-    @Test fun notificationIconAndHqMonochromeExist() {
+    @Test fun notificationIconExistsWithoutGreyLauncherMonochrome() {
         val notification = app.resources.getIdentifier("ic_rivet_notification", "drawable", app.packageName)
         val monochrome = app.resources.getIdentifier("ic_launcher_monochrome", "drawable", app.packageName)
         assertTrue("notification small icon missing", notification != 0)
-        assertTrue("monochrome layer missing", monochrome != 0)
-        val monoBmp = BitmapFactory.decodeStream(app.resources.openRawResource(monochrome))
-        assertNotNull(monoBmp)
-        assertTrue("low resolution ${monoBmp.width}x${monoBmp.height}", monoBmp.width >= 864 && monoBmp.height >= 864)
-        assertCenteredInSafeZone(monoBmp, "main monochrome")
+        assertEquals("launcher monochrome drawable must be gone so One UI keeps colour", 0, monochrome)
     }
 }

@@ -217,21 +217,24 @@ class LogosTest(unittest.TestCase):
             self.assertTrue(path.is_file(), f"missing {path}")
             assert_centered_safe_zone(self, path)
 
-    def test_adaptive_xml_wiring_and_monochrome_notification_layers(self):
-        main_xml = read("app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")
-        self.assertIn('@drawable/ic_launcher_adaptive_foreground', main_xml)
-        self.assertIn('@drawable/ic_launcher_monochrome', main_xml)
-        round_xml = read("app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml")
-        self.assertIn('@drawable/ic_launcher_adaptive_foreground', round_xml)
-        self.assertIn('@drawable/ic_launcher_monochrome', round_xml)
+    def test_adaptive_xml_wiring_opts_out_of_one_ui_grey_theming(self):
+        for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+            main_xml = read(f"app/src/main/res/mipmap-anydpi-v26/{name}")
+            self.assertIn('@drawable/ic_launcher_adaptive_foreground', main_xml)
+            self.assertIn('@drawable/ic_launcher_background', main_xml)
+            self.assertNotIn('<monochrome', main_xml)
         self.assertFalse((APP / "src/main/res/drawable/ic_launcher_monochrome.xml").exists())
-        self.assertTrue((APP / "src/main/res/drawable-nodpi/ic_launcher_monochrome.png").is_file())
-        browser_xml = read("rivet-browser/app/src/main/res/mipmap-anydpi-v26/browser_launcher.xml")
-        for marker in ('@drawable/browser_background', '@drawable/browser_launcher_foreground',
-                       '@drawable/browser_monochrome', '<monochrome'):
-            self.assertIn(marker, browser_xml)
+        self.assertFalse((APP / "src/main/res/drawable-nodpi/ic_launcher_monochrome.png").exists())
+        for name in ("browser_launcher.xml", "browser_launcher_round.xml"):
+            browser_xml = read(f"rivet-browser/app/src/main/res/mipmap-anydpi-v26/{name}")
+            for marker in ('@drawable/browser_background', '@drawable/browser_launcher_foreground'):
+                self.assertIn(marker, browser_xml)
+            self.assertNotIn('@drawable/browser_monochrome', browser_xml)
+            self.assertNotIn('<monochrome', browser_xml)
         self.assertFalse((BROWSER / "app/src/main/res/drawable/browser_monochrome.xml").exists())
         self.assertTrue((BROWSER / "app/src/main/res/drawable-nodpi/browser_monochrome.png").is_file())
+        self.assertIn("R.drawable.browser_monochrome",
+                      read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserWarmService.kt"))
         background = read("rivet-browser/app/src/main/res/drawable/browser_background.xml")
         self.assertIn("#FFFFFF", background)
         service = read("app/src/main/java/com/kaiser/rivet/runtime/PersistentProcessService.kt")

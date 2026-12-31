@@ -101,6 +101,26 @@ def safe_zone_stats(path):
     return (max_r2 ** 0.5) / w, (min_x + max_x) / 2.0 - cx0, (min_y + max_y) / 2.0 - cy0
 
 
+def ink_stats(path):
+    w, h, pixels = decode_rgba_png(path)
+    opaque = white = red = 0
+    stride = w * 4
+    for y in range(h):
+        row = y * stride
+        for x in range(w):
+            i = row + x * 4
+            r, g, b, a = pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]
+            if a <= 200:
+                continue
+            opaque += 1
+            if r > 220 and g > 220 and b > 220:
+                white += 1
+            if r - g > 60 and r > 90:
+                red += 1
+    assert opaque > 0, f"No opaque pixels: {path}"
+    return white / opaque, red
+
+
 class LogoAssetsTest(unittest.TestCase):
     def test_docs_logo_is_hq_master_resolution(self):
         logo = ROOT / "docs/logo.png"
@@ -109,40 +129,58 @@ class LogoAssetsTest(unittest.TestCase):
         self.assertGreaterEqual(w, 2048)
         self.assertEqual(w, h)
 
+    def assert_no_monochrome_layer(self, xml_path, foreground, background):
+        text = xml_path.read_text()
+        self.assertNotIn("<monochrome", text, xml_path)
+        self.assertIn(f"@drawable/{foreground}", text, xml_path)
+        self.assertIn(f"@drawable/{background}", text, xml_path)
+
+    def assert_launcher_art(self, path, min_white, min_red):
+        self.assertTrue(path.is_file(), path)
+        w, h = png_size(path)
+        self.assertGreaterEqual(w, 1024)
+        self.assertEqual(w, h)
+        max_r, dx, dy = safe_zone_stats(path)
+        self.assertLessEqual(max_r, 0.306)
+        self.assertGreaterEqual(max_r, 0.29)
+        self.assertLessEqual(abs(dx), 1.5)
+        self.assertLessEqual(abs(dy), 1.5)
+        white, red = ink_stats(path)
+        self.assertGreaterEqual(white, min_white, f"{path} linework too thin: {white:.4f}")
+        self.assertGreaterEqual(red, min_red, f"{path} colour lost: {red} red pixels")
+
     def test_main_adaptive_layers_and_background(self):
         bg = APP_RES / "drawable/ic_launcher_background.xml"
         root = ET.parse(bg).getroot()
         fills = [el.attrib.get("{http://schemas.android.com/apk/res/android}fillColor") for el in root.iter()]
         self.assertIn("#000000", fills)
+        for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+            self.assert_no_monochrome_layer(
+                APP_RES / "mipmap-anydpi-v26" / name,
+                "ic_launcher_adaptive_foreground",
+                "ic_launcher_background",
+            )
         self.assertFalse((APP_RES / "drawable/ic_launcher_monochrome.xml").exists())
-        for name in ("ic_launcher_adaptive_foreground.png", "ic_launcher_foreground.png", "ic_launcher_monochrome.png"):
+        self.assertFalse((APP_RES / "drawable-nodpi/ic_launcher_monochrome.png").exists())
+        for name in ("ic_launcher_adaptive_foreground.png", "ic_launcher_foreground.png"):
             with self.subTest(name=name):
-                path = APP_RES / "drawable-nodpi" / name
-                self.assertTrue(path.is_file(), path)
-                w, h = png_size(path)
-                self.assertGreaterEqual(w, 1024)
-                self.assertEqual(w, h)
-                max_r, dx, dy = safe_zone_stats(path)
-                self.assertLessEqual(max_r, 0.306)
-                self.assertGreaterEqual(max_r, 0.29)
-                self.assertLessEqual(abs(dx), 1.5)
-                self.assertLessEqual(abs(dy), 1.5)
+                self.assert_launcher_art(APP_RES / "drawable-nodpi" / name, 0.255, 180)
 
     def test_browser_adaptive_layers_and_portrait_are_transparent_window(self):
         self.assertFalse((BR_RES / "drawable/browser_monochrome.xml").exists())
         self.assertFalse((BR_RES / "drawable/browser_frame.xml").exists())
-        for name in ("browser_launcher_foreground.png", "browser_monochrome.png"):
-            with self.subTest(name=name):
-                path = BR_RES / "drawable-nodpi" / name
-                self.assertTrue(path.is_file(), path)
-                w, h = png_size(path)
-                self.assertGreaterEqual(w, 1024)
-                self.assertEqual(w, h)
-                max_r, dx, dy = safe_zone_stats(path)
-                self.assertLessEqual(max_r, 0.306)
-                self.assertGreaterEqual(max_r, 0.29)
-                self.assertLessEqual(abs(dx), 1.5)
-                self.assertLessEqual(abs(dy), 1.5)
+        for name in ("browser_launcher.xml", "browser_launcher_round.xml"):
+            self.assert_no_monochrome_layer(
+                BR_RES / "mipmap-anydpi-v26" / name,
+                "browser_launcher_foreground",
+                "browser_background",
+            )
+        self.assert_launcher_art(BR_RES / "drawable-nodpi/browser_launcher_foreground.png", 0.16, 120)
+        notification = BR_RES / "drawable-nodpi/browser_monochrome.png"
+        self.assertTrue(notification.is_file())
+        w, h = png_size(notification)
+        self.assertGreaterEqual(w, 1024)
+        self.assertEqual(w, h)
         portrait = BR_RES / "drawable-nodpi/browser_portrait.png"
         self.assertTrue(portrait.is_file())
         w, h, pixels = decode_rgba_png(portrait)
