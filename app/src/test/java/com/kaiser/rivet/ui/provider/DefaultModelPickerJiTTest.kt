@@ -170,7 +170,8 @@ class DefaultModelPickerJiTTest {
 
         compose.onNodeWithText("Save").performClick()
         awaitUi {
-            providers.listState.value.configs.singleOrNull { it.id == alpha.id }?.model == "second"
+            providers.listState.value.configs.singleOrNull { it.id == alpha.id }?.model == "second" &&
+                providers.editorState.value.config.id.isEmpty()
         }
         val saved = providers.listState.value.configs.first { it.id == alpha.id }
         assertEquals("second", saved.model)

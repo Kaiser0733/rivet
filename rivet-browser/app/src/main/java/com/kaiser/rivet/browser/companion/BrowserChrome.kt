@@ -59,7 +59,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
         textSize = 12f
         setPadding(dp(8), dp(4), dp(8), dp(6))
     }
-    private val noticePill = TextView(context).apply {
+    private val noticePill: TextView = TextView(context).apply {
         gravity = Gravity.CENTER
         textSize = 13f
         setTextColor(ink)
@@ -73,7 +73,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             visible(false)
         }
     }
-    private val hideNotice = Runnable { noticePill.visible(false) }
+    private val hideNotice: Runnable = Runnable { noticePill.visible(false) }
     private val homeNote = TextView(context).apply {
         setTextColor(style.muted)
         gravity = Gravity.CENTER
