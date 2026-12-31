@@ -91,7 +91,7 @@ class ScopedPromptJiTTest {
         await(chat) { it.ready && !it.projectLoading && it.projectIdentity == tree.toString() }
         chat.stageComposerAttachments(id, listOf(DocumentsContract.buildDocumentUri(authority, "note")), false, null)
         withTimeout(8_000) { chat.composerAttachments.first { it[id]?.singleOrNull()?.preparing == false } }
-        assertTrue(chat.send("Answer from the attachment only."))
+        assertTrue(chat.send("Answer from the attachment only.", useProjectForAttachments = false))
         val done = await(chat) { !it.streaming && it.messages.any { message -> message.text == "Fixture complete." } }
         assertTrue("Original visible chat stays intact", done.messages.any { it.text == marker })
         assertFalse("Prior project replies must not leave in the attachment request",

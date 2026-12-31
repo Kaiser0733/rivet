@@ -566,8 +566,11 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 }
                 val attachmentDraft = composerAttachments[state.currentSessionId].orEmpty()
                 val shared = sharedContent[state.currentSessionId]
-                var useProjectForAttachments by remember(state.currentSessionId, state.currentSessionWorkspaceId,
-                    attachmentDraft.map { it.key }, shared?.id) { mutableStateOf(false) }
+                // Chat only is an explicit choice; a bound project chat keeps its history and tools by default.
+                var attachmentScope by remember(state.currentSessionId, state.currentSessionWorkspaceId) {
+                    mutableStateOf<Boolean?>(null)
+                }
+                val useProjectForAttachments = attachmentScope ?: true
                 if (state.currentSessionWorkspaceId != null &&
                     (attachmentDraft.isNotEmpty() || shared?.imageName != null || shared?.attachmentPath != null)) {
                     Row(Modifier.padding(horizontal = 16.dp).selectableGroup()) {
@@ -575,7 +578,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                             Text(stringResource(if (useProject) R.string.attachment_scope_project else R.string.attachment_scope_chat),
                                 modifier = Modifier.heightIn(min = 48.dp)
                                     .selectable(useProjectForAttachments == useProject, role = Role.RadioButton,
-                                        onClick = { useProjectForAttachments = useProject })
+                                        onClick = { attachmentScope = useProject })
                                     .padding(horizontal = 12.dp, vertical = 12.dp),
                                 color = if (useProjectForAttachments == useProject) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,

@@ -88,8 +88,8 @@ internal fun checkOrdinaryRequests(cloudRoute: Boolean = false, prepare: suspend
             ProviderRuntimeSource { ProviderRuntimeResult.Ready(route, "fixture-only") },
             { _, key -> OpenAiCompatibleClient(config, key) })
         try {
-            suspend fun send(prompt: String, answer: String) {
-                assertTrue(vm.send(prompt))
+            suspend fun send(prompt: String, answer: String, useProjectForAttachments: Boolean = true) {
+                assertTrue(vm.send(prompt, useProjectForAttachments = useProjectForAttachments))
                 val state = withTimeout(15_000) {
                     vm.uiState.first { !it.streaming && (it.error != null || it.messages.any { m -> m.text == answer }) }
                 }
@@ -102,7 +102,7 @@ internal fun checkOrdinaryRequests(cloudRoute: Boolean = false, prepare: suspend
             val picked = withTimeout(8_000) {
                 vm.composerAttachments.first { it[id]?.singleOrNull()?.preparing == false }
             }.getValue(id).single()
-            send("Look only at my attachment.", "Second done.")
+            send("Look only at my attachment.", "Second done.", useProjectForAttachments = false)
 
             checkCapturedRequests(server, picked.name, cloudRoute)
         } finally {
