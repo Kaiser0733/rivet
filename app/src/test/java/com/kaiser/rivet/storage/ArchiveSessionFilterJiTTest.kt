@@ -41,27 +41,22 @@ class ArchiveSessionFilterJiTTest {
             }
         }
 
-        suspend fun searchTime(): Long {
-            repeat(2) { sessions.searchArchive(target, listOf("common")) }
+        // Single calls take under a millisecond, so timer jitter and GC dominate the ratio.
+        // Batch iterations and keep the fastest batch to measure the query itself.
+        suspend fun batchTime(block: suspend () -> Unit): Long {
+            repeat(3) { block() }
             val samples = LongArray(5)
             repeat(5) { index ->
                 val start = System.nanoTime()
-                sessions.searchArchive(target, listOf("common"))
+                repeat(20) { block() }
                 samples[index] = System.nanoTime() - start
             }
-            return samples.sorted()[2]
+            return samples.sorted()[0]
         }
 
-        suspend fun historyTime(): Long {
-            repeat(2) { sessions.hasArchiveHistory(target, excludeLastUser = false) }
-            val samples = LongArray(5)
-            repeat(5) { index ->
-                val start = System.nanoTime()
-                sessions.hasArchiveHistory(target, excludeLastUser = false)
-                samples[index] = System.nanoTime() - start
-            }
-            return samples.sorted()[2]
-        }
+        suspend fun searchTime() = batchTime { sessions.searchArchive(target, listOf("common")) }
+
+        suspend fun historyTime() = batchTime { sessions.hasArchiveHistory(target, excludeLastUser = false) }
 
         seedNoise(0, 4_000)
         val smallSearch = searchTime()
