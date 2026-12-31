@@ -3,12 +3,14 @@ package com.kaiser.rivet.ui.starter
 import android.app.Application
 import android.content.Intent
 import android.content.pm.ProviderInfo
+import android.os.Looper
 import android.provider.DocumentsContract
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -29,36 +31,35 @@ import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.workspace.TestDocumentsProvider
 import com.kaiser.rivet.workspace.WorkspaceSelection
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
-import org.junit.After
 import org.junit.Assert.assertFalse
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class HomeStarterBindingTest {
     @get:Rule val compose = createComposeRule()
-
-    @Before fun useRealTimeouts() = Dispatchers.setMain(Dispatchers.Unconfined)
-    @After fun restoreMainDispatcher() = Dispatchers.resetMain()
 
     @Test fun aStarterCardInAnEmptyBoundFolderStartsWithoutOpeningThePicker() = startCard(existingFile = false)
 
     @Test fun aStarterCardInAPopulatedBoundFolderInstallsInASubfolder() = startCard(existingFile = true)
 
     private fun startCard(existingFile: Boolean) {
+        Dispatchers.setMain(Dispatchers.Unconfined)
         val app: Application = RuntimeEnvironment.getApplication()
         val authority = "com.kaiser.rivet.starter-card-fixture"
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
@@ -99,13 +100,18 @@ class HomeStarterBindingTest {
                 }
             }
         }
+        var mounted = false
+        val visible = mutableStateOf(true)
         try {
             runBlocking { withTimeout(15_000) { vm.uiState.first { it.ready && !it.projectLoading } } }
             compose.setContent {
-                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registry) {
-                    HomeStarters(vm, enabled = true, error = null)
+                if (visible.value) {
+                    CompositionLocalProvider(LocalActivityResultRegistryOwner provides registry) {
+                        HomeStarters(vm, enabled = true, error = null)
+                    }
                 }
             }
+            mounted = true
             val card = "Build a voxel world"
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithText(card).fetchSemanticsNodes().isNotEmpty()
@@ -120,8 +126,18 @@ class HomeStarterBindingTest {
                 org.junit.Assert.assertEquals("Keep", documents.nodes.getValue("existing").bytes.readText())
             }
         } finally {
+            if (mounted) {
+                compose.runOnIdle { visible.value = false }
+                compose.waitForIdle()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
             vm.viewModelScope.cancel()
             vm.runRegistry.scope.cancel()
+            if (mounted) {
+                compose.waitForIdle()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            Dispatchers.resetMain()
         }
     }
 }
