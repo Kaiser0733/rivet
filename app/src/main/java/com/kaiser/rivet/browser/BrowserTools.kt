@@ -878,7 +878,7 @@ class BrowserTools private constructor(
                 "Go back in this tab.",
                 schema(emptyList())),
             AgentToolDefinition("browser_shot",
-                "Capture viewport incl. visible canvases; frames steps rAF; save_path writes project PNG/WebP. Vision-capable models get an image; text-only: vision_attached=false.",
+                "Capture viewport incl. canvases; frames steps rAF; save_path saves PNG/WebP. Vision-capable models get an image; text-only: vision_attached=false.",
                 schema(emptyList(), "frames" to buildJsonObject {
                     put("type", "integer"); put("minimum", 0); put("maximum", 120)
                 }, "save_path" to string)),

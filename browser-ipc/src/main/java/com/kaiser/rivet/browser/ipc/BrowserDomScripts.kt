@@ -145,7 +145,8 @@ internal object BrowserDomScripts {
               }
               const buf = window.__rivetConsole;
               const since = ${sinceId}, max = ${limit}, lvl = ${JSONObject.quote(level)}, clear = $clear;
-              const matches = buf.filter(e => e.id >= since && (lvl === 'all' || (lvl === 'warn' ? e.level === 'warn' : lvl === 'error' ? e.level === 'error' : e.level === 'log')));
+              const effectiveSince = since >= window.__rivetConsoleNext ? 0 : since;
+              const matches = buf.filter(e => e.id > effectiveSince && (lvl === 'all' || (lvl === 'warn' ? e.level === 'warn' : lvl === 'error' ? e.level === 'error' : e.level === 'log')));
               const shown = matches.slice(0, max);
               const gl = window.__rivetGl || null;
               const shader = gl ? {first_error: gl.firstError || (gl.shaderErrors && gl.shaderErrors[0]) || null,
@@ -153,7 +154,7 @@ internal object BrowserDomScripts {
                 link_errors: gl.linkErrors || 0, webgl_error_count: gl.webglErrorCount || 0,
                 context_lost: !!gl.contextLost} : null;
               const out = {entries: shown, totalBuffered: buf.length, errorCount: buf.filter(e => e.level === 'error').length,
-                nextSinceId: shown.length ? shown[shown.length - 1].id : since,
+                nextSinceId: shown.length ? shown[shown.length - 1].id : effectiveSince,
                 truncated: matches.length > shown.length, shader: shader, page_url: location.href};
               if (clear) window.__rivetConsole = buf.filter(e => e.id > out.nextSinceId);
               return JSON.stringify(out);
