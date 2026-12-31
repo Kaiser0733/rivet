@@ -529,7 +529,7 @@ internal suspend fun ProviderTraffic.awaitRetry(
     recordFailure(key, error, delayMs = delayMs)
     val wait = maxOf(delayMs, cooldownRemaining(key))
     if (wait <= 0L) return
-    val shownError = if (isTrafficFailure(error)) error else ProviderError.RateLimited(retryAfterMs = wait)
+    val shownError = error
     val activeObserver = observer ?: coroutineContext[RateWaitObserver]
     waitForRetryWindow(wait, shownError, activeObserver)
 }

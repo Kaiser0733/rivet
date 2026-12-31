@@ -138,7 +138,8 @@ private const val RATE_RETRY_AFTER_MAX_MS = 5 * 60_000L
 internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
     val preDispatch = isPreDispatchNetwork()
     val rateLimited = this is ProviderError.RateLimited ||
-        this is ProviderError.ResourceExhausted && retryAfterMs != null
+        this is ProviderError.ResourceExhausted &&
+        (retryAfterMs != null || limitRequestsPerMinute != null || limitTokensPerMinute != null)
     val limit = when {
         preDispatch -> PRE_DISPATCH_RETRIES
         rateLimited -> RATE_LIMIT_RETRIES

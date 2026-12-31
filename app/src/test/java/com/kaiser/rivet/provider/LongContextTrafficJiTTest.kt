@@ -2,7 +2,6 @@ package com.kaiser.rivet.provider
 
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentUsage
-import com.kaiser.rivet.agent.ReasoningLevel
 import kotlinx.coroutines.runBlocking
 import okhttp3.Headers
 import org.junit.Assert.assertEquals

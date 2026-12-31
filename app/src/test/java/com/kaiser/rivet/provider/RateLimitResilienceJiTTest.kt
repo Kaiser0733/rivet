@@ -1,16 +1,20 @@
 package com.kaiser.rivet.provider
 
+import com.kaiser.rivet.agent.AgentLoop
+import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentResponse
+import com.kaiser.rivet.agent.AgentStopReason
 import com.kaiser.rivet.agent.AgentUsage
-import com.kaiser.rivet.agent.ReasoningLevel
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import okhttp3.Headers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -32,6 +36,45 @@ class RateLimitResilienceJiTTest {
         tools = emptyList(),
         purpose = purpose,
     )
+
+
+    @Test fun agentLoopHonorsLargeRetryAfterWithVirtualTimeWithoutStorm() = runTest {
+        val start = testScheduler.currentTime
+        val times = mutableListOf<Long>()
+        var attempts = 0
+        val result = AgentLoop(
+            requestModel = { _, _, _ ->
+                times += testScheduler.currentTime - start
+                if (attempts++ == 0) throw ProviderError.RateLimited(retryAfterMs = 60_000)
+                AgentResponse(text = "Recovered")
+            },
+            prepareTool = { error("No tool requested") },
+            requestApproval = { error("No approval required") },
+        ).run(listOf(AgentMessage.user("Continue")), emptyList())
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(listOf(0L, 60_000L), times)
+        assertEquals(2, attempts)
+    }
+
+    @Test fun foregroundRequestsQueueBehindOneAnotherUnderPressure() = runBlocking {
+        val fake = FakeClock()
+        val traffic = ProviderTraffic({ fake.now }, { fake.sleep(it) }, { 1.0 })
+        val key = TrafficKey("p", ProviderType.OpenAi, "https://example.invalid/v1", "m")
+        traffic.recordFailure(key, ProviderError.RateLimited(retryAfterMs = 1_000))
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            traffic.admit(key, TrafficPriority.Foreground, 10)
+        }
+        val firstLease = requireNotNull(first.await())
+        assertEquals(1_000L, fake.now)
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            traffic.admit(key, TrafficPriority.Foreground, 10)
+        }
+        assertFalse("second request queues while the first is in flight", second.isCompleted)
+        assertEquals(1_000L, fake.now)
+        traffic.settleCancelled(firstLease)
+        val secondLease = requireNotNull(second.await())
+        traffic.settleCancelled(secondLease)
+    }
 
     @Test fun largeRetryAfterIsHonoredInsteadOfDroppedToTenSeconds() {
         val error = ProviderError.RateLimited(retryAfterMs = 120_000)
