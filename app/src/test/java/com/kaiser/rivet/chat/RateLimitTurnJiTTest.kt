@@ -126,7 +126,9 @@ class RateLimitTurnJiTTest {
             vm.uiState.first { it.streaming && it.activity?.startsWith("Rate limited · resuming in") == true }
         }
         vm.stop()
-        val stopped = withTimeout(5_000) { vm.uiState.first { !it.streaming } }
+        val stopped = withTimeout(5_000) {
+            vm.uiState.first { !it.streaming && it.errorAction == ChatErrorAction.ResumeStopped }
+        }
         assertEquals(1, calls.get())
         delay(150)
         assertEquals("Stop cancels the pending retry", 1, calls.get())

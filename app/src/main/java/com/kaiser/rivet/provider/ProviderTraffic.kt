@@ -333,7 +333,7 @@ internal class ProviderTraffic(
             }
             learnLimits(lane, headers, now, error)
             if (error != null && isTrafficFailure(error)) {
-                val retryAfter = error.retryAfterMs?.takeIf { it > 0L }
+                val retryAfter = error.retryAfterMs?.takeIf { it > 0L } ?: headers?.retryAfterMs()
                 if (retryAfter != null) {
                     val delayMs = minOf(retryAfter, MAX_RETRY_WAIT_MS)
                     lane.cooldownUntil = maxOf(lane.cooldownUntil, now + delayMs)
@@ -556,7 +556,7 @@ internal fun ProviderTraffic.allowBackground(config: ProviderConfig, model: Stri
     return allowBackground(trafficKey(config, model))
 }
 
-internal class TrafficCall(val key: TrafficKey) : AbstractCoroutineContextElement(Key) {
+internal class TrafficCall : AbstractCoroutineContextElement(Key) {
     @Volatile var responseHeaders: Headers? = null
     companion object Key : CoroutineContext.Key<TrafficCall>
 }
@@ -572,7 +572,7 @@ internal suspend fun ProviderTraffic.tracked(
     val estimate = estimateTokens(key, request)
     val lease = admit(key, request.purpose.trafficPriority(), estimate, observer)
         ?: throw ProviderError.RateLimited(retryAfterMs = cooldownRemaining(key).takeIf { it > 0L } ?: 1_000L)
-    val call = TrafficCall(key)
+    val call = TrafficCall()
     try {
         val response = withContext(call) { block() }
         complete(lease, response, request, call.responseHeaders)

@@ -115,8 +115,8 @@ class RateLimitResilienceJiTTest {
         val waiting = async(start = CoroutineStart.UNDISPATCHED) {
             traffic.admit(key, TrafficPriority.Foreground, 100)
         }
-        assertEquals(5_000L, fake.now)
         val resumed = requireNotNull(waiting.await())
+        assertEquals(5_000L, fake.now)
         traffic.settleCancelled(resumed)
     }
 
