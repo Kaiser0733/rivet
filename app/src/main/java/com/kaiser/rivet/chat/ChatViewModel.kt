@@ -3386,7 +3386,13 @@ class ChatViewModel internal constructor(
                          notice: String? = null, goalChain: GoalChain? = null) {
         if (this in promptWrites) return
         if (runRegistry.isActive(this)) {
-            val finishing = finishingJob() ?: return
+            val finishing = finishingJob()
+            if (finishing == null) {
+                // The run slot can close between the active and finishing checks.
+                if (!runRegistry.isActive(this)) startTurn(trimmed, retryingInterrupted, acceptedUser,
+                    starterOpening, notice, goalChain)
+                return
+            }
             runRegistry.scope.launch {
                 finishing.join()
                 if (!value.streaming) startTurn(trimmed, retryingInterrupted, acceptedUser, starterOpening, notice,
