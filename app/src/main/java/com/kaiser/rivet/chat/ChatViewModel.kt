@@ -1793,7 +1793,8 @@ class ChatViewModel internal constructor(
         text: String,
         onFeedback: () -> Unit = {},
         onAutonomyChange: (AutonomyMode) -> Unit = {},
-        useProjectForAttachments: Boolean = false,
+        // Attaching media must not silently isolate a bound project chat from its history and tools.
+        useProjectForAttachments: Boolean = true,
         onOpenChess: () -> Unit = {},
     ): Boolean {
         val trimmed = text.trim()
