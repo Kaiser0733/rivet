@@ -150,6 +150,31 @@ class BrowserSessionPaintSamplingTest {
         shotsDir.deleteRecursively()
     }
 
+    @Test fun darkWebGlCanvasIsNeverDeclaredBlankOrStale() = sample { app, session ->
+        attachSizedWebView(app, session)
+        var shots = 0
+        val shotsDir = File(app.cacheDir, "test-paint-webgl-${System.nanoTime()}")
+        session.paintJsEvaluator = { _, script ->
+            when {
+                script.contains("innerText.length") -> "120"
+                script.contains("getBoundingClientRect") -> "\"true\""
+                script == "window.scrollY" -> "0"
+                else -> "null"
+            }
+        }
+        session.paintCapture = { _ ->
+            shotsDir.mkdirs()
+            val file = File(shotsDir, "shot-${++shots}.png")
+            val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.rgb(5, 5, 10))
+            FileOutputStream(file).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            bmp.recycle()
+            BrowserShot(file.absolutePath, 64, 64)
+        }
+        assertEquals(PaintVerdict.Unknown, session.samplePaint("http://127.0.0.1:4310/"))
+        shotsDir.deleteRecursively()
+    }
+
     @Test fun wedgedScrollablePageWithIdenticalPixelsReportsStale() = sample { app, session ->
         attachSizedWebView(app, session)
 

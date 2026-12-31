@@ -1309,11 +1309,13 @@ internal class CodingSessions(
         usageRead {
             val receipt = coverage(it, id)
             val gap = coverageGaps.marker(id) != null
-            val verified = receipt?.readInputPair?.takeUnless { gap }
-            val reading = verified?.let { (read, input) ->
+            val pending = (receipt?.pendingCount ?: 0) != 0
+            val pair = (receipt?.readInputPair ?: receipt?.takeIf { pending }?.settledReadInputPair)
+                ?.takeUnless { gap }
+            val verified = pair?.let { (read, input) ->
                 cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = false) }
             }
-            if (reading != null) return@usageRead reading
+            if (verified != null) return@usageRead verified
             if (receipt == null && meta(it, coverageKey(id)) != null) return@usageRead null
             // Missing or invalid provider cache data makes the latest ratio unknown. A failed
             // connection or an undocumented route cannot certify a live ratio, but it also did
@@ -1321,7 +1323,7 @@ internal class CodingSessions(
             if (receipt?.gaps == 0L && ((receipt.missing > 0) || (receipt.invalid > 0))) {
                 return@usageRead null
             }
-            if ((receipt?.pendingCount ?: 0) != 0) return@usageRead null
+            // A pending attempt must not blank a previously recorded ratio either.
             it.recordedCachePair(id)?.let { (read, input) ->
                 cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = true) }
             }

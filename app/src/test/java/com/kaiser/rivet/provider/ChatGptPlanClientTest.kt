@@ -280,7 +280,7 @@ class ChatGptPlanClientTest {
         assertTrue(sent.contains("\"reasoning\":{\"effort\":\"high\"}"))
     }
 
-    @Test fun responsesSseTimesOutWhenHeartbeatsExceedProgressDeadline() = runTest {
+    @Test fun responsesSseReadsThroughKeepAliveComments() = runTest {
         val sseBody = Buffer().apply {
             writeUtf8("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n")
             repeat(5) { writeUtf8(": keepalive\n\n") }
@@ -289,21 +289,13 @@ class ChatGptPlanClientTest {
         server.enqueue(
             MockResponse()
                 .setBody(sseBody)
+                .throttleBody(16, 40, java.util.concurrent.TimeUnit.MILLISECONDS)
                 .setHeader("Content-Type", "text/event-stream"),
         )
         val request = okhttp3.Request.Builder().url(server.url("/v1/responses")).build()
-        var now = 0L
         val events = mutableListOf<String>()
-        try {
-            http.responsesSse(
-                request = request,
-                progressDeadlineMs = SSE_PROGRESS_DEADLINE_MS,
-                clockMillis = { now.also { now += 25_000L } },
-            ) { events += it }
-            fail("expected stalled responses stream to time out")
-        } catch (_: ProviderError.Timeout) {
-            assertEquals(1, events.size)
-        }
+        http.responsesSse(request = request, progressDeadlineMs = 100) { events += it }
+        assertEquals(2, events.size)
     }
 
     @Test

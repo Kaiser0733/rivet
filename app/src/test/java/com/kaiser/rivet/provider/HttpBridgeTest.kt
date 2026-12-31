@@ -186,32 +186,24 @@ class HttpBridgeTest {
     }
 
     @Test
-    fun heartbeatOnlySseStreamTimesOutAfterProgressDeadline() = runBlocking {
+    fun keepAliveCommentsKeepALiveStreamOpenPastTheProgressDeadline() = runBlocking {
         val server = MockWebServer()
         val body = buildString {
             append("data: {\"delta\":1}\n\n")
             repeat(5) { append(": ping\n\n") }
             append("data: [DONE]\n\n")
         }
-        server.enqueue(MockResponse().setBody(body).setHeader("Content-Type", "text/event-stream"))
+        server.enqueue(MockResponse().setBody(body)
+            .throttleBody(16, 40, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .setHeader("Content-Type", "text/event-stream"))
         server.start()
         try {
             val request = Request.Builder().url(server.url("/stream")).build()
-            var now = 0L
             val events = mutableListOf<String>()
-            try {
-                OkHttpClient().sse(
-                    request = request,
-                    progressDeadlineMs = SSE_PROGRESS_DEADLINE_MS,
-                    clockMillis = { now.also { now += 25_000L } },
-                ) { events += it }
-                throw AssertionError("expected stalled heartbeat stream to time out")
-            } catch (e: ProviderError.Timeout) {
-                // A stream that keeps sending heartbeat lines but no data is the
-                // "progress" watchdog; a socket that goes silent is "socket".
-                assertEquals("progress", e.stage)
-                assertEquals(listOf("{\"delta\":1}"), events)
-            }
+            val completed = OkHttpClient().sse(request, progressDeadlineMs = 100) { events += it }
+            assertTrue("keep-alive bytes come from a live stream", completed)
+            assertEquals(listOf("{\"delta\":1}"), events)
+            assertEquals(1, server.requestCount)
         } finally {
             server.shutdown()
         }
@@ -253,24 +245,19 @@ class HttpBridgeTest {
         }
     }
 
-    // A model that thinks longer than the progress budget and then answers must not have
-    // that first token thrown away: the payload is progress, so it is accepted before the
-    // deadline is judged.
+    // Headers arrive before the model finishes thinking; the watchdog must not
+    // count the silent body as a dead request while the read timeout owns the socket.
     @Test
-    fun aPayloadAfterALongSilenceIsAcceptedInsteadOfTimingOut() = runBlocking {
+    fun aPayloadAfterAQuietBodyWaitIsAcceptedInsteadOfTimingOut() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("data: {\"delta\":1}\n")
+            .setBodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS)
             .setHeader("Content-Type", "text/event-stream"))
         server.start()
         try {
             val request = Request.Builder().url(server.url("/stream")).build()
-            var now = 0L
             val events = mutableListOf<String>()
-            val completed = OkHttpClient().sse(
-                request = request,
-                progressDeadlineMs = SSE_PROGRESS_DEADLINE_MS,
-                clockMillis = { now.also { now += 150_000L } },
-            ) { events += it }
+            val completed = OkHttpClient().sse(request, progressDeadlineMs = 100) { events += it }
             assertEquals(listOf("{\"delta\":1}"), events)
             assertFalse("no [DONE] was sent", completed)
         } finally {
@@ -279,7 +266,7 @@ class HttpBridgeTest {
     }
 
     @Test
-    fun realDataPayloadsRefreshSseProgressDeadline() = runBlocking {
+    fun realDataPayloadsCompleteAndStayOrdered() = runBlocking {
         val server = MockWebServer()
         val body = buildString {
             repeat(4) { index ->
@@ -291,13 +278,8 @@ class HttpBridgeTest {
         server.start()
         try {
             val request = Request.Builder().url(server.url("/stream")).build()
-            var now = 0L
             val events = mutableListOf<String>()
-            val completed = OkHttpClient().sse(
-                request = request,
-                progressDeadlineMs = SSE_PROGRESS_DEADLINE_MS,
-                clockMillis = { now.also { now += 40_000L } },
-            ) { events += it }
+            val completed = OkHttpClient().sse(request) { events += it }
             assertTrue(completed)
             assertEquals(4, events.size)
         } finally {

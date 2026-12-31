@@ -468,8 +468,7 @@ private fun responsesUsage(usage: JsonObject): AgentUsage? {
 internal suspend fun OkHttpClient.responsesSse(
     request: Request,
     progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
-    clockMillis: () -> Long = ::monotonicMillis,
     onEvent: (String) -> Unit,
 ) {
-    sse(request, progressDeadlineMs, clockMillis, onEvent)
+    sse(request, progressDeadlineMs, onEvent)
 }
