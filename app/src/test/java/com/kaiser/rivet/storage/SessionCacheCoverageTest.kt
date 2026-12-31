@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -75,6 +76,19 @@ class SessionCacheCoverageTest {
         assertEquals(230L to 300L, valid.second.readInputPair)
         assertNull(impossible.second.readInputPair)
         assertEquals(1L, impossible.second.invalid)
+    }
+
+    @Test fun pendingAttemptKeepsThePreviousVerifiedRatioUntilNewNumbersArrive() = runBlocking {
+        post(pair(1_000, 960))
+        assertEquals(ChatCacheReading(96, recordedOnly = false), sessions.cacheReading(id).first())
+        val pending = begin()
+        assertEquals(ChatCacheReading(96, recordedOnly = false), sessions.cacheReading(id).first())
+        sessions.finishCacheAttempt(pending, 1, 200, pair(500, 100))
+        assertEquals(ChatCacheReading(70, recordedOnly = false), sessions.cacheReading(id).first())
+
+        val fresh = sessions.create(null).id!!
+        begin(fresh)
+        assertNull("a first turn with no previous ratio stays blank", sessions.cacheReading(fresh).first())
     }
 
     @Test fun weightedEvidenceSurvivesSwitchCompactionAndReopenWithoutBillingAPlanRowTwice() = runBlocking {

@@ -44,13 +44,21 @@ internal data class SessionCacheCoverage(
 
     val pendingCount get() = pending.size
     val readInputPair: Pair<Long, Long>?
-        get() {
-            if (pending.isNotEmpty() || gaps != 0L || countOverflow || paired != posts ||
-                input.reported != posts || read.reported != posts) return null
-            val total = input.sum ?: return null
-            val cached = read.sum ?: return null
-            return if (total > 0 && cached in 0..total) cached to total else null
-        }
+        get() = settledPair(requireNoPending = true)
+
+    // While a new attempt is in flight, keep the last settled ratio displayable;
+    // readInputPair still requires the ledger to be completely settled.
+    val settledReadInputPair: Pair<Long, Long>?
+        get() = settledPair(requireNoPending = false)
+
+    private fun settledPair(requireNoPending: Boolean): Pair<Long, Long>? {
+        if (requireNoPending && pending.isNotEmpty()) return null
+        if (gaps != 0L || countOverflow || paired != posts ||
+            input.reported != posts || read.reported != posts) return null
+        val total = input.sum ?: return null
+        val cached = read.sum ?: return null
+        return if (total > 0 && cached in 0..total) cached to total else null
+    }
 
     private fun gap() = if (gaps == Long.MAX_VALUE) copy(countOverflow = true) else copy(gaps = gaps + 1)
 
