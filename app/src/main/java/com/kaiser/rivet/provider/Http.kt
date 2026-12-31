@@ -120,16 +120,133 @@ internal fun errorBodyCode(body: String?, httpStatus: Int? = null): String? {
 
 internal fun parseRetryAfter(value: String, nowMillis: Long = System.currentTimeMillis()): Long? {
     val header = value.trim()
+    if (header.isEmpty()) return null
     val delay = header.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { (it * 1000).toLong() }
         ?: runCatching {
             java.time.ZonedDateTime.parse(header, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
                 .toInstant().toEpochMilli() - nowMillis
         }.getOrNull()
+        ?: runCatching {
+            java.time.ZonedDateTime.parse(header, java.time.format.DateTimeFormatter.ofPattern(
+                "EEE, dd-MMM-yy HH:mm:ss zzz", java.util.Locale.US))
+                .toInstant().toEpochMilli() - nowMillis
+        }.getOrNull()
+        ?: runCatching {
+            java.time.ZonedDateTime.parse(header, java.time.format.DateTimeFormatter.ofPattern(
+                "EEE MMM d HH:mm:ss yyyy", java.util.Locale.US))
+                .toInstant().toEpochMilli() - nowMillis
+        }.getOrNull()
     return delay?.takeIf { it > 0 }
 }
 
-fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderError {
-    val retryAfterMs = retryAfter?.let(::parseRetryAfter)
+internal data class RateLimitLimits(val requestsPerMinute: Int? = null, val tokensPerMinute: Long? = null)
+
+internal fun rateLimitLimits(body: String?): RateLimitLimits {
+    val text = body.orEmpty()
+    if (text.isBlank()) return RateLimitLimits()
+    val root = parseJsonObject(text)
+    fun jsonNumber(vararg keys: String): Long? {
+        for (source in listOfNotNull(root, root?.get("error")?.obj())) {
+            for (key in keys) {
+                val value = source[key] ?: continue
+                val parsed = (value as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    ?.trim()?.replace(",", "")?.toDoubleOrNull()
+                if (parsed != null && parsed.isFinite() && parsed > 0) return parsed.toLong()
+            }
+        }
+        return null
+    }
+    fun firstNumber(patterns: List<Regex>): Long? {
+        for (pattern in patterns) {
+            val match = pattern.find(text) ?: continue
+            val raw = match.groupValues.drop(1).firstOrNull { it.isNotBlank() } ?: continue
+            val parsed = raw.replace(",", "").toLongOrNull() ?: continue
+            if (parsed > 0) return parsed
+        }
+        return null
+    }
+    val rpm = (jsonNumber(
+        "requests_per_minute", "limit_requests_per_minute", "requestsPerMinute", "rpm",
+    ) ?: firstNumber(listOf(
+        Regex("""of\s+(\d+)\s+per\s+minute""", RegexOption.IGNORE_CASE),
+        Regex("""(\d+)\s+(?:requests?|calls?)\s+per\s+minute""", RegexOption.IGNORE_CASE),
+        Regex("""requests?\s+per\s+minute\b[^\d]{0,60}(\d[\d,]*)""", RegexOption.IGNORE_CASE),
+        Regex("""limit\s+(?:of\s+)?(\d+)\s+(?:requests?\s+)?per\s+minute""", RegexOption.IGNORE_CASE),
+    )))?.takeIf { it in 1..1_000_000L }?.toInt()
+    val tpm = jsonNumber(
+        "tokens_per_minute", "limit_tokens_per_minute", "tokensPerMinute", "tpm",
+    ) ?: firstNumber(listOf(
+        Regex("""tokens?\s+per\s+minute[^\d]{0,80}(\d[\d,]*)""", RegexOption.IGNORE_CASE),
+        Regex("""limit[^\d]{0,30}(\d[\d,]*)[^\d]{0,50}tokens?\s+per\s+minute""", RegexOption.IGNORE_CASE),
+        Regex("""\bTPM\b[^\d]{0,40}(\d[\d,]*)""", RegexOption.IGNORE_CASE),
+        Regex("""(\d[\d,]*)\s+tokens?\s+per\s+minute""", RegexOption.IGNORE_CASE),
+    ))
+    return RateLimitLimits(rpm, tpm)
+}
+
+internal fun retryAfterMsFromBody(body: String?): Long? {
+    val text = body.orEmpty()
+    if (text.isBlank()) return null
+    val root = parseJsonObject(text)
+    if (root != null) {
+        for (source in listOfNotNull(root, root["error"]?.obj())) {
+            fun primitive(key: String) = (source[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            primitive("retry_after_ms")?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+                ?.let { return it.toLong() }
+            for (key in listOf("retry_after", "retry_after_seconds", "retryAfter", "retryAfterSeconds")) {
+                val raw = primitive(key)?.trim() ?: continue
+                raw.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }?.let { return (it * 1000).toLong() }
+                parseRetryAfter(raw)?.let { return it }
+                parseDurationMillis(raw)?.let { return it }
+            }
+        }
+        Regex("""["']?retryDelay["']?\s*:\s*["']([^"']+)["']""").find(text)?.groupValues?.get(1)
+            ?.let(::parseDurationMillis)?.let { return it }
+    }
+    Regex("""(?i)\bretry[\s_-]?after\b\s*[=:]\s*["']?(\d+(?:\.\d+)?)""").find(text)?.groupValues?.get(1)
+        ?.toDoubleOrNull()?.takeIf { it > 0 }?.let { return (it * 1000).toLong() }
+    return null
+}
+
+private fun parseDurationMillis(raw: String): Long? {
+    val value = raw.trim().lowercase(java.util.Locale.ROOT)
+    if (value.all { it.isDigit() }) {
+        val seconds = value.toLongOrNull() ?: return null
+        return if (seconds > 0) seconds * 1000L else null
+    }
+    val match = Regex("""^(\d+(?:\.\d+)?)(ms|s|m|h)$""").matchEntire(value) ?: return null
+    val amount = match.groupValues[1].toDoubleOrNull() ?: return null
+    if (!amount.isFinite() || amount <= 0) return null
+    val millis = when (match.groupValues[2]) {
+        "ms" -> amount
+        "s" -> amount * 1000.0
+        "m" -> amount * 60_000.0
+        "h" -> amount * 3_600_000.0
+        else -> return null
+    }
+    return millis.toLong().takeIf { it > 0 }
+}
+
+internal fun okhttp3.Headers.retryAfterMs(nowMillis: Long = System.currentTimeMillis()): Long? {
+    get("Retry-After")?.let { parseRetryAfter(it, nowMillis) }?.let { return it }
+    get("retry-after-ms")?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+        ?.let { return it.toLong() }
+    get("x-ratelimit-reset-tokens")?.let { raw ->
+        parseDurationMillis(raw)?.let { return it }
+        parseRetryAfter(raw, nowMillis)?.let { return it }
+    }
+    return null
+}
+
+fun httpError(
+    code: Int,
+    body: String?,
+    retryAfter: String? = null,
+    retryAfterMillis: Long? = null,
+): ProviderError {
+    val retryAfterMs = retryAfterMillis ?: retryAfter?.let(::parseRetryAfter)
+        ?: if (code == 429 || code == 503) retryAfterMsFromBody(body) else null
+    val limits = if (code == 429) rateLimitLimits(body) else RateLimitLimits()
     val detail = errorBodyText(body)
     val providerCode = errorBodyCode(body, code)
     val evidence = ModelLimitEvidence.parse(code, body, providerCode)
@@ -154,12 +271,14 @@ fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderErr
         // the billing words: Google says "Quota exceeded … per minute" for a limit that
         // clears on its own, and "check your billing" is the wrong advice for it.
         code == 429 && isResourceExhausted(providerCode.orEmpty() + " " + detail.orEmpty()) ->
-            ProviderError.ResourceExhausted(retryAfterMs)
+            ProviderError.ResourceExhausted(retryAfterMs, limits.requestsPerMinute, limits.tokensPerMinute)
         code == 429 && (providerCode == "rate_limit_exceeded" ||
             detail.orEmpty().contains("per minute", ignoreCase = true)) ->
-            ProviderError.RateLimited(retryAfterMs)
+            ProviderError.RateLimited(retryAfterMs, limits.requestsPerMinute, limits.tokensPerMinute)
+        code == 429 && isExplicitUsageLimit(providerCode.orEmpty() + " " + detail.orEmpty()) ->
+            ProviderError.UsageLimit()
         code == 429 && isUsageLimit(providerCode.orEmpty() + " " + detail.orEmpty()) -> ProviderError.UsageLimit()
-        code == 429 -> ProviderError.RateLimited(retryAfterMs)
+        code == 429 -> ProviderError.RateLimited(retryAfterMs, limits.requestsPerMinute, limits.tokensPerMinute)
         code in 500..599 -> ProviderError.Server(code, detail, retryAfterMs)
         // Wrong-model bodies arrive as 400 or 404 depending on the service
         // (OpenAI 400 "model 'x' does not exist", others 404 with the id
@@ -175,17 +294,36 @@ fun httpError(code: Int, body: String?, retryAfter: String? = null): ProviderErr
 // Carries what an `onEvent` callback threw past the read loop's parse-error handler.
 private class StreamCallbackFailure(cause: Throwable) : Exception(cause)
 
-internal fun providerMessage(message: String, code: String? = null): ProviderError = when {
-    isContextOverflow(listOfNotNull(code, message).joinToString(" ")) -> {
-        val evidence = ModelLimitEvidence.parse(null, message, code)
-        ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens, evidence?.limitKind ?: LimitKind.Unknown)
+internal fun providerMessage(message: String, code: String? = null): ProviderError {
+    val combined = listOfNotNull(code, message).joinToString(" ")
+    val lower = combined.lowercase(java.util.Locale.ROOT)
+    val limits = rateLimitLimits(combined)
+    return when {
+        isContextOverflow(combined) -> {
+            val evidence = ModelLimitEvidence.parse(null, message, code)
+            ProviderError.ContextOverflow(evidence?.contextLimitTokens, evidence?.attemptedTokens, evidence?.limitKind ?: LimitKind.Unknown)
+        }
+        isResourceExhausted(combined) ->
+            ProviderError.ResourceExhausted(null, limits.requestsPerMinute, limits.tokensPerMinute)
+        isExplicitUsageLimit(combined) -> ProviderError.UsageLimit()
+        isRateLimitSignal(lower) ->
+            ProviderError.RateLimited(null, limits.requestsPerMinute, limits.tokensPerMinute)
+        isUsageLimit(combined) -> ProviderError.UsageLimit()
+        else -> ProviderError.ProviderMessage(message)
     }
-    // Same rule as httpError: a per-minute capacity rejection is read before the billing words,
-    // because "quota exceeded … per minute" contains both and clears on its own.
-    isResourceExhausted(listOfNotNull(code, message).joinToString(" ")) -> ProviderError.ResourceExhausted()
-    isUsageLimit(listOfNotNull(code, message).joinToString(" ")) -> ProviderError.UsageLimit()
-    else -> ProviderError.ProviderMessage(message)
 }
+
+private fun isExplicitUsageLimit(text: String): Boolean {
+    val value = text.lowercase(java.util.Locale.ROOT)
+    return "insufficient_quota" in value || "exceeded your current quota" in value ||
+        "billing hard limit" in value || "credit_balance_exhausted" in value
+}
+
+private fun isRateLimitSignal(lower: String): Boolean =
+    "rate_limit" in lower || "rate limit" in lower || "ratelimit" in lower ||
+        "too many requests" in lower || "too_many_requests" in lower ||
+        "slow down" in lower || "per minute" in lower || "per second" in lower ||
+        Regex("""(^|[^0-9])429([^0-9]|$)""").containsMatchIn(lower)
 
 private fun isUsageLimit(text: String): Boolean {
     val value = text.lowercase(java.util.Locale.ROOT)
@@ -349,7 +487,7 @@ internal fun requireEventStream(response: okhttp3.Response) {
     if (type == null || type.toString().contains("event-stream", ignoreCase = true)) return
     val body = try { response.peekBody(MAX_ERROR_BODY_BYTES.toLong()).string() }
         catch (_: Exception) { "" }
-    val failure = httpError(response.code, body, response.header("Retry-After"))
+    val failure = httpError(response.code, body, response.header("Retry-After"), response.headers.retryAfterMs())
     if (failure is ProviderError.UsageLimit || errorBodyText(body) != null) throw failure
     throw ProviderError.InvalidResponse("not a stream", NOT_A_STREAM)
 }
@@ -399,8 +537,9 @@ internal suspend fun OkHttpClient.sseWithProgress(
             throw ProviderError.Timeout("progress")
         }
     }
+    val traffic = context[TrafficCall]
     try {
-        call.readEvents(limit, terminal, allowJson, onHeaders = { headersReceived.set(true) }) { payload ->
+        call.readEvents(limit, terminal, allowJson, traffic, onHeaders = { headersReceived.set(true) }) { payload ->
             onEvent(payload)
         }
     } finally {
@@ -412,6 +551,7 @@ private suspend fun Call.readEvents(
     limit: Int,
     terminal: AtomicBoolean,
     allowJson: Boolean,
+    traffic: TrafficCall?,
     onHeaders: () -> Unit,
     onEvent: (String) -> Boolean,
 ): Boolean {
@@ -435,10 +575,12 @@ private suspend fun Call.readEvents(
             }
 
             override fun onResponse(call: Call, response: Response) {
+                traffic?.responseHeaders = response.headers
                 onHeaders()
                 response.use {
                     try {
-                        if (!it.isSuccessful) throw httpError(it.code, it.errorText(), it.header("Retry-After"))
+                        if (!it.isSuccessful) throw httpError(it.code, it.errorText(),
+                            it.header("Retry-After"), it.headers.retryAfterMs())
                         if (allowJson && it.body?.contentType()?.subtype == "json") {
                             val body = it.readBoundedBody(minOf(limit, 64 * 1024)) ?: throw ProviderError.EmptyResponse
                             if (!terminal.get()) onEvent(body)

@@ -56,7 +56,7 @@ internal class GeminiClient(
             }.build()
             val request = base(url.toString()).get().build()
             http.quick().await(request).use { r ->
-                if (!r.isSuccessful) throw httpError(r.code, r.errorText())
+                if (!r.isSuccessful) throw httpError(r.code, r.errorText(), r.header("Retry-After"), r.headers.retryAfterMs())
                 val text = r.readBoundedBody() ?: throw ProviderError.InvalidResponse("no body")
                 val page = parseJsonObject(text) ?: throw ProviderError.InvalidResponse("not a JSON object")
                 val entries = page["models"]?.arr() ?: throw ProviderError.InvalidResponse("missing models")
@@ -99,6 +99,14 @@ internal class GeminiClient(
     }
 
     override suspend fun streamAgent(
+        request: AgentRequest,
+        onReasoning: (String) -> Unit,
+        onDelta: (String) -> Unit,
+    ): AgentResponse = providerTrafficTracked(config, request) {
+        streamAgentInner(request, onReasoning, onDelta)
+    }
+
+    private suspend fun streamAgentInner(
         request: AgentRequest,
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,

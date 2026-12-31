@@ -16,8 +16,20 @@ sealed class ProviderError(message: String) : Exception(message) {
 
     class Unauthorized(val detail: String? = null) : ProviderError("unauthorized")
     class Forbidden(val detail: String? = null) : ProviderError("forbidden")
-    class RateLimited(val retryAfterMs: Long? = null) : ProviderError("rate limited")
-    class ResourceExhausted(val retryAfterMs: Long? = null) : ProviderError("resource exhausted")
+    open val retryAfterMs: Long? get() = null
+    open val limitRequestsPerMinute: Int? get() = null
+    open val limitTokensPerMinute: Long? get() = null
+
+    class RateLimited(
+        override val retryAfterMs: Long? = null,
+        override val limitRequestsPerMinute: Int? = null,
+        override val limitTokensPerMinute: Long? = null,
+    ) : ProviderError("rate limited")
+    class ResourceExhausted(
+        override val retryAfterMs: Long? = null,
+        override val limitRequestsPerMinute: Int? = null,
+        override val limitTokensPerMinute: Long? = null,
+    ) : ProviderError("resource exhausted")
     class UsageLimit(
         internal val windowMinutes: Long? = null,
         internal val resetAt: Instant? = null,
@@ -59,7 +71,11 @@ sealed class ProviderError(message: String) : Exception(message) {
             else "This reply hit Rivet's 16 MB response limit."
     }
     class ContextUnfit(val model: String? = null) : ProviderError("context does not fit this model")
-    class Server(val status: Int, val detail: String? = null, val retryAfterMs: Long? = null) : ProviderError("server error: $status")
+    class Server(
+        val status: Int,
+        val detail: String? = null,
+        override val retryAfterMs: Long? = null,
+    ) : ProviderError("server error: $status")
     object EmptyResponse : ProviderError("empty response")
     class ProviderMessage(val text: String, val statusCode: Int? = null) : ProviderError(text)
 
@@ -112,12 +128,23 @@ internal fun ProviderError.isPreDispatchNetwork(): Boolean =
 
 private const val PRE_DISPATCH_RETRIES = 8
 private const val STANDARD_RETRIES = 5
+private const val RATE_LIMIT_RETRIES = 12
 private const val PRE_DISPATCH_MAX_DELAY_MS = 30_000L
 private const val STANDARD_MAX_DELAY_MS = 10_000L
+private const val RATE_LIMIT_MAX_DELAY_MS = 60_000L
+private const val SERVER_RETRY_AFTER_MAX_MS = 30_000L
+private const val RATE_RETRY_AFTER_MAX_MS = 5 * 60_000L
 
 internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
     val preDispatch = isPreDispatchNetwork()
-    val limit = if (preDispatch) PRE_DISPATCH_RETRIES else STANDARD_RETRIES
+    val rateLimited = this is ProviderError.RateLimited ||
+        this is ProviderError.ResourceExhausted &&
+        (retryAfterMs != null || limitRequestsPerMinute != null || limitTokensPerMinute != null)
+    val limit = when {
+        preDispatch -> PRE_DISPATCH_RETRIES
+        rateLimited -> RATE_LIMIT_RETRIES
+        else -> STANDARD_RETRIES
+    }
     if (retries >= limit) return null
     val retryAfter = when (this) {
         is ProviderError.RateLimited -> retryAfterMs
@@ -129,7 +156,14 @@ internal fun ProviderError.requestRetryDelay(retries: Int): Long? {
         is ProviderError.Network -> if (preDispatch) null else return null
         else -> return null
     }
-    if (retryAfter != null && retryAfter > 0) return retryAfter.takeIf { it <= 10_000 }
+    if (retryAfter != null && retryAfter > 0) {
+        val cap = if (rateLimited) RATE_RETRY_AFTER_MAX_MS else SERVER_RETRY_AFTER_MAX_MS
+        return retryAfter.coerceAtMost(cap)
+    }
+    if (this is ProviderError.RateLimited || this is ProviderError.ResourceExhausted) {
+        val delay = (1_000L shl retries.coerceAtMost(10)).coerceAtMost(RATE_LIMIT_MAX_DELAY_MS)
+        return (delay * Random.nextDouble(0.8, 1.2)).toLong().coerceAtMost(RATE_LIMIT_MAX_DELAY_MS)
+    }
     val cap = if (preDispatch) PRE_DISPATCH_MAX_DELAY_MS else STANDARD_MAX_DELAY_MS
     val delay = (500L shl retries).coerceAtMost(cap)
     return (delay * Random.nextDouble(0.9, 1.1)).toLong().coerceAtMost(cap)

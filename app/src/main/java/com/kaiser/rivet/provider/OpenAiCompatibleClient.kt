@@ -50,7 +50,7 @@ internal class OpenAiCompatibleClient(
     override suspend fun listModels(): List<ModelInfo> {
         val request = base(Endpoints.openAiModels(config.baseUrl)).get().build()
         http.quick().await(request).use { r ->
-            if (!r.isSuccessful) throw httpError(r.code, r.errorText())
+            if (!r.isSuccessful) throw httpError(r.code, r.errorText(), r.header("Retry-After"), r.headers.retryAfterMs())
             val text = r.readBoundedBody() ?: throw ProviderError.InvalidResponse("no body")
             val data = parseJsonObject(text)?.get("data")?.arr() ?: throw ProviderError.InvalidResponse("not a JSON object")
             return data.asSequence().mapNotNull { el ->
@@ -84,6 +84,14 @@ internal class OpenAiCompatibleClient(
     }
 
     override suspend fun streamAgent(
+        request: AgentRequest,
+        onReasoning: (String) -> Unit,
+        onDelta: (String) -> Unit,
+    ): AgentResponse = providerTrafficTracked(config, request) {
+        streamAgentInner(request, onReasoning, onDelta)
+    }
+
+    private suspend fun streamAgentInner(
         request: AgentRequest,
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,

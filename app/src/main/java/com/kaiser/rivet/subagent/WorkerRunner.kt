@@ -52,6 +52,11 @@ import com.kaiser.rivet.provider.ModelLimitLearningPolicy
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.ProviderError
+import com.kaiser.rivet.provider.RateWaitObserver
+import com.kaiser.rivet.provider.awaitRetry
+import com.kaiser.rivet.provider.providerTraffic
+import com.kaiser.rivet.provider.rateWaitText
+import com.kaiser.rivet.provider.recordFailure
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
@@ -68,6 +73,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
@@ -325,11 +331,16 @@ internal class WorkerRunner(
                 advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults,
                 requestModel = { messages, _, onText ->
                     val request = context.requestFor(messages)
-                    val response = metered.streamAgent(
-                        request = request,
-                        onReasoning = { onActivity() },
-                        onDelta = { delta -> onActivity(); onText(delta) },
-                    )
+                    val response = try {
+                        metered.streamAgent(
+                            request = request,
+                            onReasoning = { onActivity() },
+                            onDelta = { delta -> onActivity(); onText(delta) },
+                        )
+                    } catch (e: ProviderError) {
+                        providerTraffic.recordFailure(config, request, e)
+                        throw e
+                    }
                     resumeNote = null
                     try {
                         services.workerStore.recordUsage(
@@ -491,6 +502,14 @@ internal class WorkerRunner(
                         ?.let { persistLearning(it.learning) }
                 },
                 applyOutputLimit = { cap -> context.outputLimitOverride = cap },
+                waitBeforeRetry = { error, delayMs ->
+                    if (error is ProviderError.RateLimited || error is ProviderError.ResourceExhausted ||
+                        error is ProviderError.Server) {
+                        providerTraffic.awaitRetry(config, error, delayMs)
+                    } else {
+                        delay(delayMs)
+                    }
+                },
                 storeToolResult = { _, content -> services.storeToolResult(content) },
                 compactContext = { candidate, force ->
                     val compacted = context.prepare(candidate, force)
@@ -512,7 +531,26 @@ internal class WorkerRunner(
 
             val workerTurn = com.kaiser.rivet.runtime.TurnRunContext(currentWorker.parentSessionId, currentWorker.workspaceId)
             workerTurn.shell = null
-            val runResult = withContext(workerTurn) {
+            var waitLabel: String? = null
+            val waitObserver = RateWaitObserver { error, remaining ->
+                if (remaining <= 0L) {
+                    val previous = waitLabel
+                    waitLabel = null
+                    if (previous != null && currentWorker.state == RunPhase.Running &&
+                        currentWorker.activity == previous) {
+                        publishUpdate { it.copy(activity = "Working on it…", updatedAt = System.currentTimeMillis()) }
+                    }
+                } else {
+                    val label = rateWaitText(error, remaining)
+                    if (waitLabel != label) {
+                        waitLabel = label
+                        if (currentWorker.state == RunPhase.Running) {
+                            publishUpdate { it.copy(activity = label, updatedAt = System.currentTimeMillis()) }
+                        }
+                    }
+                }
+            }
+            val runResult = withContext(workerTurn + waitObserver) {
                 loop.run(
                     initial = durable.toList(),
                     tools = composed.tools,

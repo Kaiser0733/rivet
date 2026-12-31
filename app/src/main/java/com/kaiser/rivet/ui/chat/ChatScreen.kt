@@ -154,6 +154,8 @@ import com.kaiser.rivet.subagent.WorkerRecord
 import com.kaiser.rivet.chat.UnsupportedReasoningNotice
 import com.kaiser.rivet.chat.commandBusyReason
 import com.kaiser.rivet.chat.compactRowEnabled
+import com.kaiser.rivet.chat.compactionSuggestion
+import com.kaiser.rivet.provider.providerTrafficLimit
 import com.kaiser.rivet.chat.ComposerAttachment
 import com.kaiser.rivet.chat.SharedDraft
 import com.kaiser.rivet.chat.draftFor
@@ -589,6 +591,17 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                 armed?.takeIf { it.session == state.currentSessionId }?.let {
                     TextButton(onClick = chatViewModel::unarmPack) {
                         Text("Next task: ${it.choice.label} · Remove")
+                    }
+                }
+                val compactionHint = if (!state.streaming && !state.compacting && state.error == null)
+                    compactionSuggestion(liveContextReading, activeProvider?.let { providerTrafficLimit(it) }) else null
+                if (compactionHint != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(compactionHint, Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = chatViewModel::compactHistory) { Text("Compact") }
                     }
                 }
                 InputBar(streaming = state.streaming, autonomyMode = liveAutonomy,
