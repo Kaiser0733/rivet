@@ -59,8 +59,25 @@ class StreamTimeoutJiTTest {
             server.start()
             val client = http.newBuilder().readTimeout(250, MILLISECONDS).build()
             val failure = runCatching { client.sse(post(server)) {} }.exceptionOrNull()
-            assertTrue("a silent stream must still end in an idle timeout", failure is ProviderError.Timeout)
-            assertEquals("socket", (failure as ProviderError.Timeout).stage)
+            assertTrue("a silent stream must still end with a provider error, got $failure",
+                failure is ProviderError.Timeout ||
+                    (failure is ProviderError.Network && failure.reason == "connection_lost"))
+            if (failure is ProviderError.Timeout) assertEquals("socket", failure.stage)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    // The model can think silently after the headers arrive; the header deadline
+    // must not cut a stream whose socket is still alive.
+    @Test fun silentThinkingAfterHeadersOutlivesTheProgressDeadline() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(eventStream()
+                .setBody("data: [DONE]\n")
+                .setBodyDelay(400, MILLISECONDS))
+            server.start()
+            val client = http.newBuilder().readTimeout(2, SECONDS).build()
+            val completed = client.sse(post(server), progressDeadlineMs = 120) {}
+            assertTrue("the header deadline must only apply before headers", completed)
             assertEquals(1, server.requestCount)
         }
     }

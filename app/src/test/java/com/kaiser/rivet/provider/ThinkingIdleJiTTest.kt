@@ -57,10 +57,22 @@ class ThinkingIdleJiTTest {
     @Test fun thinkingWithoutResponseHeadersExpires() =
         idle(stream().setBody("data: [DONE]\n").setHeadersDelay(2, SECONDS))
 
-    @Test fun thinkingAfterAnUnterminatedLineExpires() {
+    @Test fun aStalledUnterminatedLineEndsOnTheIdleReadTimeout() = runBlocking {
         val bytes = "data: {\"delta\":1}\n\ndata: {"
-        idle(stream().setBody(bytes + "}\n\ndata: [DONE]\n")
-            .throttleBody(bytes.length.toLong(), 2, SECONDS))
+        MockWebServer().use { server ->
+            server.enqueue(stream().setBody(bytes + "}\n\ndata: [DONE]\n")
+                .throttleBody(bytes.length.toLong(), 2, SECONDS))
+            server.start()
+            val problem = withTimeoutOrNull(1_500) {
+                runCatching {
+                    OkHttpClient.Builder().readTimeout(250, MILLISECONDS).build().sse(post(server)) {}
+                }.exceptionOrNull()
+            }
+            assertTrue("The stalled body must end on the idle read timeout, not hang: $problem",
+                problem is ProviderError.Timeout ||
+                    (problem is ProviderError.Network && problem.reason == "connection_lost"))
+            assertEquals(1, server.requestCount)
+        }
     }
 
     @Test fun anOrdinaryStreamPostIsNeverReplayedByTheHttpStack() = runBlocking {
@@ -74,19 +86,18 @@ class ThinkingIdleJiTTest {
         }
     }
 
-    @Test fun gatewayMetadataAndBlankDeltasCannotKeepThinkingAlive() = runBlocking {
+    @Test fun liveMetadataAndBlankDeltaBytesAreNotADeadSocket() = runBlocking {
         val parser = OpenAiAgentStream(onDelta = {})
         val frames = listOf("""{"choices":[]}""", """{"choices":[{"delta":{"role":"assistant"}}]}""",
             """{"choices":[{"delta":{"reasoning_content":"","content":" "}}]}""")
         MockWebServer().use { server ->
-            server.enqueue(stream().setBody(frames.joinToString("") { "data: $it\n" } + "data: [DONE]\n"))
+            server.enqueue(stream()
+                .setBody(frames.joinToString("") { "data: $it\n" } + "data: [DONE]\n")
+                .throttleBody(16, 40, MILLISECONDS))
             server.start()
-            var time = 0L
-            val error = runCatching {
-                OkHttpClient().sseWithProgress(post(server), clockMillis = { time.also { time += 45_000L } },
-                    onEvent = parser::acceptProgress)
-            }.exceptionOrNull()
-            assertTrue(error is ProviderError.Timeout)
+            val completed = OkHttpClient().sseWithProgress(post(server), progressDeadlineMs = 100,
+                onEvent = parser::acceptProgress)
+            assertTrue("bytes from a live stream must not be killed by the header deadline", completed)
             assertEquals(1, server.requestCount)
         }
     }

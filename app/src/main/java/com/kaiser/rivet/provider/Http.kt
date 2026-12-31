@@ -24,16 +24,15 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-// One client, one connection pool for the whole app; per-call timeouts are
-// derived with quick().
+// One client, one connection pool for the whole app. Model streams must not
+// have a total deadline: a healthy model can think and stream far longer than
+// any fixed cap. Non-streaming calls derive their caps with quick().
 internal val http: OkHttpClient = OkHttpClient.Builder()
-    .callTimeout(10, TimeUnit.MINUTES)
     .connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(300, TimeUnit.SECONDS) // SSE streams idle between deltas
     .writeTimeout(30, TimeUnit.SECONDS)
@@ -50,8 +49,12 @@ internal val http: OkHttpClient = OkHttpClient.Builder()
     }
     .build()
 
+// Non-streaming calls still need a total cap.
 internal fun OkHttpClient.quick(): OkHttpClient =
-    newBuilder().readTimeout(20, TimeUnit.SECONDS).build()
+    newBuilder()
+        .callTimeout(10, TimeUnit.MINUTES)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
 
 // Providers should return compact streamed deltas. These ceilings prevent a
 // malformed endpoint from retaining an unbounded event or response on-device.
@@ -357,19 +360,17 @@ internal fun requireEventStream(response: okhttp3.Response) {
 internal suspend fun OkHttpClient.sse(
     request: Request,
     progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
-    clockMillis: () -> Long = ::monotonicMillis,
     onEvent: (String) -> Unit,
-): Boolean = sseWithProgress(request, progressDeadlineMs, clockMillis) {
+): Boolean = sseWithProgress(request, progressDeadlineMs) {
     onEvent(it)
     true
 }
 
-// Some OpenAI-compatible gateways send 200 headers and empty data objects while
-// waiting for a model. Only the decoder can tell whether those advanced the reply.
+// The decoder's boolean says whether an event advanced the reply, which keeps a
+// lost connection from being treated as safely retryable before any model output.
 internal suspend fun OkHttpClient.sseWithProgress(
     request: Request,
     progressDeadlineMs: Long = SSE_PROGRESS_DEADLINE_MS,
-    clockMillis: () -> Long = ::monotonicMillis,
     allowJson: Boolean = false,
     reuseClaim: Boolean = false,
     onEvent: (String) -> Boolean,
@@ -382,26 +383,25 @@ internal suspend fun OkHttpClient.sseWithProgress(
     val isolated = reply != null || context[SingleAttempt] != null
     val call = if (request.body != null) SingleAttempt.call(this@sseWithProgress, request, isolated)
         else newCall(request)
-    // Do not cut off a healthy stream at the shared client's absolute deadline.
-    // The watchdog below still catches stalled headers, sockets and empty keep-alives.
-    if (callTimeoutMillis == http.callTimeoutMillis) call.timeout().clearTimeout()
-    // The read loop alone cannot notice missing headers, a silent socket or a
-    // partial line. Race it with one cancellable timer, not a timer per token.
+    // Streaming calls never carry a total deadline, whatever client they came
+    // from. The idle read timeout and header watchdog still catch a dead stream.
+    call.timeout().clearTimeout()
+    // A model may think for minutes between deltas, and keep-alive comments are
+    // still a live socket. Once headers arrive the read timeout owns an idle body;
+    // the watchdog only bounds the wait for headers / first byte.
     val terminal = AtomicBoolean(false)
-    val progress = AtomicLong(monotonicMillis())
+    val headersReceived = AtomicBoolean(false)
     val timer = launch(Dispatchers.Default) {
-        var remaining = progressDeadlineMs
-        while (remaining > 0) {
-            delay(remaining)
-            remaining = progressDeadlineMs - (monotonicMillis() - progress.get())
-        }
+        delay(progressDeadlineMs)
         // Cancelling this scope cancels the in-flight call. Only the winner
         // publishes a result; stopping the turn stays ordinary cancellation.
-        if (terminal.compareAndSet(false, true)) throw ProviderError.Timeout("progress")
+        if (!headersReceived.get() && terminal.compareAndSet(false, true)) {
+            throw ProviderError.Timeout("progress")
+        }
     }
     try {
-        call.readEvents(limit, terminal, progressDeadlineMs, clockMillis, allowJson) { payload ->
-            onEvent(payload).also { if (it) progress.set(monotonicMillis()) }
+        call.readEvents(limit, terminal, allowJson, onHeaders = { headersReceived.set(true) }) { payload ->
+            onEvent(payload)
         }
     } finally {
         timer.cancel()
@@ -411,9 +411,8 @@ internal suspend fun OkHttpClient.sseWithProgress(
 private suspend fun Call.readEvents(
     limit: Int,
     terminal: AtomicBoolean,
-    progressDeadlineMs: Long,
-    clockMillis: () -> Long,
     allowJson: Boolean,
+    onHeaders: () -> Unit,
     onEvent: (String) -> Boolean,
 ): Boolean {
     val call = this
@@ -436,6 +435,7 @@ private suspend fun Call.readEvents(
             }
 
             override fun onResponse(call: Call, response: Response) {
+                onHeaders()
                 response.use {
                     try {
                         if (!it.isSuccessful) throw httpError(it.code, it.errorText(), it.header("Retry-After"))
@@ -449,7 +449,6 @@ private suspend fun Call.readEvents(
                         val source = it.body?.source() ?: throw ProviderError.InvalidResponse("no body")
                         var completed = false
                         var responseBytes = 0
-                        var lastProgressAt = clockMillis()
                         while (!terminal.get()) {
                             val line = try {
                                 source.readUtf8LineStrict(MAX_SSE_LINE_BYTES.toLong())
@@ -459,7 +458,6 @@ private suspend fun Call.readEvents(
                                 }
                                 break
                             }
-                            val now = clockMillis()
                             responseBytes += line.toByteArray(Charsets.UTF_8).size + 2
                             if (responseBytes > limit) {
                                 throw ProviderError.ResponseTooLarge()
@@ -480,8 +478,6 @@ private suspend fun Call.readEvents(
                                         try {
                                             if (onEvent(payload)) {
                                                 deliveredAnyPayload.set(true)
-                                                lastProgressAt = now
-                                                continue
                                             }
                                         } catch (e: kotlinx.coroutines.CancellationException) {
                                             throw e
@@ -490,10 +486,6 @@ private suspend fun Call.readEvents(
                                         }
                                     }
                                 }
-                            }
-                            // Empty events and comments are not model output.
-                            if (now - lastProgressAt > progressDeadlineMs) {
-                                throw ProviderError.Timeout("progress")
                             }
                         }
                         if (terminal.compareAndSet(false, true)) cont.resume(completed)
