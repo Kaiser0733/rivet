@@ -1,5 +1,5 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- No monochrome layer: One UI's colour palette themes it grey. -->
     <background android:drawable="@drawable/browser_background" />
     <foreground android:drawable="@drawable/browser_launcher_foreground" />
-    <monochrome android:drawable="@drawable/browser_monochrome" />
 </adaptive-icon>

@@ -30,6 +30,13 @@ class BrowserArtTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unreviewed resources"):
             CHECK(self.res)
 
+    def test_adaptive_browser_icon_has_no_monochrome_layer(self):
+        for name in ("browser_launcher.xml", "browser_launcher_round.xml"):
+            xml = (self.res / "mipmap-anydpi-v26" / name).read_text()
+            self.assertNotIn("<monochrome", xml)
+            self.assertIn("@drawable/browser_launcher_foreground", xml)
+            self.assertIn("@drawable/browser_background", xml)
+
     def test_existing_path_cannot_replace_the_art(self):
         for path in self.res.rglob("browser_*"):
             if not path.is_file():

@@ -45,6 +45,26 @@ class IconQualityJiTTest {
             maxR / bitmap.width <= 0.306)
     }
 
+    private fun inkStats(file: File): Triple<Double, Int, Int> {
+        val bitmap = BitmapFactory.decodeFile(file.path)
+        assertNotNull("${file.path} failed to decode", bitmap)
+        var opaque = 0
+        var white = 0
+        var red = 0
+        for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+            val p = bitmap.getPixel(x, y)
+            if (Color.alpha(p) <= 200) continue
+            opaque++
+            val r = Color.red(p)
+            val g = Color.green(p)
+            val b = Color.blue(p)
+            if (r > 220 && g > 220 && b > 220) white++
+            if (r - g > 60 && r > 90) red++
+        }
+        assertTrue("${file.path} has no opaque pixels", opaque > 0)
+        return Triple(white.toDouble() / opaque, opaque, red)
+    }
+
     @Test fun bothAppsShipSuperHighResAdaptiveForegrounds() {
         checkAdaptive(
             find("src/main/res/drawable-nodpi/ic_launcher_adaptive_foreground.png",
@@ -56,5 +76,22 @@ class IconQualityJiTTest {
                 "rivet-browser/app/src/main/res/drawable-nodpi/browser_launcher_foreground.png"),
             "browser adaptive foreground",
         )
+    }
+
+    @Test fun launcherArtKeepsBoldLineworkAndFullColourForSmallSizes() {
+        val rivet = find(
+            "src/main/res/drawable-nodpi/ic_launcher_adaptive_foreground.png",
+            "app/src/main/res/drawable-nodpi/ic_launcher_adaptive_foreground.png",
+        )
+        val browser = find(
+            "../rivet-browser/app/src/main/res/drawable-nodpi/browser_launcher_foreground.png",
+            "rivet-browser/app/src/main/res/drawable-nodpi/browser_launcher_foreground.png",
+        )
+        val (rivetInk, _, rivetRed) = inkStats(rivet)
+        assertTrue("rivet linework too thin for launcher size: $rivetInk", rivetInk >= 0.255)
+        assertTrue("rivet earring colour lost: $rivetRed red pixels", rivetRed >= 180)
+        val (browserInk, _, browserRed) = inkStats(browser)
+        assertTrue("browser linework too thin for launcher size: $browserInk", browserInk >= 0.16)
+        assertTrue("browser earring colour lost: $browserRed red pixels", browserRed >= 120)
     }
 }
