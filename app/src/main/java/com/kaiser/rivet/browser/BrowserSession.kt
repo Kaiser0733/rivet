@@ -265,6 +265,17 @@ private const val HEADLESS_ATTACH_GRACE_MS = 500L
 private const val LOAD_VALVE_NOTICE =
     "The phone cannot handle this project's load; the browser renderer was stopped."
 
+// A visible canvas can be painting a dark WebGL scene that a pixel sample cannot
+// read reliably, especially when the software draw fallback is used.
+private const val PAINT_CANVAS_SCRIPT = """(function(){
+  var canvases = document.querySelectorAll('canvas');
+  for (var i = 0; i < canvases.length; i++) {
+    var r = canvases[i].getBoundingClientRect();
+    if (r.width > 1 && r.height > 1) return 'true';
+  }
+  return 'false';
+})()"""
+
 /**
  * Session-scoped browser state and agent backend. The host attaches a WebView; a headless
  * one starts only when no host arrives.
@@ -1856,11 +1867,17 @@ class BrowserSession(
         runCatching { captureScreenshot(view, maxEdge = 480) }.getOrNull()
     }
 
+    private suspend fun paintHasCanvas(view: WebView): Boolean {
+        val raw = runCatching { paintJsEvaluator(view, PAINT_CANVAS_SCRIPT) }.getOrNull() ?: return false
+        return BrowserElementRefs.unwrapJsResult(raw).trim() == "true"
+    }
+
     internal suspend fun samplePaint(sampledUrl: String? = null): PaintVerdict? {
         val view = liveRenderer ?: return null
         if (view.width <= 0 || view.height <= 0) return null
         val dom = paintJsEvaluator(view, "document.body?document.body.innerText.length:0")
             .trim().trim('"').toIntOrNull() ?: 0
+        val hasCanvas = paintHasCanvas(view)
         val firstShot = paintCapture(view)
             ?: return PaintVerdict.Unknown
         val firstHash = runCatching { fileHash(firstShot.path) }.getOrNull()
@@ -1898,12 +1915,12 @@ class BrowserSession(
             return PaintVerdict.Unknown
         }
         return try {
-            if (!sampledUrl.isNullOrBlank() &&
+            if (!hasCanvas && !sampledUrl.isNullOrBlank() &&
                 PaintStaleness.isNavigationStale(lastPaintedFrame, NavigationFrame(sampledUrl, firstHash))) {
                 return PaintVerdict.Stale
             }
             val scrolled = scrolledY
-            if (startY != null && scrolled != null && scrolled != startY && secondHash.isNotEmpty() &&
+            if (!hasCanvas && startY != null && scrolled != null && scrolled != startY && secondHash.isNotEmpty() &&
                 PaintStaleness.isStale(FrameProbe(startY, firstHash),
                     FrameProbe(scrolled, secondHash))) return PaintVerdict.Stale
             val left = bitmap.width / 8
@@ -1926,7 +1943,7 @@ class BrowserSession(
                 y += 8
             }
             val sampledPixels = if (total == pixels.size) pixels else pixels.copyOf(total)
-            val verdict = PaintVerdict.classifyPixels(dom, sampledPixels)
+            val verdict = PaintVerdict.classifyPixels(dom, sampledPixels, hasCanvas)
             if (verdict == PaintVerdict.Painted && !sampledUrl.isNullOrBlank()) {
                 lastPaintedFrame = NavigationFrame(sampledUrl, firstHash)
             }
@@ -4153,17 +4170,12 @@ class BrowserSession(
         val callback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (!hangArmed) return
-                if (hangValve.onFrame(SystemClock.uptimeMillis())) {
+                if (pageLoading || !_state.value.pageReady) {
+                    hangValve.reset()
+                } else if (hangValve.onFrame(SystemClock.uptimeMillis())) {
                     hangArmed = false
                     hangCallback = null
-                    android.util.Log.w("BrowserPaint",
-                        "loopback hang valve tripped; stopping the renderer")
-                    _state.update {
-                        it.copy(loadValveNotice = LOAD_VALVE_NOTICE,
-                            notice = LOAD_VALVE_NOTICE,
-                            error = LOAD_VALVE_NOTICE)
-                    }
-                    requestRendererTeardown()
+                    confirmHangThenStop()
                     return
                 }
                 if (hangCallback === this) choreographer.postFrameCallback(this)
@@ -4171,6 +4183,41 @@ class BrowserSession(
         }
         hangCallback = callback
         choreographer.postFrameCallback(callback)
+    }
+
+    private fun confirmHangThenStop() {
+        val view = renderer ?: return
+        val url = activeUrl
+        val navigation = readerCache.navigationToken
+        scope.launch {
+            delay(250)
+            if (view !== renderer || !_state.value.visible || _state.value.teardownRequested ||
+                activeUrl != url || readerCache.navigationToken != navigation) return@launch
+            // One late frame can be Rivet's own main-thread work (bitmap sampling, GC).
+            // Only stop the renderer when the page itself no longer answers.
+            val responsive = withTimeoutOrNull(2_000) {
+                try {
+                    evaluate(view, "1")
+                    true
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            } ?: false
+            if (responsive) {
+                armHangValve()
+                return@launch
+            }
+            if (view !== renderer || !_state.value.visible || _state.value.teardownRequested) return@launch
+            android.util.Log.w("BrowserPaint", "loopback hang confirmed; stopping the renderer")
+            _state.update {
+                it.copy(loadValveNotice = LOAD_VALVE_NOTICE,
+                    notice = LOAD_VALVE_NOTICE,
+                    error = LOAD_VALVE_NOTICE)
+            }
+            requestRendererTeardown()
+        }
     }
 
     private fun disarmHangValve() {
@@ -4408,7 +4455,10 @@ class BrowserSession(
             if (!_state.value.pageReady || view.url != restart.page.url) throw changedDuringRecovery()
             unreportedDeath.compareAndSet(death, null)
             restoredNavigation = readerCache.navigationToken
-            _state.update { it.copy(error = null, errorRetry = false, chatBrowserError = null) }
+            _state.update {
+                it.copy(error = null, errorRetry = false, chatBrowserError = null,
+                    notice = null, loadValveNotice = null)
+            }
             android.util.Log.d("BrowserHost", "recovery=ready")
             restart.finished.complete(true)
         } catch (failure: BrowserFailure) {

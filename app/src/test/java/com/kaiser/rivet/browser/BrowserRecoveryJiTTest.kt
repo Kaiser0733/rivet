@@ -711,6 +711,32 @@ class BrowserRecoveryJiTTest {
         assertEquals("Watchdog kept taking screenshots", sampled, captures)
     }
 
+    @Test fun aDarkWebGlCanvasPageIsNeverCalledBlankOrRestarted() = runTest {
+        val old = open()
+        session.watch()
+        var shots = 0
+        session.paintJsEvaluator = { _, script ->
+            when {
+                "innerText.length" in script -> "5000"
+                "getBoundingClientRect" in script -> "\"true\""
+                script == "window.scrollY" -> "0"
+                else -> "null"
+            }
+        }
+        session.paintCapture = {
+            val file = File(app.cacheDir, "webgl-dark-${++shots}.png")
+            val image = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            image.eraseColor(Color.rgb(5, 5, 10))
+            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            image.recycle()
+            BrowserShot(file.absolutePath, 64, 64)
+        }
+        testScheduler.advanceTimeBy(8_000)
+        assertFalse("a WebGL canvas page must not be restarted", session.state.value.teardownRequested)
+        assertNull("a WebGL canvas page must not show the blank error", session.state.value.error)
+        assertEquals(1, old.loads.size)
+    }
+
     @Test fun tryAgainOnABlankLiveViewCannotNoOpOnTheSameUrl() = runTest {
         val old = open()
         session.watch()

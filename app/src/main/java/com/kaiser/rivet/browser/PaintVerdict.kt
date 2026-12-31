@@ -23,16 +23,24 @@ enum class PaintVerdict {
             domScrolled: Boolean = false,
             frameChanged: Boolean = true,
             uniformDarkFraction: Float = 0f,
+            hasCanvas: Boolean = false,
         ): PaintVerdict {
             if (!sampled) return Unknown
             if (domScrolled && !frameChanged) return Stale
             if (nearWhiteFraction < BLANK_NEAR_WHITE && uniformDarkFraction < BLANK_UNIFORM_DARK) {
                 return Painted
             }
+            // Pixel sampling cannot prove a canvas page blank: a dark WebGL scene is
+            // valid, and a software draw fallback omits the GPU canvas entirely.
+            if (hasCanvas) return Unknown
             return if (domTextLength > 0) BlankWithDom else BlankNoDom
         }
 
-        fun classifyPixels(domTextLength: Int, sampledRgbPixels: IntArray): PaintVerdict {
+        fun classifyPixels(
+            domTextLength: Int,
+            sampledRgbPixels: IntArray,
+            hasCanvas: Boolean = false,
+        ): PaintVerdict {
             if (sampledRgbPixels.isEmpty()) return Unknown
             val first = sampledRgbPixels[0]
             val baseR = (first shr 16) and 0xff
@@ -63,6 +71,7 @@ enum class PaintVerdict {
                 sampled = true,
                 nearWhiteFraction = nearWhite / total,
                 uniformDarkFraction = uniformDark / total,
+                hasCanvas = hasCanvas,
             )
         }
     }
