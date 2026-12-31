@@ -2736,10 +2736,13 @@ class BrowserSession(
         }
         view.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
         configure(view)
-        if (_state.value.allowJs && runCatching {
+        if (_state.value.allowJs) {
+            val supported = runCatching {
                 WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-            }.getOrDefault(false)) {
-            runCatching { WebViewCompat.addDocumentStartJavaScript(view, BrowserPageScripts.hook, setOf("*")) }
+            }.getOrDefault(false)
+            if (supported && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching { WebViewCompat.addDocumentStartJavaScript(view, BrowserPageScripts.hook, setOf("*")) }
+            }
         }
         view.webChromeClient = chromeClientFor(view)
         view.webViewClient = clientFor(view)

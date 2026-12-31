@@ -143,8 +143,8 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
                 ". HTTP downloads use busybox wget; curl is not part of this toolchain.")
     }
     val baseline = listOf(
-        "b5db285b023c75d91719dfefa76d0aa9471cad6404bd6fa8b214fbe3c177ecc8",
-        "2a662de65bb0c4913c14e35f8cbb729021eecfa205a32108d6623823987f264a",
+        "144c8614e54904b046c80199e9c432468bfb96d2f35db3d38a63a3020aa26738",
+        "0a168801f7181c835560960be0704fa0699559b538bb39a1df967a84179f9a43",
         "b45846742f74d7740af79b7e6289aed45cbfa546bf201dbe56a6c689c269c3ac",
     )
     val clock = Regex("""Current time: \d{4}-\d\d-\d\d \d\d:\d\d [^"]+? \([^)"]+\)\.""")

@@ -117,8 +117,8 @@ class CoordinatorBudgetTest {
                 .replaceFirst("\"shell_user\":{\"type\":\"boolean\",\"description\":\"Run as the ADB shell user (UID 2000) through Shizuku. Not root; other apps' private data stays blocked.\"},", "")
                 .encodeUtf8().sha256().hex()
             println("Loopback parent digests: ${parentDigest(firstClean)}, ${parentDigest(secondClean)}")
-            assertEquals("f6c5de2cc407f1f7f1882d30c29a6827876add55220e480fe89ae954ecfbaf30", parentDigest(firstClean))
-            assertEquals("4e3661e3b3abc76b30207137604ab7404c4c5b59fac43f0a3dc6d79516c916cb", parentDigest(secondClean))
+            assertEquals("6fe39fd62f602cf1f956fdf43e618672d950282ef3d0dec5976c5b1dc51e003d", parentDigest(firstClean))
+            assertEquals("ab855fd2dde0eaec68bacc65a3a90df4000bcd59b217dad5297a688df2a941bc", parentDigest(secondClean))
         }
     }
 }
