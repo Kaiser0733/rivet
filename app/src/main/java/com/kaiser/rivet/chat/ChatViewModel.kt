@@ -5498,6 +5498,8 @@ class ChatViewModel internal constructor(
         }
         if (owner.userCancelled) return
         owner.userCancelled = true
+        owner.waitingForRetry = false
+        owner.modelSwitchRetry = null
         // A reasoning preview has no durable row yet. Keep the visible run reserved until
         // cancellation writes the interrupted reply or reports a save failure.
         val savingReply = owner.value.streamingReasoning.isNotBlank()

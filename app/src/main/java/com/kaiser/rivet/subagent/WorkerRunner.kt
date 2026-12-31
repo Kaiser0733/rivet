@@ -534,16 +534,19 @@ internal class WorkerRunner(
             var waitLabel: String? = null
             val waitObserver = RateWaitObserver { error, remaining ->
                 if (remaining <= 0L) {
+                    val previous = waitLabel
                     waitLabel = null
-                    if (currentWorker.state == RunPhase.Running && currentWorker.activity?.startsWith("Rate limited") == true ||
-                        currentWorker.state == RunPhase.Running && currentWorker.activity?.startsWith("Provider busy") == true) {
+                    if (previous != null && currentWorker.state == RunPhase.Running &&
+                        currentWorker.activity == previous) {
                         publishUpdate { it.copy(activity = "Working on it…", updatedAt = System.currentTimeMillis()) }
                     }
                 } else {
                     val label = rateWaitText(error, remaining)
-                    waitLabel = label
-                    if (currentWorker.state == RunPhase.Running) {
-                        publishUpdate { it.copy(activity = label, updatedAt = System.currentTimeMillis()) }
+                    if (waitLabel != label) {
+                        waitLabel = label
+                        if (currentWorker.state == RunPhase.Running) {
+                            publishUpdate { it.copy(activity = label, updatedAt = System.currentTimeMillis()) }
+                        }
                     }
                 }
             }

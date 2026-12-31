@@ -1,6 +1,5 @@
 package com.kaiser.rivet.provider
 
-import com.kaiser.rivet.agent.AgentRequest
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.ContextBudget
@@ -186,8 +185,7 @@ internal class ProviderTraffic(
                 val lane = lane(key)
                 prune(lane, now)
                 val busy = lane.foregroundInFlight > 0 || lane.backgroundInFlight > 0
-                val limited = lane.cooldownUntil > now || lane.pressureUntil > now ||
-                    waitNeeded(lane, tokens, now) > 0
+                val limited = lane.cooldownUntil > now || waitNeeded(lane, tokens, now) > 0
                 if (busy || limited) null else {
                     val entry = Entry(now, tokens)
                     lane.entries.addLast(entry)
@@ -321,6 +319,7 @@ internal class ProviderTraffic(
         tokens: Long,
         headers: Headers?,
         error: ProviderError? = null,
+        success: Boolean = false,
     ) {
         val now = clock()
         synchronized(lock) {
@@ -341,6 +340,7 @@ internal class ProviderTraffic(
                 }
                 lane.pressureUntil = maxOf(lane.pressureUntil, now + PRESSURE_MS)
             }
+            if (success && lane.cooldownUntil <= now) lane.pressureUntil = 0L
         }
         if (lease.locked) lane(lease.key).serial.unlock()
     }
@@ -363,7 +363,7 @@ internal class ProviderTraffic(
                 }
             }
         }
-        settle(lease, tokens, headers, error = null)
+        settle(lease, tokens, headers, error = null, success = true)
     }
 
     fun fail(lease: Lease, error: ProviderError, headers: Headers? = null) {
@@ -410,7 +410,7 @@ internal class ProviderTraffic(
         val now = clock()
         prune(lane, now)
         lane.foregroundInFlight == 0 && lane.backgroundInFlight == 0 &&
-            lane.cooldownUntil <= now && lane.pressureUntil <= now && waitNeeded(lane, 1L, now) <= 0L
+            lane.cooldownUntil <= now && waitNeeded(lane, 1L, now) <= 0L
     }
 
     private fun defaultDelay(error: ProviderError): Long {
@@ -421,6 +421,12 @@ internal class ProviderTraffic(
         }
         return if (base > 0L) (base * jitter()).toLong() else 0L
     }
+
+    internal suspend fun waitForRetryWindow(
+        delayMs: Long,
+        error: ProviderError?,
+        observer: RateWaitObserver?,
+    ) = awaitWait(observer, error, delayMs)
 
     internal fun reset() {
         synchronized(lock) { lanes.clear() }
@@ -522,28 +528,10 @@ internal suspend fun ProviderTraffic.awaitRetry(
     val key = trafficKey(config, model)
     recordFailure(key, error, delayMs = delayMs)
     val wait = maxOf(delayMs, cooldownRemaining(key))
-    var remaining = wait
-    if (remaining <= 0L) return
+    if (wait <= 0L) return
     val shownError = if (isTrafficFailure(error)) error else ProviderError.RateLimited(retryAfterMs = wait)
     val activeObserver = observer ?: coroutineContext[RateWaitObserver]
-    try {
-        while (remaining > 0L) {
-            try {
-                activeObserver?.onWait(shownError, remaining)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) { }
-            val step = minOf(remaining, 1000L)
-            delay(step)
-            remaining -= step
-        }
-    } finally {
-        try {
-            activeObserver?.onWait(null, 0L)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) { }
-    }
+    waitForRetryWindow(wait, shownError, activeObserver)
 }
 
 
