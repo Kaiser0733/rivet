@@ -52,8 +52,10 @@ internal class PresentationHistory(private val previousHash: suspend (String) ->
 }
 
 internal fun presentablePath(value: String): WorkspacePath {
-    val path = WorkspacePath.parse(value)
-    require(!path.isRoot && !GrantPath.isExternal(value))
+    var normalized = value
+    while (normalized.startsWith("./")) normalized = normalized.removePrefix("./")
+    val path = WorkspacePath.parse(normalized)
+    require(!path.isRoot && !GrantPath.isExternal(normalized))
     return path
 }
 

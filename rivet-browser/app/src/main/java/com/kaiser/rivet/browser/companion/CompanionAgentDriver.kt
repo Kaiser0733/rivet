@@ -196,9 +196,24 @@ internal class CompanionAgentDriver(
         main.postDelayed(timeout, STATUS_PROBE_TIMEOUT_MS)
         runner.probeBridge { ok, reason ->
             if (done || closed) return@probeBridge
-            done = true
-            main.removeCallbacks(timeout)
-            reply(DriverReply(true, body = statusJson(ok, if (ok) null else (reason ?: "The script bridge did not answer.")).toString()))
+            if (!ok) {
+                done = true
+                main.removeCallbacks(timeout)
+                reply(DriverReply(true, body = statusJson(false,
+                    reason ?: "The script bridge did not answer.").toString()))
+                return@probeBridge
+            }
+            runner.evalJsOutcome(BrowserDomScripts.probe, false) { outcome ->
+                if (done || closed) return@evalJsOutcome
+                done = true
+                main.removeCallbacks(timeout)
+                val body = statusJson(true, null)
+                val raw = (outcome as? EvalOutcome.Value)?.text
+                if (!raw.isNullOrBlank()) {
+                    runCatching { JSONObject(raw) }.getOrNull()?.let { body.put("page_probe", it) }
+                }
+                reply(DriverReply(true, body = body.toString()))
+            }
         }
     }
 

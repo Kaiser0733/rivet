@@ -12,8 +12,10 @@ class BrowserShotStore(private val filesDir: File, private val projectKey: Strin
             return File(filesDir, "browser-shots/${digest.take(24)}")
         }
 
-    fun newShot(now: Long = System.currentTimeMillis()): File =
-        File(directory.apply { mkdirs() }, "shot-$now.webp")
+    fun newShot(now: Long = System.currentTimeMillis(), extension: String = "webp"): File {
+        val ext = extension.lowercase().takeIf { it in setOf("webp", "png") } ?: "webp"
+        return File(directory.apply { mkdirs() }, "shot-$now.$ext")
+    }
 
     /** Browser close removes this session's project shots, not another project's. */
     fun cleanSession(): Int {
