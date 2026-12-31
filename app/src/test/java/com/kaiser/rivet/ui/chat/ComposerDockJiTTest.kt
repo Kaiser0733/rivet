@@ -14,11 +14,14 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -178,6 +181,26 @@ class ComposerDockJiTTest {
         compose.onNodeWithText("Summarize the notes.").assertIsDisplayed()
         icon("Attachments").assertIsEnabled().performClick()
         compose.onNodeWithText("Camera").assertIsDisplayed()
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun boundProjectAttachmentDefaultsToUsingProject() = screen(folder = true) { chat ->
+        val uri = DocumentsContract.buildDocumentUri("com.kaiser.rivet.composer.test", "legs")
+        val resolver = shadowOf(RuntimeEnvironment.getApplication().contentResolver)
+        resolver.setCursor(uri, object : BaseCursor() {
+            override fun moveToFirst() = true
+            override fun getString(columnIndex: Int) = "legs.png"
+            override fun close() = Unit
+        })
+        resolver.registerInputStreamSupplier(uri) { "image".byteInputStream() }
+        val session = chat.uiState.value.currentSessionId
+        chat.stageComposerAttachments(session, listOf(uri), false, null)
+        compose.waitUntil(8_000) {
+            chat.composerAttachments.value[session]?.singleOrNull()?.preparing != true
+        }
+        compose.waitForDisplayed(compose.onNode(hasText("Use project") and isSelectable()))
+        compose.onNode(hasText("Use project") and isSelectable()).assertIsSelected()
+        compose.onNode(hasText("Chat only") and isSelectable()).assertIsNotSelected()
     }
 
     @Test @Config(qualifiers = "w800dp-h1280dp-port-night-hdpi")
