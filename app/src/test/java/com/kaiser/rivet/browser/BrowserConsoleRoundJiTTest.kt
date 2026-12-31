@@ -32,7 +32,7 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [28])
 class BrowserConsoleRoundJiTTest {
     private lateinit var app: Application
-    private var session: BrowserSession? = null
+    private var activeSession: BrowserSession? = null
 
     @Before fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -40,7 +40,7 @@ class BrowserConsoleRoundJiTTest {
     }
 
     @After fun tearDown() {
-        session?.let { active ->
+        activeSession?.let { active ->
             runBlocking { active.awaitPendingWorkForTest() }
             active.endSession()
             runBlocking { active.awaitPendingWorkForTest() }
@@ -64,7 +64,7 @@ class BrowserConsoleRoundJiTTest {
     }
 
     @Test fun webGlWarningsBecomeErrorsAndFirstShaderErrorStaysPinned() = runBlocking {
-        val session = BrowserSession(app, models = null).also { this.session = it }
+        val session = BrowserSession(app, models = null).also { activeSession = it }
         val webView = WebView(app)
         session.attach(webView)
         session.beginAgentRun("console")
@@ -97,7 +97,7 @@ class BrowserConsoleRoundJiTTest {
     }
 
     @Test fun favicon404AndFaviconConsoleNoiseAreSuppressed() {
-        val session = BrowserSession(app, models = null).also { this.session = it }
+        val session = BrowserSession(app, models = null).also { activeSession = it }
         val webView = WebView(app)
         session.attach(webView)
         http404(webView, "http://127.0.0.1:45179/favicon.ico")
@@ -122,7 +122,7 @@ class BrowserConsoleRoundJiTTest {
     }
 
     @Test fun consoleStateDoesNotLeakAcrossPageNavigations() {
-        val session = BrowserSession(app, models = null).also { this.session = it }
+        val session = BrowserSession(app, models = null).also { activeSession = it }
         val webView = WebView(app)
         session.attach(webView)
         val chrome = webView.webChromeClient!!

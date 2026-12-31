@@ -58,7 +58,7 @@ class ProjectImageReadSubfolderTest {
         }
     }
 
-    private fun writeFile(path: String, bytes: ByteArray) {
+    private suspend fun writeFile(path: String, bytes: ByteArray) {
         val parent = path.substringBeforeLast('/')
         if (parent.isNotEmpty()) workspace.createDirectory(WorkspacePath.parse(parent))
         workspace.createFile(WorkspacePath.parse(path))

@@ -31,7 +31,7 @@ import org.robolectric.shadows.ShadowActivityManager
 @Config(manifest = Config.NONE, sdk = [28])
 class BrowserHardReloadJiTTest {
     private lateinit var app: Application
-    private var session: BrowserSession? = null
+    private var activeSession: BrowserSession? = null
 
     @Before fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -42,7 +42,7 @@ class BrowserHardReloadJiTTest {
     }
 
     @After fun tearDown() {
-        session?.let { active ->
+        activeSession?.let { active ->
             runBlocking { active.awaitPendingWorkForTest() }
             active.endSession()
             runBlocking { active.awaitPendingWorkForTest() }
@@ -98,7 +98,7 @@ class BrowserHardReloadJiTTest {
     }
 
     @Test fun reopeningSameUrlHardReloadsAndWarnsAboutCachedModules() = runBlocking {
-        val session = BrowserSession(app, null).also { this.session = it }
+        val session = BrowserSession(app, null).also { activeSession = it }
         session.beginAgentRun("reload")
         val tools = BrowserTools(session)
         val page = Page().apply {
@@ -126,7 +126,7 @@ class BrowserHardReloadJiTTest {
     }
 
     @Test fun explicitHardReloadClearsCacheAndChromeReloadBypassesIt() = runBlocking {
-        val session = BrowserSession(app, null).also { this.session = it }
+        val session = BrowserSession(app, null).also { activeSession = it }
         session.beginAgentRun("reload")
         val tools = BrowserTools(session)
         val page = Page().apply {

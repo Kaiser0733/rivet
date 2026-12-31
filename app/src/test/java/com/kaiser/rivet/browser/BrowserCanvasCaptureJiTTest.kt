@@ -35,7 +35,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(manifest = Config.NONE, sdk = [28])
 class BrowserCanvasCaptureJiTTest {
     private lateinit var app: Application
-    private var session: BrowserSession? = null
+    private var activeSession: BrowserSession? = null
 
     @Before fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -43,7 +43,7 @@ class BrowserCanvasCaptureJiTTest {
     }
 
     @After fun tearDown() {
-        session?.let { active ->
+        activeSession?.let { active ->
             runBlocking { active.awaitPendingWorkForTest() }
             active.endSession()
             runBlocking { active.awaitPendingWorkForTest() }
@@ -149,7 +149,7 @@ class BrowserCanvasCaptureJiTTest {
     }
 
     @Test fun browserShotStepsFramesCompositesCanvasAndSavesPngToProject() = runBlocking {
-        val session = BrowserSession(app, null).also { this.session = it }
+        val session = BrowserSession(app, null).also { activeSession = it }
         session.beginAgentRun("canvas")
         val tools = BrowserTools(session)
         var savedPath: String? = null
