@@ -25,23 +25,28 @@ class CiParallelJobsTest(unittest.TestCase):
         self.assertEqual(set(python_job), {'runs-on', 'steps'})
 
     def test_build_job_no_longer_runs_python_checks(self):
-        build = self.workflow['jobs']['build']
-        commands = [step.get('run') for step in build['steps']]
-        self.assertNotIn(PYTHON_COMMAND, commands)
-        for command in commands:
-            if command:
-                self.assertNotIn('unittest discover', command)
+        jobs = self.workflow['jobs']
+        for name, job in jobs.items():
+            if name == 'python-checks':
+                continue
+            commands = [step.get('run') for step in job['steps']]
+            self.assertNotIn(PYTHON_COMMAND, commands)
+            for command in commands:
+                if command:
+                    self.assertNotIn("unittest discover -s scripts", command)
 
     def test_concurrency_and_isolation_are_preserved(self):
         self.assertIn('concurrency', self.workflow)
         self.assertEqual(self.workflow['concurrency']['cancel-in-progress'], True)
-        build = self.workflow['jobs']['build']
-        commands = [step.get('run', '') for step in build['steps']]
+        checks = self.workflow['jobs']['checks']
+        commands = [step.get('run', '') for step in checks['steps']]
+        self.assertTrue(any('lintDebug' in command for command in commands))
         self.assertTrue(any('verify_release_runtime_manifest' in command
                             and 'verify_release_network_exclusion' in command
                             for command in commands))
+        apk = self.workflow['jobs']['debug-apk']
         self.assertTrue(any('Stage verified debug APK' in step.get('name', '')
-                            for step in build['steps']))
+                            for step in apk['steps']))
 
 
 if __name__ == '__main__':

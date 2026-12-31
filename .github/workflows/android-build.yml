@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      checks_only:
+        description: 'Run checks only (skip debug APK build, verification, staging and upload)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -12,6 +18,11 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  LLAMA_CPP_TAG: v0.9.0
+  LLAMA_CPP_COMMIT: cd959bae99ff4bed22bef2604f45241c09bbb8c8
+  NDK_VERSION: 27.2.12479018
 
 jobs:
   python-checks:
@@ -25,12 +36,8 @@ jobs:
       - name: Python identity and network checks
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
-  build:
+  browser-checks:
     runs-on: ubuntu-latest
-    env:
-      LLAMA_CPP_TAG: v0.9.0
-      LLAMA_CPP_COMMIT: cd959bae99ff4bed22bef2604f45241c09bbb8c8
-      NDK_VERSION: 27.2.12479018
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -45,6 +52,167 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          # Manual branch dispatches may save branch-scoped state for reruns.
+          cache-read-only: ${{ github.event_name != 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}
+
+      - name: Cache Robolectric Android runtime
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-4.14.1-android-all
+          restore-keys: |
+            robolectric-4.14.1-
+
+      - name: Browser compile and inert policy checks
+        working-directory: rivet-browser
+        run: |
+          ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin \
+            :app:compileDebugUnitTestKotlin :app:compileReleaseUnitTestKotlin \
+            :app:processDebugMainManifest :app:processReleaseMainManifest \
+            :app:packageDebugResources :app:packageReleaseResources --stacktrace
+          python3 -m unittest discover -s qa -p 'test_*.py'
+          python3 qa/verify-pair.py inert
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          # Manual branch dispatches may save branch-scoped state for reruns.
+          cache-read-only: ${{ github.event_name != 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}
+
+      - name: Cache Robolectric Android runtime
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-4.14.1-android-all
+          restore-keys: |
+            robolectric-4.14.1-
+
+      - name: Run unit test shard ${{ matrix.shard }}/4
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(python3 scripts/ci_test_shards.py --shard "${{ matrix.shard }}" --total 4)
+          echo "Shard ${{ matrix.shard }}/4: ${#tests[@]} test patterns"
+          args=(:app:testDebugUnitTest --stacktrace)
+          for pattern in "${tests[@]}"; do
+            args+=(--tests "$pattern")
+          done
+          ./gradlew "${args[@]}"
+
+      - name: Upload test results shard ${{ matrix.shard }}
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rivet-test-results-shard-${{ matrix.shard }}
+          path: |
+            app/build/test-results/testDebugUnitTest/*.xml
+            app/build/reports/tests/testDebugUnitTest
+
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          # Manual branch dispatches may save branch-scoped state for reruns.
+          cache-read-only: ${{ github.event_name != 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}
+
+      - name: Lint and prepare merged manifests and resources
+        run: >
+          ./gradlew lintDebug :terminal-emulator:testDebugUnitTest
+          :app:processReleaseMainManifest :app:mergeReleaseResources
+          :app:processDebugMainManifest :app:packageDebugResources :app:packageReleaseResources
+          --stacktrace
+
+      - name: Verify merged process boundaries and network policies without an APK
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          from runtime_manifest import ANDROID, verify_release_runtime_manifest
+          from verify_network_security import verify_release_network_exclusion
+
+          root = Path("app/build/intermediates")
+          for variant in ("debug", "release"):
+              name = variant.capitalize()
+              manifest = root / "merged_manifest" / variant / f"process{name}MainManifest" / "AndroidManifest.xml"
+              resources = root / "packaged_res" / variant / f"package{name}Resources"
+              policy = resources / "xml/network_security_config.xml"
+              xml = manifest.read_text()
+              verify_release_runtime_manifest(xml)
+              app = ET.fromstring(xml).find("application")
+              assert app.get(ANDROID + "networkSecurityConfig") == "@xml/network_security_config"
+              if variant == "release":
+                  paths = {p.relative_to(resources).as_posix() for p in resources.rglob("*") if p.is_file()}
+                  verify_release_network_exclusion(xml, paths, policy.read_text())
+              else:
+                  assert app.get(ANDROID + "usesCleartextTraffic") is None
+                  config = ET.parse(policy).getroot()
+                  assert [entry.tag for entry in config.iter()] == ["network-security-config", "base-config"]
+                  assert not config.attrib and config[0].attrib == {"cleartextTrafficPermitted": "true"}
+              print(f"{variant}: merged manifest and network XML passed")
+          PY
+
+      - name: Upload verification reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rivet-verify-reports
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/reports/prefix-efficiency.json
+
+  # Full rounds only: dispatch with checks_only=false. Push, PR and default
+  # dispatch rounds remain checks-only and never assemble, stage or upload an APK.
+  debug-apk:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.checks_only == 'false'
+    needs: [python-checks, browser-checks, unit-tests, checks]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name != 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}
 
       - name: Cache pinned llama.cpp JNI library
         id: llama-native-cache
@@ -99,88 +267,32 @@ jobs:
           echo "librivet_llama.so after strip: ${after} bytes (saved $((before - after)) bytes)"
           file "$SO"
 
-      - name: Unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
-
-      - name: Lint
-        run: ./gradlew lintDebug --stacktrace
-
-      # Kaiser’s checks-only round: no APK build, artifact checks, staging or upload.
       - name: Build debug APK
-        if: false
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: Build release merge outputs for isolation check
-        run: ./gradlew :app:processReleaseMainManifest :app:mergeReleaseResources --stacktrace
-
-      - name: Verify merged process boundaries and network policies without an APK
-        run: |
-          ./gradlew :app:processDebugMainManifest :app:packageDebugResources :app:packageReleaseResources --stacktrace
-          PYTHONPATH=scripts python3 - <<'PY'
-          from pathlib import Path
-          from xml.etree import ElementTree as ET
-          from runtime_manifest import ANDROID, verify_release_runtime_manifest
-          from verify_network_security import verify_release_network_exclusion
-
-          root = Path("app/build/intermediates")
-          for variant in ("debug", "release"):
-              name = variant.capitalize()
-              manifest = root / "merged_manifest" / variant / f"process{name}MainManifest" / "AndroidManifest.xml"
-              resources = root / "packaged_res" / variant / f"package{name}Resources"
-              policy = resources / "xml/network_security_config.xml"
-              xml = manifest.read_text()
-              verify_release_runtime_manifest(xml)
-              app = ET.fromstring(xml).find("application")
-              assert app.get(ANDROID + "networkSecurityConfig") == "@xml/network_security_config"
-              if variant == "release":
-                  paths = {p.relative_to(resources).as_posix() for p in resources.rglob("*") if p.is_file()}
-                  verify_release_network_exclusion(xml, paths, policy.read_text())
-              else:
-                  assert app.get(ANDROID + "usesCleartextTraffic") is None
-                  config = ET.parse(policy).getroot()
-                  assert [entry.tag for entry in config.iter()] == ["network-security-config", "base-config"]
-                  assert not config.attrib and config[0].attrib == {"cleartextTrafficPermitted": "true"}
-              print(f"{variant}: merged manifest and network XML passed")
-          PY
-
       - name: Verify debug mock-provider policy and release exclusion
-        if: false
         run: >
           python3 scripts/verify_network_security.py
           app/build/outputs/apk/debug/app-debug.apk
           app/build
 
       - name: Verify process service boundaries
-        if: false
         run: >
           python3 scripts/verify_runtime_manifest.py
           app/build/outputs/apk/debug/app-debug.apk
           app/build
 
       - name: Verify APK identity and signature
-        if: false
         run: >
           python3 scripts/verify_apk.py
           app/build/outputs/apk/debug/app-debug.apk
           debug.keystore android androiddebugkey
 
-      - name: Upload verification reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: rivet-verify-reports
-          path: |
-            app/build/test-results/testDebugUnitTest/*.xml
-            app/build/reports/lint-results-debug.*
-            app/build/reports/prefix-efficiency.json
-
       - name: Stage verified debug APK
-        if: false
         id: stage
         run: python3 scripts/stage_apk.py debug
 
       - name: Upload debug APK
-        if: false
         uses: actions/upload-artifact@v7
         with:
           name: rivet-debug-apk

@@ -189,7 +189,7 @@ class PluginCoordinatorTest {
         CodingSessions(app).setModelSelection(id, SessionModelSelection(config.id, config.model))
         open()
         assertTrue(chat.send("Do not transfer yet."))
-        withTimeout(12_000) { chat.uiState.first { !it.streaming } }
+        withTimeout(12_000) { chat.uiState.first { !it.streaming && it.error != null } }
         assertEquals(2, requests.size)
         assertNotNull(chat.uiState.value.error)
     }
@@ -201,7 +201,7 @@ class PluginCoordinatorTest {
         choose(config.copy(id = "other", model = "next", baseUrl = "https://other.example.invalid"))
         config = config.copy(baseUrl = "https://changed.example.invalid")
         assertTrue(chat.send("Do not redirect."))
-        withTimeout(12_000) { chat.uiState.first { !it.streaming } }
+        withTimeout(12_000) { chat.uiState.first { !it.streaming && it.error != null } }
         assertEquals(2, requests.size)
         assertNotNull(chat.uiState.value.error)
     }
@@ -276,7 +276,7 @@ class PluginCoordinatorTest {
         chat.pickSkill(chat.pickerSkills.value.single { it.name == "guide" })
         file.writeText(first.replace("First", "Another"))
         assertTrue(chat.send("/guide Review."))
-        val end = withTimeout(10_000) { chat.uiState.first { !it.streaming } }
+        val end = withTimeout(10_000) { chat.uiState.first { !it.streaming && it.error != null } }
         assertTrue(end.error.orEmpty().contains("Choose it again"))
         assertTrue(requests.isEmpty())
     }
@@ -292,7 +292,7 @@ class PluginCoordinatorTest {
         assertTrue(preferences.save(key, SkillUse.Manual))
         chat.refreshSkillCatalog()
         assertTrue(chat.send("/review-diff Review."))
-        val end = withTimeout(10_000) { chat.uiState.first { !it.streaming } }
+        val end = withTimeout(10_000) { chat.uiState.first { !it.streaming && it.error != null } }
         assertTrue(end.error.orEmpty().contains("Choose it again"))
         assertTrue(requests.isEmpty())
     }

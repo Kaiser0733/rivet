@@ -34,8 +34,14 @@ class CiNativeCacheTest(unittest.TestCase):
         self.workflow = WORKFLOW.read_text()
         self.steps = _steps(self.workflow)
 
+    def _cache_step(self):
+        matches = [step for step in self.steps
+                   if 'uses: actions/cache@v6' in step and f'path: {SO}' in step]
+        self.assertEqual(1, len(matches), 'expected one llama.cpp JNI cache step')
+        return matches[0]
+
     def test_cache_step_restores_pinned_binary_with_input_key(self):
-        cache = _step(self.steps, 'uses: actions/cache@v6')
+        cache = self._cache_step()
         self.assertIn(f'path: {SO}', cache)
         key = re.search(r'^\s+key:\s*(.+)$', cache, re.MULTILINE)
         self.assertIsNotNone(key)
@@ -48,7 +54,7 @@ class CiNativeCacheTest(unittest.TestCase):
         self.assertNotIn('restore-keys', cache)
 
     def test_build_skips_on_cache_hit_and_verifies_restored_binary(self):
-        cache = _step(self.steps, 'uses: actions/cache@v6')
+        cache = self._cache_step()
         ids = re.search(r'^\s+id:\s*(\S+)\s*$', cache, re.MULTILINE)
         self.assertIsNotNone(ids, 'cache step needs an id for cache-hit gating')
         hit = f'steps.{ids.group(1)}.outputs.cache-hit'

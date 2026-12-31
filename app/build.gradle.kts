@@ -103,6 +103,9 @@ android {
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     maxHeapSize = "1400m"
     forkEvery = 80
+    // CI may cache compilation, but every test must execute on every run.
+    outputs.cacheIf { false }
+    outputs.upToDateWhen { false }
 }
 
 tasks.named("preBuild").configure {
