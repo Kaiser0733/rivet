@@ -133,7 +133,7 @@ class RunSpendFooterUiTest {
             } }
             expect("Cache 96%")
             val pending = runBlocking { checkNotNull(store.beginCacheAttempt(id)) }
-            expect("Cache 96%", false)
+            expect("Cache 96%")
             runBlocking { store.finishCacheAttempt(pending, 1, 200, CacheObservation(CacheOutcome.Missing)) }
             receipt(id, 100, 96)
             expect("Cache 96%", false)
