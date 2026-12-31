@@ -20,6 +20,7 @@ import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.ProviderConfig
 import com.kaiser.rivet.provider.RequestPurpose
+import com.kaiser.rivet.provider.retryProviderRequest
 import com.kaiser.rivet.provider.nativePlan
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.manualContextWindowForModel
@@ -506,9 +507,11 @@ internal class ContextPreparation(
         if (ContextBudget.estimateRequestTokens(summarization) >= allowed) {
             throw IllegalStateException("context_headroom_unavailable")
         }
-        val response = client.streamAgent(summarization) { delta ->
-            streamedBytes += delta.toByteArray(Charsets.UTF_8).size
-            if (streamedBytes > TaskCheckpoint.REPLY_BYTES) throw IllegalStateException("context_summary_limit")
+        val response = retryProviderRequest(config, summarization) {
+            client.streamAgent(summarization) { delta ->
+                streamedBytes += delta.toByteArray(Charsets.UTF_8).size
+                if (streamedBytes > TaskCheckpoint.REPLY_BYTES) throw IllegalStateException("context_summary_limit")
+            }
         }
         try {
             store?.recordUsage(id, "compaction-$turnId", config.id, config.model, response.usage,

@@ -128,6 +128,10 @@ internal class SessionRun(initial: ChatUiState = ChatUiState()) {
     var unhosted = false
     var pauseRequested = false
     var pauseReason = RunPauseReason.User
+    // A provider wait is the one place a model change can interrupt and restart the same turn.
+    var waitingForRetry = false
+    var modelSwitchRetry: SessionModelSelection? = null
+    var retryRouteOverride: SessionModelSelection? = null
     var pauseAction: ((RunPauseReason) -> Unit)? = null
     var spendRunId: String? = null
     var ledger: RunSpendLedger? = null

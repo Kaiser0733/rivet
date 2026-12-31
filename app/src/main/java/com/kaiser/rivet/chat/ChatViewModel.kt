@@ -172,6 +172,13 @@ import com.kaiser.rivet.provider.ProviderClient
 import com.kaiser.rivet.provider.metered
 import com.kaiser.rivet.provider.inActionScope
 import com.kaiser.rivet.provider.ProviderError
+import com.kaiser.rivet.provider.RateWaitObserver
+import com.kaiser.rivet.provider.allowBackground
+import com.kaiser.rivet.provider.awaitRetry
+import com.kaiser.rivet.provider.isRateWaitLabel
+import com.kaiser.rivet.provider.providerTraffic
+import com.kaiser.rivet.provider.rateWaitText
+import com.kaiser.rivet.provider.recordFailure
 import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.ReasoningLevel
 import com.kaiser.rivet.provider.reasoningProvider
@@ -2220,6 +2227,7 @@ class ChatViewModel internal constructor(
     private suspend fun SessionRun.expandArchiveQueries(client: ProviderClient, config: ProviderConfig, prompt: String,
                                              id: String, turnId: String): List<String> {
         val baseline = ArchiveRecall.fallbackQueries(prompt)
+        if (!providerTraffic.allowBackground(config)) return baseline
         val request = AgentRequest(config.model, listOf(AgentMessage.user(prompt.take(1024))),
             "Write up to four alternate search phrases for that question. Use words that might appear in " +
                 "the original conversation. Keep distinct facts in separate phrases. One phrase per line. " +
@@ -3455,11 +3463,14 @@ class ChatViewModel internal constructor(
         val current = value
         val sessionId = current.currentSessionId
         val wasInterrupted = current.interruptedTurn
+        val routeOverride = retryRouteOverride
+        retryRouteOverride = null
         if (!retryingInterrupted) owner.oversizedBrowserShot = null
         val revision = goalChain?.revision ?: goalCommandRevision
         var nextRound: (() -> Unit)? = null
         inGoalRound = goalChain != null
         owner.unhosted = false
+        owner.waitingForRetry = false
         owner.update { it.copy(streaming = true, turnStartedAt = SystemClock.elapsedRealtime(),
             turnStartedWallClock = System.currentTimeMillis(),
             streamingText = "", streamingReasoning = "",
@@ -3468,6 +3479,16 @@ class ChatViewModel internal constructor(
             alarmRecovery = null,
             interruptedTurn = false) }
         launchRun(afterFinish = {
+            val switchedTo = modelSwitchRetry
+            modelSwitchRetry = null
+            if (switchedTo != null && !userCancelled && alarm == null && goalChain == null &&
+                value.currentSessionId == sessionId) {
+                val prompt = activeMessages.retryPrompt()?.text?.trim().orEmpty()
+                if (prompt.isNotEmpty()) {
+                    retryRouteOverride = switchedTo
+                    startTurn(prompt, retryingInterrupted = true)
+                }
+            }
             if (alarm != null && !alarm.probe) withContext(NonCancellable) {
                 turnSupport("next alarm promotion") { modelAlarms?.promoteSuccessor(alarm) }
             }
@@ -3498,10 +3519,15 @@ class ChatViewModel internal constructor(
             val runAdmitted: suspend () -> Unit = admit@{
                 val acceptedScope = acceptedUser ?: if (retryingInterrupted)
                     activeMessages.retryPrompt() else null
-                val existingPin = alarm?.permit?.route ?: acceptedScope?.composerRoute ?: goalChain?.route
-                val selectedAtStart = current.modelSelection
-                val locked = if (existingPin != null || acceptedScope?.composerProjectScope == null) existingPin else
-                    if (retryingInterrupted) null else providerSource.captureComposerRoute(selectedAtStart)
+                val existingPin = if (routeOverride != null) null else
+                    alarm?.permit?.route ?: acceptedScope?.composerRoute ?: goalChain?.route
+                val selectedAtStart = routeOverride ?: current.modelSelection
+                val locked = when {
+                    routeOverride != null -> providerSource.captureComposerRoute(routeOverride)
+                    existingPin != null || acceptedScope?.composerProjectScope == null -> existingPin
+                    retryingInterrupted -> null
+                    else -> providerSource.captureComposerRoute(selectedAtStart)
+                }
                 if ((retryingInterrupted || acceptedScope?.composerProjectScope != null) && locked == null) {
                     failBeforeStart("Rivet couldn't confirm this message's model. Pick a model and send it again.", wasInterrupted)
                     return@admit
@@ -3840,8 +3866,9 @@ class ChatViewModel internal constructor(
                 val resources = taskResources(sessionId.takeUnless { chatOnly || lostProject }, selectedWorkspace,
                     admittedProvider, plugin, snapshot.config, access)
                 val restored = resources.restoreOutcome(activeMessages) { origin ->
-                    sessionId != null && alarm == null && !retryingInterrupted && goalChain == null &&
-                        !starterOpening && acceptedUser?.isHumanUserTurn == true &&
+                    sessionId != null && alarm == null && (!retryingInterrupted || routeOverride != null) &&
+                        goalChain == null && !starterOpening &&
+                        (acceptedUser?.isHumanUserTurn == true || routeOverride != null) &&
                         owner.maySwitchModel(sessionId, selectedAtStart, origin, admittedProvider)
                 }
                 if (restored is TaskResources.Restore.Blocked) {
@@ -4489,7 +4516,14 @@ class ChatViewModel internal constructor(
                         allowRequestRetry = alarm == null,
                         retryPreDispatchNetwork = alarm != null,
                         retryEmptyResponse = !snapshot.config.nativePlan,
-                        waitBeforeRetry = retryWait::waitBeforeRetry,
+                        waitBeforeRetry = { error, delayMs ->
+                            if (error is ProviderError.RateLimited || error is ProviderError.ResourceExhausted ||
+                                error is ProviderError.Server) {
+                                providerTraffic.awaitRetry(snapshot.config, error, delayMs)
+                            } else {
+                                retryWait.waitBeforeRetry(error, delayMs)
+                            }
+                        },
                         secretValues = redactions,
                         advisoryRepeatReminders = choice.mode == UserPromptMode.Defaults,
                         requestModel = request@{ messages, _, onText ->
@@ -4539,6 +4573,7 @@ class ChatViewModel internal constructor(
                             )
                             val response = try {
                                 try { stream(request) } catch (e: ProviderError) {
+                                    providerTraffic.recordFailure(snapshot.config, request, e)
                                     // Responses never put stored reasoning on the wire.
                                     if (alarm != null || snapshot.config.type == ProviderType.ChatGptPlan || !request.replayReasoning ||
                                         request.messages.none { it.reasoning != null || it.replayState() != null } ||
@@ -4988,7 +5023,21 @@ class ChatViewModel internal constructor(
                 executeCoordinator()
             }
             try {
-                runAdmitted()
+                withContext(RateWaitObserver { error, remaining ->
+                    if (error == null) {
+                        owner.waitingForRetry = false
+                        if (runRegistry.isActive(owner) && owner.value.streaming && !userCancelled &&
+                            isRateWaitLabel(owner.value.activity)) {
+                            owner.update { it.copy(activity = "Working on it…") }
+                        }
+                    } else {
+                        owner.waitingForRetry = true
+                        if (runRegistry.isActive(owner) && owner.value.streaming && !userCancelled) {
+                            val label = rateWaitText(error, remaining)
+                            owner.update { if (it.activity == label) it else it.copy(activity = label) }
+                        }
+                    }
+                }) { runAdmitted() }
             } catch (e: CancellationException) {
                 if (!owner.unhosted && wasInterrupted && runRegistry.isActive(owner)) {
                     if (userCancelled) {
@@ -5119,6 +5168,7 @@ class ChatViewModel internal constructor(
                     snapshot.config.id != admitted.config.id || snapshot.config.type != admitted.config.type ||
                     snapshot.config.baseUrl != admitted.config.baseUrl || snapshot.config.headers != admitted.config.headers ||
                     snapshot.config.model != admitted.config.model) return@launch
+                if (!providerTraffic.allowBackground(snapshot.config)) return@launch
                 val clean = requestTitle(store, sessionId, turnId, snapshot, firstUser, answer, scopeIsLive, record)
                 withContext(NonCancellable) {
                     if (clean != null) {
@@ -5784,12 +5834,17 @@ class ChatViewModel internal constructor(
     internal fun setSessionModel(id: String?, selection: SessionModelSelection) {
         val owner = selectedState
         if (owner.value.currentSessionId != id || !owner.value.ready) return
+        val previous = owner.value.modelSelection
         modelEdit++
-        if (id != null && owner.value.modelSelection != selection) {
+        if (id != null && previous != selection) {
             commandShells.forget(id)
             disableModelAlarm(id)
         }
         owner.update { it.copy(modelSelection = selection, attachmentRefusal = null) }
+        if (id != null && previous != selection && owner.waitingForRetry && owner.value.streaming) {
+            owner.modelSwitchRetry = selection
+            owner.job?.cancel()
+        }
         if (id == null) return
         val prior = modelWrite
         modelWrite = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {

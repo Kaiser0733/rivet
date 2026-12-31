@@ -46,6 +46,7 @@ internal object ConversationTitle {
             "Use the user's goal or topic. Use 2 to 6 words. No quotes. No markdown. No trailing punctuation.",
         reasoning = ReasoningLevel.Default,
         tools = emptyList(),
+        purpose = com.kaiser.rivet.provider.RequestPurpose.Title,
     )
 
     fun sanitize(output: String): String? {

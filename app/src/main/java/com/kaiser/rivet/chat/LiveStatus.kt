@@ -2,6 +2,7 @@ package com.kaiser.rivet.chat
 
 import com.kaiser.rivet.agent.AgentToolLifecycle
 import com.kaiser.rivet.agent.AgentToolLifecycleStage
+import com.kaiser.rivet.provider.isRateWaitLabel
 
 // Wording and seconds formatting for the live turn status. Kept free of Compose and
 // Android types so the rules can be checked without building the UI.
@@ -42,6 +43,8 @@ internal fun liveStatusLabel(activity: String?, toolRunning: Boolean,
                              writing: Boolean, waitingForApproval: Boolean): String = when {
     waitingForApproval -> "Waiting for approval"
     activity == "Stopping…" -> "Stopping"
+    // A provider wait has its own countdown; it must never read as a stalled thought.
+    isRateWaitLabel(activity) -> activity!!
     // While a tool runs the activity text already names what it is doing.
     toolRunning -> activity?.trim()?.trimEnd('…', '.')?.trim()?.ifBlank { null } ?: "Working"
     writing -> "Writing"
