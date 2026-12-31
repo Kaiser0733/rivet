@@ -35,7 +35,6 @@ class TestClass:
     name: str
     method_count: int
     methods: tuple[str, ...]
-    source_bytes: int
 
 
 def _blank_non_code(text: str) -> str:
@@ -205,7 +204,6 @@ def discover_test_classes(test_root: Path = TEST_ROOT) -> dict[str, TestClass]:
                         name=f"{package.group(1)}.{match.group(1)}",
                         method_count=annotation_count,
                         methods=methods if needed else (),
-                        source_bytes=close_index - index,
                     )
                 index = close_index + 1
                 continue
