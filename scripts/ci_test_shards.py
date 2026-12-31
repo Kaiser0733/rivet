@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 import re
 import sys
@@ -165,6 +166,7 @@ def _matching_brace(clean: str, open_index: int) -> int:
     raise ValueError("unbalanced class braces")
 
 
+@lru_cache(maxsize=None)
 def discover_test_classes(test_root: Path = TEST_ROOT) -> dict[str, TestClass]:
     classes: dict[str, TestClass] = {}
     for source in sorted(test_root.rglob("*.kt")):

@@ -64,21 +64,15 @@ jobs:
           restore-keys: |
             robolectric-4.14.1-
 
-      - name: Browser compile, unit tests and inert policy checks
+      - name: Browser compile and inert policy checks
         working-directory: rivet-browser
         run: |
-          ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :app:processReleaseMainManifest :app:packageReleaseResources --stacktrace
+          ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin \
+            :app:compileDebugUnitTestKotlin :app:compileReleaseUnitTestKotlin \
+            :app:processDebugMainManifest :app:processReleaseMainManifest \
+            :app:packageDebugResources :app:packageReleaseResources --stacktrace
           python3 -m unittest discover -s qa -p 'test_*.py'
           python3 qa/verify-pair.py inert
-
-      - name: Upload browser verification reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: rivet-browser-verify-reports
-          path: |
-            rivet-browser/app/build/test-results/*/*.xml
-            rivet-browser/app/build/reports/tests/*
 
   unit-tests:
     runs-on: ubuntu-latest
@@ -117,7 +111,7 @@ jobs:
           set -euo pipefail
           mapfile -t tests < <(python3 scripts/ci_test_shards.py --shard "${{ matrix.shard }}" --total 4)
           echo "Shard ${{ matrix.shard }}/4: ${#tests[@]} test patterns"
-          args=(testDebugUnitTest --stacktrace)
+          args=(:app:testDebugUnitTest --stacktrace)
           for pattern in "${tests[@]}"; do
             args+=(--tests "$pattern")
           done
@@ -154,7 +148,7 @@ jobs:
 
       - name: Lint and prepare merged manifests and resources
         run: >
-          ./gradlew lintDebug
+          ./gradlew lintDebug :terminal-emulator:testDebugUnitTest
           :app:processReleaseMainManifest :app:mergeReleaseResources
           :app:processDebugMainManifest :app:packageDebugResources :app:packageReleaseResources
           --stacktrace

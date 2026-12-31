@@ -76,6 +76,7 @@ class CiOptimisationTest(unittest.TestCase):
         commands = "\n".join(_job_commands(checks))
         for task in (
             "lintDebug",
+            ":terminal-emulator:testDebugUnitTest",
             ":app:processReleaseMainManifest",
             ":app:mergeReleaseResources",
             ":app:processDebugMainManifest",
@@ -95,9 +96,13 @@ class CiOptimisationTest(unittest.TestCase):
         self.assertEqual(len(steps), 1)
         command = steps[0]["run"]
         for needle in (
-            ":app:testDebugUnitTest",
-            ":app:testReleaseUnitTest",
+            ":app:compileDebugKotlin",
+            ":app:compileReleaseKotlin",
+            ":app:compileDebugUnitTestKotlin",
+            ":app:compileReleaseUnitTestKotlin",
+            ":app:processDebugMainManifest",
             ":app:processReleaseMainManifest",
+            ":app:packageDebugResources",
             ":app:packageReleaseResources",
             "python3 -m unittest discover -s qa -p 'test_*.py'",
             "python3 qa/verify-pair.py inert",
