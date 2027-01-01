@@ -39,6 +39,7 @@ internal class FirefoxRelayRunner(
     private val link: FirefoxRelayLink,
     private val projectKey: String,
     private val saveShot: (suspend (String, ByteArray) -> String)? = null,
+    private val pacer: FirefoxRelayPacer = FirefoxRelayPacer(),
 ) {
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
@@ -78,6 +79,11 @@ internal class FirefoxRelayRunner(
     private fun parseArgs(call: AgentToolCall): JsonObject =
         runCatching { json.parseToJsonElement(call.arguments.ifBlank { "{}" }).jsonObject }
             .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
+
+    private suspend fun rejectCaptchaPage() {
+        val url = cachedPageInfo()?.first ?: runCatching { currentPageInfo().first }.getOrNull()
+        if (BrowserSearchPolicy.isCaptchaUrl(url)) throw BrowserSearchPolicy.captchaFailure(url)
+    }
 
     private fun readOnly(call: AgentToolCall, replay: ActionReplay = ActionReplay.ReadOnly,
                          action: suspend () -> AgentToolResult) =
@@ -158,6 +164,7 @@ internal class FirefoxRelayRunner(
             throw BrowserFailure("browser_invalid_url", "browser_open needs a valid URL or search words.")
         }
         return readOnly(call, ActionReplay.SingleAttempt) {
+            pacer.beforeAction()
             markActionDispatched()
             var opened = callLink("open", org.json.JSONObject()
                 .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000), 35_000)
@@ -450,6 +457,7 @@ internal class FirefoxRelayRunner(
         } else if (selector == null && text == null) {
             throw BrowserFailure("invalid_arguments", "browser_click needs a selector or visible text.")
         }
+        rejectCaptchaPage()
         val target = inspectControl(selector, text, x, y)
         if (!target.optBoolean("found")) {
             return failedTool(call, "browser_target",
@@ -468,8 +476,10 @@ internal class FirefoxRelayRunner(
             replay = ActionReplay.SingleAttempt,
             validateTarget = { controlMatches(signature, selector, text, x, y) }) {
             safe(call) {
+                rejectCaptchaPage()
                 val before = cachedPageInfo() ?: currentPageInfo()
                 val (beforeUrl, beforeTitle) = before
+                pacer.beforeAction()
                 markActionDispatched()
                 val raw = runScript(BrowserDomScripts.act(selector, text, x, y, signature))
                 val acted = runCatching { org.json.JSONObject(raw) }.getOrNull()
@@ -497,8 +507,10 @@ internal class FirefoxRelayRunner(
         return PreparedAgentTool(call, null, effect = AgentToolEffect.ReadOnly,
             replay = ActionReplay.SingleAttempt) {
             safe(call) {
+                rejectCaptchaPage()
                 val before = cachedPageInfo() ?: currentPageInfo()
                 val (beforeUrl, beforeTitle) = before
+                pacer.beforeAction()
                 markActionDispatched()
                 val clean = runScript(BrowserFieldResolver.script(field, text, includeSelector = true))
                 val error = runCatching { org.json.JSONObject(clean).optString("error") }.getOrNull()
@@ -530,6 +542,7 @@ internal class FirefoxRelayRunner(
         }
         val hold = args.int("hold_ms") ?: 50
         if (hold !in 0..2_000) throw BrowserFailure("invalid_arguments", "hold_ms must be 0..2000.")
+        rejectCaptchaPage()
         val target = if (selector != null) inspectControl(selector, null, null, null) else null
         if (target?.optBoolean("sensitive") == true) {
             return failedTool(call, "browser_sensitive_field",
@@ -542,8 +555,10 @@ internal class FirefoxRelayRunner(
             effect = if (approval != null) AgentToolEffect.BrowserAction else AgentToolEffect.ReadOnly,
             replay = ActionReplay.SingleAttempt) {
             safe(call) {
+                rejectCaptchaPage()
                 val before = cachedPageInfo() ?: currentPageInfo()
                 val (beforeUrl, beforeTitle) = before
+                pacer.beforeAction()
                 markActionDispatched()
                 callLink("key", org.json.JSONObject()
                     .put("key_code", spec.keyCode).put("meta_state", spec.metaState)
@@ -568,8 +583,10 @@ internal class FirefoxRelayRunner(
         if (direction.lowercase() !in setOf("up", "down")) throw BrowserFailure("invalid_arguments", "direction must be up or down.")
         if (amount !in 1..5) throw BrowserFailure("invalid_arguments", "amount must be 1..5.")
         return readOnly(call, ActionReplay.SingleAttempt) {
+            rejectCaptchaPage()
             val before = cachedPageInfo() ?: currentPageInfo()
             val (beforeUrl, beforeTitle) = before
+            pacer.beforeAction()
             markActionDispatched()
             val raw = runScript(BrowserDomScripts.scroll(direction, amount))
             val after = currentPageInfo()
@@ -582,8 +599,10 @@ internal class FirefoxRelayRunner(
     }
 
     private suspend fun back(call: AgentToolCall): AgentToolResult {
+        rejectCaptchaPage()
         val before = cachedPageInfo() ?: currentPageInfo()
         val (beforeUrl, beforeTitle) = before
+        pacer.beforeAction()
         markActionDispatched()
         val body = callLink("back", org.json.JSONObject(), 20_000)
         return valueResult(call, buildJsonObject {
@@ -601,8 +620,10 @@ internal class FirefoxRelayRunner(
             throw BrowserFailure("invalid_arguments", "browser_swipe coordinates are 0..1000.")
         }
         return readOnly(call, ActionReplay.SingleAttempt) {
+            rejectCaptchaPage()
             val before = cachedPageInfo() ?: currentPageInfo()
             val (beforeUrl, beforeTitle) = before
+            pacer.beforeAction()
             markActionDispatched()
             callLink("swipe", org.json.JSONObject()
                 .put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2))
@@ -625,6 +646,8 @@ internal class FirefoxRelayRunner(
         val timeout = args.int("timeout_ms") ?: 2_000
         if (timeout !in 100..5_000) throw BrowserFailure("invalid_arguments", "timeout_ms must be 100..5000.")
         val expected = args.str("expected_origin").takeIf { it.isNotBlank() }
+        rejectCaptchaPage()
+        pacer.beforeAction()
         val wrapped = BrowserEvalPolicy.wrapScript(expression)
         val result = runScript(wrapped, timeout.toLong() + 12_000, mainWorld = true)
         val payload = runCatching { org.json.JSONObject(result) }.getOrElse {
@@ -900,6 +923,8 @@ internal class FirefoxRelayRunner(
             effect = if (clear) AgentToolEffect.BrowserAction else AgentToolEffect.ReadOnly,
             replay = ActionReplay.SingleAttempt) {
             safe(call) {
+                rejectCaptchaPage()
+                pacer.beforeAction()
                 markActionDispatched()
                 val body = callLink("reset", org.json.JSONObject()
                     .put("reopen", reopen).put("clear_storage", clear), 30_000)

@@ -101,6 +101,7 @@ internal object BrowserDomScripts {
                 if (refs.length >= 150) break;
             }
             const out = {url:location.href, title:document.title, html:clone.outerHTML, refs:refs,
+                content_type: document.contentType || '',
                 w:window.innerWidth || 0, h:window.innerHeight || 0,
                 dpr: window.devicePixelRatio || 1, hidden: !!document.hidden,
                 visibility_state: document.visibilityState || ''};

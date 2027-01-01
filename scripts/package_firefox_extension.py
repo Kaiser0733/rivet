@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Package firefox-extension/ into a deterministic .xpi for the kit ZIP."""
 import argparse
-import time
+import json
 import zipfile
 from pathlib import Path
 
@@ -27,7 +27,8 @@ def package(output: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("output", nargs="?", default=str(ROOT / "rivet-firefox-relay-1.0.1.xpi"))
+    version = json.loads((SOURCE / "manifest.json").read_text())["version"]
+    parser.add_argument("output", nargs="?", default=str(ROOT / f"rivet-firefox-relay-{version}.xpi"))
     args = parser.parse_args()
     print(package(Path(args.output)))
 

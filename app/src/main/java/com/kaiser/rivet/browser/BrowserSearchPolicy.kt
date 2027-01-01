@@ -79,7 +79,7 @@ internal object BrowserSearchPolicy {
         val hint = if (query != null) " Search \"$query\" on DuckDuckGo instead." else ""
         return BrowserFailure("browser_captcha",
             "$host showed its unusual-traffic captcha (/sorry) instead of the page.$hint " +
-                "Do not retry the same Google URL; solve the captcha in the visual browser or use another source.")
+                "Do not solve or loop on the captcha; open the page in Firefox and complete it yourself, or use another source.")
     }
 
     private fun parse(raw: String?): URI? =
