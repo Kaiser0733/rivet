@@ -214,11 +214,23 @@ class VisionSerializationTest {
         assertEquals("image/jpeg", result.imageMime)
     }
 
-    @Test fun onlyTheTrailingToolMessageHydratesImages() {
+    @Test fun everyDurableScreenshotHydratesInItsOriginalRow() {
         val old = toolMessage()
         val older = modelMessages(listOf(old, AgentMessage.user("next")))
         assertTrue(ProviderVisionAttachments.trailingImageResults(older).isEmpty())
         assertEquals(1, ProviderVisionAttachments.trailingImageResults(modelMessages(listOf(old))).size)
+        val (prepared, images) = ProviderVisionAttachments.prepare(older, VisionSupport.Supported) {
+            EncodedImage("image/jpeg", "QUJD")
+        }
+        assertEquals(setOf("call-1"), images.keys)
+        assertEquals(prepared, ProviderVisionAttachments.prepare(older, VisionSupport.Supported) {
+            EncodedImage("image/jpeg", "QUJD")
+        }.first)
+        val openAi = openAiMessages(prepared.first(), images)
+        assertTrue(openAi.any { "image/jpeg;base64,QUJD" in it.toString() })
+        assertEquals(prepared, ProviderVisionAttachments.prepare(older + AgentMessage.assistant("seen") +
+            AgentMessage.user("continue"), VisionSupport.Supported) { EncodedImage("image/jpeg", "QUJD") }
+            .first.take(prepared.size))
     }
 
     @Test fun pruningAnOldToolResultDropsItsImageReference() {
@@ -244,13 +256,15 @@ class VisionSerializationTest {
         assertNull(prunedResult.imageMime)
     }
 
-    @Test fun contextBudgetCountsOnlyTheTrailingImage() {
+    @Test fun contextBudgetCountsEveryDurableImage() {
         val imageRequest = agentRequest(listOf(toolMessage()))
-        val textRequest = agentRequest(listOf(toolMessage(path = null)))
+        val olderRequest = agentRequest(listOf(toolMessage(), AgentMessage.user("next")))
+        val textRequest = agentRequest(listOf(toolMessage(path = null), AgentMessage.user("next")))
         assertEquals(1, ContextBudget.attachedImageCount(imageRequest.messages))
+        assertEquals(1, ContextBudget.attachedImageCount(olderRequest.messages))
         assertEquals(0, ContextBudget.attachedImageCount(textRequest.messages))
         assertTrue(
-            ContextBudget.estimateRequestTokens(imageRequest) -
+            ContextBudget.estimateRequestTokens(olderRequest) -
                 ContextBudget.estimateRequestTokens(textRequest) >= 1_024L,
         )
     }

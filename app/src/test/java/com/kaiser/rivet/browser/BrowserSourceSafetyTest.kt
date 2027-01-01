@@ -206,13 +206,28 @@ class BrowserSourceSafetyTest {
         assertTrue(policy.contains("fun normalize(raw: String)"))
     }
 
-    @Test fun browserDataClearsOnlyTheCurrentProject() {
+    @Test fun browserDataClearsOnlyTheCurrentProjectAndKeepsTranscriptShots() {
         val session = source("BrowserSession.kt")
         val clear = session.substringAfter("fun clearBrowserData()").substringBefore("fun afterInteraction()")
         assertTrue(clear.contains("snapshots.clear()"))
-        assertTrue(clear.contains("shotStore.directory.deleteRecursively()"))
+        assertFalse(clear.contains("shotStore"))
         assertFalse(clear.contains("File(app.filesDir, \"browser-snapshots\").deleteRecursively()"))
         assertFalse(clear.contains("File(app.filesDir, \"browser-shots\").deleteRecursively()"))
         assertTrue(session.contains("fun bindProject(key: String)"))
+        val end = session.substringAfter("fun endSession()").substringBefore("fun clearNotice()")
+        assertFalse(end.contains("shotStore.cleanSession()"))
+        assertTrue(end.contains("CookieManager.getInstance().flush()"))
+    }
+
+    @Test fun browserUsesCleanUaFingerprintAndPersistentCookies() {
+        val session = source("BrowserSession.kt")
+        assertTrue(session.contains("BrowserFingerprint.visualUserAgent(app, desktop)"))
+        assertTrue(session.contains("WebViewCompat.addDocumentStartJavaScript(view, fingerprint"))
+        assertTrue(session.contains("CookieManager.getInstance().setAcceptCookie(true)"))
+        assertTrue(session.contains("setAcceptThirdPartyCookies(view, !_state.value.blockThirdParty)"))
+        assertTrue(session.contains("prefs.getBoolean(\"block_third_party\", false)"))
+        assertTrue(session.contains("setWebContentsDebuggingEnabled(false)"))
+        assertTrue(session.contains("domStorageEnabled = true"))
+        assertTrue(session.contains("databaseEnabled = true"))
     }
 }
