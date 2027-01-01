@@ -25,7 +25,7 @@ internal data class ChatCacheDisplay(
     val lastTurnPercent: Int? = null,
 )
 
-internal data class TurnCacheAudit(
+data class TurnCacheAudit(
     val turnId: String,
     val requests: Int,
     val inputTokens: Long? = null,

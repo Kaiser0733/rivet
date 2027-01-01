@@ -1490,7 +1490,7 @@ internal class CodingSessions(
             latestIsCompaction = latest.third?.startsWith("compaction-") == true,
             latestIsTitle = latest.third?.startsWith("title-") == true,
             plan = runCatching { planUsage(db, sessionId) }.getOrNull(),
-            turns = turnCacheAudits(db, sessionId),
+            turns = db.turnCacheAudits(sessionId),
         )
     }
 
