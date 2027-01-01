@@ -28,7 +28,8 @@ internal class GeckoBrowserDelegates(
     private val browser: ManualBrowser,
     private val downloads: HumanDownloads,
     private val current: () -> Boolean,
-    private val screen: () -> BrowserChrome?
+    private val screen: () -> BrowserChrome?,
+    private val afterLoad: () -> Unit = {},
 ) : NavigationDelegate, GeckoSession.ProgressDelegate, GeckoSession.ContentDelegate,
     PromptDelegate, PermissionDelegate, MediaSession.Delegate {
 
@@ -136,6 +137,7 @@ internal class GeckoBrowserDelegates(
         if (!driving) return
         document.stop(success)
         if (!document.pending) main.removeCallbacks(timeout)
+        if (success) afterLoad()
     }
 
     override fun onLoadError(

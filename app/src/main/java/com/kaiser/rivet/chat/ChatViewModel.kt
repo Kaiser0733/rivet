@@ -468,6 +468,9 @@ class ChatViewModel internal constructor(
     internal fun cacheReading(id: String?) =
         id?.let { sessions?.cacheReading(it) } ?: flowOf(null)
 
+    internal fun cacheDisplay(id: String?) =
+        id?.let { sessions?.cacheDisplay(it) } ?: flowOf(com.kaiser.rivet.storage.ChatCacheDisplay(null))
+
     internal fun chatUsage(id: String?) =
         id?.let { sessions?.chatUsage(it) } ?: flowOf(null)
 

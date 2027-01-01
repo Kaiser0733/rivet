@@ -97,6 +97,7 @@ data class SessionUsage(
     val titleRequests: Int = 0,
     val latestIsTitle: Boolean = false,
     val plan: PlanUsage? = null,
+    val turns: List<TurnCacheAudit> = emptyList(),
 )
 
 data class ContextEstimate(val tokens: Long?, val source: String)
@@ -559,6 +560,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
             db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
             db.delete("metadata", "key=?", arrayOf(coverageKey(id)))
+            db.delete("metadata", "key=?", arrayOf(prefixAuditKey(id)))
             startCoverage(db, id)
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
@@ -790,6 +792,7 @@ internal class CodingSessions(
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
             db.delete("metadata", "key=?", arrayOf("plan-posts-$id"))
             db.delete("metadata", "key=?", arrayOf(coverageKey(id)))
+            db.delete("metadata", "key=?", arrayOf(prefixAuditKey(id)))
             db.delete("metadata", "key=?", arrayOf(movedKey(id)))
             db.delete("metadata", "key=?", arrayOf("picker-route/$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("return-access/$id/%"))
@@ -1205,6 +1208,13 @@ internal class CodingSessions(
                             reasoning: ReasoningLevel) = recordUsageRow(sessionId, turnId, providerId, model,
         usage, requestMessages, system, tools, endpoint, providerType, reasoning, keepAnchor = false)
 
+    private fun isConversationTurn(turnId: String): Boolean =
+        !turnId.startsWith("title-") && !turnId.startsWith("worker-") &&
+            !turnId.startsWith("archive-") && !turnId.startsWith("compaction-") &&
+            !turnId.startsWith("lessons-consolidation-")
+
+    private fun prefixAuditKey(id: String) = "prefix-audit-$id"
+
     private suspend fun recordUsageRow(sessionId: String, turnId: String, providerId: String, model: String,
                             usage: AgentUsage?, requestMessages: List<AgentMessage>,
                             system: String, tools: List<AgentToolDefinition>,
@@ -1216,6 +1226,18 @@ internal class CodingSessions(
                 it.getInt(0)
             }
             val contextInput = usage?.let { if (providerType == null) it.inputTokens else it.contextInputTokens(providerType) }
+            val cacheRead = usage?.cacheReadTokens
+            val uncached = if (contextInput != null && cacheRead != null && cacheRead in 0..contextInput) {
+                contextInput - cacheRead
+            } else null
+            val audit = if (isConversationTurn(turnId)) {
+                val key = prefixAuditKey(sessionId)
+                val previous = PrefixAudit.decode(meta(db, key))
+                val (result, state) = PrefixAudit.evaluate(previous, providerId, model, requestMessages,
+                    system, tools, endpoint, reasoning)
+                putMeta(db, key, PrefixAudit.encode(state))
+                result
+            } else null
             db.insertOrThrow("usage", null, ContentValues().apply {
                 put("session_id", sessionId); put("turn_id", turnId)
                 put("provider_id", providerId); put("model", model)
@@ -1228,6 +1250,10 @@ internal class CodingSessions(
                 put("recorded_cache_input", usage?.recordedCacheInput(providerType) ?: -1L)
                 put("reasoning_tokens", usage?.reasoningTokens)
                 put("total_tokens", usage?.totalTokens)
+                put("uncached_input_tokens", uncached)
+                put("request_prefix_hash", audit?.hash)
+                put("prefix_changed", audit?.let { if (it.changed) 1 else 0 })
+                put("prefix_change", audit?.change)
                 put("base_count", requestMessages.size)
                 if (keepAnchor) {
                     put("base_prefix_hash", hashMessages(requestMessages))
@@ -1305,29 +1331,36 @@ internal class CodingSessions(
     // local read. A pending or unsupported attempt invalidates the whole-session claim.
     private val coverageRevision = MutableStateFlow(0L)
 
-    internal fun cacheReading(id: String) = coverageRevision.map {
-        usageRead {
-            val receipt = coverage(it, id)
-            val gap = coverageGaps.marker(id) != null
-            val pending = (receipt?.pendingCount ?: 0) != 0
-            val pair = (receipt?.readInputPair ?: receipt?.takeIf { pending }?.settledReadInputPair)
-                ?.takeUnless { gap }
-            val verified = pair?.let { (read, input) ->
-                cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = false) }
-            }
-            if (verified != null) return@usageRead verified
-            if (receipt == null && meta(it, coverageKey(id)) != null) return@usageRead null
-            // Missing or invalid provider cache data makes the latest ratio unknown. A failed
-            // connection or an undocumented route cannot certify a live ratio, but it also did
-            // not report missing cache data: keep the recorded history visible and labelled.
-            if (receipt?.gaps == 0L && ((receipt.missing > 0) || (receipt.invalid > 0))) {
-                return@usageRead null
-            }
-            // A pending attempt must not blank a previously recorded ratio either.
-            it.recordedCachePair(id)?.let { (read, input) ->
-                cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = true) }
-            }
+    private fun reading(db: SQLiteDatabase, id: String): ChatCacheReading? {
+        val receipt = coverage(db, id)
+        val gap = coverageGaps.marker(id) != null
+        val pending = (receipt?.pendingCount ?: 0) != 0
+        val pair = (receipt?.readInputPair ?: receipt?.takeIf { pending }?.settledReadInputPair)
+            ?.takeUnless { gap }
+        pair?.let { (read, input) ->
+            cachePercent(read, input)?.let { return ChatCacheReading(it, recordedOnly = false) }
         }
+        if (receipt == null && meta(db, coverageKey(id)) != null) return null
+        // Missing or invalid provider cache data makes the latest ratio unknown. A failed
+        // connection or an undocumented route cannot certify a live ratio, but it also did
+        // not report missing cache data: keep the recorded history visible and labelled.
+        if (receipt?.gaps == 0L && ((receipt.missing > 0) || (receipt.invalid > 0))) return null
+        // A pending attempt must not blank a previously recorded ratio either.
+        return db.recordedCachePair(id)?.let { (read, input) ->
+            cachePercent(read, input)?.let { ChatCacheReading(it, recordedOnly = true) }
+        }
+    }
+
+    internal fun cacheReading(id: String) = coverageRevision.map {
+        usageRead { reading(it, id) }
+    }.distinctUntilChanged()
+
+    internal fun cacheDisplay(id: String) = coverageRevision.map {
+        usageRead {
+            val session = reading(it, id)
+            val history = it.reportedChatUsage(id, earlierMissing = false)
+            ChatCacheDisplay(session, session?.let { _ -> history.lastTurnCachePercent })
+        } ?: ChatCacheDisplay(null)
     }.distinctUntilChanged()
 
     internal fun chatUsage(id: String) = coverageRevision.map {
@@ -1457,6 +1490,7 @@ internal class CodingSessions(
             latestIsCompaction = latest.third?.startsWith("compaction-") == true,
             latestIsTitle = latest.third?.startsWith("title-") == true,
             plan = runCatching { planUsage(db, sessionId) }.getOrNull(),
+            turns = turnCacheAudits(db, sessionId),
         )
     }
 
@@ -2047,7 +2081,7 @@ internal object InterruptedTurnRecovery {
     }
 }
 
-private const val SESSION_SCHEMA_VERSION = 12
+private const val SESSION_SCHEMA_VERSION = 13
 
 private class SessionDatabase(context: Context) :
     SQLiteOpenHelper(context, "coding-sessions.db", null, SESSION_SCHEMA_VERSION) {
@@ -2066,6 +2100,7 @@ private class SessionDatabase(context: Context) :
         createArchive(db)
         createComposerInbox(db)
         addTrimEvidence(db)
+        addTurnAuditColumns(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -2107,6 +2142,7 @@ private class SessionDatabase(context: Context) :
         }
         if (oldVersion <= 10) addTrimEvidence(db)
         if (oldVersion <= 11) addRecordedCacheInput(db)
+        if (oldVersion <= 12) addTurnAuditColumns(db)
     }
 
     private fun addTrimEvidence(db: SQLiteDatabase) {
@@ -2152,6 +2188,13 @@ private class SessionDatabase(context: Context) :
 
     private fun addRecordedCacheInput(db: SQLiteDatabase) =
         db.execSQL("ALTER TABLE usage ADD COLUMN recorded_cache_input INTEGER")
+
+    private fun addTurnAuditColumns(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE usage ADD COLUMN uncached_input_tokens INTEGER")
+        db.execSQL("ALTER TABLE usage ADD COLUMN request_prefix_hash TEXT")
+        db.execSQL("ALTER TABLE usage ADD COLUMN prefix_changed INTEGER")
+        db.execSQL("ALTER TABLE usage ADD COLUMN prefix_change TEXT")
+    }
 
     private fun createCompaction(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE active_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, payload TEXT NOT NULL)")

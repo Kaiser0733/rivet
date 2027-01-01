@@ -292,8 +292,10 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
     // The preview can retain its content slot after the route or meter changes.
     val liveChatModel by rememberUpdatedState(chatModel)
     val liveContextReading by rememberUpdatedState(contextReading)
-    val cacheStream = remember(chatViewModel, state.currentSessionId) { chatViewModel.cacheReading(state.currentSessionId) }
-    val cache by key(state.currentSessionId) { cacheStream.collectAsState(initial = null) }
+    val cacheStream = remember(chatViewModel, state.currentSessionId) { chatViewModel.cacheDisplay(state.currentSessionId) }
+    val cache by key(state.currentSessionId) {
+        cacheStream.collectAsState(initial = com.kaiser.rivet.storage.ChatCacheDisplay(null))
+    }
     if (usageOpen) {
         val usageStream = remember(chatViewModel, state.currentSessionId) { chatViewModel.chatUsage(state.currentSessionId) }
         val history by usageStream.collectAsState(initial = null)
@@ -502,7 +504,8 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        ChatCacheHitBar(cache?.percent, cache?.recordedOnly == true, onClick = { usageOpen = true })
+                        ChatCacheHitBar(cache.session?.percent, cache.session?.recordedOnly == true,
+                            cache.lastTurnPercent, onClick = { usageOpen = true })
                     }
                 }
                 val runningWorkers = workers.count { it.state == RunPhase.Running }

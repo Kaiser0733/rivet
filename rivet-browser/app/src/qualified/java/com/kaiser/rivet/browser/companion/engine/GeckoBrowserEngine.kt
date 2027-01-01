@@ -19,6 +19,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import kotlin.system.exitProcess
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
@@ -98,6 +99,11 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         if (!safely { current.session.setActive(browser.sessionActive) }) browser.rendererLost(current.visit)
     }
 
+    private fun applyFingerprint() {
+        if (closing || failed || runtime == null) return
+        agentBridge.eval(GeckoFingerprint.script(), true) {}
+    }
+
     private fun runtime(): GeckoRuntime {
         runtime?.let { return it }
         val policy = GeckoRuntimeSettings.Builder()
@@ -113,6 +119,8 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
             .allowInsecureConnections(GeckoRuntimeSettings.HTTPS_ONLY)
             .setLnaEnabled(true)
             .setLnaBlocking(true)
+            .contentBlocking(GeckoFingerprint.contentBlocking())
+            .locales(GeckoFingerprint.locales())
             .build()
         val engine = GeckoRuntime.create(context, policy)
         runtime = engine
@@ -123,6 +131,7 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
             check(!pauseForDebuggerEnabled && !aboutConfigEnabled && !loginAutofillEnabled)
             check(!extensionsWebAPIEnabled && allowInsecureConnections == GeckoRuntimeSettings.HTTPS_ONLY)
             check(lnaEnabled == true && lnaBlocking == true)
+            check(contentBlocking.cookieBehavior == ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
         }
         return engine
     }
@@ -146,11 +155,12 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
         val opened = safely {
             val engine = runtime()
             check(available)
-            val session = GeckoSession()
+            val session = GeckoSession(GeckoFingerprint.sessionSettings())
             val delegates = GeckoBrowserDelegates(
                 session, visit, browser, downloads,
                 current = { pane?.visit === visit && !closing },
-                screen = { chrome.takeIf { foreground } }
+                screen = { chrome.takeIf { foreground } },
+                afterLoad = ::applyFingerprint,
             )
             pane = delegates
             delegates.install()
@@ -265,11 +275,12 @@ internal class GeckoBrowserEngine(private val context: Context) : BrowserSurface
             if (closing || failed) return@safely
             // Keep GeckoRuntime and its profile intact so signed-in sessions survive.
             agentBridge.reconnectIfNeeded(engine)
-            val session = GeckoSession()
+            val session = GeckoSession(GeckoFingerprint.sessionSettings())
             val delegates = GeckoBrowserDelegates(
                 session, old.visit, browser, downloads,
                 current = { pane?.visit === old.visit && !closing },
                 screen = { chrome.takeIf { foreground } },
+                afterLoad = ::applyFingerprint,
             )
             pane = delegates
             delegates.install()

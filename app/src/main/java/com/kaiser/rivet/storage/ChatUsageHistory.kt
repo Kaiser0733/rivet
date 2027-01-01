@@ -15,9 +15,34 @@ internal data class ChatUsageHistory(
     val totals: TokenCounts = TokenCounts(),
     val earlierUsageMissing: Boolean = false,
     val providerUsageMissing: Boolean = false,
+    val lastTurnCachePercent: Int? = null,
 )
 
 internal data class ChatCacheReading(val percent: Int, val recordedOnly: Boolean)
+
+internal data class ChatCacheDisplay(
+    val session: ChatCacheReading?,
+    val lastTurnPercent: Int? = null,
+)
+
+internal data class TurnCacheAudit(
+    val turnId: String,
+    val requests: Int,
+    val inputTokens: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val uncachedTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+    val prefixChanged: Boolean = false,
+    val prefixChange: String? = null,
+    val prefixHash: String? = null,
+) {
+    val cachePercent: Int?
+        get() {
+            val input = inputTokens ?: return null
+            val read = cacheReadTokens ?: return null
+            return cachePercent(read, input)
+        }
+}
 
 internal fun cachePercent(read: Long, input: Long): Int? =
     if (input > 0 && read in 0..input) (read.toBigInteger() * 100.toBigInteger() / input.toBigInteger()).toInt()
@@ -50,8 +75,11 @@ internal fun SQLiteDatabase.reportedChatUsage(id: String, earlierMissing: Boolea
         arrayOf(id)).use { if (it.moveToFirst()) it.getString(0) else null }
     val totals = List(4) { Sum() }
     val turn = List(4) { Sum() }
+    var lastInput = Sum()
+    var lastRead = Sum()
+    var lastCacheValid = latest != null
     var missing = false
-    rawQuery("SELECT $COUNTS,turn_id FROM usage WHERE session_id=?", arrayOf(id)).use { rows ->
+    rawQuery("SELECT $COUNTS,turn_id,context_input_tokens FROM usage WHERE session_id=?", arrayOf(id)).use { rows ->
         while (rows.moveToNext()) {
             val isLatest = rows.getString(4) == latest
             for (column in totals.indices) {
@@ -60,9 +88,82 @@ internal fun SQLiteDatabase.reportedChatUsage(id: String, earlierMissing: Boolea
                 if (isLatest) turn[column].add(count)
                 if (count == null && column < 3) missing = true
             }
+            if (isLatest) {
+                val input = rows.count(5)
+                val read = rows.count(2)
+                if (input == null || read == null || read > input) lastCacheValid = false
+                else {
+                    lastInput.add(input)
+                    lastRead.add(read)
+                }
+            }
         }
     }
-    return ChatUsageHistory(turn.tokens(), totals.tokens(), earlierMissing, missing)
+    val lastPercent = if (lastCacheValid) {
+        val input = lastInput.value
+        val read = lastRead.value
+        if (input != null && read != null) cachePercent(read, input) else null
+    } else null
+    return ChatUsageHistory(turn.tokens(), totals.tokens(), earlierMissing, missing, lastPercent)
+}
+
+internal fun SQLiteDatabase.turnCacheAudits(id: String, limit: Int = 12): List<TurnCacheAudit> {
+    data class Raw(
+        val turnId: String,
+        val contextInput: Long?,
+        val read: Long?,
+        val write: Long?,
+        val prefixChanged: Boolean,
+        val prefixChange: String?,
+        val prefixHash: String?,
+    )
+    val turns = linkedMapOf<String, MutableList<Raw>>()
+    rawQuery("SELECT turn_id,context_input_tokens,cache_read_tokens,cache_creation_tokens," +
+        "prefix_changed,prefix_change,request_prefix_hash FROM usage " +
+        "WHERE session_id=? AND $MAIN_TURN ORDER BY id", arrayOf(id)).use { rows ->
+        while (rows.moveToNext()) {
+            val turnId = rows.getString(0) ?: continue
+            turns.getOrPut(turnId) { mutableListOf() } += Raw(
+                turnId = turnId,
+                contextInput = rows.count(1),
+                read = rows.count(2),
+                write = rows.count(3),
+                prefixChanged = !rows.isNull(4) && rows.getLong(4) != 0L,
+                prefixChange = if (rows.isNull(5)) null else rows.getString(5),
+                prefixHash = if (rows.isNull(6)) null else rows.getString(6),
+            )
+        }
+    }
+    return turns.values.toList().takeLast(limit).map { rows ->
+        val input = Sum()
+        val read = Sum()
+        val write = Sum()
+        var valid = true
+        var writeValid = true
+        for (row in rows) {
+            if (row.contextInput == null || row.read == null || row.read > row.contextInput) valid = false
+            else { input.add(row.contextInput); read.add(row.read) }
+            val writeCount = row.write
+            if (writeCount == null) writeValid = false else write.add(writeCount)
+        }
+        val totalInput = if (valid) input.value else null
+        val totalRead = if (valid) read.value else null
+        val uncached = if (totalInput != null && totalRead != null && totalRead <= totalInput) {
+            totalInput - totalRead
+        } else null
+        val changes = rows.mapNotNull { it.prefixChange?.takeIf(String::isNotBlank) }.distinct()
+        TurnCacheAudit(
+            turnId = rows.first().turnId,
+            requests = rows.size,
+            inputTokens = totalInput,
+            cacheReadTokens = totalRead,
+            uncachedTokens = uncached,
+            cacheWriteTokens = if (writeValid) write.value ?: 0L else null,
+            prefixChanged = rows.any { it.prefixChanged },
+            prefixChange = changes.takeLast(3).joinToString("; ").takeIf(String::isNotBlank)?.take(240),
+            prefixHash = rows.lastOrNull { it.prefixHash != null }?.prefixHash,
+        )
+    }
 }
 
 // Backfill a *recorded-response* ratio, not a ledger of all billable requests. Older rows

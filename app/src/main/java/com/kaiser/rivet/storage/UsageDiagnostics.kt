@@ -30,4 +30,22 @@ fun SessionUsage.diagnostics(): String = buildString {
     count("Latest cache read", latestUsage?.cacheReadTokens)
     count("Latest cache creation/write", latestUsage?.cacheCreationTokens)
     count("Latest reasoning", latestUsage?.reasoningTokens)
+    val audit = turns.takeLast(8)
+    if (audit.isNotEmpty()) {
+        append("\nPer-turn cache (recent):\n")
+        for (turn in audit) {
+            append("- ").append(turn.turnId.take(12)).append(" · ").append(turn.requests).append(" request(s)")
+            if (turn.inputTokens != null && turn.cacheReadTokens != null) {
+                append(" · input ").append(turn.inputTokens)
+                append(" · cached ").append(turn.cacheReadTokens)
+                append(" · uncached ").append(turn.uncachedTokens ?: 0)
+            } else {
+                append(" · cache tokens not reported")
+            }
+            append(" · prefix ")
+            if (turn.prefixChanged) append("changed: ").append(turn.prefixChange ?: "unknown")
+            else append(turn.prefixChange ?: "stable")
+            append('\n')
+        }
+    }
 }

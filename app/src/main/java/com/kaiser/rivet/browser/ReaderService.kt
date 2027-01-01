@@ -36,7 +36,13 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
                 val request = Request.Builder()
                     .url(BrowserUrlPolicy.requireReadable(allowed))
                     .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1")
+                    .header("Accept-Language", BrowserDesktopMode.acceptLanguage())
                     .header("User-Agent", BrowserDesktopMode.READER_USER_AGENT)
+                    .header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", "none")
+                    .header("Sec-Fetch-User", "?1")
+                    .header("Upgrade-Insecure-Requests", "1")
                     .get().build()
                 when (val hop = fetch(request, visibleOnly, sourceText)) {
                     is Hop.Page -> return@withTimeoutOrNull hop.page
