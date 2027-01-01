@@ -36,6 +36,8 @@ internal data class FirefoxRelayState(
     val codeExpiresAt: Long = 0L,
     val port: Int = 0,
     val profile: String? = null,
+    /** Monotonic server-side order so late callbacks cannot overwrite newer state. */
+    val revision: Long = 0L,
 )
 
 internal data class FirefoxRelayReply(
@@ -49,6 +51,8 @@ internal class FirefoxRelayServer(
     private val store: FirefoxRelayStore,
     private val ports: List<Int> = listOf(19988) + (19990..19997),
     private val codeTtlMs: Long = 10 * 60_000L,
+    private val heartbeatMs: Long = 20_000L,
+    private val pongTimeoutMs: Long = 45_000L,
     private val onState: (FirefoxRelayState) -> Unit = {},
 ) : Closeable {
     private val lock = Any()
@@ -58,10 +62,12 @@ internal class FirefoxRelayServer(
     private var codeAttempts = 0
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
+    private var heartbeatThread: Thread? = null
     private val clients = mutableSetOf<Connection>()
     private var active: Connection? = null
     private val pending = mutableMapOf<Long, CompletableFuture<FirefoxRelayReply>>()
     private var nextId = 1L
+    private var stateRevision = 0L
     private val closed = AtomicBoolean(false)
 
     @Volatile
@@ -76,13 +82,14 @@ internal class FirefoxRelayServer(
         var bound: ServerSocket? = null
         var failure: Exception? = null
         for (port in ports) {
+            val candidate = ServerSocket()
             try {
-                val candidate = ServerSocket()
                 candidate.reuseAddress = true
                 candidate.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
                 bound = candidate
                 break
             } catch (error: Exception) {
+                runCatching { candidate.close() }
                 failure = error
             }
         }
@@ -95,6 +102,38 @@ internal class FirefoxRelayServer(
         acceptThread = Thread({ acceptLoop(socket) }, "rivet-firefox-relay").apply {
             isDaemon = true
             start()
+        }
+        if (heartbeatMs > 0L) {
+            heartbeatThread = Thread({ heartbeatLoop() }, "rivet-firefox-relay-heartbeat").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    private fun heartbeatLoop() {
+        val interval = heartbeatMs.coerceAtLeast(10L)
+        while (!closed.get()) {
+            try {
+                Thread.sleep(interval)
+            } catch (_: InterruptedException) {
+                break
+            }
+            val now = System.currentTimeMillis()
+            val stale: List<Connection>
+            val current: Connection?
+            synchronized(lock) {
+                val authWindow = codeTtlMs.coerceAtLeast(1L)
+                stale = clients.filter {
+                    if (it.authenticated) now - it.lastInboundAt > pongTimeoutMs
+                    else now - it.createdAt > authWindow
+                }
+                current = active?.takeIf {
+                    it.authenticated && !it.isClosed && now - it.lastInboundAt <= pongTimeoutMs
+                }
+            }
+            stale.forEach { it.close(CLOSE_TIMEOUT, "relay heartbeat timeout") }
+            if (!closed.get()) runCatching { current?.sendText("""{"type":"ping"}""") }
         }
     }
 
@@ -140,22 +179,47 @@ internal class FirefoxRelayServer(
     }
 
     fun refreshState(): FirefoxRelayState {
-        var changed = false
-        val value = synchronized(lock) {
+        val emitted = synchronized(lock) {
             val before = buildStateLocked()
             ensurePairingCodeLocked()
             val after = buildStateLocked()
-            changed = before != after
-            state = after
-            after
+            val changed = before != after
+            val value = if (changed) nextStateLocked().also { state = it } else after
+            changed to value
         }
-        if (changed) onState(value)
-        return value
+        if (emitted.first) onState(emitted.second)
+        return emitted.second
     }
 
+    /**
+     * Read-only RPCs may be retried once after a dropped connection because repeating
+     * them cannot duplicate a page mutation. Side-effecting methods are never retried.
+     */
     fun execute(method: String, params: JsonObject = JsonObject(emptyMap()),
                 timeoutMs: Long = 35_000L): FirefoxRelayReply {
+        val first = executeOnce(method, params, timeoutMs)
+        if (first.ok || method !in RETRY_SAFE || closed.get()) return first
+        if (first.code != "browser_firefox_disconnected" && first.code != "browser_tool_timeout") return first
+        if (!awaitActiveConnection(RETRY_WAIT_MS)) return first
+        return executeOnce(method, params, timeoutMs)
+    }
+
+    private fun awaitActiveConnection(waitMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + waitMs
+        while (System.currentTimeMillis() < deadline && !closed.get()) {
+            val ready = synchronized(lock) { active?.takeIf { it.authenticated && !it.isClosed } != null }
+            if (ready) return true
+            try { Thread.sleep(25L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return synchronized(lock) { active?.takeIf { it.authenticated && !it.isClosed } != null }
+    }
+
+    private fun executeOnce(method: String, params: JsonObject, timeoutMs: Long): FirefoxRelayReply {
         var failure: FirefoxRelayReply? = null
+        val future = CompletableFuture<FirefoxRelayReply>()
         val target: Pair<Connection, Long>? = synchronized(lock) {
             val current = active?.takeIf { it.authenticated && !it.isClosed }
             if (current == null) {
@@ -167,36 +231,41 @@ internal class FirefoxRelayServer(
                 null
             } else {
                 val next = nextId++
-                pending[next] = CompletableFuture()
+                pending[next] = future
                 current to next
             }
         }
         if (target == null) return checkNotNull(failure)
         val connection = target.first
         val id = target.second
+        val boundedTimeout = timeoutMs.coerceAtLeast(1L)
         val message = buildJsonObject {
             put("type", "request")
             put("id", id)
             put("method", method)
             put("params", params)
+            put("deadline_ms", System.currentTimeMillis() + boundedTimeout)
         }
         if (!connection.sendText(message.toString())) {
-            synchronized(lock) { pending.remove(id) }
+            synchronized(lock) { if (pending[id] === future) pending.remove(id) }
             return FirefoxRelayReply(false, "browser_firefox_disconnected", buildJsonObject {
                 put("detail", "Firefox disconnected before the action was sent.")
             })
         }
-        val future = synchronized(lock) { pending[id] } ?: return FirefoxRelayReply(false,
-            "browser_firefox_disconnected", buildJsonObject { put("detail", "Firefox disconnected.") })
         return try {
-            future.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            future.get(boundedTimeout, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            synchronized(lock) { if (pending[id] === future) pending.remove(id) }
+            Thread.currentThread().interrupt()
+            throw java.util.concurrent.CancellationException("Firefox request cancelled")
         } catch (_: TimeoutException) {
-            synchronized(lock) { pending.remove(id) }
+            synchronized(lock) { if (pending[id] === future) pending.remove(id) }
+            connection.close(CLOSE_TIMEOUT, "request timeout")
             FirefoxRelayReply(false, "browser_tool_timeout", buildJsonObject {
                 put("detail", "Firefox didn't reply in time. Check browser_status before retrying; the action may have started.")
             })
         } catch (_: Exception) {
-            synchronized(lock) { pending.remove(id) }
+            synchronized(lock) { if (pending[id] === future) pending.remove(id) }
             FirefoxRelayReply(false, "browser_firefox_disconnected", buildJsonObject {
                 put("detail", "Firefox disconnected. Reconnect Firefox or switch to the built-in browser.")
             })
@@ -207,6 +276,7 @@ internal class FirefoxRelayServer(
         if (!closed.compareAndSet(false, true)) return
         val socket: ServerSocket?
         val connections: List<Connection>
+        val finalState: FirefoxRelayState
         synchronized(lock) {
             socket = serverSocket
             serverSocket = null
@@ -214,13 +284,15 @@ internal class FirefoxRelayServer(
             clients.clear()
             active = null
             failPendingLocked("browser_firefox_disconnected", "Firefox relay stopped.")
-            state = state.copy(port = 0, connected = false, code = null, codeExpiresAt = 0L)
+            finalState = nextStateLocked().also { state = it }
         }
         runCatching { socket?.close() }
         connections.forEach { it.close(1001, "relay stopped") }
         acceptThread?.interrupt()
         acceptThread = null
-        onState(state)
+        heartbeatThread?.interrupt()
+        heartbeatThread = null
+        onState(finalState)
     }
 
     private fun acceptLoop(socket: ServerSocket) {
@@ -250,7 +322,12 @@ internal class FirefoxRelayServer(
     }
 
     private fun publishLocked() {
-        state = buildStateLocked()
+        state = nextStateLocked()
+    }
+
+    private fun nextStateLocked(): FirefoxRelayState {
+        stateRevision += 1
+        return buildStateLocked()
     }
 
     private fun buildStateLocked(): FirefoxRelayState {
@@ -263,11 +340,12 @@ internal class FirefoxRelayServer(
             codeExpiresAt = if (pairings.isEmpty()) codeExpiresAt else 0L,
             port = serverSocket?.localPort ?: 0,
             profile = pairings.lastOrNull()?.profile,
+            revision = stateRevision,
         )
     }
 
     private fun publish() {
-        val value = synchronized(lock) { buildStateLocked().also { state = it } }
+        val value = synchronized(lock) { nextStateLocked().also { state = it } }
         onState(value)
     }
 
@@ -315,6 +393,7 @@ internal class FirefoxRelayServer(
                     pairingCode = null
                     codeExpiresAt = 0L
                     codeAttempts = 0
+                    ensurePairingCodeLocked()
                 }
                 rejected = true
             } else {
@@ -335,7 +414,10 @@ internal class FirefoxRelayServer(
                 proof = FirefoxRelayProtocol.pairedProof(key, clientNonce, connection.serverNonce)
             }
         }
-        if (rejected) return false
+        if (rejected) {
+            publish()
+            return false
+        }
         previous?.close(CLOSE_REPLACED, "another Firefox window connected")
         publish()
         val response = buildJsonObject {
@@ -397,23 +479,48 @@ internal class FirefoxRelayServer(
         future.complete(reply)
     }
 
+    private fun handleUnpairFromExtension(connection: Connection) {
+        var publish = false
+        var removed = false
+        val value = synchronized(lock) {
+            val id = connection.pairingId
+            if (connection.authenticated && id != null) {
+                val before = pairings.size
+                pairings = pairings.filterNot { it.tokenId == id }.toMutableList()
+                if (pairings.size != before) {
+                    store.save(pairings)
+                    removed = true
+                }
+                if (active === connection) {
+                    active = null
+                    failPendingLocked("browser_firefox_disconnected", "Firefox unpairing was requested.")
+                }
+                ensurePairingCodeLocked()
+                publish = true
+            }
+            if (publish) nextStateLocked().also { state = it } else state
+        }
+        if (removed) connection.close(CLOSE_PAIRING_FAILED, "unpaired")
+        if (publish) onState(value)
+    }
+
     private fun connectionClosed(connection: Connection) {
-        val closed: Pair<Boolean, List<CompletableFuture<FirefoxRelayReply>>> = synchronized(lock) {
+        val closed: Triple<Boolean, List<CompletableFuture<FirefoxRelayReply>>, FirefoxRelayState?> = synchronized(lock) {
             clients -= connection
             val wasActive = active === connection
             val waiting = if (wasActive) {
                 active = null
                 pending.values.toList().also { pending.clear() }
             } else emptyList()
-            state = buildStateLocked()
-            wasActive to waiting
+            val snapshot = if (wasActive) nextStateLocked().also { state = it } else null
+            Triple(wasActive, waiting, snapshot)
         }
         if (closed.first) {
             val reply = FirefoxRelayReply(false, "browser_firefox_disconnected", buildJsonObject {
                 put("detail", "Firefox extension disconnected. Reconnect Firefox or switch to the built-in browser.")
             })
             closed.second.forEach { it.complete(reply) }
-            onState(state)
+            closed.third?.let { onState(it) }
         }
     }
 
@@ -423,8 +530,10 @@ internal class FirefoxRelayServer(
         private val outputLock = Any()
         private val closedSocket = AtomicBoolean(false)
         val serverNonce = FirefoxRelayProtocol.randomNonce()
+        val createdAt = System.currentTimeMillis()
         @Volatile var authenticated = false
         @Volatile var pairingId: String? = null
+        @Volatile var lastInboundAt = createdAt
         val isClosed: Boolean get() = closedSocket.get() || socket.isClosed
         private var fragmentOpcode = 0
         private val fragments = ByteArrayOutputStream()
@@ -503,6 +612,7 @@ internal class FirefoxRelayServer(
         private fun readLoop() {
             while (!isClosed) {
                 val frame = readFrame() ?: break
+                lastInboundAt = System.currentTimeMillis()
                 when (frame.opcode) {
                     0x1 -> {
                         if (fragmentOpcode != 0) return
@@ -552,6 +662,7 @@ internal class FirefoxRelayServer(
                     if (!authConnection(this, root)) close(CLOSE_PAIRING_FAILED, "pairing failed")
                 }
                 "response" -> handleResponse(root)
+                "unpair" -> handleUnpairFromExtension(this)
                 "ping" -> sendText("""{"type":"pong"}""")
                 "pong" -> Unit
                 "error" -> Unit
@@ -715,8 +826,11 @@ internal class FirefoxRelayServer(
         const val MAX_PAIRINGS = 8
         const val CLOSE_NORMAL = 1000
         const val CLOSE_REPLACED = 4001
+        const val CLOSE_TIMEOUT = 4002
         const val CLOSE_INCOMPATIBLE = 4003
         const val CLOSE_PAIRING_FAILED = 4006
+        const val RETRY_WAIT_MS = 3_000L
+        val RETRY_SAFE = setOf("status", "tabs.list", "shot")
     }
 }
 

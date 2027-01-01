@@ -59,11 +59,18 @@ let socket = null;
 let socketMode = null;
 let reconnectTimer = null;
 let reconnectDelay = 1000;
-let queue = Promise.resolve();
+const queues = new WeakMap();
 let stopping = false;
 let pendingStatusError = "";
+let connectedAt = 0;
+let stableTimer = null;
+let lastInboundAt = 0;
+let lastPingSentAt = 0;
+let reconnectScanning = false;
+let startup = Promise.resolve();
 const agentTabs = new Map();
 let activeAgentTabId = null;
+const AGENT_TAB_KEY = "rivetAgent";
 
 function clientName() {
   const version = (browser.runtime.getBrowserInfo ? "Firefox" : "Firefox");
@@ -118,6 +125,10 @@ function closeSocket(reason) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
+  if (stableTimer !== null) {
+    clearTimeout(stableTimer);
+    stableTimer = null;
+  }
   const current = socket;
   socket = null;
   socketMode = null;
@@ -126,14 +137,49 @@ function closeSocket(reason) {
   }
 }
 
+function enqueue(ws, task) {
+  const prior = queues.get(ws) || Promise.resolve();
+  const next = prior.then(() => {
+    if (socket !== ws) return;
+    return task();
+  }).catch((err) => {
+    if (socket === ws) pendingStatusError = String(err && err.message ? err.message : err);
+  });
+  queues.set(ws, next);
+  return next;
+}
+
+function scheduleStableReset() {
+  if (stableTimer !== null) clearTimeout(stableTimer);
+  stableTimer = setTimeout(() => {
+    stableTimer = null;
+    if (status.state === "connected") reconnectDelay = 1000;
+  }, 5000);
+}
+
 function scheduleReconnect() {
-  if (stopping || !saved || reconnectTimer !== null) return;
+  if (stopping || !saved || reconnectTimer !== null || reconnectScanning) return;
   const delay = reconnectDelay;
   reconnectDelay = Math.min(15000, reconnectDelay * 2);
-  reconnectTimer = setTimeout(() => {
+  const jitter = 0.85 + Math.random() * 0.3;
+  reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    if (!stopping && saved) connectToken(saved.port);
-  }, delay);
+    if (stopping || !saved) return;
+    reconnectScanning = true;
+    let port = null;
+    try { port = await findRelayPort(saved.port); } catch (_) { port = null; }
+    reconnectScanning = false;
+    if (stopping || !saved) return;
+    if (port === null) {
+      scheduleReconnect();
+      return;
+    }
+    if (port !== saved.port) {
+      saved = Object.assign({}, saved, { port });
+      try { await browser.storage.local.set({ [STORAGE_KEY]: saved }); } catch (_) {}
+    }
+    connectToken(port);
+  }, Math.max(250, Math.round(delay * jitter)));
 }
 
 function connectToken(port) {
@@ -149,9 +195,15 @@ function connectToken(port) {
   socketMode = { kind: "token", port, clientNonce: P.randomNonce(), serverNonce: "", keyBytes: null };
   ws.onmessage = (event) => {
     if (socket !== ws) return;
-    queue = queue.then(() => handleTokenMessage(ws, event.data)).catch((err) => {
-      pendingStatusError = String(err && err.message ? err.message : err);
-    });
+    lastInboundAt = Date.now();
+    let kind = "";
+    try { kind = JSON.parse(event.data).type || ""; } catch (_) {}
+    if (kind === "ping") {
+      try { ws.send(JSON.stringify({ type: "pong" })); } catch (_) {}
+      return;
+    }
+    if (kind === "pong") return;
+    enqueue(ws, () => handleTokenMessage(ws, event.data));
   };
   ws.onclose = (event) => {
     if (socket !== ws) return;
@@ -163,6 +215,7 @@ function connectToken(port) {
 }
 
 async function handleTokenMessage(ws, raw) {
+  if (socket !== ws) return;
   let msg;
   try { msg = JSON.parse(raw); } catch (_) { return; }
   if (!msg || typeof msg !== "object") return;
@@ -206,13 +259,14 @@ async function handleTokenMessage(ws, raw) {
       setStatus({ state: "unpaired", paired: false, profile: null, lastError: "Relay verification failed. Pair again from Rivet." });
       return;
     }
-    reconnectDelay = 1000;
+    connectedAt = Date.now();
     pendingStatusError = "";
+    scheduleStableReset();
     setStatus({ state: "connected", port: mode.port, paired: true, profile: saved.profile || "Firefox", lastError: "" });
     return;
   }
   if (msg.type === "request") {
-    await handleRequest(ws, msg);
+    void handleRequest(ws, msg);
     return;
   }
   if (msg.type === "ping") {
@@ -227,13 +281,18 @@ async function handleTokenMessage(ws, raw) {
 function handleClose(event) {
   const code = event && event.code;
   const reason = event && event.reason ? String(event.reason) : "";
+  const lived = connectedAt ? Date.now() - connectedAt : 0;
+  connectedAt = 0;
+  if (stableTimer !== null) { clearTimeout(stableTimer); stableTimer = null; }
   if (code === 4001) {
-    setStatus({ state: "disconnected", lastError: "Another Firefox window connected to Rivet." });
+    setStatus({ state: "disconnected", port: saved ? saved.port : null, paired: Boolean(saved),
+      profile: saved ? saved.profile : null, lastError: "Another Firefox window connected to Rivet." });
+    reconnectDelay = Math.max(reconnectDelay, 15000);
+    if (saved) scheduleReconnect();
     return;
   }
   if (code === 4006) {
-    const hadToken = Boolean(saved);
-    if (socketMode === null && hadToken) {
+    if (saved) {
       clearToken().finally(() => setStatus({
         state: "unpaired", paired: false, profile: null,
         lastError: pendingStatusError || "Pairing was revoked or is invalid. Get a new code from Rivet.",
@@ -244,7 +303,10 @@ function handleClose(event) {
       lastError: pendingStatusError || reason || "Pairing failed. Check the code in Rivet and try again." });
     return;
   }
-  setStatus({ state: saved ? "disconnected" : "unpaired", lastError: pendingStatusError || reason || "" });
+  if (lived >= 5000) reconnectDelay = 1000;
+  setStatus({ state: saved ? "disconnected" : "unpaired", port: saved ? saved.port : null,
+    paired: Boolean(saved), profile: saved ? saved.profile : null,
+    lastError: pendingStatusError || reason || "" });
   if (saved) scheduleReconnect();
 }
 
@@ -287,7 +349,15 @@ function pairWithCode(inputCode) {
       };
       ws.onmessage = (event) => {
         if (socket !== ws) return;
-        queue = queue.then(async () => {
+        lastInboundAt = Date.now();
+        let kind = "";
+        try { kind = JSON.parse(event.data).type || ""; } catch (_) {}
+        if (kind === "ping") {
+          try { ws.send(JSON.stringify({ type: "pong" })); } catch (_) {}
+          return;
+        }
+        if (kind === "pong") return;
+        enqueue(ws, async () => {
           let msg;
           try { msg = JSON.parse(event.data); } catch (_) { return; }
           if (!msg || typeof msg !== "object") return;
@@ -334,6 +404,8 @@ function pairWithCode(inputCode) {
             socketMode.keyBytes = keyBytes;
             socketMode.serverNonce = msg.serverNonce;
             reconnectDelay = 1000;
+            connectedAt = Date.now();
+            scheduleStableReset();
             setStatus({ state: "connected", port, paired: true, profile: saved.profile, lastError: "" });
             finish({ ok: true });
             return;
@@ -343,7 +415,7 @@ function pairWithCode(inputCode) {
             finish({ ok: false, error: detail });
             return;
           }
-        }).catch(() => {});
+        });
       };
       ws.onclose = (event) => {
         if (socket !== ws) return;
@@ -368,17 +440,41 @@ function pairWithCode(inputCode) {
 
 async function unpair() {
   stopping = true;
+  const current = socket;
+  if (current && current.readyState === WebSocket.OPEN) {
+    try { current.send(JSON.stringify({ type: "unpair" })); } catch (_) {}
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
   closeSocket("unpair");
   await clearToken();
   setStatus({ state: "unpaired", paired: false, profile: null, port: null, lastError: "" });
   stopping = false;
 }
 
-async function reconnect() {
-  if (!saved) return { ok: false, error: "Not paired yet." };
+async function reconnectNow() {
+  if (!saved || stopping) return;
   pendingStatusError = "";
   reconnectDelay = 1000;
-  connectToken(saved.port);
+  if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  closeSocket("reconnect");
+  let port = null;
+  try { port = await findRelayPort(saved.port); } catch (_) { port = null; }
+  if (port === null) {
+    setStatus({ state: "disconnected", port: saved.port, paired: true,
+      profile: saved.profile || "Firefox", lastError: "Rivet's relay isn't reachable yet. Is Rivet open?" });
+    scheduleReconnect();
+    return;
+  }
+  if (port !== saved.port) {
+    saved = Object.assign({}, saved, { port });
+    try { await browser.storage.local.set({ [STORAGE_KEY]: saved }); } catch (_) {}
+  }
+  connectToken(port);
+}
+
+async function reconnect() {
+  if (!saved) return { ok: false, error: "Not paired yet." };
+  await reconnectNow();
   return { ok: true };
 }
 
@@ -401,9 +497,37 @@ function pickActiveTab() {
   return activeAgentTabId;
 }
 
+async function markAgentTab(tabId) {
+  try {
+    if (browser.sessions && browser.sessions.setTabValue) {
+      await browser.sessions.setTabValue(tabId, AGENT_TAB_KEY, true);
+    }
+  } catch (_) {}
+}
+
+async function reconcileAgentTabs() {
+  try {
+    if (!browser.tabs || !browser.tabs.query) return;
+    const tabs = await browser.tabs.query({});
+    for (const tab of tabs) {
+      if (!Number.isInteger(tab.id)) continue;
+      let ours = false;
+      try {
+        if (browser.sessions && browser.sessions.getTabValue) {
+          ours = (await browser.sessions.getTabValue(tab.id, AGENT_TAB_KEY)) === true;
+        }
+      } catch (_) {}
+      if (ours) agentTabs.set(tab.id, { createdAt: Date.now() });
+    }
+    pickActiveTab();
+    emitStatus();
+  } catch (_) {}
+}
+
 async function createAgentTab() {
-  const tab = await browser.tabs.create({ url: "about:blank", active: true });
+  const tab = await browser.tabs.create({ url: "about:blank", active: false });
   if (!tab || !Number.isInteger(tab.id)) fail("browser_load_failed", "Firefox didn't create a tab.");
+  await markAgentTab(tab.id);
   agentTabs.set(tab.id, { createdAt: Date.now() });
   activeAgentTabId = tab.id;
   emitStatus();
@@ -436,13 +560,19 @@ function waitForLoad(tabId, url, timeoutMs) {
     let settled = false;
     let navStarted = false;
     let timer = null;
+    const webNav = browser.webNavigation;
+    const hasNav = Boolean(webNav && webNav.onCommitted && webNav.onErrorOccurred);
     const finish = (ok, detail) => {
       if (settled) return;
       settled = true;
       if (timer !== null) clearTimeout(timer);
       browser.tabs.onUpdated.removeListener(onUpdated);
-      browser.webNavigation.onCommitted.removeListener(onCommitted);
-      browser.webNavigation.onErrorOccurred.removeListener(onError);
+      if (hasNav) {
+        try {
+          webNav.onCommitted.removeListener(onCommitted);
+          webNav.onErrorOccurred.removeListener(onError);
+        } catch (_) {}
+      }
       resolve({ ok, detail });
     };
     const check = async () => {
@@ -465,8 +595,10 @@ function waitForLoad(tabId, url, timeoutMs) {
       if (details.tabId === tabId && details.frameId === 0) finish(false, details.error || "load_error");
     };
     browser.tabs.onUpdated.addListener(onUpdated);
-    browser.webNavigation.onCommitted.addListener(onCommitted);
-    browser.webNavigation.onErrorOccurred.addListener(onError);
+    if (hasNav) {
+      webNav.onCommitted.addListener(onCommitted);
+      webNav.onErrorOccurred.addListener(onError);
+    }
     timer = setTimeout(() => finish(false, "timeout"), timeoutMs);
   });
 }
@@ -709,6 +841,9 @@ async function handleRequest(ws, msg) {
     try { ws.send(JSON.stringify(Object.assign({ type: "response", id }, payload))); } catch (_) {}
   };
   try {
+    if (Number.isFinite(Number(msg.deadline_ms)) && Date.now() > Number(msg.deadline_ms)) {
+      fail("browser_tool_timeout", "The request expired before Firefox could run it. Check the page before retrying.");
+    }
     let result;
     if (method === "status") {
       result = await statusResult();
@@ -775,7 +910,6 @@ async function handleRequest(ws, msg) {
       let previousUrl = "";
       const current = pickActiveTab();
       if (current !== null) previousUrl = (await tabInfo(current)).url;
-      if (current !== null) await runScript(current, "(function(){ localStorage.clear(); sessionStorage.clear(); return 'ok'; })()").catch(() => {});
       if (clear) await clearPageStorage(current);
       await closeAllAgentTabs();
       let viewport = { width: 0, height: 0 };
@@ -837,16 +971,47 @@ browser.tabs.onRemoved.addListener((tabId) => {
 
 browser.runtime.onMessage.addListener((msg) => {
   if (!msg || typeof msg !== "object") return undefined;
-  if (msg.type === "status.get") return Promise.resolve(status);
+  if (msg.type === "status.get") return startup.then(() => status);
   if (msg.type === "pair") return pairWithCode(msg.code);
   if (msg.type === "unpair") return unpair().then(() => status);
   if (msg.type === "reconnect") return reconnect().then(() => status);
   return undefined;
 });
 
-(async () => {
+try {
+  if (browser.runtime.onStartup) browser.runtime.onStartup.addListener(() => {
+    if (saved && status.state !== "connected") { reconnectDelay = 1000; reconnectNow(); }
+  });
+  if (browser.runtime.onInstalled) browser.runtime.onInstalled.addListener(() => {
+    if (saved && status.state !== "connected") { reconnectDelay = 1000; reconnectNow(); }
+  });
+} catch (_) {}
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("online", () => {
+    if (saved && status.state !== "connected") { reconnectDelay = 1000; reconnectNow(); }
+  });
+}
+
+setInterval(() => {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    const now = Date.now();
+    if (now - lastInboundAt > 35000) {
+      const stale = socket;
+      try { stale.close(4000, "stale connection"); } catch (_) {}
+    } else if (now - lastPingSentAt > 15000) {
+      lastPingSentAt = now;
+      try { socket.send(JSON.stringify({ type: "ping" })); } catch (_) {}
+    }
+  } else if (!socket && saved && !stopping && reconnectTimer === null) {
+    scheduleReconnect();
+  }
+}, 10000);
+
+startup = (async () => {
+  await reconcileAgentTabs();
   const stored = await loadSaved();
   if (stored) {
+    lastInboundAt = Date.now();
     setStatus({ state: "disconnected", port: stored.port, profile: stored.profile || "Firefox", paired: true, lastError: "" });
     connectToken(stored.port);
   } else {

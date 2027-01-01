@@ -3,7 +3,7 @@ package com.kaiser.rivet.browser
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -75,11 +75,15 @@ internal class FirefoxRelayLink(
         val params = runCatching {
             Json.parseToJsonElement(args.toString()).jsonObject
         }.getOrElse { JsonObject(emptyMap()) }
-        val reply = withContext(Dispatchers.IO) { relay.execute(op, params, timeoutMs) }
+        val reply = runInterruptible(Dispatchers.IO) { relay.execute(op, params, timeoutMs) }
         val body = runCatching { JSONObject(reply.body.toString()) }.getOrElse { JSONObject() }
         val result = LinkResult(reply.ok, reply.code, body)
         if (result.ok && (op == "status" || body.has("url") && body.has("title"))) {
             latestStatus = body
+        } else if (!result.ok && reply.code in setOf(
+                "browser_firefox_disconnected", "browser_firefox_not_paired",
+                "browser_firefox_relay_unavailable", "browser_tool_timeout")) {
+            latestStatus = null
         }
         return result
     }
@@ -91,6 +95,7 @@ internal class FirefoxRelayLink(
             ?: return FirefoxRelayReport(BrowserLink.RELAY_UNAVAILABLE, "relay_unavailable", false, false, null)
         val state = relay.refreshState()
         if (!state.paired) {
+            latestStatus = null
             return FirefoxRelayReport(BrowserLink.NOT_PAIRED, "unpaired", false, false, null)
         }
         if (!state.connected) {
@@ -100,9 +105,8 @@ internal class FirefoxRelayLink(
         return if (reply.ok) {
             FirefoxRelayReport(BrowserLink.READY, "connected", true, true, reply.body)
         } else {
-            val link = if (reply.code == "browser_firefox_disconnected" || reply.code == "browser_tool_timeout")
-                BrowserLink.DISCONNECTED else BrowserLink.DISCONNECTED
-            FirefoxRelayReport(link, "connected_unresponsive", true, false, null)
+            latestStatus = null
+            FirefoxRelayReport(BrowserLink.DISCONNECTED, "connected_unresponsive", true, false, null)
         }
     }
 
