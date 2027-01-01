@@ -82,8 +82,8 @@ internal object BrowserSearchPolicy {
                 "Do not retry the same Google URL; solve the captcha in the visual browser or use another source.")
     }
 
-    private fun parse(raw: String): URI? =
-        runCatching { URI(raw.trim()) }.getOrNull()
+    private fun parse(raw: String?): URI? =
+        raw?.let { runCatching { URI(it.trim()) }.getOrNull() }
 
     private fun parseQuery(raw: String?): Map<String, String> {
         if (raw.isNullOrBlank()) return emptyMap()
