@@ -1136,7 +1136,7 @@ class BrowserSession(
         val cssHeight = probe?.cssHeight?.takeIf { it > 0 }
             ?: if (dpr > 0.0) (vh / dpr).toInt() else 0
         val stale = probe?.cachedScripts.orEmpty().map { it.url }
-        BrowserOpenResult(activeUrl, activeTitle, 0, false, budget.tier, budget.capMb,
+        return BrowserOpenResult(activeUrl, activeTitle, 0, false, budget.tier, budget.capMb,
             httpStatus = lastMainHttpStatus,
             httpWarning = lastHttpWarning ?: lastMainHttpStatus?.takeIf { it >= 400 }?.let {
                 "Server returned HTTP $it. Check preview_entry or server routes."

@@ -74,7 +74,7 @@ internal object BrowserSearchPolicy {
     }
 
     fun captchaFailure(url: String?): BrowserFailure {
-        val host = parse(url)?.host ?: "Google"
+        val host = url?.let(::parse)?.host ?: "Google"
         val query = url?.let(::searchQuery)?.takeIf { it.isNotBlank() }
         val hint = if (query != null) " Search \"$query\" on DuckDuckGo instead." else ""
         return BrowserFailure("browser_captcha",
