@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
-internal enum class BrowserBackend { BUILT_IN, COMPANION, DISABLED }
+internal enum class BrowserBackend { BUILT_IN, FIREFOX, DISABLED }
 
 /** A new ticket replaces every old grant, even after a round trip to the same engine. */
 internal class BrowserSelection(val backend: BrowserBackend) {
@@ -33,7 +33,7 @@ internal class BrowserBackendRouter(
         active++
     }
 
-    /** Companion tool calls hold active-work slots without granting access to the built-in WebView. */
+    /** Firefox tool calls hold active-work slots without granting access to the built-in WebView. */
     @Synchronized
     internal fun enterForSelectedBackend(ticket: BrowserSelection = current.value) {
         if (ticket !== current.value || ticket.backend == BrowserBackend.DISABLED) throw BrowserFailure(
@@ -58,20 +58,20 @@ internal class BrowserBackendRouter(
         try {
             if (target == previous) return "Already selected."
             if (busy()) return BUSY
-            if (target == BrowserBackend.COMPANION) {
+            if (target == BrowserBackend.FIREFOX) {
                 val result = probe()
                 if (!result.selectable) return result.message
             }
             if (busy() || !pause()) return BUSY
             var next = previous
             try {
-                if (target == BrowserBackend.COMPANION && !closeSessions()) return BUSY
+                if (target == BrowserBackend.FIREFOX && !closeSessions()) return BUSY
                 if (busy()) return BUSY
                 return withContext(NonCancellable) {
                     if (save(target)) {
                         next = target
                         if (next == BrowserBackend.BUILT_IN) "Built-in browser selected."
-                        else "Rivet Browser selected. Agent tools drive it."
+                        else "Firefox selected. Agent tools drive your Firefox tabs."
                     } else {
                         next = BrowserBackend.DISABLED
                         "Couldn’t save this choice. Browsing is off. Choose an engine again."
@@ -88,37 +88,30 @@ internal class BrowserBackendRouter(
         return try { probe().message } finally { operations.unlock() }
     }
 
-    suspend fun open(launch: () -> Boolean): String? {
-        if (!operations.tryLock()) return WAIT
-        return try {
-            if (current.value.backend != BrowserBackend.COMPANION) return "Choose a browser in Settings."
-            val result = probe()
-            if (!result.selectable) result.message
-            else if (!launch()) "Couldn’t open Rivet Browser. Check the app in Settings."
-            else null
-        } finally { operations.unlock() }
-    }
-
     companion object {
         private const val BUSY = "Finish or stop the current task before switching browsers."
         private const val WAIT = "A browser check is in progress."
 
-        fun forApp(app: Context, client: CompanionBrowserClient, close: suspend () -> Boolean): BrowserBackendRouter {
+        fun forApp(app: Context, probe: suspend () -> BrowserLink, close: suspend () -> Boolean): BrowserBackendRouter {
             val prefs = app.getSharedPreferences("browser_backend", Context.MODE_PRIVATE)
             val initial = try {
                 when (prefs.getString("choice", null)) {
                     null, "built_in" -> BrowserBackend.BUILT_IN
-                    "companion" -> BrowserBackend.COMPANION
+                    "firefox" -> BrowserBackend.FIREFOX
                     else -> BrowserBackend.DISABLED
                 }
             } catch (_: ClassCastException) { BrowserBackend.DISABLED }
             return BrowserBackendRouter(initial, save = { backend ->
                 withContext(Dispatchers.IO) {
-                    val choice = if (backend == BrowserBackend.BUILT_IN) "built_in" else "companion"
+                    val choice = when (backend) {
+                        BrowserBackend.BUILT_IN -> "built_in"
+                        BrowserBackend.FIREFOX -> "firefox"
+                        BrowserBackend.DISABLED -> "disabled"
+                    }
                     try { prefs.edit().putString("choice", choice).commit() }
                     catch (_: RuntimeException) { false }
                 }
-            }, probe = client::status, closeSessions = close)
+            }, probe = probe, closeSessions = close)
         }
     }
 }

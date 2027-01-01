@@ -330,20 +330,31 @@ class CompanionControlTest(unittest.TestCase):
         self.assertIn("com.kaiser.rivet.browser.companion.BrowserWarmService", manifest)
         self.assertIn("foregroundServiceType=\"specialUse\"", manifest)
 
-    def test_companion_connects_headless_without_launching_the_window(self):
-        platform = read("app/src/main/java/com/kaiser/rivet/browser/CompanionPlatform.kt")
-        self.assertNotIn("startCompanion", platform)
-        link = read("app/src/main/java/com/kaiser/rivet/browser/CompanionDrivingLink.kt")
-        self.assertNotIn("startupWindowMs", link)
-        self.assertNotIn("activityStarted", link)
-        self.assertIn("ensureOpen(startIfNeeded", link)
-        runner = read("app/src/main/java/com/kaiser/rivet/browser/CompanionBrowserRunner.kt")
-        self.assertNotIn("openWithWake", runner)
-        self.assertNotIn("link.wake()", runner)
-        tests = read("app/src/test/java/com/kaiser/rivet/browser/CompanionLifecycleJiTTest.kt")
-        self.assertIn("companionPlatformCannotLaunchTheBrowserWindow", tests)
-        self.assertIn("openConnectsHeadlessWhenTheProbeSaidNotRunning", tests)
-        self.assertIn("openFailureIsReportedOnceWithoutLaunchingAWindow", tests)
+    def test_firefox_relay_replaces_the_archived_companion_bridge(self):
+        self.assertFalse((APP / "src/main/java/com/kaiser/rivet/browser/CompanionBrowserClient.kt").exists())
+        self.assertFalse((APP / "src/main/java/com/kaiser/rivet/browser/CompanionDrivingLink.kt").exists())
+        self.assertFalse((APP / "src/main/java/com/kaiser/rivet/browser/CompanionBrowserRunner.kt").exists())
+        server = read("app/src/main/java/com/kaiser/rivet/browser/FirefoxRelayServer.kt")
+        for marker in ("127.0.0.1", "Sec-WebSocket-Accept", "browser_firefox_not_paired",
+                       "browser_firefox_disconnected", "pairedProof", "readyProof"):
+            self.assertIn(marker, server)
+        self.assertNotIn("history", server.lower())
+        protocol = read("app/src/main/java/com/kaiser/rivet/browser/FirefoxRelayProtocol.kt")
+        self.assertIn("rivet-firefox-pairing-v1", protocol)
+        self.assertIn("CROCKFORD", protocol)
+        extension = read("firefox-extension/background.js")
+        for marker in ("127.0.0.1", "captureVisibleTab", "tabs.list", "tabs.open", "tabs.close", "world: \"MAIN\""):
+            self.assertIn(marker, extension)
+        self.assertIn("rivet-firefox-pairing-v1", read("firefox-extension/protocol.js"))
+        self.assertIn("popup.html", read("firefox-extension/manifest.json"))
+        self.assertTrue((ROOT / "firefox-extension/popup.html").is_file())
+        settings = read("app/src/main/java/com/kaiser/rivet/ui/provider/BrowserSettings.kt")
+        self.assertIn('"Use Firefox"', settings)
+        self.assertIn("FirefoxRelayManager", settings)
+        self.assertNotIn("Use Rivet Browser", settings)
+        tests = read("app/src/test/java/com/kaiser/rivet/browser/FirefoxRelayServerTest.kt")
+        self.assertIn("pairAuthenticateRequestAndRevoke", tests)
+        self.assertIn("healthEndpointAndOriginChecksKeepTheRelayLoopbackOnly", tests)
 
 
 class ShizukuPowerTest(unittest.TestCase):

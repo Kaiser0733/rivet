@@ -36,8 +36,8 @@ class TerminalBridgeJiTTest {
         }
     }
 
-    @Test fun xdgOpenUsesCompanionViewIntentWhenRivetBrowserIsSelected() {
-        val terminal = TerminalBridge(app) { BrowserBackend.COMPANION }
+    @Test fun xdgOpenUsesTheDefaultBrowserWhenFirefoxIsSelected() {
+        val terminal = TerminalBridge(app) { BrowserBackend.FIREFOX }
         try {
             val endpoint = terminal.ensureStarted() ?: error("terminal bridge did not start")
             val url = "https://github.com/login/device"
@@ -46,7 +46,7 @@ class TerminalBridgeJiTTest {
             assertNotNull("xdg-open did not start an Android VIEW intent", intent)
             assertEquals(Intent.ACTION_VIEW, intent.action)
             assertEquals(url, intent.dataString)
-            assertEquals(TerminalBridge.BROWSER_PACKAGE, intent.`package`)
+            assertNull(intent.`package`)
             assertTrue(intent.categories?.contains(Intent.CATEGORY_BROWSABLE) == true)
             assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
         } finally {

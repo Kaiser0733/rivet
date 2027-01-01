@@ -1,0 +1,40 @@
+{
+  "manifest_version": 2,
+  "name": "Rivet Firefox Relay",
+  "version": "1.0.0",
+  "description": "Lets Rivet drive agent tabs in your real Firefox over a loopback relay. Agent tabs stay separate from your tabs.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "rivet-firefox@kaiser.rivet",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["browsingActivity", "websiteContent"]
+      }
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "browser_action": {
+    "default_title": "Rivet Firefox Relay",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "webNavigation",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["protocol.js", "background.js"],
+    "persistent": true
+  }
+}

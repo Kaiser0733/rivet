@@ -97,8 +97,9 @@ import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.projectImageRead
 import com.kaiser.rivet.agent.projectVideoRead
 import com.kaiser.rivet.browser.BrowserBackend
-import com.kaiser.rivet.browser.BrowserBookmarkPath
 import com.kaiser.rivet.browser.BrowserLink
+import com.kaiser.rivet.browser.FirefoxRelayManager
+import com.kaiser.rivet.browser.BrowserBookmarkPath
 import com.kaiser.rivet.browser.BrowserRuntime
 import com.kaiser.rivet.browser.BrowserSession
 import com.kaiser.rivet.browser.BrowserTools
@@ -424,13 +425,54 @@ class ChatViewModel internal constructor(
     val browser: BrowserSession get() = viewedBrowser
     val browserLease = BrowserDrivingLease()
     internal val browserRouter = BrowserRuntime.router(app)
-    private val companionClient = com.kaiser.rivet.browser.CompanionBrowserClient(app)
 
-    internal suspend fun chooseBrowser(backend: com.kaiser.rivet.browser.BrowserBackend) =
-        browserRouter.choose(backend, runRegistry::hasBrowserWork)
+    internal suspend fun chooseBrowser(backend: BrowserBackend): String {
+        val result = browserRouter.choose(backend, runRegistry::hasBrowserWork)
+        if (browserRouter.current.value.backend == BrowserBackend.FIREFOX) {
+            FirefoxRelayManager.ensureStarted(getApplication<Application>())
+        } else {
+            FirefoxRelayManager.stop(getApplication<Application>())
+        }
+        return result
+    }
 
-    internal suspend fun openCompanion(activity: android.app.Activity?) =
-        browserRouter.open { activity != null && companionClient.launch(activity) }
+    internal fun ensureFirefoxRelay() {
+        FirefoxRelayManager.ensureStarted(getApplication<Application>())
+    }
+
+    internal suspend fun newFirefoxPairingCode(): String? {
+        FirefoxRelayManager.ensureStarted(getApplication<Application>())
+        var server = FirefoxRelayManager.server()
+        if (server == null) {
+            withTimeoutOrNull(2_500L) {
+                while (FirefoxRelayManager.server() == null) kotlinx.coroutines.delay(25L)
+                server = FirefoxRelayManager.server()
+            }
+        }
+        return server?.newPairingCode()
+    }
+
+    internal suspend fun revokeFirefoxPairing() {
+        FirefoxRelayManager.ensureStarted(getApplication<Application>())
+        var server = FirefoxRelayManager.server()
+        if (server == null) {
+            withTimeoutOrNull(2_500L) {
+                while (FirefoxRelayManager.server() == null) kotlinx.coroutines.delay(25L)
+                server = FirefoxRelayManager.server()
+            }
+        }
+        server?.revokeAll()
+    }
+
+    internal fun browserLinkStatus(): BrowserLink? = browserRouter.current.value.backend.let {
+        if (it == BrowserBackend.FIREFOX) FirefoxRelayManager.state.value.let { state ->
+            when {
+                state.connected -> BrowserLink.READY
+                !state.paired -> BrowserLink.NOT_PAIRED
+                else -> BrowserLink.PAIRING_REQUIRED
+            }
+        } else null
+    }
 
     private fun phoneTools(builtIn: Boolean) = AgentToolExecutor.definitions.filter {
         it.name in AgentToolExecutor.phoneOnlyNames && (builtIn || it.name != "open_url" && it.name != "phone_shot")
@@ -561,7 +603,7 @@ class ChatViewModel internal constructor(
                         }
                         copy = imported
                         val saved = withContext(Dispatchers.IO) { SharedFileCopy.moveToSession(app, imported, sessionId) }
-                        val (attachment, refusal) = prepareAttachment(saved, File(app.cacheDir, "video-input"), model)
+                        val (attachment, refusal) = prepareAttachment(saved, File(app.filesDir, "video-input"), model)
                         refusal?.let { attachmentNotice(sessionId, it) }
                         attachment
                     } catch (e: CancellationException) {
@@ -628,7 +670,7 @@ class ChatViewModel internal constructor(
                         else -> return
                     } else {
                         val saved = withContext(Dispatchers.IO) { SharedFileCopy.moveToSession(app, file, id) }
-                        val (attachment, refusal) = prepareAttachment(saved, File(app.cacheDir, "video-input"), attachmentModel(id))
+                        val (attachment, refusal) = prepareAttachment(saved, File(app.filesDir, "video-input"), attachmentModel(id))
                         if (attachment == null) {
                             refusal?.let { attachmentNotice(id, it) }
                             return
@@ -1093,6 +1135,7 @@ class ChatViewModel internal constructor(
     internal val modelAlarms by lazy { sessions?.let { AlarmStore(getApplication(), it) } }
 
     init {
+        DurableMediaPaths.configure(app)
         if (!alarmRunner) initializeChat()
     }
 
@@ -3645,7 +3688,7 @@ class ChatViewModel internal constructor(
                 val imagePaths = activeMessages.flatMap { it.imagePaths }
                 val imageNotice = when {
                     imagePaths.isEmpty() -> null
-                    imagePaths.any { !File(it).isFile } -> "Shared image no longer available."
+                    imagePaths.any { !DurableMediaPaths.isFile(it) } -> "Shared image no longer available."
                     else -> supportNotice
                 }
                 if (imageNotice != null && activeMessages.none { message ->
@@ -3909,9 +3952,9 @@ class ChatViewModel internal constructor(
                     canDispatchEffects = effectsVerified && currentSessionRun()?.importedForDisplay != true,
                     unavailableToolCode = { name ->
                         when {
-                            browserBackend != BrowserBackend.COMPANION && !builtIn &&
+                            browserBackend != BrowserBackend.FIREFOX && !builtIn &&
                                 (name.startsWith("browser_") || name == "open_url" || name == "phone_shot") ->
-                                "browser_manual_only"
+                                "browser_backend_changed"
                             else -> "unknown_tool"
                         }
                     })
@@ -4113,7 +4156,7 @@ class ChatViewModel internal constructor(
                         preparePhoneIntent = if (coordinator) phone?.let { it::prepare } else null,
                         readProjectImage = if (coordinator) { path ->
                             val support = visionSupport()
-                            projectImageRead(selectedWorkspace, getApplication<Application>().cacheDir,
+                            projectImageRead(selectedWorkspace, getApplication<Application>().filesDir,
                                 if (support == VisionSupport.Unknown && client is OpenAiCompatibleClient) {
                                     VisionSupport.Supported
                                 } else support, path)
@@ -4121,7 +4164,7 @@ class ChatViewModel internal constructor(
                         readProjectVideo = if (coordinator) { path ->
                             val inputs = (client as? GeminiClient)?.resolvedInputs(snapshot.config.model)
                                 ?: InputCapability.resolve(snapshot.config)
-                            projectVideoRead(selectedWorkspace, File(getApplication<Application>().cacheDir, "video-input"),
+                            projectVideoRead(selectedWorkspace, File(getApplication<Application>().filesDir, "video-input"),
                                 snapshot.config, path, inputs, images = visionSupport() == VisionSupport.Supported)
                         } else null,
                         externalDeletes = externalDeletes,
@@ -4220,7 +4263,7 @@ class ChatViewModel internal constructor(
                         snapshot.config.type != ProviderType.Local && snapshot.apiKey.isNotBlank() &&
                         (snapshot.config.type != ProviderType.ChatGptPlan || snapshot.config.nativePlan) &&
                         providerSource.alarmAuthorizationCurrent(snapshot.config, snapshot.apiKey) &&
-                        (alarm != null || (!retryingInterrupted && !starterOpening))
+                        (alarm != null || !starterOpening)
                     val alarmTool = if (alarm != null && alarmToolAllowed) {
                         val goal = owner.value.goal.ownedBy(sessionId)
                         val round = alarm.round
@@ -4313,31 +4356,24 @@ class ChatViewModel internal constructor(
                             BrowserBackend.BUILT_IN -> if (browserTools != null) RuntimeSnapshot.BrowserAccess.BuiltInAvailable
                                 else RuntimeSnapshot.BrowserAccess.BuiltInUnavailable
                             BrowserBackend.DISABLED -> RuntimeSnapshot.BrowserAccess.Disabled
-                            BrowserBackend.COMPANION -> RuntimeSnapshot.BrowserAccess.CompanionUnavailable
+                            BrowserBackend.FIREFOX -> RuntimeSnapshot.BrowserAccess.FirefoxUnavailable
                         }
                         var browserDetail: String? = null
                         var browserOrigin: String? = null
-                        if (backend == BrowserBackend.COMPANION) {
-                            val link = BrowserRuntime.companionLink(getApplication<Application>())
-                            val linkState = turnSupport("companion status") { link.statusLink() } ?: link.linkState
-                            if (linkState == BrowserLink.NOT_RUNNING) {
-                                browserAccess = RuntimeSnapshot.BrowserAccess.CompanionAvailable
-                                browserDetail = "not running; starts on the next browser action"
-                            } else if (!linkState.available) {
+                        if (backend == BrowserBackend.FIREFOX) {
+                            FirefoxRelayManager.ensureStarted(getApplication<Application>())
+                            val link = BrowserRuntime.firefoxLink(getApplication<Application>())
+                            val linkState = turnSupport("firefox status") { link.statusLink() } ?: BrowserLink.DISCONNECTED
+                            if (!linkState.available) {
                                 browserDetail = linkState.message
                             } else {
                                 val status = link.snapshot()
-                                if (status?.optBoolean("alive", true) == false) {
-                                    browserDetail = "Rivet Browser is starting; retry in a moment."
-                                } else {
-                                    browserAccess = RuntimeSnapshot.BrowserAccess.CompanionAvailable
-                                    browserDetail = when {
-                                        status == null -> "agent tools available"
-                                        status.optBoolean("private_page", false) -> "private tab; only you can view it"
-                                        else -> "agent tools available"
-                                    }
-                                    browserOrigin = pageLabel(status?.optString("url").orEmpty())
+                                browserAccess = RuntimeSnapshot.BrowserAccess.FirefoxAvailable
+                                browserDetail = when {
+                                    status == null -> "agent tools available"
+                                    else -> "agent tools available"
                                 }
+                                browserOrigin = pageLabel(status?.optString("url").orEmpty())
                             }
                         }
                         val facts = RuntimeSnapshot.Facts(

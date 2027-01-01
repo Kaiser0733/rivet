@@ -20,7 +20,7 @@ internal object RuntimeSnapshot {
 
     /** What the model may actually do with the browser in this turn; never inferred from a page. */
     enum class BrowserAccess {
-        Unknown, BuiltInAvailable, BuiltInUnavailable, CompanionAvailable, CompanionUnavailable, Disabled
+        Unknown, BuiltInAvailable, BuiltInUnavailable, FirefoxAvailable, FirefoxUnavailable, Disabled
     }
 
     data class Facts(
@@ -65,13 +65,13 @@ internal object RuntimeSnapshot {
                 append("off")
                 facts.browserOrigin?.let { append("; page ").append(it) }
             }
-            BrowserAccess.CompanionAvailable -> {
-                append("Rivet Browser on")
+            BrowserAccess.FirefoxAvailable -> {
+                append("Firefox on")
                 facts.browserDetail?.let { append("; ").append(it) }
                 facts.browserOrigin?.let { append("; page ").append(it) }
             }
-            BrowserAccess.CompanionUnavailable -> {
-                append("Rivet Browser selected but unavailable")
+            BrowserAccess.FirefoxUnavailable -> {
+                append("Firefox selected but unavailable")
                 facts.browserDetail?.let { append(": ").append(it) }
             }
             BrowserAccess.Disabled -> append("off")
@@ -120,7 +120,7 @@ internal object RuntimeSnapshot {
              browser: BrowserUiState?, session: String?): Facts {
         val start = currentTurn.indexOfLast { it.isHumanUserTurn }
         if (session == null || start < 0) return facts.copy(
-            browserOrigin = if (facts.browserAccess == BrowserAccess.CompanionAvailable) facts.browserOrigin else null,
+            browserOrigin = if (facts.browserAccess == BrowserAccess.FirefoxAvailable) facts.browserOrigin else null,
             browserEvidence = BrowserEvidence.Unknown, jobs = emptyList())
         val results = (currentTurn.lastIndex downTo start + 1).asSequence()
             .filter { currentTurn[it].role == AgentRole.Assistant && currentTurn[it].toolCalls.isNotEmpty() }
@@ -149,7 +149,7 @@ internal object RuntimeSnapshot {
             val start = Instant.ofEpochMilli(it.startedAtMillis).truncatedTo(ChronoUnit.SECONDS)
             "${it.kind} ${it.status} since $start"
         } else emptyList()
-        val shownOrigin = if (facts.browserAccess == BrowserAccess.CompanionAvailable) facts.browserOrigin else origin
+        val shownOrigin = if (facts.browserAccess == BrowserAccess.FirefoxAvailable) facts.browserOrigin else origin
         return facts.copy(browserOrigin = shownOrigin, jobs = jobs, browserEvidence = evidence)
     }
 

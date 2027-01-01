@@ -17,7 +17,6 @@ import com.kaiser.rivet.agent.markActionDispatched
 import com.kaiser.rivet.agent.requireCurrentAction
 import com.kaiser.rivet.provider.VisionCapability
 import com.kaiser.rivet.provider.VisionSupport
-import com.kaiser.rivet.browser.ipc.BrowserDomScripts
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -34,10 +33,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-/** Drives the companion over the signer-locked IPC using the same tool contracts as BrowserTools. */
-internal class CompanionBrowserRunner(
+/** Drives the paired Firefox WebExtension over the loopback relay using the same tool contracts as BrowserTools. */
+internal class FirefoxRelayRunner(
     private val context: Context,
-    private val link: CompanionDrivingLink,
+    private val link: FirefoxRelayLink,
     private val projectKey: String,
     private val saveShot: (suspend (String, ByteArray) -> String)? = null,
 ) {
@@ -66,7 +65,7 @@ internal class CompanionBrowserRunner(
                 "browser_close" -> readOnly(call, ActionReplay.SingleAttempt) { close(call) }
                 "browser_reset" -> prepareReset(call, args)
                 "browser_upload" -> failedTool(call, "browser_upload_unavailable",
-                    "File upload in Rivet Browser isn't supported yet. Switch to the built-in browser to upload files.")
+                    "File upload in Firefox isn't supported yet. Switch to the built-in browser to upload files.")
                 else -> null
             }
         } catch (e: BrowserFailure) {
@@ -98,7 +97,7 @@ internal class CompanionBrowserRunner(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            failure(call, "browser_error", "The browser action could not finish in Rivet Browser.")
+            failure(call, "browser_error", "The browser action could not finish in Firefox.")
         }
     }
 
@@ -158,17 +157,11 @@ internal class CompanionBrowserRunner(
         val normalized = try { BrowserUrlPolicy.normalize(urlArg) } catch (_: Exception) {
             throw BrowserFailure("browser_invalid_url", "browser_open needs a valid URL or search words.")
         }
-        if (normalized.startsWith("http://", true)) {
-            return failedTool(call, "browser_cleartext_blocked", "Rivet Browser only opens HTTPS pages.")
-        }
-        return readOnly(call, ActionReplay.SingleAttempt) {
+                return readOnly(call, ActionReplay.SingleAttempt) {
             markActionDispatched()
             val body = callLink("open", org.json.JSONObject()
                 .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000), 35_000)
             val url = body.optString("url", normalized)
-            if (body.optBoolean("private_page", false)) {
-                throw BrowserFailure("browser_private_tab", "That page in Rivet Browser is private. Only you can use it.")
-            }
             val dom = body.optJSONObject("dom")
             val html = dom?.optString("html").orEmpty()
             val document = ReaderExtractor.extract(html, url, true)
@@ -208,7 +201,7 @@ internal class CompanionBrowserRunner(
                     body.optString("dom_error_detail").takeIf { it.isNotBlank() }?.let { put("dom_error_detail", it) }
                     AgentToolError.action(domError)?.let { put("required_action", it) }
                 } else if (body.optString("notice") == "failed" || body.optString("notice") == "blocked") {
-                    put("page_warning", "Rivet Browser reported a load problem for this page.")
+                    put("page_warning", "Firefox reported a load problem for this page.")
                 }
             }
             valueResult(call, value, "Opened  ${url.ifBlank { normalized }}".let {
@@ -221,7 +214,7 @@ internal class CompanionBrowserRunner(
     private suspend fun readDom(): org.json.JSONObject {
         val raw = runScript(BrowserDomScripts.readDom())
         return runCatching { org.json.JSONObject(raw) }.getOrElse {
-            throw BrowserFailure("browser_eval_failed", "Rivet Browser returned an unreadable page snapshot.")
+            throw BrowserFailure("browser_eval_failed", "Firefox returned an unreadable page snapshot.")
         }
     }
 
@@ -280,20 +273,18 @@ internal class CompanionBrowserRunner(
 
     private suspend fun status(call: AgentToolCall): AgentToolResult {
         val report = link.statusReport()
-        if (report.link != BrowserLink.READY && report.link != BrowserLink.NOT_RUNNING) {
+        if (report.link != BrowserLink.READY) {
             return failure(call, report.link.toolCode(), report.link.message) {
-                put("companion_state", report.state)
-                put("installed", report.installed)
-                put("running", false)
-                put("connected", false)
+                put("firefox_state", report.state)
+                put("paired", report.paired)
+                put("connected", report.connected)
             }
         }
         val body = report.body
         val connected = report.connected
-        val privatePage = body?.optBoolean("private_page", false) ?: false
         val vw = body?.optJSONObject("viewport")?.optInt("width") ?: 0
         val vh = body?.optJSONObject("viewport")?.optInt("height") ?: 0
-        val probe = if (connected && !privatePage) probeOf(body) else null
+        val probe = if (connected) probeOf(body) else null
         val frozen = probe?.frozenNow() == true
         val healthy = (body?.optBoolean("healthy", connected) ?: false) && !frozen
         val statusDetail = body?.optString("status_detail")?.takeIf { it.isNotBlank() }
@@ -302,20 +293,13 @@ internal class CompanionBrowserRunner(
             frozen -> "The page is frozen: no frame painted recently. Retry after it paints or use browser_shot(frames=1)."
             else -> null
         }
-        val hint = when (report.state) {
-            "installed_not_running" ->
-                "Rivet Browser is installed but not running. The next browser action starts it in the background."
-            "running" ->
-                "Rivet Browser is running but not connected yet. The next browser action reconnects."
-            else -> when {
-                privatePage -> "This tab is private; only the user can see it."
-                !healthy && hiddenHint != null -> hiddenHint
-                !healthy && statusDetail != null -> statusDetail
-                !healthy -> "Rivet Browser's script bridge failed its health check and needs a restart."
-                body?.optBoolean("alive", false) == false ->
-                    "Rivet Browser needs a moment to start. Retry the browser action."
-                else -> null
-            }
+        val hint = when {
+            !healthy && hiddenHint != null -> hiddenHint
+            !healthy && statusDetail != null -> statusDetail
+            !healthy -> "Firefox didn't pass its page health check. Reload the page in Firefox."
+            body?.optBoolean("alive", false) == false ->
+                "Firefox needs a moment. Retry the browser action."
+            else -> null
         }
         val dpr = probe?.devicePixelRatio?.takeIf { it > 0.0 } ?: 0.0
         val cssW = probe?.cssWidth?.takeIf { it > 0 }
@@ -324,21 +308,30 @@ internal class CompanionBrowserRunner(
             ?: if (dpr > 0.0 && vh > 0) (vh / dpr).toInt() else 0
         val shader = probe?.shader
         return valueResult(call, buildJsonObject {
-            put("companion_state", report.state)
-            put("installed", report.installed)
-            put("running", report.running)
+            put("firefox_state", report.state)
+            put("paired", report.paired)
             put("connected", connected)
             put("alive", body?.optBoolean("alive", false) ?: false)
             put("healthy", healthy)
             statusDetail?.let { put("status_detail", it) }
-            put("mode", "companion")
-            put("backend", "companion")
+            put("mode", "firefox")
+            put("backend", "firefox")
             put("url", body?.optString("url").orEmpty())
             put("title", body?.optString("title").orEmpty())
             put("tier", "normal")
             put("cap_mb", 0)
-            put("private_page", privatePage)
-            put("tab_count", body?.optInt("tab_count", 1) ?: 1)
+            put("tab_count", body?.optInt("tab_count", 0) ?: 0)
+            body?.optJSONArray("tabs")?.let { tabs ->
+                put("tabs", JsonArray((0 until tabs.length()).map { index ->
+                    val row = tabs.optJSONObject(index) ?: org.json.JSONObject()
+                    buildJsonObject {
+                        put("id", row.optInt("id"))
+                        put("title", row.optString("title"))
+                        put("url", row.optString("url"))
+                        put("active", row.optBoolean("active"))
+                    }
+                }))
+            }
             put("viewport", buildJsonObject {
                 put("width", vw); put("height", vh)
                 put("css_width", cssW); put("css_height", cssH)
@@ -356,11 +349,7 @@ internal class CompanionBrowserRunner(
                 put("shader_diagnostics", shaderJson(it))
                 it.firstError?.let { error -> put("first_shader_error", error) }
             }
-            if (!connected) {
-                put("detail", if (report.state == "running") {
-                    "Rivet Browser is running but not connected yet. The next browser action reconnects."
-                } else report.link.message)
-            }
+            if (!connected) put("detail", report.link.message)
             hint?.let { put("hint", it) }
         }, "Read browser status")
     }
@@ -711,7 +700,7 @@ internal class CompanionBrowserRunner(
         var framesRendered = frames
         var frozen = false
         if (frames > 0) {
-            val stepped = stepCompanionFrames(frames)
+            val stepped = stepFirefoxFrames(frames)
             framesRendered = stepped.first
             frozen = !stepped.second
         }
@@ -719,10 +708,10 @@ internal class CompanionBrowserRunner(
             runScript(BrowserDomScripts.probe, 5_000)
         }.getOrNull()?.let(BrowserPageProbeParser::parse)
         if (probe?.frozenNow() == true) frozen = true
-        val canvasCapture = captureCompanionCanvases()
+        val canvasCapture = captureFirefoxCanvases()
         val body = callLink("shot", org.json.JSONObject(), 20_000)
         val rawBytes = runCatching { Base64.decode(body.optString("data"), Base64.NO_WRAP) }.getOrNull()
-            ?: throw BrowserFailure("browser_shot_failed", "Rivet Browser returned an invalid screenshot.")
+            ?: throw BrowserFailure("browser_shot_failed", "Firefox returned an invalid screenshot.")
         val savePng = savePath?.lowercase()?.endsWith(".png") == true
         val composite = if (canvasCapture != null) {
             runCatching {
@@ -789,7 +778,7 @@ internal class CompanionBrowserRunner(
         }, "Captured browser viewport", attachment.imagePath, attachment.imageMime)
     }
 
-    private suspend fun stepCompanionFrames(frames: Int): Pair<Int, Boolean> {
+    private suspend fun stepFirefoxFrames(frames: Int): Pair<Int, Boolean> {
         runCatching { runScript(BrowserDomScripts.stepFrames(frames), 10_000) }
         val timeout = minOf(4_000L, frames * 250L + 500L)
         val started = System.currentTimeMillis()
@@ -806,7 +795,7 @@ internal class CompanionBrowserRunner(
         }
     }
 
-    private suspend fun captureCompanionCanvases(): BrowserCanvasCapture? {
+    private suspend fun captureFirefoxCanvases(): BrowserCanvasCapture? {
         val firstRaw = runCatching { runScript(BrowserDomScripts.canvasCapture(), 10_000) }.getOrNull()
             ?: return null
         val firstClean = BrowserElementRefs.unwrapJsResult(firstRaw)
@@ -834,7 +823,7 @@ internal class CompanionBrowserRunner(
         val clear = args.bool("clear_storage")
         val reopen = (args["reopen"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
         val approval = if (clear) AgentApprovalRequest(call, "Clear browser data?",
-            "This clears site data and cookies in Rivet Browser and may sign you out.") else null
+            "This clears site data and cookies in Firefox and may sign you out.") else null
         return PreparedAgentTool(call, approval,
             effect = if (clear) AgentToolEffect.BrowserAction else AgentToolEffect.ReadOnly,
             replay = ActionReplay.SingleAttempt) {
@@ -877,14 +866,14 @@ internal class CompanionBrowserRunner(
 
     private fun failure(call: AgentToolCall, code: String, message: String,
                         extra: JsonObjectBuilder.() -> Unit = {}): AgentToolResult {
-        val (url, title) = if (code == "browser_private_tab" || code.startsWith("browser_companion_")) "" to "" else cachedStatus()
+        val (url, title) = if (code.startsWith("browser_firefox_") || code == "browser_tool_timeout" || code == "browser_firefox_not_paired") "" to "" else cachedStatus()
         return AgentToolResult(call.id, call.name, buildJsonObject {
             put("error", code)
             put("detail", message)
             put("url", url)
             put("title", title)
             val action = AgentToolError.action(code)
-                ?: "Check Rivet Browser state with browser_status before retrying; do not repeat a submit blindly."
+                ?: "Check browser_status before retrying; do not repeat a submit blindly."
             put("required_action", action)
             extra()
         }.toString(), true, "Failed  ${call.name}")

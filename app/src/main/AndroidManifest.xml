@@ -14,10 +14,8 @@
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
-    <uses-permission android:name="com.kaiser.rivet.browser.permission.BRIDGE" />
 
     <queries>
-        <package android:name="com.kaiser.rivet.browser" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="*/*" />
@@ -140,6 +138,14 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-visible loopback-only preview server for a selected project in the external browser." />
+        </service>
+        <service
+            android:name=".browser.FirefoxRelayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local loopback relay for the Rivet Firefox extension while Firefox is selected." />
         </service>
         <service
             android:name=".ui.phone.PhoneCaptureService"

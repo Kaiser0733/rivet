@@ -5,6 +5,7 @@ import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AttachmentType
 import com.kaiser.rivet.agent.MediaInput
 import com.kaiser.rivet.agent.attachmentObservation
+import com.kaiser.rivet.chat.DurableMediaPaths
 import com.kaiser.rivet.chat.MAX_INLINE_MEDIA_BYTES
 import com.kaiser.rivet.chat.hasMediaWire
 import java.io.DataInputStream
@@ -34,7 +35,7 @@ internal object ProviderMediaAttachments {
             for (part in media) {
                 val type = AttachmentType(part.modality, part.mime)
                 val bytes = if (part.modality != omit && inputs[part.modality] != false && config.hasMediaWire(type)) {
-                    read(File(part.path), budget)
+                    read(File(DurableMediaPaths.resolve(part.path)), budget)
                 } else null
                 if (bytes != null) {
                     budget -= bytes.size

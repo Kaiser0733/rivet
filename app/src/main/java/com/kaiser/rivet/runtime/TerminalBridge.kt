@@ -136,20 +136,6 @@ internal class TerminalBridge(
         if (scheme != "http" && scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null) {
             return "Only plain http and https links can be opened."
         }
-        val backend = try { browserBackend() } catch (_: Exception) { BrowserBackend.BUILT_IN }
-        if (backend == BrowserBackend.COMPANION && scheme == "https") {
-            val companion = Intent(Intent.ACTION_VIEW, uri)
-                .addCategory(Intent.CATEGORY_BROWSABLE)
-                .setPackage(BROWSER_PACKAGE)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try {
-                app.startActivity(companion)
-                return null
-            } catch (_: Exception) {
-                // A missing or mismatched companion falls through to the system browser
-                // instead of dropping a login link.
-            }
-        }
         val target = Intent(Intent.ACTION_VIEW, uri)
             .addCategory(Intent.CATEGORY_BROWSABLE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -221,7 +207,7 @@ internal class TerminalBridge(
                     when (app.getSharedPreferences("browser_backend", Context.MODE_PRIVATE)
                         .getString("choice", null)) {
                         null, "built_in" -> BrowserBackend.BUILT_IN
-                        "companion" -> BrowserBackend.COMPANION
+                        "firefox" -> BrowserBackend.FIREFOX
                         else -> BrowserBackend.DISABLED
                     }
                 } catch (_: Exception) { BrowserBackend.BUILT_IN }

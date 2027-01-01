@@ -12,23 +12,24 @@ object BrowserRuntime {
 
     private var owner: Application? = null
     private lateinit var route: BrowserBackendRouter
-    private var drivingLink: CompanionDrivingLink? = null
+    private var firefox: FirefoxRelayLink? = null
 
     @Synchronized
-    internal fun companionLink(app: Application): CompanionDrivingLink {
-        val existing = drivingLink
+    internal fun firefoxLink(app: Application): FirefoxRelayLink {
+        val existing = firefox
         if (existing != null) return existing
-        return CompanionDrivingLink(app).also { drivingLink = it }
+        return FirefoxRelayLink(app).also { firefox = it }
     }
 
     @Synchronized
     internal fun router(app: Application): BrowserBackendRouter {
         if (owner !== app) {
-            drivingLink?.close()
-            drivingLink = null
+            firefox = null
             current = null
             projects.clear()
-            route = BrowserBackendRouter.forApp(app, CompanionBrowserClient(app), ::closeBuiltIn)
+            val link = FirefoxRelayLink(app)
+            firefox = link
+            route = BrowserBackendRouter.forApp(app, link::statusLink, ::closeBuiltIn)
             owner = app
         }
         return route
