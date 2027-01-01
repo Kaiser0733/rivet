@@ -6,6 +6,7 @@ import com.kaiser.rivet.agent.AgentToolResult
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.ComposerRoutePin
 import com.kaiser.rivet.provider.CacheAccumulator
+import com.kaiser.rivet.provider.CacheObservation
 import com.kaiser.rivet.provider.CacheOutcome
 import com.kaiser.rivet.provider.CacheRoute
 import com.kaiser.rivet.provider.EncodedImage
@@ -115,8 +116,8 @@ class CacheAuditWholeAppJiTTest {
         assertEquals(4, images.size)
         assertTrue("earliest four rows stay attached", (0 until 4).all { prepared[it].toolResults.single().imagePath != null })
         assertTrue("later rows are projected text-only",
-            (4 until 10).all { row ->
-                val result = row.toolResults.single()
+            (4 until 10).all { index ->
+                val result = prepared[index].toolResults.single()
                 result.imagePath == null && result.content.contains("\"vision_attached\":false")
             })
         val (preparedAgain, imagesAgain) = ProviderVisionAttachments.prepare(
