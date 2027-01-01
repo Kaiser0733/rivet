@@ -366,13 +366,14 @@ class FinalWireCacheTest {
             }
             for (route in routes) {
                 var previous: Wire? = null
-                var previousBytes = 0L
+                var previousRaw = ByteArray(0)
                 var reusedBytes = 0L
                 var totalBytes = 0L
                 var violations = 0
                 var firstBreak: String? = null
                 requests.forEachIndexed { index, messages ->
                     val current = send(route, messages)
+                    val raw = current.raw.toByteArray(Charsets.UTF_8)
                     previous?.let { prior ->
                         try {
                             prior.prefixOf(current, "${route.model} turn $index")
@@ -380,11 +381,14 @@ class FinalWireCacheTest {
                             violations++
                             if (firstBreak == null) firstBreak = "turn $index: ${failure.message}"
                         }
+                        var common = 0
+                        val limit = minOf(previousRaw.size, raw.size)
+                        while (common < limit && previousRaw[common] == raw[common]) common++
+                        reusedBytes += common.toLong()
                     }
-                    totalBytes += current.raw.toByteArray(Charsets.UTF_8).size.toLong()
-                    if (previous != null) reusedBytes += previousBytes
+                    totalBytes += raw.size.toLong()
                     previous = current
-                    previousBytes = current.raw.toByteArray(Charsets.UTF_8).size.toLong()
+                    previousRaw = raw
                 }
                 println("CACHE_LONG_SESSION route=${route.type}/${route.model} requests=${requests.size} " +
                     "reusedPrefixBytes=$reusedBytes totalPrefixBytes=$totalBytes " +
