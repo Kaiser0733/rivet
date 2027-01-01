@@ -33,7 +33,7 @@ internal fun ChatCacheHitBar(
             modifier = Modifier.width(44.dp).height(3.dp))
         Text(label, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (percent != null && lastTurnPercent != null) {
+        if (lastTurnPercent != null) {
             Text("Last turn $lastTurnPercent%", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -28,6 +28,9 @@ class ImageCountCapTest {
             ProviderError.ProviderMessage("invalid image format", 400), 10))
         assertFalse(VisionCapability.imageCountRejection(
             ProviderError.ProviderMessage("too many images", 500), 10))
+        assertTrue("explicit count complaints must work below 8",
+            VisionCapability.imageCountRejection(
+                ProviderError.ProviderMessage("too many images", 400), 6))
     }
 
     @Test fun aManualImageSettingIsNeverOverriddenByALearnedCap() {

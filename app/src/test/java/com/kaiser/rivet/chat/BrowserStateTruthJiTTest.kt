@@ -104,8 +104,11 @@ class BrowserStateTruthJiTTest {
         FirefoxRelayManager.attached(app, relay)
         try {
             val request = firstRequest(choice = "firefox")
-            val names = request.tools.map { it.name }.filter { it.startsWith("browser_") }
+            val allNames = request.tools.map { it.name }
+            val names = allNames.filter { it.startsWith("browser_") }
             assertEquals(BrowserTools.definitions.map { it.name }, names)
+            assertTrue("switching to Firefox must keep open_url", "open_url" in allNames)
+            assertTrue("switching to Firefox must keep phone_shot", "phone_shot" in allNames)
             val state = stateText(request)
             assertTrue(state, "Browser: Firefox selected but unavailable" in state)
             assertTrue(state, "Pair Firefox with the code shown in Rivet's Browser settings" in state)

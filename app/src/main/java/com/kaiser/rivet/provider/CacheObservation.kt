@@ -124,7 +124,9 @@ internal class CacheAccumulator(val route: CacheRoute) {
             bounded(miss, input)
             covered = miss != null
         } else {
-            read = nested
+            val topCached = listOf("cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens")
+                .firstNotNullOfOrNull { key -> if (key in usage) usage.count(key) else null }
+            read = nested ?: topCached
             write = details?.count("cache_write_tokens")
             bounded(write, input)
             bounded(add(read, write), input)

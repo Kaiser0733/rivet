@@ -15,6 +15,7 @@ internal data class PrefixState(
     val providerId: String = "",
     val model: String = "",
     val reasoning: String = "",
+    val replayReasoning: Boolean = true,
     val endpointHash: String = "",
     val systemHash: String = "",
     val toolsHash: String = "",
@@ -51,11 +52,46 @@ internal object PrefixAudit {
             AgentRole.Tool -> "tool:" + message.toolResults.joinToString("+") { it.name }
             AgentRole.Context -> "context:${message.internalContext?.kind.orEmpty()}"
         }
-        val digest = "%08x%08x".format(
-            message.hashCode(),
-            Integer.rotateLeft(message.text.hashCode(), 11) xor message.toolResults.hashCode(),
-        )
-        return MessageStamp(label, digest)
+        return MessageStamp(label, digest(message))
+    }
+
+    // Hash only fields that can reach the provider wire. UI/composer metadata and
+    // interruption flags change without changing sent bytes and must not look like a break.
+    private fun digest(message: AgentMessage): String {
+        val text = buildString {
+            part(message.role.name)
+            part(message.text)
+            message.toolCalls.forEach { call ->
+                part(call.id); part(call.name); part(call.arguments)
+            }
+            message.toolResults.forEach { result ->
+                part(result.callId); part(result.name); part(result.content)
+                part(result.error.toString()); part(result.imagePath.orEmpty()); part(result.imageMime.orEmpty())
+                result.presentedFiles.forEach { part(it.path); part(it.description); part(it.sha256.orEmpty()); part(it.unchanged.toString()) }
+                result.projectImages.forEach { part(it.path); part(it.cachePath) }
+                result.videoFrames.forEach { part(it.path); part(it.cachePath) }
+                result.mediaInputs.forEach { part(it.path); part(it.mime); part(it.modality.name) }
+            }
+            message.internalContext?.let { context ->
+                part(context.kind); part(context.workspaceId.orEmpty()); part(context.scope)
+                part(context.content); part(context.digest); part(context.removed.toString())
+                part(context.order.toString())
+                context.projectFiles.forEach { file -> part(file.path); part(file.content); part(file.order.toString()) }
+            }
+            message.transportState?.let(::part)
+            message.userImagePath?.let(::part)
+            message.userImagePaths.forEach(::part)
+            message.mediaInputs.forEach { part(it.path); part(it.mime); part(it.modality.name) }
+            message.videoAttachments.forEach { part(it.toString()) }
+            message.reasoning?.let { reasoning ->
+                part(reasoning.provider); part(reasoning.model)
+                reasoning.blocks.forEach { block ->
+                    part(block.text); part(block.signature.orEmpty()); part(block.redacted.toString())
+                }
+            }
+        }
+        return MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
     fun evaluate(
@@ -67,6 +103,7 @@ internal object PrefixAudit {
         tools: List<AgentToolDefinition>,
         endpoint: String,
         reasoning: ReasoningLevel,
+        replayReasoning: Boolean = true,
     ): Pair<PrefixAuditResult, PrefixState> {
         val endpointHash = hash(endpoint)
         val systemHash = hash(system)
@@ -83,6 +120,7 @@ internal object PrefixAudit {
             providerId = providerId,
             model = model,
             reasoning = reasoning.name,
+            replayReasoning = replayReasoning,
             endpointHash = endpointHash,
             systemHash = systemHash,
             toolsHash = toolsHash,
@@ -90,7 +128,7 @@ internal object PrefixAudit {
             messages = stamps,
         )
         val hash = hash(buildString {
-            part(providerId); part(model); part(reasoning.name); part(endpointHash)
+            part(providerId); part(model); part(reasoning.name); part(replayReasoning.toString()); part(endpointHash)
             part(systemHash); part(toolsHash)
             stamps.forEach { stamp -> part(stamp.label); part(stamp.digest) }
         })
@@ -98,6 +136,7 @@ internal object PrefixAudit {
         val env = buildList {
             if (previous.providerId != providerId || previous.model != model) add("provider/model")
             if (previous.reasoning != reasoning.name) add("reasoning")
+            if (previous.replayReasoning != replayReasoning) add("reasoning replay")
             if (previous.endpointHash != endpointHash) add("endpoint")
             if (previous.systemHash != systemHash) add("system prompt")
             if (previous.toolsHash != toolsHash) {
@@ -126,8 +165,7 @@ internal object PrefixAudit {
                     "history shortened at message ${after.size} (-${before.size - after.size})"
                 else -> "message $common changed"
             }
-            after.size > before.size -> "appended ${after.size - before.size} message(s)"
-            else -> "unchanged"
+            else -> null
         }
         return PrefixAuditResult(hash, changed = !stable, change = change) to current
     }
