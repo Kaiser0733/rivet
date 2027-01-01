@@ -78,9 +78,9 @@ internal object PrefixAudit {
                 part(context.order.toString())
                 context.projectFiles.forEach { file -> part(file.path); part(file.content); part(file.order.toString()) }
             }
-            message.transportState?.let(::part)
-            message.userImagePath?.let(::part)
-            message.userImagePaths.forEach(::part)
+            message.transportState?.let { part(it) }
+            message.userImagePath?.let { part(it) }
+            message.userImagePaths.forEach { part(it) }
             message.mediaInputs.forEach { part(it.path); part(it.mime); part(it.modality.name) }
             message.videoAttachments.forEach { part(it.toString()) }
             message.reasoning?.let { reasoning ->
