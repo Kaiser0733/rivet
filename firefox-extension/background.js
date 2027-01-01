@@ -66,6 +66,7 @@ let connectedAt = 0;
 let stableTimer = null;
 let lastInboundAt = 0;
 let lastPingSentAt = 0;
+let reconnectScanning = false;
 let startup = Promise.resolve();
 const agentTabs = new Map();
 let activeAgentTabId = null;
@@ -157,15 +158,18 @@ function scheduleStableReset() {
 }
 
 function scheduleReconnect() {
-  if (stopping || !saved || reconnectTimer !== null) return;
+  if (stopping || !saved || reconnectTimer !== null || reconnectScanning) return;
   const delay = reconnectDelay;
   reconnectDelay = Math.min(15000, reconnectDelay * 2);
   const jitter = 0.85 + Math.random() * 0.3;
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     if (stopping || !saved) return;
+    reconnectScanning = true;
     let port = null;
     try { port = await findRelayPort(saved.port); } catch (_) { port = null; }
+    reconnectScanning = false;
+    if (stopping || !saved) return;
     if (port === null) {
       scheduleReconnect();
       return;
