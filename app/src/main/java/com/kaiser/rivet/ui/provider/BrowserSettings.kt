@@ -178,7 +178,7 @@ private fun FirefoxRelayCard(
                                 color = colors.onSurface)
                         }
                         Text("1. Install the Rivet Firefox Relay extension in Firefox.\n" +
-                            "2. Open the extension and enter this code.",
+                            "2. Open Firefox → Extensions → Rivet Firefox Relay → Options and enter this code.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         RivetOutlinedButton(onClick = onGetExtension, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                             Text("Get extension")
