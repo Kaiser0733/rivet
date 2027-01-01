@@ -4463,8 +4463,9 @@ class ChatViewModel internal constructor(
                             if (runRegistry.isActive(owner)) owner.update { it.copy(compacting = true) }
                         }) { messages, _ ->
                         val visible = isolatedMessages(messages)
+                        val note = resumeNote?.takeIf { RunContext.anchor(visible.retryPrompt()) == anchor }
                         val recall = recalledEvidence?.takeIf { event -> visible.none { it.internalContext == event.internalContext } }
-                        val input = if (recall == null) visible else visible + recall
+                        val input = if (note == null && recall == null) visible else visible + listOfNotNull(recall, note)
                         coordinatorRequest(snapshot.config, workspaceId, input.replayFor(admittedProvider), composed)
                     }
                     // A retry always re-runs the transcript that is already there. The failed
@@ -4489,13 +4490,9 @@ class ChatViewModel internal constructor(
                         return@execute
                     }
                     val admitted = visibleHistory + setupEvents + pendingUser
-                    val resumeEvent = resumeNote?.takeIf {
-                        RunContext.anchor(visibleHistory.retryPrompt()) == anchor
-                    }
                     val observations = listOfNotNull(
                         if (pendingUser.isEmpty()) null else TimeContext.admit(admitted, workspaceId, prompt),
-                        recalledEvidence,
-                        resumeEvent
+                        recalledEvidence
                     ).filter { event ->
                         val currentFact = event.validatedContext()
                         admitted.asReversed().firstNotNullOfOrNull { prior ->
