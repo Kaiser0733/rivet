@@ -177,6 +177,11 @@ data class BrowserOpenResult(
     val staleModuleWarning: String? = null,
     val staleModules: List<String> = emptyList(),
     val hardReloaded: Boolean = false,
+    val contentType: String? = null,
+    val pdf: Boolean = false,
+    val pdfBytes: Long? = null,
+    val note: String? = null,
+    val searchFallbackFrom: String? = null,
 )
 
 data class BrowserEvalResult(val content: String, val origin: String)
@@ -225,6 +230,10 @@ data class BrowserStatusResult(
     val sinceLastFrameMs: Long? = null,
     val frozen: Boolean = false,
     val shader: BrowserShaderDiagnostics = BrowserShaderDiagnostics(),
+    val rendererAlive: Boolean = alive,
+    val readerReady: Boolean = false,
+    val readerCapable: Boolean = false,
+    val viewportSource: String = "none",
 )
 
 data class BrowserResetResult(
@@ -992,127 +1001,155 @@ class BrowserSession(
     suspend fun openText(rawUrl: String, newWindow: Boolean = false, projectPreview: Boolean = false,
                          sourceText: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
-            val url = BrowserUrlPolicy.normalize(rawUrl)
-            requireCurrentAction()
-            markActionDispatched()
-            cancelRecovery()
-            val page = readerService.fetchPage(url, visibleOnly = true, sourceText = sourceText)
-            val document = page.document
-            withContext(Dispatchers.Main.immediate) {
-                if (renderer != null && !_state.value.visible && !_state.value.teardownRequested) {
-                    requestRendererTeardown()
-                }
-                historyView = null
-                startMemoryBudget()
-                activeUrl = document.url
-                activeTitle = document.title
-                elementRefs = emptyList()
-                navigateReader()
-                textPage = page
-                refreshBudget(publish = false)
-                if (newWindow || activeWindowId == null) createWindow(document.url, publish = false)
-                recordVisit(document.url, projectPreview || BrowserAuthGuard.isLoopback(url), publish = false)
-                updateActiveWindow(document.url, document.title, publish = false)
+            val normalized = BrowserUrlPolicy.normalize(rawUrl)
+            try {
+                openTextLocked(normalized, newWindow, projectPreview, sourceText)
+            } catch (failure: BrowserFailure) {
+                if (failure.code != "browser_captcha") throw failure
+                val fallback = BrowserSearchPolicy.fallbackForCaptcha(normalized) ?: throw failure
+                openTextLocked(fallback, newWindow, projectPreview, sourceText).copy(
+                    searchFallbackFrom = normalized,
+                    note = "Google's unusual-traffic captcha was replaced with a DuckDuckGo search.")
             }
-            BrowserOpenResult(document.url, document.title, document.chunks.size,
-                document.needsRenderer, budget.tier, budget.capMb,
-                httpStatus = page.httpStatus, nodeCount = page.nodeCount,
-                hasCanvas = page.hasCanvas, jsEnabled = _state.value.allowJs,
-                text = document.chunks.firstOrNull()?.text)
         }
+
+    private suspend fun openTextLocked(url: String, newWindow: Boolean, projectPreview: Boolean,
+                                   sourceText: Boolean): BrowserOpenResult {
+        requireCurrentAction()
+        markActionDispatched()
+        cancelRecovery()
+        val page = readerService.fetchPage(url, visibleOnly = true, sourceText = sourceText)
+        val document = page.document
+        withContext(Dispatchers.Main.immediate) {
+            if (renderer != null && !_state.value.visible && !_state.value.teardownRequested) {
+                requestRendererTeardown()
+            }
+            historyView = null
+            startMemoryBudget()
+            activeUrl = document.url
+            activeTitle = document.title
+            elementRefs = emptyList()
+            navigateReader()
+            textPage = page
+            refreshBudget(publish = false)
+            if (newWindow || activeWindowId == null) createWindow(document.url, publish = false)
+            recordVisit(document.url, projectPreview || BrowserAuthGuard.isLoopback(url), publish = false)
+            updateActiveWindow(document.url, document.title, publish = false)
+        }
+        return BrowserOpenResult(document.url, document.title, document.chunks.size,
+            document.needsRenderer, budget.tier, budget.capMb,
+            httpStatus = page.httpStatus, nodeCount = page.nodeCount,
+            hasCanvas = page.hasCanvas, jsEnabled = _state.value.allowJs,
+            text = document.chunks.firstOrNull()?.text,
+            contentType = page.contentType, pdf = page.pdf, pdfBytes = page.pdfBytes,
+            note = if (page.pdf) document.text else null)
+    }
 
     /** Full visual load for a human or an agent interaction. */
     suspend fun openVisual(rawUrl: String, userInitiated: Boolean = true,
                            newWindow: Boolean = false, projectPreview: Boolean = false,
                            agentAction: Boolean = false, hardReload: Boolean = false): BrowserOpenResult =
         actionLock.withLock {
-            idleJob?.cancel(); idleJob = null
-            idleArming.onActivity()
-            val url = BrowserUrlPolicy.normalize(rawUrl)
-            cancelRecovery()
-            val sameLoaded = liveRenderer?.url?.substringBefore('#') == url.substringBefore('#') &&
-                _state.value.pageReady
-            val hard = hardReload || sameLoaded
-            if (userInitiated) {
-                unreportedDeath.set(null)
-                if (_state.value.error == PAINT_WATCHDOG_ERROR && url == activeUrl && liveRenderer != null) {
-                    paintWatchdog.reset()
-                    requestRendererTeardown()
-                }
-            }
-            historyView = null
-            startMemoryBudget()
-            if (newWindow && activeWindowId != null) saveActiveSnapshot()
-            activeUrl = url
-            pendingMainFrameError = null
-            lastMainHttpStatus = null
-            lastHttpWarning = null
-            elementRefs = emptyList()
-            navigateReader()
-            refreshBudget(publish = true)
-            if (newWindow || activeWindowId == null) {
-                resetNativeHistoryOnFinish = renderer != null && !_state.value.teardownRequested
-                createWindow(url, publish = userInitiated)
-            }
-            activeUrl = url
-            textPage = null
-            unparkRenderer()
-            // Wait until ensureRenderer() eligibility checks pass before flipping rendererVisible.
-            _state.update {
-                it.copy(visible = it.visible || userInitiated,
-                    pageReady = false, visualScreenshot = null,
-                    url = url, mode = BrowserMode.Renderer,
-                    readerMode = false, error = null, errorRetry = false, notice = null,
-                    loadValveNotice = null)
-            }
-            val view = ensureRenderer(showWatch = !userInitiated, agentAction = agentAction)
-            loadForInteraction(view, url, waitForExistingLoad = true, forceLoad = hard, hardReload = hard)
-            awaitLaidOut(view)
-            pendingMainFrameError?.let { throw it }
-            schedulePostLoadBudgetChecks()
-            activeUrl = view.url ?: url
-            activeTitle = view.title.orEmpty()
-            recordVisit(activeUrl, projectPreview || BrowserAuthGuard.isLoopback(url), publish = userInitiated)
-            updateActiveWindow(activeUrl, activeTitle, publish = userInitiated)
-            _state.update {
-                it.copy(url = activeUrl, title = activeTitle, mode = BrowserMode.Renderer,
-                    pageReady = true, fidelity = BrowserFidelity.Reloaded,
-                    activeWindowId = activeWindowId,
-                    windows = if (userInitiated) windowSummaries() else it.windows)
-            }
-            val probe = if (!_state.value.allowJs) null else runCatching {
-                BrowserPageProbeParser.parse(evaluate(view, BrowserPageScripts.probe))
-            }.getOrNull()
-            if (probe != null) {
-                lastPageProbe = probe
-                probe.shader?.let(shaderTracker::update)
-            }
-            val vw = withContext(Dispatchers.Main) { view.width }
-            val vh = withContext(Dispatchers.Main) { view.height }
-            val density = withContext(Dispatchers.Main) {
-                runCatching { view.resources.displayMetrics.density.toDouble() }.getOrNull()
-            }
-            val dpr = probe?.devicePixelRatio?.takeIf { it > 0.0 }
-                ?: density?.takeIf { it > 0.0 && vw > 0 } ?: 0.0
-            val cssWidth = probe?.cssWidth?.takeIf { it > 0 }
-                ?: if (dpr > 0.0) (vw / dpr).toInt() else 0
-            val cssHeight = probe?.cssHeight?.takeIf { it > 0 }
-                ?: if (dpr > 0.0) (vh / dpr).toInt() else 0
-            val stale = probe?.cachedScripts.orEmpty().map { it.url }
-            BrowserOpenResult(activeUrl, activeTitle, 0, false, budget.tier, budget.capMb,
-                httpStatus = lastMainHttpStatus,
-                httpWarning = lastHttpWarning ?: lastMainHttpStatus?.takeIf { it >= 400 }?.let {
-                    "Server returned HTTP $it. Check preview_entry or server routes."
-                },
-                nodeCount = probe?.nodeCount ?: 0,
-                hasCanvas = probe?.hasCanvas ?: ((probe?.canvasCount ?: 0) > 0),
-                jsEnabled = _state.value.allowJs,
-                viewportWidth = vw, viewportHeight = vh, surface = BrowserSurface.Visual,
-                devicePixelRatio = dpr, cssViewportWidth = cssWidth, cssViewportHeight = cssHeight,
-                staleModuleWarning = if (stale.isNotEmpty()) probe?.staleModuleWarning else null,
-                staleModules = stale,
-                hardReloaded = hard)
+            val normalized = BrowserUrlPolicy.normalize(rawUrl)
+            val first = openVisualLocked(normalized, userInitiated, newWindow, projectPreview,
+                agentAction, hardReload)
+            val fallback = BrowserSearchPolicy.fallbackForCaptcha(normalized, first.url)
+            if (fallback == null) first
+            else openVisualLocked(fallback, userInitiated, newWindow, projectPreview,
+                agentAction, hardReload).copy(
+                    searchFallbackFrom = first.url,
+                    note = "Google's unusual-traffic captcha was replaced with a DuckDuckGo search.")
         }
+
+    private suspend fun openVisualLocked(url: String, userInitiated: Boolean,
+                                     newWindow: Boolean, projectPreview: Boolean,
+                                     agentAction: Boolean, hardReload: Boolean): BrowserOpenResult {
+        idleJob?.cancel(); idleJob = null
+        idleArming.onActivity()
+        cancelRecovery()
+        val sameLoaded = liveRenderer?.url?.substringBefore('#') == url.substringBefore('#') &&
+            _state.value.pageReady
+        val hard = hardReload || sameLoaded
+        if (userInitiated) {
+            unreportedDeath.set(null)
+            if (_state.value.error == PAINT_WATCHDOG_ERROR && url == activeUrl && liveRenderer != null) {
+                paintWatchdog.reset()
+                requestRendererTeardown()
+            }
+        }
+        historyView = null
+        startMemoryBudget()
+        if (newWindow && activeWindowId != null) saveActiveSnapshot()
+        activeUrl = url
+        pendingMainFrameError = null
+        lastMainHttpStatus = null
+        lastHttpWarning = null
+        elementRefs = emptyList()
+        navigateReader()
+        refreshBudget(publish = true)
+        if (newWindow || activeWindowId == null) {
+            resetNativeHistoryOnFinish = renderer != null && !_state.value.teardownRequested
+            createWindow(url, publish = userInitiated)
+        }
+        activeUrl = url
+        textPage = null
+        unparkRenderer()
+        // Wait until ensureRenderer() eligibility checks pass before flipping rendererVisible.
+        _state.update {
+            it.copy(visible = it.visible || userInitiated,
+                pageReady = false, visualScreenshot = null,
+                url = url, mode = BrowserMode.Renderer,
+                readerMode = false, error = null, errorRetry = false, notice = null,
+                loadValveNotice = null)
+        }
+        val view = ensureRenderer(showWatch = !userInitiated, agentAction = agentAction)
+        loadForInteraction(view, url, waitForExistingLoad = true, forceLoad = hard, hardReload = hard)
+        awaitLaidOut(view)
+        pendingMainFrameError?.let { throw it }
+        schedulePostLoadBudgetChecks()
+        activeUrl = view.url ?: url
+        activeTitle = view.title.orEmpty()
+        recordVisit(activeUrl, projectPreview || BrowserAuthGuard.isLoopback(url), publish = userInitiated)
+        updateActiveWindow(activeUrl, activeTitle, publish = userInitiated)
+        _state.update {
+            it.copy(url = activeUrl, title = activeTitle, mode = BrowserMode.Renderer,
+                pageReady = true, fidelity = BrowserFidelity.Reloaded,
+                activeWindowId = activeWindowId,
+                windows = if (userInitiated) windowSummaries() else it.windows)
+        }
+        val probe = if (!_state.value.allowJs) null else runCatching {
+            BrowserPageProbeParser.parse(evaluate(view, BrowserPageScripts.probe))
+        }.getOrNull()
+        if (probe != null) {
+            lastPageProbe = probe
+            probe.shader?.let(shaderTracker::update)
+        }
+        val vw = withContext(Dispatchers.Main) { view.width }
+        val vh = withContext(Dispatchers.Main) { view.height }
+        val density = withContext(Dispatchers.Main) {
+            runCatching { view.resources.displayMetrics.density.toDouble() }.getOrNull()
+        }
+        val dpr = probe?.devicePixelRatio?.takeIf { it > 0.0 }
+            ?: density?.takeIf { it > 0.0 && vw > 0 } ?: 0.0
+        val cssWidth = probe?.cssWidth?.takeIf { it > 0 }
+            ?: if (dpr > 0.0) (vw / dpr).toInt() else 0
+        val cssHeight = probe?.cssHeight?.takeIf { it > 0 }
+            ?: if (dpr > 0.0) (vh / dpr).toInt() else 0
+        val stale = probe?.cachedScripts.orEmpty().map { it.url }
+        return BrowserOpenResult(activeUrl, activeTitle, 0, false, budget.tier, budget.capMb,
+            httpStatus = lastMainHttpStatus,
+            httpWarning = lastHttpWarning ?: lastMainHttpStatus?.takeIf { it >= 400 }?.let {
+                "Server returned HTTP $it. Check preview_entry or server routes."
+            },
+            nodeCount = probe?.nodeCount ?: 0,
+            hasCanvas = probe?.hasCanvas ?: ((probe?.canvasCount ?: 0) > 0),
+            jsEnabled = _state.value.allowJs,
+            viewportWidth = vw, viewportHeight = vh, surface = BrowserSurface.Visual,
+            devicePixelRatio = dpr, cssViewportWidth = cssWidth, cssViewportHeight = cssHeight,
+            staleModuleWarning = if (stale.isNotEmpty()) probe?.staleModuleWarning else null,
+            staleModules = stale,
+            hardReloaded = hard)
+    }
 
     /**
      * Same-origin, bounded synchronous JS evaluation. Promises are not awaited; use
@@ -1258,21 +1295,23 @@ class BrowserSession(
     private fun currentStatus(ownPss: Long?, probe: BrowserPageProbe?): BrowserStatusResult {
         refreshBudget(publish = false)
         val view = renderer?.takeUnless { _state.value.teardownRequested || rendererFailure != null }
-        val alive = view != null
+        val rendererAlive = view != null
         val width = view?.width ?: 0
         val height = view?.height ?: 0
         val loopback = budget.loopbackExempt || BrowserAuthGuard.isLoopback(activeUrl)
         val guide = BrowserGovernor.tierGuide(budget.tier, loopback)
-        val readerMode = textPage != null || (!alive && rendererFailure == null &&
+        val readerMode = textPage != null || (!rendererAlive && rendererFailure == null &&
             readerCache.cached()?.url == activeUrl)
         val readerReady = textPage?.let { it.document.chunks.isNotEmpty() } == true ||
-            (!alive && rendererFailure == null && readerCache.cached()?.chunks?.isNotEmpty() == true)
-        val blocked = !alive && !readerMode && activeUrl.isNotBlank() && budget.tier == BrowserTier.NoRenderer
-        val frozen = alive && !readerMode && probe != null && probe.frozenNow()
+            (!rendererAlive && rendererFailure == null && readerCache.cached()?.chunks?.isNotEmpty() == true)
+        val readerCapable = readerMode || rendererAlive || readerReady
+        val alive = rendererAlive || readerReady
+        val blocked = !rendererAlive && !readerMode && activeUrl.isNotBlank() && budget.tier == BrowserTier.NoRenderer
+        val frozen = rendererAlive && !readerMode && probe != null && probe.frozenNow()
         val healthy = when {
             readerMode -> readerReady
             rendererFailure != null -> false
-            alive -> width > 1 && height > 1 && _state.value.pageReady && !frozen
+            rendererAlive -> width > 1 && height > 1 && _state.value.pageReady && !frozen
             else -> false
         }
         val modal = _state.value.modal
@@ -1293,24 +1332,32 @@ class BrowserSession(
                 "Call browser_reset(reopen=true) to clear it."
             rendererFailure != null && !readerMode -> rendererFailure?.message
             blocked -> BrowserGovernor.refusalReason(budget)
-            alive && (width <= 1 || height <= 1) ->
+            rendererAlive && (width <= 1 || height <= 1) ->
                 "Viewport is degenerate (1x1). Call browser_reset(reopen=true) to rebuild the renderer."
+            readerMode && readerReady && !rendererAlive -> "Reader text is ready without a renderer; browser_read and " +
+                "browser_find work. Rendered actions need a renderer."
             hiddenHint != null -> hiddenHint
             else -> null
         }
-        val density = view?.let { runCatching { it.resources.displayMetrics.density.toDouble() }.getOrNull() }
+        val display = app.resources.displayMetrics
+        val displayDpr = display.density.takeIf { it > 0f }?.toDouble() ?: 0.0
+        val readerViewport = readerMode && readerReady && !rendererAlive
+        val viewportWidth = if (readerViewport) display.widthPixels else width
+        val viewportHeight = if (readerViewport) display.heightPixels else height
+        val density = if (readerViewport) displayDpr
+            else view?.let { runCatching { it.resources.displayMetrics.density.toDouble() }.getOrNull() }
         val dpr = probe?.devicePixelRatio?.takeIf { it > 0.0 }
-            ?: density?.takeIf { it > 0.0 && width > 0 } ?: 0.0
+            ?: density?.takeIf { it > 0.0 && viewportWidth > 0 } ?: 0.0
         val cssWidth = probe?.cssWidth?.takeIf { it > 0 }
-            ?: if (dpr > 0.0) (width / dpr).toInt() else 0
+            ?: if (dpr > 0.0) (viewportWidth / dpr).toInt() else 0
         val cssHeight = probe?.cssHeight?.takeIf { it > 0 }
-            ?: if (dpr > 0.0) (height / dpr).toInt() else 0
+            ?: if (dpr > 0.0) (viewportHeight / dpr).toInt() else 0
         return BrowserStatusResult(
             alive = alive,
             healthy = healthy,
             mode = when {
                 readerMode -> "reader"
-                alive -> "renderer"
+                rendererAlive -> "renderer"
                 else -> "none"
             },
             url = textPage?.document?.url ?: _state.value.url.ifBlank { activeUrl },
@@ -1319,9 +1366,9 @@ class BrowserSession(
             capMb = budget.capMb,
             loopbackExempt = loopback,
             tierAllows = guide.summary,
-            viewportWidth = width,
-            viewportHeight = height,
-            pageReady = (readerMode && readerReady) || (alive && _state.value.pageReady),
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            pageReady = (readerMode && readerReady) || (rendererAlive && _state.value.pageReady),
             allowJs = _state.value.allowJs,
             jsErrors = consoleBuffer.errorCount(),
             lastError = if (readerMode) consoleBuffer.lastErrorMessage() else rendererFailure?.message
@@ -1341,6 +1388,14 @@ class BrowserSession(
             sinceLastFrameMs = probe?.sinceLastFrameMs,
             frozen = frozen,
             shader = shaderTracker.snapshot(),
+            rendererAlive = rendererAlive,
+            readerReady = readerReady,
+            readerCapable = readerCapable,
+            viewportSource = when {
+                rendererAlive -> "renderer"
+                readerViewport -> "display"
+                else -> "none"
+            },
         )
     }
 
@@ -1792,28 +1847,40 @@ class BrowserSession(
 
     suspend fun read(chunk: Int = 0, visibleOnly: Boolean = true, offset: Int? = null,
                      runId: String? = null): BrowserReadResult =
-        withReadLock(runId) {
-            val runMarker = runProgress.value?.marker
-            markChatBrowserWork()
-            val document = documentForRead(visibleOnly)
-            if (document.needsRenderer && BrowserGovernor.canOpenRenderer(budget.tier, interaction = true)) {
-                throw BrowserFailure("browser_needs_renderer",
-                    "This page needs the renderer for readable text. Rivet will start a quiet visual session.")
+        try {
+            withReadLock(runId) {
+                val runMarker = runProgress.value?.marker
+                markChatBrowserWork()
+                val document = documentForRead(visibleOnly)
+                if (document.needsRenderer && BrowserGovernor.canOpenRenderer(budget.tier, interaction = true)) {
+                    throw BrowserFailure("browser_needs_renderer",
+                        "This page needs the renderer for readable text. Rivet will start a quiet visual session.")
+                }
+                if (document.chunks.isEmpty()) {
+                    throw captchaUrlNow()?.let(BrowserSearchPolicy::captchaFailure)
+                        ?: BrowserFailure("browser_empty", "This page has no readable text.")
+                }
+                val index = offset?.let { ReaderExtractor.chunkIndexForOffset(document.text.length, it) } ?: chunk
+                if (index !in document.chunks.indices) {
+                    throw BrowserFailure("browser_chunk_out_of_range",
+                        "Chunk ${chunk} is outside 0..${document.chunks.lastIndex}.")
+                }
+                val selected = document.chunks[index]
+                runProgress.update { progress ->
+                    progress?.takeIf { it.marker == runMarker }?.copy(readUrl = document.url, readChunk = index)
+                        ?: progress
+                }
+                BrowserReadResult(document.url, document.title, index, document.chunks.size,
+                    selected.anchor, selected.text, index == document.chunks.lastIndex,
+                    if (textPage == null) elementRefs else emptyList())
             }
-            if (document.chunks.isEmpty()) throw BrowserFailure("browser_empty",
-                "This page has no readable text.")
-            val index = offset?.let { ReaderExtractor.chunkIndexForOffset(document.text.length, it) } ?: chunk
-            if (index !in document.chunks.indices) {
-                throw BrowserFailure("browser_chunk_out_of_range",
-                    "Chunk ${chunk} is outside 0..${document.chunks.lastIndex}.")
+        } catch (failure: BrowserFailure) {
+            val captchaUrl = captchaUrlNow()
+            if (captchaUrl != null && failure.code in setOf(
+                    "browser_page_changed", "browser_page_loading", "browser_empty")) {
+                throw BrowserSearchPolicy.captchaFailure(captchaUrl)
             }
-            val selected = document.chunks[index]
-            runProgress.update { progress ->
-                progress?.takeIf { it.marker == runMarker }?.copy(readUrl = document.url, readChunk = index)
-                    ?: progress
-            }
-            BrowserReadResult(document.url, document.title, index, document.chunks.size,
-                selected.anchor, selected.text, index == document.chunks.lastIndex, if (textPage == null) elementRefs else emptyList())
+            throw failure
         }
 
     suspend fun find(text: String, runId: String? = null): List<ReaderHit> =
@@ -2225,14 +2292,21 @@ class BrowserSession(
             runCatching { org.json.JSONTokener(raw).nextValue() as? String }
                 .getOrNull()?.trim().orEmpty()
         } else ""
+        if (BrowserSearchPolicy.isCaptcha(pageUrl, html, fallbackText)) {
+            throw BrowserSearchPolicy.captchaFailure(pageUrl)
+        }
         val result = document ?: ReaderDocument(pageUrl, activeTitle.ifBlank { pageUrl },
             fallbackText, ReaderExtractor.chunk(fallbackText), needsRenderer = false)
         refreshElementRefs(view)
-        if (result.text.isBlank()) throw BrowserFailure("browser_empty",
-            "This page has no readable text. If the page is still loading, retry browser_read after it finishes.")
+        if (result.text.isBlank()) {
+            throw captchaUrlNow()?.let(BrowserSearchPolicy::captchaFailure)
+                ?: BrowserFailure("browser_empty",
+                    "This page has no readable text. If the page is still loading, retry browser_read after it finishes.")
+        }
         if (!readerCache.record(token, result, visibleOnly)) {
-            throw BrowserFailure("browser_page_loading",
-                "The page changed while Rivet was reading it. Retry browser_read after the page finishes loading.")
+            throw captchaUrlNow()?.let(BrowserSearchPolicy::captchaFailure)
+                ?: BrowserFailure("browser_page_loading",
+                    "The page changed while Rivet was reading it. Retry browser_read after the page finishes loading.")
         }
         readerDirty = false
         recordVisit(pageUrl, publish = false)
@@ -4717,8 +4791,13 @@ class BrowserSession(
         requestedGet = null
     }
 
-    private fun changedDuringRecovery() = BrowserFailure("browser_page_changed",
-        "The page or session changed during recovery. Check the current page before continuing.")
+    private fun captchaUrlNow(): String? =
+        listOf(activeUrl, _state.value.url, textPage?.document?.url)
+            .firstOrNull { BrowserSearchPolicy.isCaptchaUrl(it) }
+
+    private fun changedDuringRecovery(): BrowserFailure =
+        captchaUrlNow()?.let(BrowserSearchPolicy::captchaFailure) ?: BrowserFailure("browser_page_changed",
+            "The page or session changed during recovery. Check the current page before continuing.")
 
     private fun rejectsRecoveryLocation(url: String?, starting: Boolean = false): Boolean {
         val restore = pendingRestart?.takeIf { it.restoring } ?: return false

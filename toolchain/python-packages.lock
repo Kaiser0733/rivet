@@ -1,0 +1,19 @@
+# Bundled into toolchain/src/main/assets/python-packages.zip (pure Python wheels).
+# Columns: package==version, wheel filename, sha256, URL
+pypdf==7.4.2  pypdf-7.4.2-py3-none-any.whl  50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7  https://files.pythonhosted.org/packages/22/9e/d1dfa9f3fe72390050fff365c34137aab93f9d46771046fdd33ba0281ada/pypdf-7.4.2-py3-none-any.whl
+requests==2.34.2  requests-2.34.2-py3-none-any.whl  2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0  https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl
+charset-normalizer==3.5.3  charset_normalizer-3.5.3-py3-none-any.whl  96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132  https://files.pythonhosted.org/packages/d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl
+idna==3.22  idna-3.22-py3-none-any.whl  31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4  https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl
+urllib3==2.8.1  urllib3-2.8.1-py3-none-any.whl  12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435  https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl
+certifi==2026.11.20  certifi-2026.11.20-py3-none-any.whl  7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f  https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl
+beautifulsoup4==4.15.0  beautifulsoup4-4.15.0-py3-none-any.whl  d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9  https://files.pythonhosted.org/packages/88/c6/92fcd42f1ba33e1184263f25bfabf3d27c383410470f169e4b8163bf9c17/beautifulsoup4-4.15.0-py3-none-any.whl
+soupsieve==4.1.6  soupsieve-4.1.6-py3-none-any.whl  85558f511c7d71e6695637939f3ff5997d54100abeca44df0d02903fe9368808  https://files.pythonhosted.org/packages/68/61/738a07f9d9db838bb0b81d3c99f3e0c812cbff141863174fcd6d5dea5517/soupsieve-4.1.6-py3-none-any.whl
+typing-extensions==4.16.0  typing_extensions-4.16.0-py3-none-any.whl  481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8  https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl
+Markdown==3.11.5  markdown-3.11.5-py3-none-any.whl  4bf779938bcae68e41a4dafe94d1162e15ceb29ef2812d2507642c82bc608151  https://files.pythonhosted.org/packages/90/c6/a60b9c563fac91489ec9c90b325ae2c375716dc84b84702bfad71c35d85a/markdown-3.11.5-py3-none-any.whl
+
+# Android arm64 wheels from the Chaquopy package repository; unpacked into
+# toolchain/src/main/jniLibs/arm64-v8a/ and listed in THIRD_PARTY_NOTICES.md.
+# lxml extension modules get RUNPATH=$ORIGIN so libxml2/libxslt/libexslt load from the APK lib dir.
+lxml==5.3.0  lxml-5.3.0-0-cp312-cp312-android_24_arm64_v8a.whl  a04dc532ea6bcee18051034797f91e72fcf36a18bd01a95728dcba371bcc73a1  https://chaquo.com/pypi-13.1/lxml/lxml-5.3.0-0-cp312-cp312-android_24_arm64_v8a.whl
+chaquopy-libxml2==2.9.8.post2  chaquopy_libxml2-2.9.8-2-py3-none-android_21_arm64_v8a.whl  f8a7adf4f565e4cec6add811a9886be2191e8214913987dce24a3bb522dcb4e3  https://chaquo.com/pypi-13.1/chaquopy-libxml2/chaquopy_libxml2-2.9.8-2-py3-none-android_21_arm64_v8a.whl
+chaquopy-libxslt==1.1.32.post2  chaquopy_libxslt-1.1.32-2-py3-none-android_21_arm64_v8a.whl  0526c414fc0af6f02b9e922042c79e3aa0e3c28fe093de3a38d834755ffc2a27  https://chaquo.com/pypi-13.1/chaquopy-libxslt/chaquopy_libxslt-1.1.32-2-py3-none-android_21_arm64_v8a.whl

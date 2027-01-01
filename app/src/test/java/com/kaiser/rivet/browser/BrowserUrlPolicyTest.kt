@@ -6,9 +6,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class BrowserUrlPolicyTest {
-    @Test fun addressWordsUseGoogleAndUrlsKeepTheirPolicy() {
-        assertEquals("https://www.google.com/search?q=Kotlin+%26+Android", BrowserUrlPolicy.addressTarget(" Kotlin & Android "))
-        assertEquals("https://www.google.com/search?q=Rivet", BrowserUrlPolicy.addressTarget("Rivet"))
+    @Test fun addressWordsUseDuckDuckGoAndUrlsKeepTheirPolicy() {
+        assertEquals("https://html.duckduckgo.com/html/?q=Kotlin+%26+Android", BrowserUrlPolicy.addressTarget(" Kotlin & Android "))
+        assertEquals("https://html.duckduckgo.com/html/?q=Rivet", BrowserUrlPolicy.addressTarget("Rivet"))
         for (address in listOf("example.com/docs", "localhost:8080", "https://example.com/", "javascript:alert(1)")) {
             assertEquals(address, BrowserUrlPolicy.addressTarget(address))
         }
@@ -20,9 +20,9 @@ class BrowserUrlPolicyTest {
     }
     @Test fun searchAndNavigationHaveTheSameTargetsForTheAddressBarAndAgent() {
         for ((input, expected) in mapOf(
-            "kaggle kernels" to "https://www.google.com/search?q=kaggle+kernels",
-            " lichess elite dataset " to "https://www.google.com/search?q=lichess+elite+dataset",
-            "शतरंज + 3 & 4" to "https://www.google.com/search?q=%E0%A4%B6%E0%A4%A4%E0%A4%B0%E0%A4%82%E0%A4%9C+%2B+3+%26+4",
+            "kaggle kernels" to "https://html.duckduckgo.com/html/?q=kaggle+kernels",
+            " lichess elite dataset " to "https://html.duckduckgo.com/html/?q=lichess+elite+dataset",
+            "शतरंज + 3 & 4" to "https://html.duckduckgo.com/html/?q=%E0%A4%B6%E0%A4%A4%E0%A4%B0%E0%A4%82%E0%A4%9C+%2B+3+%26+4",
             "kaggle.com" to "https://kaggle.com",
             "https://example.org/a%20b?q=x#y" to "https://example.org/a%20b?q=x#y",
             "localhost:8080/path" to "http://localhost:8080/path",
@@ -30,13 +30,13 @@ class BrowserUrlPolicyTest {
     }
 
     @Test fun aColonInProseSearchesOnEachSubmission() {
-        sameTargetTwice("dataset: chess openings", "https://www.google.com/search?q=dataset%3A+chess+openings")
-        sameTargetTwice("topic:chess openings", "https://www.google.com/search?q=topic%3Achess+openings")
+        sameTargetTwice("dataset: chess openings", "https://html.duckduckgo.com/html/?q=dataset%3A+chess+openings")
+        sameTargetTwice("topic:chess openings", "https://html.duckduckgo.com/html/?q=topic%3Achess+openings")
     }
 
     @Test fun aSiteQueryIsNotAnAppLink() {
-        sameTargetTwice("site:kaggle.com chess openings", "https://www.google.com/search?q=site%3Akaggle.com+chess+openings")
-        sameTargetTwice("site:kaggle.com", "https://www.google.com/search?q=site%3Akaggle.com")
+        sameTargetTwice("site:kaggle.com chess openings", "https://html.duckduckgo.com/html/?q=site%3Akaggle.com+chess+openings")
+        sameTargetTwice("site:kaggle.com", "https://html.duckduckgo.com/html/?q=site%3Akaggle.com")
     }
 
     @Test fun permittedCompleteUrlsKeepTheirSpelling() {

@@ -153,6 +153,7 @@ internal object AgentToolError {
         "browser_firefox_relay_unavailable" to "Switch to the built-in browser in Settings → Browser and retry; the Firefox relay could not start.",
         "browser_firefox_offline" to "Check Firefox is open with the extension connected, or switch to the built-in browser in Settings → Browser.",
         "browser_not_open" to "Open a page with browser_open before using browser tools.",
+        "browser_captcha" to "The site showed a captcha instead of the page. Solve it in the visual browser or use another source; do not retry the same URL.",
         "browser_empty" to "Wait for the page to finish loading, then retry browser_read.",
         "browser_chunk_out_of_range" to "Read chunk 0 first, then use a returned chunk index.",
         "browser_page_loading" to "Wait for the page to finish loading, then retry browser_read.",

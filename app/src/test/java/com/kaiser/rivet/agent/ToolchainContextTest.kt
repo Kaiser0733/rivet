@@ -16,6 +16,11 @@ class ToolchainContextTest {
         assertTrue(present.contains("BusyBox available"))
         assertTrue(present.contains("Python 3.12.3 available"))
         assertTrue(present.contains("Git 2.56 available"))
+        assertTrue(present.contains("pypdf, requests, bs4, lxml, markdown"))
+        assertTrue(present.contains("node, ffmpeg, pandoc, sqlite3"))
+        assertTrue(present.contains("curl --help"))
+        assertTrue(present.contains("RAM is tight"))
+        assertTrue(present.contains("AGENTS.md"))
         assertFalse(present.contains("unavailable"))
 
         val absent = ToolchainContext.line(ToolchainAvailability())

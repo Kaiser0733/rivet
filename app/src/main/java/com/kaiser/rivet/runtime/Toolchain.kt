@@ -53,9 +53,25 @@ internal val BUSYBOX_APPLETS: List<String> = listOf(
 /** Bumped whenever `python-stdlib.zip` changes, so an app update re-extracts it once. */
 internal const val PYTHON_STDLIB_VERSION = "3.12.3-rivet1"
 internal const val PYTHON_MARKER = ".rivet-python-version"
+internal const val PYTHON_PACKAGES_VERSION = "pypi-2027-01-01-rivet1"
+internal const val PYTHON_PACKAGES_MARKER = ".rivet-packages-version"
 internal const val SYSTEM_CA_PATH = "/system/etc/security/cacerts"
 private const val PYTHON_ASSET = "python-stdlib.zip"
+private const val PYTHON_PACKAGES_ASSET = "python-packages.zip"
 private val toolchainPreparation = Mutex()
+
+/** Native lxml extension modules symlinked from site-packages into the APK library directory. */
+internal val PYTHON_PACKAGE_LINKS = linkedMapOf(
+    "lib/python3.12/site-packages/lxml/etree.so" to "libpyext_lxml_etree.so",
+    "lib/python3.12/site-packages/lxml/objectify.so" to "libpyext_lxml_objectify.so",
+    "lib/python3.12/site-packages/lxml/sax.so" to "libpyext_lxml_sax.so",
+    "lib/python3.12/site-packages/lxml/html/diff.so" to "libpyext_lxml_html_diff.so",
+    "lib/python3.12/site-packages/lxml/_elementpath.so" to "libpyext_lxml__elementpath.so",
+    "lib/python3.12/site-packages/lxml/builder.so" to "libpyext_lxml_builder.so",
+)
+
+internal fun pythonPackageLinks(nativeDir: File): Map<String, String> =
+    PYTHON_PACKAGE_LINKS.mapValues { (_, target) -> File(nativeDir, target).absolutePath }
 
 /** Names supplied by optional, Android-native Zone E executables, never by a data script. */
 internal val TERMINAL_COMPANION_BINARIES = linkedMapOf(
@@ -335,14 +351,26 @@ internal class Toolchain(context: Context) {
         }
         val links = pythonLinkTargets(parsePythonManifest(manifest.readText()), native)
         if (!temporary.isDirectory && !temporary.mkdirs()) throw IOException("cannot create the temporary directory")
-        syncLinks(home, links)
         installPythonNetworkModules(checkNotNull(stdlib.parentFile))
+        preparePythonPackages(home)
+        syncLinks(home, links + pythonPackageLinks(native))
         markToolchainExecutables(home)
         if (extract) {
             try { marker.writeText(PYTHON_STDLIB_VERSION) } catch (_: Exception) { }
         }
         PythonRunPermits.prepare(requireNotNull(dataRoot))
         pythonReady = true
+    }
+
+    /** Extracts the bundled pure-Python and lxml package files once per asset version. */
+    private fun preparePythonPackages(home: File) {
+        val marker = File(home, PYTHON_PACKAGES_MARKER)
+        val sentinel = File(home, "lib/python3.12/site-packages/pypdf/__init__.py")
+        if (versionedExtraction(readMarker(marker), PYTHON_PACKAGES_VERSION, sentinel.isFile) == VersionedExtraction.Current) return
+        if (!extractZipAsset(PYTHON_PACKAGES_ASSET, home) || !sentinel.isFile) {
+            throw IOException("cannot unpack the bundled Python packages")
+        }
+        try { marker.writeText(PYTHON_PACKAGES_VERSION) } catch (_: Exception) { }
     }
 
     private fun installPythonNetworkModules(stdlib: File) {

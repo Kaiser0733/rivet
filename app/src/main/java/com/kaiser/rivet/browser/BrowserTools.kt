@@ -238,6 +238,16 @@ class BrowserTools private constructor(
                 put("node_count", result.nodeCount)
                 put("has_canvas", result.hasCanvas)
                 put("js_enabled", result.jsEnabled)
+                result.contentType?.let { put("content_type", it) }
+                if (result.pdf) {
+                    put("pdf", true)
+                    result.pdfBytes?.let { put("size_bytes", it); put("pdf_bytes", it) }
+                }
+                result.note?.let { put("note", it) }
+                result.searchFallbackFrom?.let {
+                    put("search_fallback", true)
+                    put("search_fallback_from", it)
+                }
                 put("viewport", buildJsonObject {
                     put("width", result.viewportWidth); put("height", result.viewportHeight)
                     put("css_width", result.cssViewportWidth); put("css_height", result.cssViewportHeight)
@@ -505,6 +515,9 @@ class BrowserTools private constructor(
         return value(call, buildJsonObject {
             put("alive", result.alive)
             put("healthy", result.healthy)
+            put("renderer_alive", result.rendererAlive)
+            put("reader_ready", result.readerReady)
+            put("reader_capable", result.readerCapable)
             put("mode", result.mode)
             put("url", result.url)
             put("title", result.title)
@@ -523,6 +536,7 @@ class BrowserTools private constructor(
                 put("width", result.viewportWidth); put("height", result.viewportHeight)
                 put("css_width", result.cssViewportWidth); put("css_height", result.cssViewportHeight)
                 put("device_pixel_ratio", result.devicePixelRatio)
+                put("source", result.viewportSource)
             })
             put("page_ready", result.pageReady)
             put("allow_js", result.allowJs)

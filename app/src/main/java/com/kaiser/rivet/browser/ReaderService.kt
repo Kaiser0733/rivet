@@ -18,6 +18,9 @@ data class ReaderPage(
     val httpStatus: Int,
     val nodeCount: Int,
     val hasCanvas: Boolean,
+    val contentType: String? = null,
+    val pdf: Boolean = false,
+    val pdfBytes: Long? = null,
 )
 
 class ReaderService(private val client: OkHttpClient = defaultClient()) {
@@ -90,27 +93,60 @@ class ReaderService(private val client: OkHttpClient = defaultClient()) {
                 ?: throw BrowserFailure("browser_http", "The page redirected to an invalid address.")
             return Hop.Redirect(target.toString())
         }
+        val url = response.request.url.toString()
+        if (BrowserSearchPolicy.isGoogleSorry(url) || (response.code == 429 &&
+                BrowserSearchPolicy.isGoogleHost(response.request.url.host))) {
+            throw BrowserSearchPolicy.captchaFailure(url)
+        }
         if (!response.isSuccessful) throw BrowserFailure("browser_http",
             "The page returned HTTP ${response.code}. Check the address or open it in visual mode.")
-        val url = response.request.url.toString()
         val body = response.body ?: throw BrowserFailure("browser_empty", "The page returned no content.")
         val source = body.source()
+        val type = body.contentType()
+        val contentType = type?.toString()?.substringBefore(';')?.trim()
+        val declaredPdf = BrowserContent.isPdfType(contentType)
+        if (!declaredPdf) {
+            val prefix = if (source.request(5)) {
+                val peek = source.buffer.clone()
+                ByteArray(5) { peek.readByte() }
+            } else ByteArray(0)
+            if (BrowserContent.startsWithPdf(prefix)) {
+                val size = body.contentLength().takeIf { it >= 0 }
+                return Hop.Page(pdfPage(url, contentType, size, response.code))
+            }
+        } else {
+            val size = body.contentLength().takeIf { it >= 0 }
+            return Hop.Page(pdfPage(url, contentType, size, response.code))
+        }
         if (source.request(MAX_READ_BYTES + 1)) throw BrowserFailure("browser_too_large",
             "This page is larger than Rivet's reader limit. Open it in your browser or use a smaller page.")
-        val type = body.contentType()
         val text = source.readString(type?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
+        if (BrowserContent.startsWithPdf(text)) {
+            return Hop.Page(pdfPage(url, contentType, text.toByteArray().size.toLong(), response.code))
+        }
+        if (BrowserSearchPolicy.isCaptcha(url, text)) throw BrowserSearchPolicy.captchaFailure(url)
         val subtype = type?.subtype.orEmpty()
         val textSource = type?.type == "text" && (sourceText || subtype != "html")
         if (textSource || response.request.url.host == "raw.githubusercontent.com" || ("html" !in subtype && "xml" !in subtype)) {
             val doc = ReaderDocument(url, response.request.url.pathSegments.lastOrNull().orEmpty(), text,
                 ReaderExtractor.chunk(text, source = true), needsRenderer = false)
-            return Hop.Page(ReaderPage(doc, null, response.code, 0, false))
+            return Hop.Page(ReaderPage(doc, null, response.code, 0, false, contentType))
         }
         val parsed = Jsoup.parse(text, url)
         val nodes = parsed.allElements.size
         val canvas = parsed.selectFirst("canvas") != null
         val doc = ReaderExtractor.extract(parsed, text, url, visibleOnly)
-        return Hop.Page(ReaderPage(doc, text, response.code, nodes, canvas))
+        return Hop.Page(ReaderPage(doc, text, response.code, nodes, canvas, contentType))
+    }
+
+
+    private fun pdfPage(url: String, contentType: String?, bytes: Long?, status: Int): ReaderPage {
+        val name = runCatching { java.net.URI(url).path.substringAfterLast('/') }.getOrNull().orEmpty()
+            .ifBlank { "document.pdf" }
+        val note = BrowserContent.note(url, name, contentType ?: BrowserContent.PDF_MIME, bytes)
+        val doc = ReaderDocument(url, name, note, ReaderExtractor.chunk(note, name, source = true), needsRenderer = false)
+        return ReaderPage(doc, null, status, 0, false, contentType ?: BrowserContent.PDF_MIME,
+            pdf = true, pdfBytes = bytes)
     }
 
     private fun networkFailure(e: IOException): BrowserFailure =

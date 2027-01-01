@@ -11,6 +11,8 @@ class FirefoxRelayExtensionTest(unittest.TestCase):
     def test_manifest_is_a_firefox_webextension_with_a_working_popup(self):
         manifest = json.loads((EXT / "manifest.json").read_text())
         self.assertEqual(manifest["manifest_version"], 2)
+        self.assertEqual(manifest["version"], "1.0.1")
+        self.assertEqual(manifest["options_ui"], {"page": "popup.html", "open_in_tab": True})
         gecko = manifest["browser_specific_settings"]["gecko"]
         self.assertEqual(gecko["id"], "rivet-firefox@kaiser.rivet")
         self.assertGreaterEqual(float(gecko["strict_min_version"]), 140.0)
@@ -41,6 +43,8 @@ class FirefoxRelayExtensionTest(unittest.TestCase):
         for method in ("tabs.list", "tabs.open", "tabs.close", "status", "open", "script", "shot", "close", "reset"):
             self.assertIn('"' + method + '"', background)
         self.assertIn("rivet-firefox-pairing-v1", browser)
+        self.assertIn("content_type: document.contentType", background)
+        self.assertIn("alive: false, healthy: false, relay_alive: true", background)
         self.assertIn("CROCKFORD", browser)
         self.assertIn("authProof", browser)
         self.assertIn("pairedProof", browser)
@@ -48,6 +52,7 @@ class FirefoxRelayExtensionTest(unittest.TestCase):
         self.assertNotIn("console.log", background)
 
     def test_server_is_loopback_only_and_matches_the_extension_proof_context(self):
+        manifest = json.loads((EXT / "manifest.json").read_text())
         server = (APP / "FirefoxRelayServer.kt").read_text()
         protocol = (APP / "FirefoxRelayProtocol.kt").read_text()
         self.assertIn('InetAddress.getByName("127.0.0.1")', server)
@@ -67,6 +72,9 @@ class FirefoxRelayExtensionTest(unittest.TestCase):
         self.assertIn('"Use Firefox"', settings)
         self.assertNotIn("Use Rivet Browser", settings)
         self.assertIn("Revoke pairing", settings)
+        self.assertIn("Extensions → Rivet Firefox Relay → Options", settings)
+        packaging = (ROOT / "scripts/package_firefox_extension.py").read_text()
+        self.assertIn(f"rivet-firefox-relay-{manifest['version']}.xpi", packaging)
 
 
 if __name__ == "__main__":

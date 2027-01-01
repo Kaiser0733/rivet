@@ -27,7 +27,7 @@ def package(output: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("output", nargs="?", default=str(ROOT / "rivet-firefox-relay-1.0.0.xpi"))
+    parser.add_argument("output", nargs="?", default=str(ROOT / "rivet-firefox-relay-1.0.1.xpi"))
     args = parser.parse_args()
     print(package(Path(args.output)))
 
