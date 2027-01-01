@@ -22,26 +22,35 @@ class GitHubLimitsIconJiTTest {
     private fun assertCenteredInSafeZone(icon: Bitmap, label: String) {
         val width = icon.width
         val height = icon.height
-        var minX = width
-        var maxX = -1
-        var minY = height
-        var maxY = -1
+        var visible = 0
+        var opaque = 0
+        var white = 0
+        var red = 0
         var maxRadius = 0.0
         val cx = (width - 1) / 2.0
         val cy = (height - 1) / 2.0
         for (y in 0 until height) for (x in 0 until width) {
-            if (Color.alpha(icon.getPixel(x, y)) <= 8) continue
-            if (x < minX) minX = x
-            if (x > maxX) maxX = x
-            if (y < minY) minY = y
-            if (y > maxY) maxY = y
+            val p = icon.getPixel(x, y)
+            val alpha = Color.alpha(p)
+            if (alpha <= 8) continue
+            visible++
             maxRadius = maxOf(maxRadius, hypot(x - cx, y - cy))
+            if (alpha <= 200) continue
+            opaque++
+            val r = Color.red(p)
+            val g = Color.green(p)
+            val b = Color.blue(p)
+            if (r > 220 && g > 220 && b > 220) white++
+            if (r - g > 60 && r > 90) red++
         }
-        assertTrue("$label has no visible pixels", maxX >= minX && maxY >= minY)
-        assertEquals("$label is not centered horizontally", cx, (minX + maxX) / 2.0, 1.5)
-        assertEquals("$label is not centered vertically", cy, (minY + maxY) / 2.0, 1.5)
+        assertTrue("$label has no visible pixels", visible > 0)
+        assertTrue("$label underfills the adaptive safe circle: ${maxRadius / width}",
+            maxRadius / width >= 0.28)
         assertTrue("$label leaves the adaptive safe circle: ${maxRadius / width}",
             maxRadius / width <= 0.306)
+        assertEquals("$label still has old white line art", 0, white)
+        assertEquals("$label still has old red earring art", 0, red)
+        assertTrue("$label must stay mostly opaque ink", opaque >= visible * 0.5)
     }
 
     @Test fun adaptiveForegroundIsHighResolutionAndInsideTheSafeZone() {

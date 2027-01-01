@@ -215,7 +215,7 @@ internal class BrowserChrome(context: Context, private val browser: ManualBrowse
             orientation = VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(10), dp(54), dp(10), dp(18))
-            addView(style.portrait(), LayoutParams(dp(104), dp(104)))
+            addView(style.logo(), LayoutParams(dp(104), dp(104)))
             val width = minOf(440, (resources.configuration.screenWidthDp - 36).coerceAtLeast(180))
             addView(homeAddress, LayoutParams(dp(width), LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
             addView(homes(), LayoutParams(dp(minOf(width, 306)), LayoutParams.WRAP_CONTENT))
