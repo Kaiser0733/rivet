@@ -110,11 +110,12 @@ internal class OpenAiCompatibleClient(
             val withoutImages = stream(request, source, VisionSupport.Unsupported(note), onReasoning, onDelta).reply
             return withoutImages.copy(text = listOf(note, withoutImages.text).filter(String::isNotBlank).joinToString("\n\n"))
         } catch (e: ImageInputCountRejected) {
-            if (request.purpose == RequestPurpose.Chess || e.imageCount <= VisionCapability.RETRY_IMAGE_LIMIT) throw e.providerError
+            if (request.purpose == RequestPurpose.Chess || e.imageCount <= 1) throw e.providerError
+            val retryLimit = minOf(VisionCapability.RETRY_IMAGE_LIMIT, e.imageCount - 1).coerceAtLeast(1)
             val retry = try {
                 stream(request, source,
                     if (support == VisionSupport.Unknown) VisionSupport.Supported else support,
-                    onReasoning, onDelta, VisionCapability.RETRY_IMAGE_LIMIT)
+                    onReasoning, onDelta, retryLimit)
             } catch (e: ImageInputRejected) {
                 throw e.providerError
             } catch (e: ImageInputCountRejected) {

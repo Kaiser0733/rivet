@@ -151,7 +151,9 @@ internal fun SQLiteDatabase.turnCacheAudits(id: String, limit: Int = 12): List<T
         val uncached = if (totalInput != null && totalRead != null && totalRead <= totalInput) {
             totalInput - totalRead
         } else null
-        val changes = rows.mapNotNull { it.prefixChange?.takeIf(String::isNotBlank) }.distinct()
+        val changes = rows.mapNotNull { row ->
+            row.prefixChange?.takeIf { row.prefixChanged && it.isNotBlank() }
+        }.distinct()
         TurnCacheAudit(
             turnId = rows.first().turnId,
             requests = rows.size,
@@ -174,7 +176,7 @@ internal fun SQLiteDatabase.recordedCachePair(id: String): Pair<Long, Long>? {
     val inputs = Sum()
     rawQuery("SELECT input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,total_tokens," +
         "context_input_tokens,recorded_cache_input,reasoning_tokens FROM usage " +
-        "WHERE session_id=? AND cache_read_tokens IS NOT NULL",
+        "WHERE session_id=? AND $MAIN_TURN AND cache_read_tokens IS NOT NULL",
         arrayOf(id)).use { rows ->
         while (rows.moveToNext()) {
             val read = rows.count(2) ?: continue

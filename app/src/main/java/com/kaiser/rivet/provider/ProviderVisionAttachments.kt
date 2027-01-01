@@ -133,7 +133,12 @@ internal object ProviderVisionAttachments {
                     "Shared image no longer available.", message.imagePaths.filter { it in encoded })
             }
         }
-        val images = durableImages(prepared, encode) + projectEncoded + userImages
+        val allImages = durableImages(prepared, encode) + projectEncoded + userImages
+        // When a provider image cap is known, keep the earliest attachments so later
+        // turns append text-only rows and never rewrite an earlier attached row.
+        val images = if (videoFrameLimit != null && allImages.size > videoFrameLimit) {
+            allImages.entries.take(videoFrameLimit).associateTo(LinkedHashMap()) { it.key to it.value }
+        } else allImages
         return BrowserShotDelivery.projectAll(prepared, images) to images
     }
 

@@ -148,7 +148,7 @@ data: [DONE]
         assertNull(counts.readInputPair)
     }
 
-    @Test fun automaticTitleAndChatEachCountOneUnsupportedGatewayPost() = runBlocking<Unit> {
+    @Test fun automaticTitleDoesNotPolluteConversationCoverage() = runBlocking<Unit> {
         val id = open()
         server.enqueue(reply())
         server.enqueue(reply())
@@ -156,8 +156,8 @@ data: [DONE]
         withTimeout(10_000) { chat.uiState.first { it.currentSessionTitle == "Hello" } }
         val counts = requireNotNull(store.cacheCoverage(id))
         assertEquals(2, server.requestCount)
-        assertEquals(2L, counts.posts)
-        assertEquals(2L, counts.unsupported)
+        assertEquals("only the conversation request belongs to conversation coverage", 1L, counts.posts)
+        assertEquals(1L, counts.unsupported)
         assertEquals(0, counts.pendingCount)
         assertNull(counts.readInputPair)
         assertEquals(1, store.usage(id).titleRequests)

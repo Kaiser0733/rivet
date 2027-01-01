@@ -38,7 +38,6 @@ internal object VisionCapability {
     private val learningTtl = TimeUnit.DAYS.toMillis(90)
     const val RETRY_IMAGE_LIMIT = 8
     private val imageCountRejections = listOf(
-        "content safety screening",
         "too many images",
         "too many image inputs",
         "number of images",
@@ -49,6 +48,7 @@ internal object VisionCapability {
         "max images",
         "images per request",
     )
+    private const val CONTENT_SCREENING = "content safety screening"
 
     fun assess(config: ProviderConfig): VisionSupport =
         assess(config, config.model, KnownModelLimits.bundled, System.currentTimeMillis())
@@ -112,11 +112,12 @@ internal object VisionCapability {
     /** Only the screening message or an explicit image-count complaint qualifies. */
     fun imageCountRejection(error: ProviderError, imageCount: Int,
                             limit: Int = RETRY_IMAGE_LIMIT): Boolean {
-        if (imageCount <= limit) return false
+        if (imageCount <= 0) return false
         val message = error as? ProviderError.ProviderMessage ?: return false
         if (message.statusCode != 400) return false
         val lowered = message.text.lowercase()
-        return imageCountRejections.any { it in lowered }
+        if (imageCountRejections.any { it in lowered }) return true
+        return imageCount > limit && CONTENT_SCREENING in lowered
     }
 
     private fun ProviderType.usesOpenAiVisionDetection() =

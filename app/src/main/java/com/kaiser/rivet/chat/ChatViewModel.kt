@@ -474,8 +474,10 @@ class ChatViewModel internal constructor(
         } else null
     }
 
-    private fun phoneTools(builtIn: Boolean) = AgentToolExecutor.definitions.filter {
-        it.name in AgentToolExecutor.phoneOnlyNames && (builtIn || it.name != "open_url" && it.name != "phone_shot")
+    // Keep the same tool menu when switching between built-in and Firefox so the cached
+    // prompt prefix stays byte-identical. Browsing Disabled is an explicit boundary.
+    private fun phoneTools(browsingEnabled: Boolean) = AgentToolExecutor.definitions.filter {
+        it.name in AgentToolExecutor.phoneOnlyNames && (browsingEnabled || it.name != "open_url" && it.name != "phone_shot")
     }
 
     private fun browserFor(identity: String?): BrowserSession =
@@ -2261,8 +2263,10 @@ class ChatViewModel internal constructor(
                 else state.copy(usage = saved.copy(plan = counts).also { it.turns = saved.turns })
             }
         }
-        return observed.tracking(ProviderAttemptScope(owner) { _, _ ->
-            store.beginCacheAttempt(id)?.let { token ->
+        return observed.tracking(ProviderAttemptScope(owner) { attemptOwner, purpose ->
+            val conversation = (attemptOwner == AttemptOwner.Coordinator || attemptOwner == AttemptOwner.Alarm) &&
+                purpose == RequestPurpose.Conversation && !worker
+            if (!conversation) null else store.beginCacheAttempt(id)?.let { token ->
                 AttemptSink { receipt ->
                     store.finishCacheAttempt(token, receipt.posts, receipt.status, receipt.observation)
                 }
@@ -2383,10 +2387,10 @@ class ChatViewModel internal constructor(
         val phoneAccess = config.type != ProviderType.Local
         val archiveAvailable = !moved && sessions != null
         val browserBackend = browserRouter.current.value.backend
-        val builtIn = browserBackend == BrowserBackend.BUILT_IN
-        val tools = (if (browserBackend != BrowserBackend.DISABLED) BrowserTools.definitions else emptyList()) +
+        val browsingEnabled = browserBackend != BrowserBackend.DISABLED
+        val tools = (if (browsingEnabled) BrowserTools.definitions else emptyList()) +
             turnFileTools(hasWorkspace) +
-            (if (phoneAccess) phoneTools(builtIn) else emptyList()) +
+            (if (phoneAccess) phoneTools(browsingEnabled) else emptyList()) +
             (if (hasWorkspace) SubagentTools.definitions else emptyList()) +
             (if (archiveAvailable) listOf(ArchiveRecall.definition) else emptyList()) +
             (if (!moved && value.currentSessionId != null) listOf(GoalTool.definition) else emptyList())
@@ -3757,7 +3761,8 @@ class ChatViewModel internal constructor(
                 val externalTurnId = UUID.randomUUID().toString()
                 val browserBackend = browserRouter.current.value.backend
                 val builtIn = browserBackend == BrowserBackend.BUILT_IN
-                val runBrowser = if (chatOnly || browserBackend == BrowserBackend.DISABLED) null else turnSupport("browser setup") {
+                val browsingEnabled = browserBackend != BrowserBackend.DISABLED
+                val runBrowser = if (chatOnly || !browsingEnabled) null else turnSupport("browser setup") {
                     val browserProject = workspaceId ?: projectId.takeUnless { lostProject }
                     browserFor(browserProject).also { it.bindProject(browserProject ?: "unbound") }
                 }
@@ -3973,7 +3978,7 @@ class ChatViewModel internal constructor(
                 val prepareTermux = if (phone != null) {
                     { call: AgentToolCall -> termuxBridge.prepare(call, workspace) { id -> liveGrant(id, write = true) } }
                 } else null
-                val capture = if (!builtIn || phone == null) null else turnSupport("phone capture") {
+                val capture = if (!browsingEnabled || phone == null) null else turnSupport("phone capture") {
                     (getApplication<Application>() as? RivetApplication)?.phoneCapture
                 }
                 val saveCapture: (suspend (String) -> AgentFileSnapshot)? = workspace?.let { selected ->
@@ -4250,7 +4255,7 @@ class ChatViewModel internal constructor(
                 } else turnFileTools(workspace != null)
                 val tools = if (localToolBlock != null) emptyList() else
                     (if (browserTools != null) BrowserTools.definitions else emptyList()) +
-                    workspaceTools + (if (phone != null) phoneTools(builtIn) else emptyList()) +
+                    workspaceTools + (if (phone != null) phoneTools(browsingEnabled) else emptyList()) +
                     (subagentTools?.let { SubagentTools.definitions }.orEmpty()) +
                     (if (!restrictedHistory && sessions != null) listOf(ArchiveRecall.definition) else emptyList()) +
                     (if (!restrictedHistory && sessionId != null) listOf(GoalTool.definition) else emptyList())
@@ -4655,6 +4660,7 @@ class ChatViewModel internal constructor(
                                     providerTraffic.recordFailure(snapshot.config, request, e)
                                     // Responses never put stored reasoning on the wire.
                                     if (alarm != null || snapshot.config.type == ProviderType.ChatGptPlan || !request.replayReasoning ||
+                                        sawToken.get() ||
                                         request.messages.none { it.reasoning != null || it.replayState() != null } ||
                                         !e.mayBeReasoningReplay()) throw e
                                     replayReasoning = false
@@ -4680,7 +4686,8 @@ class ChatViewModel internal constructor(
                                 try { sessions?.recordUsageWithoutAnchor(sessionId, turnId,
                                     snapshot.config.id, snapshot.config.model,
                                     response.usage, request.messages, request.system, request.tools,
-                                    snapshot.config.baseUrl, snapshot.config.type, request.reasoning) }
+                                    snapshot.config.baseUrl, snapshot.config.type, request.reasoning,
+                                    request.replayReasoning) }
                                 catch (e: CancellationException) { throw e
                                 } catch (_: Exception) { /* A completed provider response remains usable if usage storage fails. */ }
                             }
@@ -6191,8 +6198,22 @@ class ChatViewModel internal constructor(
 private fun AgentMessage.replayState(): String? =
     transportState?.takeIf { it.contains("\"provider\"") && it.contains("signature") }
 
-private fun ProviderError.mayBeReasoningReplay(): Boolean = when (this) {
-    is ProviderError.ProviderMessage, is ProviderError.InvalidResponse -> true
-    is ProviderError.Server -> status in 400..499
-    else -> false
+private fun ProviderError.mayBeReasoningReplay(): Boolean {
+    val detail = when (this) {
+        is ProviderError.ProviderMessage -> {
+            if (statusCode != null && statusCode !in 400..499) return false
+            text
+        }
+        is ProviderError.Server -> {
+            if (status !in 400..499) return false
+            detail.orEmpty()
+        }
+        else -> return false
+    }
+    val lowered = detail.lowercase()
+    return REASONING_REPLAY_MARKERS.any { it in lowered }
 }
+
+private val REASONING_REPLAY_MARKERS = listOf(
+    "reasoning", "thinking", "thought", "signature", "encrypted_content",
+)

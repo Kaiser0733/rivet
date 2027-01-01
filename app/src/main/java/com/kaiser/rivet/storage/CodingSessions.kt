@@ -1198,16 +1198,18 @@ internal class CodingSessions(
                             usage: AgentUsage?, requestMessages: List<AgentMessage>,
                             system: String, tools: List<AgentToolDefinition>,
                             endpoint: String, providerType: ProviderType?,
-                            reasoning: ReasoningLevel) = recordUsageRow(sessionId, turnId, providerId, model,
-        usage, requestMessages, system, tools, endpoint, providerType, reasoning, keepAnchor = true)
+                            reasoning: ReasoningLevel) = recordUsageRow(
+        sessionId, turnId, providerId, model, usage, requestMessages, system, tools, endpoint,
+        providerType, reasoning, replayReasoning = true, keepAnchor = true)
 
     /** The main chat estimates from the live request; nothing reads its stored anchor fields. */
     internal suspend fun recordUsageWithoutAnchor(sessionId: String, turnId: String, providerId: String,
                             model: String, usage: AgentUsage?, requestMessages: List<AgentMessage>,
                             system: String, tools: List<AgentToolDefinition>,
                             endpoint: String, providerType: ProviderType?,
-                            reasoning: ReasoningLevel) = recordUsageRow(sessionId, turnId, providerId, model,
-        usage, requestMessages, system, tools, endpoint, providerType, reasoning, keepAnchor = false)
+                            reasoning: ReasoningLevel, replayReasoning: Boolean = true) = recordUsageRow(
+        sessionId, turnId, providerId, model, usage, requestMessages, system, tools, endpoint,
+        providerType, reasoning, replayReasoning, keepAnchor = false)
 
     private fun isConversationTurn(turnId: String): Boolean =
         !turnId.startsWith("title-") && !turnId.startsWith("worker-") &&
@@ -1220,7 +1222,8 @@ internal class CodingSessions(
                             usage: AgentUsage?, requestMessages: List<AgentMessage>,
                             system: String, tools: List<AgentToolDefinition>,
                             endpoint: String, providerType: ProviderType?,
-                            reasoning: ReasoningLevel, keepAnchor: Boolean) {
+                            reasoning: ReasoningLevel, replayReasoning: Boolean = true,
+                            keepAnchor: Boolean) {
         onDatabase { db ->
             val generation = db.rawQuery("SELECT active_generation FROM sessions WHERE id=?", arrayOf(sessionId)).use {
                 if (!it.moveToFirst()) throw IllegalArgumentException("Unknown session")
@@ -1235,7 +1238,7 @@ internal class CodingSessions(
                 val key = prefixAuditKey(sessionId)
                 val previous = PrefixAudit.decode(meta(db, key))
                 val (result, state) = PrefixAudit.evaluate(previous, providerId, model, requestMessages,
-                    system, tools, endpoint, reasoning)
+                    system, tools, endpoint, reasoning, replayReasoning)
                 putMeta(db, key, PrefixAudit.encode(state))
                 result
             } else null
@@ -1360,7 +1363,7 @@ internal class CodingSessions(
         usageRead {
             val session = reading(it, id)
             val history = it.reportedChatUsage(id, earlierMissing = false)
-            ChatCacheDisplay(session, session?.let { _ -> history.lastTurnCachePercent })
+            ChatCacheDisplay(session, history.lastTurnCachePercent)
         } ?: ChatCacheDisplay(null)
     }.distinctUntilChanged()
 
