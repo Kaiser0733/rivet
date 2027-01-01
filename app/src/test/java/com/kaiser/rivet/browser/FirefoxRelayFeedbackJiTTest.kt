@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 class FirefoxRelayFeedbackJiTTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
 
-    private class Scenario {
+    private inner class Scenario {
         val token = FirefoxRelayProtocol.randomToken()
         val tokenId = "feedback-token"
         val key = FirefoxRelayProtocol.keyFromToken(token)
