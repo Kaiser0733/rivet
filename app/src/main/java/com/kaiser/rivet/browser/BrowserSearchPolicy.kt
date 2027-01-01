@@ -19,7 +19,7 @@ internal object BrowserSearchPolicy {
     fun isGoogleHost(host: String?): Boolean {
         val value = host?.lowercase(Locale.ROOT) ?: return false
         return value == "google.com" || value.endsWith(".google.com") ||
-            Regex("(^|\\.)google\\.[a-z]{2,3}(\\.[a-z]{2})?$").matches(value)
+            Regex("(^|.*\\.)google\\.[a-z]{2,3}(\\.[a-z]{2})?$").matches(value)
     }
 
     fun isGoogleSorry(url: String): Boolean {

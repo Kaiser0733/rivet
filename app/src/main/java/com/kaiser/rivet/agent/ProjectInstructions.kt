@@ -107,12 +107,6 @@ class ProjectInstructions(
                 }
             }
         }
-        if (entries.none { it.path == "AGENTS.md" }) {
-            val suggestion = "[No project AGENTS.md. Optional: create AGENTS.md with Build/Test, Layout, " +
-                "Conventions, and Don't sections.]"
-            notices += suggestion
-            sections += suggestion
-        }
         return ProjectInstructionSet(sections.joinToString("\n\n"), files, limited, entries, notices)
     }
 

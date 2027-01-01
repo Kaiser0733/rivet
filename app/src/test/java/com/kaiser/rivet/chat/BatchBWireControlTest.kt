@@ -132,15 +132,15 @@ private fun checkCapturedRequests(server: MockWebServer, attachment: String, clo
         assertEquals(1, stamp.findAll(body).count())
         assertTrue(stateTail in body)
         assertFalse("Subagents are available in this chat." in body)
-        return body.replaceFirst(stamp, "The following describes your current session:")
+        val normalized = body.replaceFirst(stamp, "The following describes your current session:")
             .replaceFirst("Approval prompts are on (sensitive actions).",
                 "Approval prompts are on — Rivet will ask before sensitive actions.")
             .replaceFirst("Grants, HOME and TMPDIR: outside the workspace and outside Undo.",
                 "Files: edit the bound project in place; granted folders are outside the project and outside Undo; " +
                     "HOME and TMPDIR are outside the workspace and outside Undo.")
             .replaceFirst(stateTail, "Subagents are available in this chat.")
-            .replaceFirst(". At setup: curl=unknown, wget=unknown. This replaces earlier toolchain availability data.",
-                ". HTTP downloads use busybox wget; curl is not part of this toolchain.")
+        return Regex("""\. At setup: curl=unknown, wget=unknown\..*?\. This replaces earlier toolchain availability data\.""")
+            .replaceFirst(normalized, ". HTTP downloads use busybox wget; curl is not part of this toolchain.")
     }
     val baseline = listOf(
         "144c8614e54904b046c80199e9c432468bfb96d2f35db3d38a63a3020aa26738",

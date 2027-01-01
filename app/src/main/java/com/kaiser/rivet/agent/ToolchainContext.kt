@@ -31,6 +31,8 @@ internal object ToolchainContext {
             "prints status/type/size on stderr; wget is the narrow fallback")
         append(". Missing commands: node, ffmpeg, pandoc, sqlite3.")
         append(". Phone RAM is tight: keep commands small and avoid parallel heavy jobs.")
+        append(". Project tip: if the project has no AGENTS.md, suggest one with " +
+            "Build/Test, Layout, Conventions, and Don't sections.")
         append(". This replaces earlier toolchain availability data.")
     }
 

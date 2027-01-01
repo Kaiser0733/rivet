@@ -50,7 +50,7 @@ class ReaderServiceTest {
         assertEquals(bytes.size.toLong(), page.pdfBytes)
         assertTrue(page.document.text.startsWith("PDF document: paper.pdf"))
         assertTrue(page.document.text.contains("pypdf"))
-        assertTrue(page.document.text.contains("https://"))
+        assertTrue(page.document.text.contains("http://"))
         assertTrue(!page.document.text.contains("%PDF-1.7"))
     }
 

@@ -62,17 +62,6 @@ class ProjectInstructionsTest {
         assertFalse(result.limited)
     }
 
-    @Test fun aProjectWithoutAgentsMdGetsATemplateSuggestion() = runBlocking {
-        val result = ProjectInstructions(workspace).load(emptyMap())
-        assertTrue(result.entries.isEmpty())
-        assertTrue(result.notices.any { "No project AGENTS.md" in it && "Optional: create AGENTS.md" in it })
-        assertFalse(result.limited)
-
-        instruction("AGENTS.md", "root rule")
-        val withFile = ProjectInstructions(workspace).load(mapOf(WorkspacePath.parse("AGENTS.md") to false))
-        assertFalse(withFile.notices.any { "No project AGENTS.md" in it })
-    }
-
     @Test fun oversizedAndMalformedInstructionsAreMarkedAndBounded() = runBlocking {
         workspace.createDirectory(WorkspacePath.parse("src"))
         instruction("AGENTS.md", "x".repeat(ProjectInstructions.PER_FILE_BYTES + 1))

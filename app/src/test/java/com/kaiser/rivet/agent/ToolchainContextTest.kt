@@ -20,6 +20,7 @@ class ToolchainContextTest {
         assertTrue(present.contains("node, ffmpeg, pandoc, sqlite3"))
         assertTrue(present.contains("curl --help"))
         assertTrue(present.contains("RAM is tight"))
+        assertTrue(present.contains("AGENTS.md"))
         assertFalse(present.contains("unavailable"))
 
         val absent = ToolchainContext.line(ToolchainAvailability())
