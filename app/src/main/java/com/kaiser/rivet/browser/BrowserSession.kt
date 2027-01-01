@@ -425,7 +425,8 @@ class BrowserSession(
 
     private val _state = MutableStateFlow(BrowserUiState(
         allowJs = prefs.getBoolean("allow_js", true),
-        blockThirdParty = prefs.getBoolean("block_third_party", true),
+        // Stock Chrome accepts third-party cookies; blocking them breaks embedded sign-in/challenge frames.
+        blockThirdParty = prefs.getBoolean("block_third_party", false),
         desktopMode = prefs.getBoolean("desktop", BrowserDesktopMode.DEFAULT_DESKTOP),
     ))
     val state: StateFlow<BrowserUiState> = _state.asStateFlow()
@@ -451,6 +452,7 @@ class BrowserSession(
     }
 
     init {
+        runCatching { WebView.setWebContentsDebuggingEnabled(false) }
         app.registerComponentCallbacks(this)
         refreshBudget()
         models?.loadedId?.let { loaded -> scope.launch { loaded.collect { refreshBudget() } } }
@@ -749,7 +751,7 @@ class BrowserSession(
         }
         setHangValveArmed(false)
         resetPageDiagnostics()
-        shotStore.cleanSession()
+        runCatching { CookieManager.getInstance().flush() }
         requestRendererTeardown()
         rendererFailure = null
         armTeardownWatchdog()
@@ -2741,6 +2743,8 @@ class BrowserSession(
                 WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
             }.getOrDefault(false)
             if (supported && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                val fingerprint = BrowserFingerprint.script(app, _state.value.desktopMode)
+                runCatching { WebViewCompat.addDocumentStartJavaScript(view, fingerprint, setOf("*")) }
                 runCatching { WebViewCompat.addDocumentStartJavaScript(view, BrowserPageScripts.hook, setOf("*")) }
             }
         }
@@ -2819,10 +2823,11 @@ class BrowserSession(
     fun setDesktopMode(enabled: Boolean) {
         prefs.edit().putBoolean("desktop", enabled).apply()
         _state.update { it.copy(desktopMode = enabled) }
+        val ua = BrowserFingerprint.visualUserAgent(app, enabled)
         liveRenderer?.settings?.useWideViewPort = enabled
         liveRenderer?.settings?.loadWithOverviewMode = enabled
-        liveRenderer?.settings?.userAgentString =
-            if (enabled) BrowserDesktopMode.DESKTOP_USER_AGENT else null
+        liveRenderer?.settings?.userAgentString = ua
+        liveRenderer?.evaluateJavascript(BrowserFingerprint.script(app, enabled, ua), null)
     }
 
     fun setFullPage(enabled: Boolean) {
@@ -3047,6 +3052,7 @@ class BrowserSession(
 
     private fun installPageHook(view: WebView) {
         if (!_state.value.allowJs) return
+        view.evaluateJavascript(BrowserFingerprint.script(app, _state.value.desktopMode), null)
         view.evaluateJavascript(BrowserPageScripts.hook, null)
     }
 
@@ -3116,8 +3122,6 @@ class BrowserSession(
         liveRenderer?.clearCache(true)
         liveRenderer?.clearHistory()
         snapshots.clear()
-        shotStore.cleanSession()
-        shotStore.directory.deleteRecursively()
         trail.clear()
         resetPageDiagnostics()
         navigateReader()
@@ -3479,13 +3483,19 @@ class BrowserSession(
         if (publish) _state.update { it.copy(domains = trail.visits) }
     }
 
+    @Suppress("DEPRECATION")
     private fun configure(view: WebView) {
         val s = view.settings
+        val desktop = _state.value.desktopMode
         s.javaScriptEnabled = _state.value.allowJs
         s.domStorageEnabled = true
-        s.useWideViewPort = _state.value.desktopMode
-        s.loadWithOverviewMode = _state.value.desktopMode
-        s.userAgentString = if (_state.value.desktopMode) BrowserDesktopMode.DESKTOP_USER_AGENT else null
+        s.databaseEnabled = true
+        s.useWideViewPort = desktop
+        s.loadWithOverviewMode = desktop
+        s.userAgentString = BrowserFingerprint.visualUserAgent(app, desktop)
+        s.setSupportZoom(true)
+        s.setBuiltInZoomControls(false)
+        s.setDisplayZoomControls(false)
         s.mediaPlaybackRequiresUserGesture = true
         s.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         s.allowFileAccess = false
@@ -3496,6 +3506,7 @@ class BrowserSession(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.safeBrowsingEnabled = true
         }
+        CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, !_state.value.blockThirdParty)
     }
 

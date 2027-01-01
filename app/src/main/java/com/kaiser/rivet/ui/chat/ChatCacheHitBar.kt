@@ -15,7 +15,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ChatCacheHitBar(percent: Int?, recordedOnly: Boolean = false, onClick: (() -> Unit)? = null) {
+internal fun ChatCacheHitBar(
+    percent: Int?,
+    recordedOnly: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    lastTurnPercent: Int? = null,
+) {
     val label = when {
         percent == null -> "Cache —"
         recordedOnly -> "Recorded cache $percent%"
@@ -28,5 +33,9 @@ internal fun ChatCacheHitBar(percent: Int?, recordedOnly: Boolean = false, onCli
             modifier = Modifier.width(44.dp).height(3.dp))
         Text(label, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (percent != null && lastTurnPercent != null) {
+            Text("Last turn $lastTurnPercent%", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

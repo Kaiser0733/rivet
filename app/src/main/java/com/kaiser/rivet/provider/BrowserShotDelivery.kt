@@ -6,7 +6,7 @@ import com.kaiser.rivet.agent.AgentToolResult
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** A model request may see the latest viewport. The saved transcript keeps all local receipts. */
+/** A model request keeps each sent viewport in its original wire position. The saved transcript keeps all local receipts. */
 internal object BrowserShotDelivery {
     private const val NOTE = "No screenshot attached. Use browser_read or browser_find for page text."
 
@@ -38,16 +38,38 @@ internal object BrowserShotDelivery {
     ): List<AgentMessage> {
         val row = messages.getOrNull(index) ?: return messages
         if (row.toolResults.none { it.name == "browser_shot" && it.imagePath != null }) return messages
-        val results = row.toolResults.map { result ->
-            if (result.name != "browser_shot" || result.imagePath == null || result.callId in images) result
-            else {
-                val fields = parseJsonObject(result.content).orEmpty() +
-                    ("vision_attached" to JsonPrimitive(false)) + ("vision_note" to JsonPrimitive(NOTE))
-                result.copy(content = JsonObject(fields).toString(), imagePath = null, imageMime = null)
-            }
-        }
+        val results = projectResults(row.toolResults, images)
         if (results == row.toolResults) return messages
         return messages.toMutableList().also { it[index] = row.copy(toolResults = results) }
+    }
+
+    /** Project every durable screenshot row the same way on every request. */
+    fun projectAll(
+        messages: List<AgentMessage>,
+        images: Map<String, EncodedImage>,
+    ): List<AgentMessage> {
+        var changed: MutableList<AgentMessage>? = null
+        for ((index, row) in messages.withIndex()) {
+            if (row.role != AgentRole.Tool ||
+                row.toolResults.none { it.name == "browser_shot" && it.imagePath != null }) continue
+            val results = projectResults(row.toolResults, images)
+            if (results == row.toolResults) continue
+            if (changed == null) changed = messages.toMutableList()
+            changed[index] = row.copy(toolResults = results)
+        }
+        return changed ?: messages
+    }
+
+    private fun projectResults(
+        results: List<AgentToolResult>,
+        images: Map<String, EncodedImage>,
+    ): List<AgentToolResult> = results.map { result ->
+        if (result.name != "browser_shot" || result.imagePath == null || result.callId in images) result
+        else {
+            val fields = parseJsonObject(result.content).orEmpty() +
+                ("vision_attached" to JsonPrimitive(false)) + ("vision_note" to JsonPrimitive(NOTE))
+            result.copy(content = JsonObject(fields).toString(), imagePath = null, imageMime = null)
+        }
     }
 
     fun onRetry(request: AgentRequest, failedPath: String?): AgentRequest {

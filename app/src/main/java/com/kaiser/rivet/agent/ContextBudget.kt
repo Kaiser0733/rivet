@@ -68,7 +68,7 @@ internal object ContextBudget {
         val userImages = messages.asSequence()
             .filter { it.role == AgentRole.User }
             .sumOf { it.imagePaths.size }
-        return userImages + ProviderVisionAttachments.trailingImageResults(messages).size +
+        return userImages + ProviderVisionAttachments.durableImageResults(messages).size +
             ProviderVisionAttachments.projectImageInputs(messages).size
     }
 

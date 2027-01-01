@@ -305,7 +305,7 @@ class FinalWireCacheTest {
         }
     }
 
-    @Test fun transientScreenshotsAreTailOnlyAndNewPhotosExtendThePrefix() = runBlocking {
+    @Test fun screenshotsStayInTheirOriginalWirePositionsAndNewPhotosExtendThePrefix() = runBlocking {
         val image = File(app.cacheDir, "first.png")
         val other = File(app.cacheDir, "second.png")
         try {
@@ -324,10 +324,9 @@ class FinalWireCacheTest {
                 val shot = send(route, first)
                 val later = send(route, next)
                 assertTrue(route.model, "image/jpeg" in shot.items.last())
-                assertFalse(route.model, "image/jpeg" in later.raw)
+                assertTrue(route.model, "image/jpeg" in later.raw)
                 assertTrue(route.model, "text_receipt" in later.raw)
-                assertTrue(route.model, shot.settings == later.settings)
-                assertTrue(route.model, shot.items.dropLast(1) == later.items.take(shot.items.lastIndex))
+                shot.prefixOf(later, route.model)
                 val attached = send(route, shared)
                 attached.prefixOf(send(route, text), route.model)
                 val swapped = send(route, replaced)
@@ -341,6 +340,65 @@ class FinalWireCacheTest {
         } finally {
             image.delete()
             other.delete()
+        }
+    }
+
+    @Test fun longSessionWithScreenshotsAndContinueTurnsKeepsTheFullPrefixByteStable() = runBlocking {
+        val image = File(app.cacheDir, "long-shot.png")
+        try {
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            image.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            var history = listOf(AgentMessage.user("Inspect this project"))
+            val requests = mutableListOf<List<AgentMessage>>()
+            requests += history
+            repeat(3) { turn ->
+                val call = AgentToolCall("read_$turn", "read_file", "{}")
+                val result = AgentToolResult(call.id, call.name, """{"text":"${"page $turn ".repeat(900)}"}""")
+                history = history + listOf(AgentMessage.assistant("", listOf(call)), AgentMessage.tools(listOf(result)))
+                requests += history
+                history = history + pair("shot_$turn", image.path)
+                requests += history
+                history = history + AgentMessage.assistant("Noted turn $turn")
+                requests += history
+                history = history + AgentMessage.user("continue")
+                requests += history
+            }
+            for (route in routes) {
+                var previous: Wire? = null
+                var previousRaw = ByteArray(0)
+                var reusedBytes = 0L
+                var totalBytes = 0L
+                var violations = 0
+                var firstBreak: String? = null
+                requests.forEachIndexed { index, messages ->
+                    val current = send(route, messages)
+                    val raw = current.raw.toByteArray(Charsets.UTF_8)
+                    previous?.let { prior ->
+                        try {
+                            prior.prefixOf(current, "${route.model} turn $index")
+                        } catch (failure: AssertionError) {
+                            violations++
+                            if (firstBreak == null) firstBreak = "turn $index: ${failure.message}"
+                        }
+                        var common = 0
+                        val limit = minOf(previousRaw.size, raw.size)
+                        while (common < limit && previousRaw[common] == raw[common]) common++
+                        reusedBytes += common.toLong()
+                    }
+                    totalBytes += raw.size.toLong()
+                    previous = current
+                    previousRaw = raw
+                }
+                println("CACHE_LONG_SESSION route=${route.type}/${route.model} requests=${requests.size} " +
+                    "reusedPrefixBytes=$reusedBytes totalPrefixBytes=$totalBytes " +
+                    "reuseRatio=${if (totalBytes > 0) "%.4f".format(reusedBytes.toDouble() / totalBytes) else "0"} " +
+                    "prefixViolations=$violations firstBreak=${firstBreak ?: "none"}")
+                assertTrue("${route.model} prefix broke: ${firstBreak ?: "none"}", violations == 0)
+                assertTrue(route.model, reusedBytes > 0 && reusedBytes <= totalBytes)
+            }
+        } finally {
+            image.delete()
         }
     }
 

@@ -16,13 +16,46 @@ internal data class ToolImage(val label: String, val image: EncodedImage)
 
 internal object ProviderVisionAttachments {
     /**
-     * Only the tool message at the very end of the active loop may hydrate transient screenshots.
-     * Older screenshots keep their JSON path so a cleaned shot file cannot break a turn.
+     * Every durable screenshot/tool image stays in the row that first sent it. For a batch of
+     * browser_shot results, only the last viewport is attached; earlier ones are consistently
+     * projected as text-only so the wire stays byte-identical on later turns.
      */
+    fun durableImageResults(messages: List<AgentMessage>): List<AgentToolResult> = buildList {
+        for (message in messages) {
+            if (message.role != AgentRole.Tool) continue
+            val latestShot = message.toolResults.lastOrNull {
+                it.name == "browser_shot" && !it.imagePath.isNullOrBlank()
+            }
+            for (result in message.toolResults) {
+                if (result.imagePath.isNullOrBlank()) continue
+                if (result.name == "browser_shot" && result !== latestShot) continue
+                add(result)
+            }
+        }
+    }
+
+    /** Legacy helper used by callers that inspect only the active trailing tool row. */
     fun trailingImageResults(messages: List<AgentMessage>): List<AgentToolResult> {
         val index = BrowserShotDelivery.trailingToolIndex(messages)
         if (index < 0) return emptyList()
         return messages[index].toolResults.filter { !it.imagePath.isNullOrBlank() }
+    }
+
+    fun durableImages(
+        messages: List<AgentMessage>,
+        encode: ((String) -> EncodedImage?)? = null,
+    ): Map<String, EncodedImage> = buildMap {
+        for (result in durableImageResults(messages)) {
+            val path = result.imagePath ?: continue
+            if (result.name != "browser_shot") {
+                (encode ?: ImageAttachmentEncoder::encodeForWire)(path)?.let { put(result.callId, it) }
+                continue
+            }
+            val image = (encode ?: ImageAttachmentEncoder::encodeBrowserShot)(path)
+            if (image != null && image.base64.length in 1..ImageAttachmentEncoder.SHOT_BASE64_LIMIT) {
+                put(result.callId, image)
+            }
+        }
     }
 
     fun trailingImages(
@@ -56,21 +89,17 @@ internal object ProviderVisionAttachments {
         val keptProjectFrames = videoFrameLimit?.let { evenlySpaced(projectFrames, it).toSet() }
         val selectedProject = if (keptProjectFrames == null) projectImages else
             projectImages.filterKeys { it !in frameKeys || it in keptProjectFrames }
-        if (support != VisionSupport.Supported) {
+        if (support is VisionSupport.Unsupported) {
             val prepared = messages.flatMap { message ->
                 when {
                     message.role == AgentRole.Tool && projectImages.isNotEmpty() ->
                         listOf(withProjectImageStatus(message, projectImages, "This model cannot view project images."))
-                    message.role == AgentRole.User && message.imagePaths.isNotEmpty() -> {
-                        val note = if (support is VisionSupport.Unsupported) "This model cannot view images."
-                            else "Rivet could not confirm that this model accepts images."
-                        withImageObservations(message, message.imagePaths, note, emptyList())
-                    }
+                    message.role == AgentRole.User && message.imagePaths.isNotEmpty() ->
+                        withImageObservations(message, message.imagePaths, "This model cannot view images.", emptyList())
                     else -> listOf(message)
                 }
             }
-            val images = if (support is VisionSupport.Unsupported) emptyMap() else trailingImages(messages, encode)
-            return BrowserShotDelivery.project(prepared, images) to images
+            return BrowserShotDelivery.projectAll(prepared, emptyMap()) to emptyMap()
         }
         val encodeFile = encode ?: ImageAttachmentEncoder::encodeForWire
         val projectEncoded = selectedProject.mapNotNull { (key, input) ->
@@ -104,8 +133,8 @@ internal object ProviderVisionAttachments {
                     "Shared image no longer available.", message.imagePaths.filter { it in encoded })
             }
         }
-        val images = trailingImages(prepared, encode) + projectEncoded + userImages
-        return BrowserShotDelivery.project(prepared, images) to images
+        val images = durableImages(prepared, encode) + projectEncoded + userImages
+        return BrowserShotDelivery.projectAll(prepared, images) to images
     }
 
     private fun videoFramePaths(messages: List<AgentMessage>): Set<String> = buildSet {
@@ -184,5 +213,10 @@ internal object ProviderVisionAttachments {
             trailingImageResults(messages).isNotEmpty() || projectImageInputs(messages).isNotEmpty()
 
     fun needsPreparation(messages: List<AgentMessage>) =
-        hasTrailingImages(messages) || messages.any { it.imagePaths.isNotEmpty() }
+        messages.any { it.imagePaths.isNotEmpty() } ||
+            messages.any { message ->
+                message.role == AgentRole.Tool && message.toolResults.any { result ->
+                    !result.imagePath.isNullOrBlank() || result.projectImages.isNotEmpty() || result.videoFrames.isNotEmpty()
+                }
+            }
 }
