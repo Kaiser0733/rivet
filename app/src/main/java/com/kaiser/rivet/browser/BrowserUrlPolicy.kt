@@ -2,13 +2,12 @@ package com.kaiser.rivet.browser
 
 import android.icu.text.IDNA
 import java.net.URI
-import java.net.URLEncoder
 import java.util.Locale
 
 class BrowserFailure(val code: String, override val message: String = code) : Exception(message)
 
 object BrowserUrlPolicy {
-    internal const val GOOGLE_HOME = "https://www.google.com/"
+    internal const val DUCKDUCKGO_HOME = BrowserSearchPolicy.DUCKDUCKGO_HOME
     private val scheme = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
     private val port = Regex("^\\d+(?:[/?#]|$)")
     private val idna by lazy {
@@ -36,7 +35,7 @@ object BrowserUrlPolicy {
             if (input.startsWith("//")) return input
             bareAddress(input)?.let { return it }
         }
-        return "${GOOGLE_HOME}search?q=${URLEncoder.encode(input, Charsets.UTF_8.name())}"
+        return BrowserSearchPolicy.searchUrl(input)
     }
 
     private fun isSearchLabel(name: String, rest: String): Boolean {

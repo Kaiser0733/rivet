@@ -406,7 +406,7 @@ private fun BrowserStartPage(addressField: @Composable (Modifier) -> Unit, onNav
             Image(painterResource(R.drawable.rivet_logo), null, Modifier.size(104.dp))
             addressField(Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RivetOutlinedButton(onClick = { onNavigate(BrowserUrlPolicy.GOOGLE_HOME) }) { Text("Google") }
+                RivetOutlinedButton(onClick = { onNavigate(BrowserUrlPolicy.DUCKDUCKGO_HOME) }) { Text("DuckDuckGo") }
                 RivetOutlinedButton(onClick = { onNavigate("https://www.wikipedia.org/") }) { Text("Wikipedia") }
             }
         }

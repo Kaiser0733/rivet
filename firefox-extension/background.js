@@ -25,6 +25,7 @@ const READ_DOM_SCRIPT = `(() => {
     if (refs.length >= 150) break;
   }
   const out = {url:location.href, title:document.title, html:clone.outerHTML, refs:refs,
+    content_type: document.contentType || '',
     w:window.innerWidth || 0, h:window.innerHeight || 0,
     dpr: window.devicePixelRatio || 1, hidden: !!document.hidden,
     visibility_state: document.visibilityState || ''};
@@ -533,8 +534,8 @@ async function statusResult() {
   const tabId = pickActiveTab();
   if (tabId === null) {
     return {
-      alive: true, healthy: true, url: "", title: "", loading: false, private_page: false,
-      tab_count: 0, tabs: [], viewport: { width: 0, height: 0 },
+      alive: false, healthy: false, relay_alive: true, url: "", title: "", loading: false,
+      private_page: false, tab_count: 0, tabs: [], viewport: { width: 0, height: 0 },
     };
   }
   const info = await tabInfo(tabId);
@@ -557,7 +558,7 @@ async function statusResult() {
     }
   }
   const out = {
-    alive: true, healthy: true,
+    alive: true, healthy: !info.loading,
     url: info.url, title: info.title, loading: info.loading, private_page: false,
     tab_count: agentTabs.size, tabs,
     viewport: { width: Math.round(cssW * dpr), height: Math.round(cssH * dpr) },

@@ -59,13 +59,13 @@ class BrowserUrlFieldUiTest {
         val session = sessionAt("")
         session.showError(BrowserFailure("browser_load_failed", "The page could not load."))
         show(session)
-        compose.onNodeWithText("Google").assertExists()
+        compose.onNodeWithText("DuckDuckGo").assertExists()
         compose.onNodeWithText("Dismiss").performClick()
         compose.onNodeWithText("The page could not load.").assertDoesNotExist()
         assertTrue(session.state.value.visible)
     }
 
-    @Test fun googleLoadsFromTheStartPage() {
+    @Test fun duckDuckGoLoadsFromTheStartPage() {
         lateinit var root: View
         val session = sessionAt("", rendererVisible = true)
         compose.setContent {
@@ -73,9 +73,9 @@ class BrowserUrlFieldUiTest {
             BrowserScreen(session = session, onClose = {})
         }
 
-        compose.onNodeWithText("Google").performClick()
+        compose.onNodeWithText("DuckDuckGo").performClick()
 
-        assertWebViewLoads(root, session, BrowserUrlPolicy.GOOGLE_HOME)
+        assertWebViewLoads(root, session, BrowserUrlPolicy.DUCKDUCKGO_HOME)
     }
 
     @Test fun nativeNewTabHasOneCenteredAddressAndRealShortcuts() {
@@ -112,7 +112,7 @@ class BrowserUrlFieldUiTest {
         compose.onNode(hasSetTextAction()).performTextInput("rivet browser")
         compose.onNode(hasSetTextAction()).performImeAction()
 
-        assertWebViewLoads(root, next, "https://www.google.com/search?q=rivet+browser")
+        assertWebViewLoads(root, next, "https://html.duckduckgo.com/html/?q=rivet+browser")
     }
 
     @Test fun theAddressBarLoadsASiteSearchAfterSubmit() {
@@ -126,7 +126,7 @@ class BrowserUrlFieldUiTest {
         compose.onNode(hasSetTextAction()).performTextInput("site:kaggle.com chess openings")
         compose.onNode(hasSetTextAction()).performImeAction()
 
-        assertWebViewLoads(root, session, "https://www.google.com/search?q=site%3Akaggle.com+chess+openings")
+        assertWebViewLoads(root, session, "https://html.duckduckgo.com/html/?q=site%3Akaggle.com+chess+openings")
     }
 
     private fun assertWebViewLoads(root: View, session: BrowserSession, url: String) {

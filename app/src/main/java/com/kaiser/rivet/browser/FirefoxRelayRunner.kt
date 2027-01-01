@@ -157,26 +157,44 @@ internal class FirefoxRelayRunner(
         val normalized = try { BrowserUrlPolicy.normalize(urlArg) } catch (_: Exception) {
             throw BrowserFailure("browser_invalid_url", "browser_open needs a valid URL or search words.")
         }
-                return readOnly(call, ActionReplay.SingleAttempt) {
+        return readOnly(call, ActionReplay.SingleAttempt) {
             markActionDispatched()
-            val body = callLink("open", org.json.JSONObject()
+            var opened = callLink("open", org.json.JSONObject()
                 .put("url", normalized).put("new_tab", newTab).put("timeout_ms", 25_000), 35_000)
-            val url = body.optString("url", normalized)
-            val dom = body.optJSONObject("dom")
-            val html = dom?.optString("html").orEmpty()
-            val document = ReaderExtractor.extract(html, url, true)
+            var url = opened.optString("url", normalized)
+            var dom = opened.optJSONObject("dom")
+            var html = dom?.optString("html").orEmpty()
+            var searchFallbackFrom: String? = null
+            val fallback = BrowserSearchPolicy.fallbackForCaptcha(normalized, url, html)
+            if (fallback != null) {
+                searchFallbackFrom = url
+                opened = callLink("open", org.json.JSONObject()
+                    .put("url", fallback).put("new_tab", false).put("timeout_ms", 25_000), 35_000)
+                url = opened.optString("url", fallback)
+                dom = opened.optJSONObject("dom")
+                html = dom?.optString("html").orEmpty()
+            }
+            val contentType = dom?.optString("content_type")?.takeIf { it.isNotBlank() }
+            val pdf = BrowserContent.isPdf(contentType, url, text = html.takeIf { BrowserContent.startsWithPdf(it) })
+            val domTitle = opened.optString("title").ifBlank { dom?.optString("title").orEmpty() }
+            val title = domTitle.ifBlank { url }
+            val note = if (pdf) BrowserContent.note(url, title, contentType ?: BrowserContent.PDF_MIME, null) else null
+            val document = if (note != null) {
+                ReaderDocument(url, title, note, ReaderExtractor.chunk(note, title, source = true), false)
+            } else ReaderExtractor.extract(html, url, true)
             val nodeCount = dom?.optJSONArray("refs")?.length() ?: 0
-            val vw = body.optJSONObject("viewport")?.optInt("width") ?: 0
-            val vh = body.optJSONObject("viewport")?.optInt("height") ?: 0
+            val vw = opened.optJSONObject("viewport")?.optInt("width") ?: 0
+            val vh = opened.optJSONObject("viewport")?.optInt("height") ?: 0
             val dpr = dom?.optDouble("dpr", 0.0)?.takeIf { it > 0.0 } ?: 0.0
             val cssW = dom?.optInt("w", 0)?.takeIf { it > 0 }
                 ?: if (dpr > 0.0 && vw > 0) (vw / dpr).toInt() else 0
             val cssH = dom?.optInt("h", 0)?.takeIf { it > 0 }
                 ?: if (dpr > 0.0 && vh > 0) (vh / dpr).toInt() else 0
             val hasCanvas = dom?.optString("html")?.contains("<canvas", ignoreCase = true) == true
+            val captcha = BrowserSearchPolicy.isCaptcha(url, html)
             val value = buildJsonObject {
                 put("url", url)
-                put("title", body.optString("title").ifBlank { document.title })
+                put("title", title)
                 put("chunks", document.chunks.size.coerceAtLeast(1))
                 put("needs_renderer", false)
                 put("tier", "normal")
@@ -188,32 +206,54 @@ internal class FirefoxRelayRunner(
                     put("width", vw); put("height", vh)
                     put("css_width", cssW); put("css_height", cssH)
                     put("device_pixel_ratio", dpr)
+                    put("source", if (vw > 0 && vh > 0) "renderer" else "none")
                 })
                 put("visual", true)
                 put("mode", "visual")
+                contentType?.let { put("content_type", it) }
+                if (pdf) {
+                    put("pdf", true)
+                    put("note", note.orEmpty())
+                }
+                searchFallbackFrom?.let {
+                    put("search_fallback", true)
+                    put("search_fallback_from", it)
+                    put("note", "Google's unusual-traffic captcha was replaced with a DuckDuckGo search.")
+                }
+                if (captcha && fallback == null) {
+                    put("captcha", true)
+                    put("page_warning", "Google showed its unusual-traffic captcha (/sorry). Read will report browser_captcha; do not retry this URL.")
+                }
                 if (document.text.isNotBlank()) {
                     put("text", document.chunks.firstOrNull()?.text ?: document.text)
                     put("chunk", 0)
                     put("is_last", document.chunks.size <= 1)
-                } else if (body.optString("dom_error").isNotBlank()) {
-                    val domError = body.optString("dom_error")
+                } else if (opened.optString("dom_error").isNotBlank()) {
+                    val domError = opened.optString("dom_error")
                     put("dom_error", domError)
-                    body.optString("dom_error_detail").takeIf { it.isNotBlank() }?.let { put("dom_error_detail", it) }
+                    opened.optString("dom_error_detail").takeIf { it.isNotBlank() }?.let { put("dom_error_detail", it) }
                     AgentToolError.action(domError)?.let { put("required_action", it) }
-                } else if (body.optString("notice") == "failed" || body.optString("notice") == "blocked") {
+                } else if (opened.optString("notice") == "failed" || opened.optString("notice") == "blocked") {
                     put("page_warning", "Firefox reported a load problem for this page.")
                 }
             }
             valueResult(call, value, "Opened  ${url.ifBlank { normalized }}".let {
-                val title = body.optString("title")
                 if (title.isNotBlank()) "Opened  $title" else it
             })
         }
     }
 
     private suspend fun readDom(): org.json.JSONObject {
-        val raw = runScript(BrowserDomScripts.readDom())
+        val raw = try {
+            runScript(BrowserDomScripts.readDom())
+        } catch (failure: BrowserFailure) {
+            val url = cachedPageInfo()?.first ?: runCatching { currentPageInfo().first }.getOrNull()
+            if (BrowserSearchPolicy.isCaptchaUrl(url)) throw BrowserSearchPolicy.captchaFailure(url)
+            throw failure
+        }
         return runCatching { org.json.JSONObject(raw) }.getOrElse {
+            val url = cachedPageInfo()?.first ?: runCatching { currentPageInfo().first }.getOrNull()
+            if (BrowserSearchPolicy.isCaptchaUrl(url)) throw BrowserSearchPolicy.captchaFailure(url)
             throw BrowserFailure("browser_eval_failed", "Firefox returned an unreadable page snapshot.")
         }
     }
@@ -223,6 +263,24 @@ internal class FirefoxRelayRunner(
         val url = dom.optString("url")
         val title = dom.optString("title")
         val html = dom.optString("html")
+        if (BrowserSearchPolicy.isCaptcha(url, html)) throw BrowserSearchPolicy.captchaFailure(url)
+        val contentType = dom.optString("content_type").takeIf { it.isNotBlank() }
+        if (BrowserContent.isPdf(contentType, url, text = html.takeIf { BrowserContent.startsWithPdf(it) })) {
+            val note = BrowserContent.note(url, title, contentType ?: BrowserContent.PDF_MIME, null)
+            return valueResult(call, buildJsonObject {
+                put("url", url)
+                put("title", title)
+                put("chunk", 0)
+                put("total", 1)
+                put("anchor", title)
+                put("text", note)
+                put("is_last", true)
+                put("content_type", contentType ?: BrowserContent.PDF_MIME)
+                put("pdf", true)
+                put("note", note)
+                put("refs", JsonArray(emptyList()))
+            }, "Read PDF document note")
+        }
         val document = ReaderExtractor.extract(html, url, args.boolOrNull("visible_only") ?: true)
         if (document.text.isBlank()) throw BrowserFailure("browser_empty", "This page has no readable text.")
         val chunk = args.int("chunk") ?: 0
@@ -306,13 +364,26 @@ internal class FirefoxRelayRunner(
             ?: if (dpr > 0.0 && vw > 0) (vw / dpr).toInt() else 0
         val cssH = probe?.cssHeight?.takeIf { it > 0 }
             ?: if (dpr > 0.0 && vh > 0) (vh / dpr).toInt() else 0
+        val tabCount = body?.optInt("tab_count", 0) ?: 0
+        val hasTab = connected && tabCount > 0
+        val alive = hasTab && (body?.optBoolean("alive", false) ?: false)
+        val loading = body?.optBoolean("loading", false) ?: false
+        val readerReady = hasTab && !loading
+        val pageHealthy = if (!hasTab) false else healthy
+        val statusHint = when {
+            !hasTab -> "No agent tab is open. Use browser_open to open a page."
+            else -> hint
+        }
         val shader = probe?.shader
         return valueResult(call, buildJsonObject {
             put("firefox_state", report.state)
             put("paired", report.paired)
             put("connected", connected)
-            put("alive", body?.optBoolean("alive", false) ?: false)
-            put("healthy", healthy)
+            put("alive", alive)
+            put("healthy", pageHealthy)
+            put("renderer_alive", alive)
+            put("reader_ready", readerReady)
+            put("reader_capable", hasTab)
             statusDetail?.let { put("status_detail", it) }
             put("mode", "firefox")
             put("backend", "firefox")
@@ -336,8 +407,9 @@ internal class FirefoxRelayRunner(
                 put("width", vw); put("height", vh)
                 put("css_width", cssW); put("css_height", cssH)
                 put("device_pixel_ratio", dpr)
+                put("source", if (vw > 0 && vh > 0) "renderer" else "none")
             })
-            put("page_ready", body?.optBoolean("loading", false)?.not() ?: false)
+            put("page_ready", hasTab && !loading)
             put("allow_js", true)
             put("frozen", frozen)
             probe?.hidden?.let { put("document_hidden", it) }
@@ -350,7 +422,7 @@ internal class FirefoxRelayRunner(
                 it.firstError?.let { error -> put("first_shader_error", error) }
             }
             if (!connected) put("detail", report.link.message)
-            hint?.let { put("hint", it) }
+            statusHint?.let { put("hint", it) }
         }, "Read browser status")
     }
 

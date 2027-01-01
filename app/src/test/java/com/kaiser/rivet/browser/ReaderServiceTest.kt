@@ -40,6 +40,40 @@ class ReaderServiceTest {
         assertTrue(!doc.needsRenderer)
     }
 
+    @Test fun pdfContentReturnsAStructuredNoteInsteadOfRawBytes() = runBlocking {
+        val bytes = "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".toByteArray()
+        server.enqueue(MockResponse().setBody(okio.Buffer().write(bytes))
+            .setHeader("Content-Type", "application/pdf"))
+        val page = ReaderService().fetchPage(server.url("/paper.pdf").toString())
+        assertTrue(page.pdf)
+        assertEquals("application/pdf", page.contentType)
+        assertEquals(bytes.size.toLong(), page.pdfBytes)
+        assertTrue(page.document.text.startsWith("PDF document: paper.pdf"))
+        assertTrue(page.document.text.contains("pypdf"))
+        assertTrue(page.document.text.contains("https://"))
+        assertTrue(!page.document.text.contains("%PDF-1.7"))
+    }
+
+    @Test fun pdfMagicBytesAreSniffedEvenWhenTheServerSaysOctetStream() = runBlocking {
+        server.enqueue(MockResponse().setBody(okio.Buffer().write("%PDF-1.4\nbody\n%%EOF\n".toByteArray()))
+            .setHeader("Content-Type", "application/octet-stream"))
+        val page = ReaderService().fetchPage(server.url("/download").toString())
+        assertTrue(page.pdf)
+        assertEquals("application/octet-stream", page.contentType)
+        assertTrue(page.document.text.startsWith("PDF document: download"))
+        assertTrue(page.document.text.contains("pypdf"))
+    }
+
+    @Test fun aCaptchaPageIsReportedAsBrowserCaptchaNotAPageChange() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            "<html><body><h1>Our systems have detected unusual traffic from your computer network.</h1></body></html>")
+            .setHeader("Content-Type", "text/html"))
+        val failure = runCatching { ReaderService().fetchPage(server.url("/search").toString()) }.exceptionOrNull()
+        assertTrue(failure is BrowserFailure)
+        assertEquals("browser_captcha", (failure as BrowserFailure).code)
+        assertTrue((failure as BrowserFailure).message.contains("unusual-traffic captcha"))
+    }
+
     @Test fun fetchCarriesBrowserUserAgent() = runBlocking {
         server.enqueue(MockResponse().setBody("<html><body>UA</body></html>")
             .setHeader("Content-Type", "text/html"))
