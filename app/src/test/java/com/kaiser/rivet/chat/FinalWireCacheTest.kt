@@ -364,6 +364,7 @@ class FinalWireCacheTest {
                 history = history + AgentMessage.user("continue")
                 requests += history
             }
+            val failures = mutableListOf<String>()
             for (route in routes) {
                 var previous: Wire? = null
                 var previousRaw = ByteArray(0)
@@ -390,13 +391,14 @@ class FinalWireCacheTest {
                     previous = current
                     previousRaw = raw
                 }
-                println("CACHE_LONG_SESSION route=${route.type}/${route.model} requests=${requests.size} " +
+                println("CACHE_LONG_SESSION route=${route.type}/${route.model}/${route.baseUrl} requests=${requests.size} " +
                     "reusedPrefixBytes=$reusedBytes totalPrefixBytes=$totalBytes " +
                     "reuseRatio=${if (totalBytes > 0) "%.4f".format(reusedBytes.toDouble() / totalBytes) else "0"} " +
                     "prefixViolations=$violations firstBreak=${firstBreak ?: "none"}")
-                assertTrue("${route.model} prefix broke: ${firstBreak ?: "none"}", violations == 0)
+                if (violations != 0) failures += "${route.model}: ${firstBreak ?: "none"}"
                 assertTrue(route.model, reusedBytes > 0 && reusedBytes <= totalBytes)
             }
+            assertTrue("prefix broke: $failures", failures.isEmpty())
         } finally {
             image.delete()
         }
