@@ -155,3 +155,26 @@ cannot be written. A newly started command gets distinct permits; the app never
 replays a command. Exiting or stopping it closes the owner handles. If a child cannot check the permit, it does not attempt the load.
 Neither module is required for local arithmetic, and certificate checks
 are unchanged.
+
+## Preinstalled Python packages
+
+`toolchain/src/main/assets/python-packages.zip` holds the pure-Python
+packages from the pinned wheels in `toolchain/python-packages.lock` under
+`lib/python3.12/site-packages/`. Rivet extracts it into the Python home once
+per asset version and reads it at startup; packages are not downloaded on
+the device. The lxml Python files come from the Chaquopy Android arm64 wheel
+in the lock file.
+
+The matching native libraries are placed in
+`toolchain/src/main/jniLibs/arm64-v8a/`:
+
+- `libxml2.so`, `libxslt.so`, `libexslt.so` from the pinned Chaquopy wheels;
+- `libpyext_lxml_etree.so`, `libpyext_lxml_objectify.so`,
+  `libpyext_lxml_sax.so`, `libpyext_lxml_html_diff.so`,
+  `libpyext_lxml__elementpath.so`, `libpyext_lxml_builder.so` renamed from
+  the lxml wheel's `.so` files and patched to `RUNPATH=$ORIGIN`.
+
+`Toolchain.preparePythonPackages` extracts the asset and links each lxml
+extension module from `site-packages/lxml/` to its native library in the
+APK library directory, so Android can map executable code from the read-only
+APK path.

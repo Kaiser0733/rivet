@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 bundle="$staging/rivet-toolchain-source"
 mkdir -p "$bundle/upstream"
 cp --parents -R LICENSE THIRD_PARTY_NOTICES.md licenses/GPL-2.0.txt .github/workflows/toolchain.yml \
-  toolchain/{source-archives.txt,fetch-source-archive.sh,busybox.config,busybox-recipe.md,python-recipe.md,python-patches} \
+  toolchain/{source-archives.txt,fetch-source-archive.sh,busybox.config,busybox-recipe.md,python-recipe.md,python-packages.lock,python-patches} \
   toolchain/git/{build.sh,git-recipe.md,patches} "$bundle/"
 
 # The optional CLI's upstream and dependency provenance accompany any imported

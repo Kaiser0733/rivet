@@ -60,6 +60,7 @@ class ToolchainSourcesTest(unittest.TestCase):
         self.assertEqual(ARCHIVES, {Path(name).name for name in names if name.startswith('upstream/')})
         self.assertIn('toolchain/busybox.config', names)
         self.assertIn('toolchain/git/build.sh', names)
+        self.assertIn('toolchain/python-packages.lock', names)
         self.assertIn('toolchain/git/patches/01-git-android-bionic.patch', names)
         self.assertIn('toolchain/git/git-recipe.md', names)
         self.assertIn('.github/workflows/toolchain.yml', names)

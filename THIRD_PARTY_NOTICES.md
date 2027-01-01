@@ -212,6 +212,28 @@ and Clark Cooper; (C) 2001–2022 the Expat maintainers), **zlib** (above),
 **liblzma** from XZ Utils (public domain). None of these change the PSF
 terms above; their full texts ship with Python's own license file.
 
+**Bundled Python packages.** The sandbox Python preinstalls these packages
+from pinned wheels (`toolchain/python-packages.lock`); their license texts
+ship inside `toolchain/src/main/assets/python-packages.zip` in each
+`*.dist-info` directory, and libxml2/libxslt's notices are in
+`licenses/libxml2-COPYING.txt` and `licenses/libxslt-COPYING.txt`.
+
+- **pypdf 7.4.2** — BSD-3-Clause, Copyright pypdf contributors.
+- **requests 2.34.2** — Apache-2.0, Copyright Kenneth Reitz and contributors
+  (NOTICE included in its dist-info).
+- **urllib3 2.8.1** — MIT, Copyright urllib3 contributors.
+- **charset-normalizer 3.5.3** — MIT, Copyright Ahmed R. Tahar.
+- **idna 3.22** — BSD-3-Clause, Copyright Kim Davies.
+- **certifi 2026.11.20** — MPL-2.0, Copyright Kenneth Reitz and certifi contributors.
+- **beautifulsoup4 4.15.0** — MIT, Copyright Leonard Richardson.
+- **soupsieve 4.1.6** — MIT, Copyright Isaac Muse.
+- **typing_extensions 4.16.0** — PSF-2.0, Copyright Python Software Foundation.
+- **Markdown 3.11.5** — BSD-3-Clause, Copyright Waylan Limberg.
+- **lxml 5.3.0** — BSD-3-Clause, Copyright Infrae and lxml contributors;
+  Android arm64 wheel from the Chaquopy package repository.
+- **libxml2 2.9.8** — MIT, Copyright Daniel Veillard (Chaquopy Android build).
+- **libxslt / libexslt 1.1.32** — MIT, Copyright Daniel Veillard (Chaquopy Android build).
+
 **GPL corresponding source.** Each Rivet release ships
 `Rivet-toolchain-source.tar.gz` alongside the APK. It contains the complete
 corresponding source for BusyBox and Git, including the upstream archives,
