@@ -51,8 +51,13 @@ internal object FirefoxRelayManager {
         _state.value = value.refreshState()
     }
 
-    internal fun published(value: FirefoxRelayState) {
-        _state.value = value
+    /** Only accept ordered state from the currently attached server instance. */
+    internal fun published(source: FirefoxRelayServer, value: FirefoxRelayState) {
+        synchronized(lock) {
+            if (server !== source) return
+            if (value.revision < _state.value.revision) return
+            _state.value = value
+        }
     }
 
     internal fun detached(app: Application, value: FirefoxRelayServer) {

@@ -36,17 +36,22 @@ class FirefoxRelayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent == null && !firefoxSelected()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (relay == null) {
-            val created = FirefoxRelayServer(FirefoxRelayPreferences(application)) { state ->
-                FirefoxRelayManager.published(state)
-            }
+            val holder = arrayOfNulls<FirefoxRelayServer>(1)
+            val created = FirefoxRelayServer(FirefoxRelayPreferences(application), onState = { state ->
+                holder[0]?.let { FirefoxRelayManager.published(it, state) }
+            })
+            holder[0] = created
             try {
                 created.start()
                 relay = created
                 FirefoxRelayManager.attached(application, created)
             } catch (_: Exception) {
                 created.close()
-                FirefoxRelayManager.published(FirefoxRelayState())
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -62,8 +67,11 @@ class FirefoxRelayService : Service() {
                 runCatching { NotificationManagerCompatUpdate(state) }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
+
+    private fun firefoxSelected(): Boolean =
+        getSharedPreferences("browser_backend", MODE_PRIVATE).getString("choice", null) == "firefox"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -104,11 +112,7 @@ class FirefoxRelayService : Service() {
         val stop = PendingIntent.getService(this, REQUEST_STOP,
             Intent(this, FirefoxRelayService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val text = when {
-            state.connected -> "Connected to Firefox. Agent tabs stay separate from your tabs."
-            state.paired -> "Waiting for Firefox. Open Firefox with the Rivet extension."
-            else -> "Open Rivet to pair the Firefox extension."
-        }
+        val text = relayNotificationText(state)
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_rivet_notification)
             .setContentTitle("Rivet Firefox relay")
@@ -133,6 +137,13 @@ class FirefoxRelayService : Service() {
     }
 
     companion object {
+        /** Keep the notification text in lockstep with the server state shown in Settings. */
+        internal fun relayNotificationText(state: FirefoxRelayState): String = when {
+            state.connected -> "Connected to Firefox. Agent tabs stay separate from your tabs."
+            state.paired -> "Waiting for Firefox. Open Firefox with the Rivet extension."
+            else -> "Open Rivet to pair the Firefox extension."
+        }
+
         const val ACTION_START = "com.kaiser.rivet.action.START_FIREFOX_RELAY"
         const val ACTION_STOP = "com.kaiser.rivet.action.STOP_FIREFOX_RELAY"
         private const val CHANNEL_ID = "rivet-firefox-relay"
